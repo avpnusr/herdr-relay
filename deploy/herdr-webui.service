@@ -1,0 +1,46 @@
+# systemd --user unit for herdr-webui (template: install.sh replaces @@NODE@@, @@NODEDIR@@ and @@REPO@@).
+#
+# User units get no login environment, so PATH is set here. The server spawns the herdr binary (herdrBin from the config),
+# which must be reachable through this PATH, plus systemd-run and systemctl (absolute paths from the config, never via PATH).
+#
+# The app starts herdr sessions as transient *services* of their own:
+#   systemd-run --user --collect --unit=herdr-webui-<name>-<8 hex>.service ... -- <herdrBin> --session <name> server
+# Those sessions are NOT children of this unit. They have their own unit, their own KillMode=control-group
+# (stopping a web-started session ends all of its processes, unlike a terminal-started session) and they survive
+# a restart of this unit. The PATH below is the app's PATH, not the panes': web-started panes get the PATH from
+# the config key sessionPath (see deploy/README.md).
+#
+# No filesystem sandbox (ProtectHome, ReadWritePaths ...) on purpose: a pane can run anything the user can run, and
+# a sandbox would only get in the way.
+# NoNewPrivileges=yes stays on the app itself, but it is NOT inherited by the web-started sessions: those are
+# separate transient units started without the flag, so `sudo` works inside a web-started pane. (A scope would
+# have inherited it - that is why the sessions are services and not scopes.)
+# The protection of the web UI is the login token, the loopback bind, the Origin/Host checks and the token hash
+# permissions (see README.md).
+[Unit]
+Description=herdr-webui (web UI for herdr sessions)
+# a permanent error (bad config) must not restart forever: 5 starts within 60 s stop it
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart="@@NODE@@" "@@REPO@@/src/server/main.ts"
+WorkingDirectory=@@REPO@@
+# the config path; the unit sets it explicitly so it does not depend on the login environment
+Environment=HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json
+Restart=on-failure
+RestartSec=3
+# a restart ends the app's own cgroup (the short-lived herdr CLI calls it spawns); the sessions it started live in
+# their own transient units and keep running
+KillMode=control-group
+TimeoutStopSec=20
+# resource limits: many browsers, each with a few terminal streams
+TasksMax=200
+MemoryMax=1G
+Environment=PATH=%h/.local/bin:@@NODEDIR@@:/usr/local/bin:/usr/bin:/bin
+# the app itself needs no privileges of its own; this flag is not inherited by the sessions it starts
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

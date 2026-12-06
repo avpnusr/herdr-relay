@@ -1,0 +1,63 @@
+// One slim line: where you are, the connection, live streams n/4, and the controller state of the focused pane.
+import { useEffect, useState } from "preact/hooks";
+import { connection, liveStreams, usage, viewState } from "./store.ts";
+import { openPanel } from "./panelstate.ts";
+import { claudeChip, ollamaChip, type Chip } from "./usageformat.ts";
+import { STREAM_CAP } from "./mainstate.ts";
+import { alertChip, msUntilSnoozeEnds, quietHours, snooze } from "./snooze.ts";
+import { useSignal } from "./useSignal.ts";
+
+/** SPIKE (throwaway): a usage meter pill (label, thin bar, percent or remaining); a tap opens the Settings panel at "Usage". Hidden while its source is unconfigured. */
+function UsageChip({ id, chip }: { id: string; chip: Chip | undefined }) {
+  if (!chip) return null;
+  const meter = chip.percent !== undefined;
+  return (
+    <button type="button" class={`usage-chip level-${chip.level}${meter ? " meter" : ""}${chip.dim ? " dim" : ""}`} data-testid={`usage-${id}`} data-level={chip.level} aria-label={chip.aria} title={chip.aria} onClick={() => openPanel("usage")}>
+      <span>{chip.label}</span>
+      {meter && (
+        <span class="usage-bar">
+          <progress class={`usage-progress level-${chip.level}`} max={100} value={chip.percent} aria-hidden="true" />
+          {chip.tick !== undefined && <progress class="usage-tick" max={1} value={chip.tick} aria-hidden="true" />}
+        </span>
+      )}
+      {chip.value && <span>{chip.value}</span>}
+    </button>
+  );
+}
+
+export function StatusBar({ where }: { where: string }) {
+  const conn = useSignal(connection);
+  const live = useSignal(liveStreams);
+  const view = useSignal(viewState);
+  const u = useSignal(usage);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // "as of" ages without a new push
+  const sn = useSignal(snooze);
+  const qh = useSignal(quietHours);
+  // the snooze chip disappears BY ITSELF at `until` on every device: a one-shot timer at the end (the 30 s tick alone would leave it up to 30 s late)
+  useEffect(() => {
+    const ms = msUntilSnoozeEnds(sn, Date.now());
+    if (ms === undefined) return;
+    const t = setTimeout(() => setNow(Date.now()), Math.min(ms + 50, 2_147_483_647)); // a timer over 2^31 ms would fire at once; the 30 s tick covers a snooze that far away
+    return () => clearTimeout(t);
+  }, [sn.until]);
+  const alert = alertChip({ snooze: sn, quietHours: qh }, now);
+  const claude = claudeChip(u.claude, now);
+  const ollama = ollamaChip(u.ollama, now);
+  const controlling = view.focused !== undefined && view.focused === view.controlled;
+  return (
+    <div class="statusbar" data-testid="status-bar" role="contentinfo">
+      <span class="sb-sel">{where || "herdr-webui"}</span>
+      <span role="status">{conn === "up" ? "connected" : "disconnected"}</span> {/* the only live region: stream counts do not chatter */}
+      <span>streams {live}/{STREAM_CAP}</span>
+      {(alert || claude || ollama) && (
+        <span class="sb-usage">
+          {alert && <button type="button" class="alert-chip" data-testid="alert-chip" data-kind={alert.kind} aria-label={alert.text} onClick={() => openPanel("notifications")}>{alert.text}</button>}
+          <UsageChip id="claude" chip={claude} />
+          <UsageChip id="ollama" chip={ollama} />
+        </span>
+      )}
+      <span class="sb-end sb-ctl">{view.focused === undefined ? "" : controlling ? "controlling" : "read-only"}</span>
+    </div>
+  );
+}

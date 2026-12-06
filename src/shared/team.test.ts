@@ -1,0 +1,133 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  TEAM_ROLE_RE,
+  TEAM_MAX_ROLES,
+  TEAM_NAME_MAX,
+  TEAM_PATH_RE,
+  TEAM_LANE_MAX,
+  TEAM_MODEL_RE,
+  OP_CEILING_MS,
+  TEAM_EXTRA_MS,
+  TEAM_MS, TEAM_MIN_MS, TEAM_KILL_MS, TEAM_GRACE_MS, TEAM_REFRESH_MS, TEAM_MARGIN_MS,
+  TEAM_CEILING, TEAM_POST_RUN_MS,
+  validRoleKeys,
+  validCatalogRoles,
+  validTeamResult,
+  teamRequestProblem,
+} from "./team.ts";
+
+const role = (key: string, o: Partial<{ model: string; lane: string; available: boolean }> = {}) => ({
+  key, model: o.model ?? "ollama-cloud/glm-5.3", lane: o.lane ?? "builds", available: o.available ?? true,
+});
+
+test("constants", () => {
+  assert.equal(TEAM_ROLE_RE.source, "^[a-z][a-z0-9]{0,19}$");
+  assert.equal(TEAM_MAX_ROLES, 9);
+  assert.equal(TEAM_NAME_MAX, 41);
+  assert.equal(TEAM_PATH_RE.source, "^\\/[A-Za-z0-9._/@+:=,-]*$"); // a RegExp literal keeps the / escaped in .source
+  assert.equal(TEAM_LANE_MAX, 200);
+  assert.equal(TEAM_MODEL_RE.source, "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$");
+  assert.equal(OP_CEILING_MS + TEAM_EXTRA_MS, 330_000, "team ops run under one 330 s ceiling");
+  // the TEAM_* timing constants live HERE (one module, browser-safe): team.ts and lifecycle.ts import them
+  assert.equal(TEAM_MS, TEAM_EXTRA_MS);
+  assert.equal(TEAM_CEILING, 330_000, "CEILING + TEAM_MS");
+  assert.equal(TEAM_MIN_MS, 90_000);
+  assert.equal(TEAM_KILL_MS, 2_000);
+  assert.equal(TEAM_GRACE_MS, 5_000);
+  assert.equal(TEAM_REFRESH_MS, 5_000);
+  assert.equal(TEAM_MARGIN_MS, 5_000);
+  assert.equal(TEAM_POST_RUN_MS, TEAM_KILL_MS + TEAM_GRACE_MS + TEAM_REFRESH_MS + TEAM_MARGIN_MS, "the post-run sum");
+  assert.equal(TEAM_POST_RUN_MS, 17_000);
+});
+
+test("validRoleKeys: length before elements, pattern, no duplicates", () => {
+  assert.deepEqual(validRoleKeys(["backend"]), ["backend"]);
+  const nine = Array.from({ length: 9 }, (_, i) => `r${i}`);
+  assert.deepEqual(validRoleKeys(nine), nine, "9 ok");
+  assert.equal(validRoleKeys([]), undefined, "empty");
+  assert.equal(validRoleKeys(Array.from({ length: 10 }, (_, i) => `r${i}`)), undefined, "10");
+  assert.equal(validRoleKeys(Array.from({ length: 10 }, () => 5)), undefined, "10 non-strings refused by LENGTH before elements");
+  for (const bad of [["a", "a"], ["Backend"], ["1a"], ["a-b"], ["a;b"], ["$(x)"], ["-x"], ["a".repeat(21)], ["a\nb"], ["backend tests"], [""], [5], [null]]) {
+    assert.equal(validRoleKeys(bad as unknown[]), undefined, JSON.stringify(bad));
+  }
+  assert.equal(validRoleKeys("backend" as unknown), undefined, "a string is not an array");
+  assert.equal(validRoleKeys(null), undefined);
+});
+
+test("validCatalogRoles: at most 16 before elements, exact keys, patterns, clean lanes", () => {
+  assert.deepEqual(validCatalogRoles([role("backend"), role("architect", { model: "claude-bridge/claude-opus-5-5", lane: "designs" })])!.map((r) => r.key), ["backend", "architect"]);
+  assert.equal(validCatalogRoles(Array.from({ length: 17 }, (_, i) => role(`r${i}`))), undefined, "17 entries");
+  assert.equal(validCatalogRoles(Array.from({ length: 17 }, () => 5)), undefined, "17 non-objects by LENGTH");
+  assert.equal(validCatalogRoles([{ ...role("x"), persona: "x" }]), undefined, "an extra field");
+  assert.equal(validCatalogRoles([role("Evil")]), undefined, "the role pattern");
+  assert.equal(validCatalogRoles([role("x", { model: "a b" })]), undefined, "a model with a space");
+  assert.equal(validCatalogRoles([role("x", { model: "a;b" })]), undefined, "a model with ;");
+  assert.equal(validCatalogRoles([role("x", { lane: "a".repeat(201) })]), undefined, "a lane of 201 chars");
+  for (const bad of ["\u001b", "\u0000", "\u202e", "\u200b", "\n"]) {
+    assert.equal(validCatalogRoles([role("x", { lane: `a${bad}b` })]), undefined, `lane with ${JSON.stringify(bad)}`);
+  }
+  assert.equal(validCatalogRoles([role("x"), role("x")]), undefined, "duplicate keys");
+  assert.equal(validCatalogRoles([role("x", { available: "yes" as unknown as boolean })]), undefined, "a non-boolean available");
+  assert.equal(validCatalogRoles([5]), undefined, "a non-object entry");
+  assert.equal(validCatalogRoles("x"), undefined, "a non-array");
+  assert.equal(validCatalogRoles([{ ...role("x"), model: "" }]), undefined, "an empty model");
+});
+
+test("validTeamResult: started 0..9, at most 9 unique role keys, reason in the enum, no extras", () => {
+  assert.deepEqual(validTeamResult({ started: 3, failed: [] }), { started: 3, failed: [] });
+  assert.deepEqual(validTeamResult({ started: 0, failed: ["a", "b"], reason: "timeout" }), { started: 0, failed: ["a", "b"], reason: "timeout" });
+  assert.equal(validTeamResult({ started: 10, failed: [] }), undefined, "started > 9");
+  assert.equal(validTeamResult({ started: 1.5, failed: [] }), undefined, "non-integer started");
+  assert.equal(validTeamResult({ started: -1, failed: [] }), undefined);
+  assert.equal(validTeamResult({ started: 0, failed: Array.from({ length: 10 }, (_, i) => `r${i}`) }), undefined, "10 failed");
+  assert.equal(validTeamResult({ started: 0, failed: ["a", "a"] }), undefined, "duplicate failed keys");
+  assert.equal(validTeamResult({ started: 0, failed: ["Evil"] }), undefined, "a bad key shape");
+  assert.equal(validTeamResult({ started: 0, failed: [], reason: "nope" }), undefined, "reason outside the enum");
+  assert.equal(validTeamResult({ started: 0, failed: [], extra: 1 }), undefined, "an extra key");
+  assert.equal(validTeamResult([1]), undefined);
+  assert.equal(validTeamResult({ started: 0 }), undefined, "missing failed");
+});
+
+test("teamRequestProblem: the team-only name cap and the team-only path rule", () => {
+  assert.equal(teamRequestProblem("a".repeat(41), "/a/b"), undefined, "41 ok with a team");
+  assert.equal(teamRequestProblem("a".repeat(42), "/a/b"), "name");
+  assert.equal(teamRequestProblem("x", "/a/b c"), "path", "a space");
+  assert.equal(teamRequestProblem("x", "~/x"), "path");
+  assert.equal(teamRequestProblem("x", "/a/b&c"), "path");
+  assert.equal(teamRequestProblem("x", "/a/b\nc"), "path");
+  assert.equal(teamRequestProblem("x", "/a/b_c-d.e@f+g:h=i,j"), undefined, "every allowed punctuation");
+  assert.equal(teamRequestProblem("x", "relative/x"), "path");
+});
+
+test("drift guard: the shared patterns equal the script's regexes (the sibling repo)", async () => {
+  // resolve the sibling from THIS FILE, never the cwd (the webui service runs from /)
+  const lib = resolve(dirname(fileURLToPath(import.meta.url)), "../../herdr-team-setup/lib/herdr-team-lib.sh");
+  const has = existsSync(lib);
+  if (!has) {
+    if (process.env.HW_REQUIRE_DRIFT === "1") assert.ok(false, `HW_REQUIRE_DRIFT=1 but ${lib} is missing`);
+    return; // the sibling repo is absent: skipped (G1 sets HW_REQUIRE_DRIFT=1)
+  }
+  const text = readFileSync(lib, "utf8");
+  const re = (name: string): string => {
+    const m = new RegExp(`${name}='([^']*)'`).exec(text);
+    assert.ok(m, `${name} not found in the lib`);
+    return m[1]!;
+  };
+  assert.equal(re("HT_PATH_RE"), TEAM_PATH_RE.source, "TEAM_PATH_RE drifted from HT_PATH_RE");
+  assert.equal(re("HT_MODEL_RE"), TEAM_MODEL_RE.source, "TEAM_MODEL_RE drifted from HT_MODEL_RE");
+  const nameRe = re("HT_NAME_RE");
+  assert.ok(new RegExp("\\{0,40\\}").test(nameRe), "HT_NAME_RE lost its {0,40}");
+  assert.equal(TEAM_NAME_MAX, 41, "TEAM_NAME_MAX = HT_NAME_RE's cap + 1");
+  assert.equal(nameRe, "^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$");
+});
+
+test("LANE_BAD also catches Zl/Zp and the word-joiner family (m8)", () => {
+  for (const bad of ["\u200e", "\u2060", "\u2028", "\u2029"]) {
+    assert.equal(validCatalogRoles([role("x", { lane: `a${bad}b` })]), undefined, `lane with U+${bad.codePointAt(0)!.toString(16)}`);
+  }
+  assert.deepEqual(validCatalogRoles([role("x", { lane: "a normal lane" })])!.map((r) => r.lane), ["a normal lane"]);
+});

@@ -1,0 +1,17 @@
+# Caddy configuration for herdr-webui, running as a reverse proxy on ANOTHER machine of the home LAN.
+#
+# Copy to /etc/caddy/Caddyfile (or a file included from it) and adjust:
+#   hw.example.lan  = the hostname the browser uses (must match allowedOrigins in the app's config.json)
+#   192.168.1.10    = the LAN address of the machine that runs herdr-webui
+#
+# WebSocket upgrades and the original Host header pass through by default.
+# Do NOT add "header_up Host ...": herdr-webui checks the Host header and the Origin against its
+# allowlist, and a rewritten Host would be rejected.
+#
+# "tls internal" issues the certificate from Caddy's internal CA - install that root certificate on
+# the clients. Without it Caddy tries to get a public certificate, which needs the public DNS/ports.
+
+hw.example.lan {
+	tls internal
+	reverse_proxy 192.168.1.10:8787
+}

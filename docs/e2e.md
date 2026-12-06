@@ -1,0 +1,389 @@
+# End-to-end tests (`npm run e2e`)
+
+`tests/e2e/app.test.ts` drives the real app (`src/server/main.ts serve`) with a real chromium (playwright-core) against a **throwaway herdr session**.
+
+## Prerequisites
+
+- `npm run build` (the app serves `dist/web`), herdr 0.9.5 at `~/.local/bin/herdr` (or on `PATH`).
+- Chromium: the playwright browser cache, plus optional user-space libs in `~/.local/lib/pi-cc-deps` and `~/.local/share/pi-cc-fonts/fonts.conf` for machines without the system libraries (the harness adds them to `LD_LIBRARY_PATH` / `FONTCONFIG_FILE` when they exist).
+- Run it from any shell, also from inside a herdr pane: the harness strips every `HERDR_*` variable (a pane exports `HERDR_SESSION`, `HERDR_SOCKET_PATH`, ... and would redirect the CLI to the outer session).
+
+## What the harness does (`tests/e2e/harness.ts`)
+
+1. Starts `herdr --session webui-test-e2e<rand> server` detached (headless; see `docs/spike-m0.md`), waits until `herdr session list --json` says `running`, creates workspace `e2e` with one shell pane in a temp dir and waits for the prompt.
+2. Creates a temp config dir with `config.json` (`port` = a free port, `cookieSecure: false`, `herdrBin` absolute), runs `node src/server/main.ts init` with `HERDR_WEBUI_CONFIG` to get the token (stdout), then starts `main.ts serve` in its own process group and waits for `/api/me`.
+3. Logs in once through the API and reuses the cookie (`storageState`) for every browser context, because the server limits logins; the UI login has its own test. `invalidateState()` after a test that ends all logins.
+4. `stop()` (in `after`, in `finally` of a failed start, and on exit/SIGINT/SIGTERM): kills the app, `herdr session stop` + `delete` for **every** throwaway session it created, kills their server groups, removes the temp dir.
+
+Safety: `guardSession()` runs before every herdr call and refuses anything not named `webui-test-<alnum>` (so never `default` or `myproject`). The app lists all sessions of the host, including the user's real ones; tests only open, type into or stop throwaway sessions, and the stop test asserts the real sessions' running state did not change. Process checks (`pgrep`) are scoped to `--session <throwaway> terminal session`, so other apps' bridges do not matter.
+
+The **fill mode** (default ON) resizes the REAL pane of every grid cell (and of the single view on a desktop) to what the cell shows. The tests that
+assert the old, observe-only behaviour (tail view, size chip, clipping, "the font follows the stage", busy/takeover) open with the mode off:
+`noFill(url)` puts `?fill=off` before the hash, `openPane(h, page, { fill: "off" })` opens a pane that way. The tests of the new behaviour do not.
+The pane's pty size is measured with `ptySize(t, pane)` from the harness: `herdr pane process-info` -> the foreground pid -> `/proc/<pid>/fd` ->
+`stty -F /dev/pts/N size`, never from the app.
+
+## Tests
+
+| Test | Checks |
+|---|---|
+| login, see the throwaway session, open its tree | UI login, sidebar `session-row` (`data-state=running`), click, its `tab` and the single `cell` of the pane |
+| open a shell pane read-only and see its prompt | xterm under the app's CSP, pane `data-mode=observe`, status bar `read-only`, no console/page/CSP errors |
+| typing in observe mode sends nothing | pane text unchanged after typing (spec H3) |
+| take control, type `echo e2e-$((6*7))`, see `e2e-42` | control path end to end, release |
+| a second browser gets busy and can take over | `busy` notice, `Take over`, `data-mode` flips (first browser demoted) and its input dropped (opens with `?fill=off`: the fill lease would hold the pane without a notice) |
+| stop session requires the typed name and shows stopped | row menu `Menu of <name>` > `session-stop`; dialog disabled until the exact name; second throwaway session; row `data-state=stopped`; real sessions untouched |
+| logout-all closes the terminal and no child herdr process remains | sidebar `log out all browsers`; login form in both browsers, old cookie 401, no `terminal session` child left |
+| a pane printing 50 MB with a stalled client does not freeze the pane | raw WebSocket client stops reading; pane finishes, a healthy client keeps getting frames, app RSS bounded, stalled connection stays open (Review Focus 2) |
+| an idle session does not flood the browser with identical tree messages | regression for a hub loop found by the first green run (about 17 identical trees/s) |
+| observe shows a 150-character line uncropped on a wide pty (I3) | own throwaway session; pty widened to 200 cols via a controller, 150-char line printed, the observe frame must contain all of it. **Red until the backend observes at a generous width** (observe at the layout estimate, 119, crops it) |
+| behind a TLS reverse proxy on another host name | `harness.startProxied()`: second app instance (`host` = LAN address or 0.0.0.0, `allowExternalBind`, `allowedOrigins: [https://webui.test:<port>]`, `cookieSecure: true`) behind a Node https proxy (self-signed cert from `openssl`, headers incl. Host/Origin/Cookie forwarded unchanged, WebSocket upgrades piped). Chromium maps `webui.test` to 127.0.0.1 with `--host-resolver-rules` (no /etc/hosts). Asserts: login sets the Secure HttpOnly `__Host-hw_session` cookie, session list and tree arrive, read-only terminal shows a marker; direct to the app port: wrong Host 421, foreign Origin 403, missing Origin 403, proxy origin reaches the token check (401) |
+
+Each test cleans up its browser contexts in `afterEach`; `npm run e2e` runs with `--test-concurrency=1 --test-timeout=240000`. Wrap manual runs in `timeout 600` so a hang cannot block a shell.
+
+Note: the proxied test binds the second app instance to a non-loopback address (that is the point of the test), so for the ~15 s the test runs it listens on the LAN, protected by a fresh random token and the Host/Origin checks. The proxy, its app process, the extra chromium and the temp cert are killed in `stop()` and on exit/signals.
+
+## Troubleshooting
+
+- `dist/web is missing`: run `npm run build`.
+- Leftover sessions after a hard kill: `herdr session list --json`, then stop and delete only the stale `webui-test-<run id>-*` ones (check no other run is live), and `systemctl --user stop` their `herdr-webui-webui-test-<run id>-*` units by exact name.
+- Debug a failing run: the harness keeps the app log in `h.serverLog()` (printed when the app does not start).
+
+## Findings from the first real runs (herdr 0.9.5)
+
+- herdr closes its API socket after every response: one request per connection (`ping`, `session.snapshot`); only `events.subscribe` stays open. The fake herdr in the unit tests had hidden this.
+- After `session stop` the events socket closes first; the hub must still end in `stopped` (not `disconnected`).
+- Run the suite in the background (`timeout 900 npm run e2e > out.txt &`) when your shell tool has a short command limit; a full run takes about 450 s (7-8 minutes) with all four files.
+
+Helpers `openPane` (opens the pane's tab route), `waitMode(page, 'observe'|'control')` (reads `data-mode` of `[data-testid=pane]`), `takeControl`, `typeIn`, `screenText` work on the first pane in `.main`. `guardStreams(context)` is also applied to the proxied test's browser.
+
+## Workspace UI tests (`tests/e2e/ui.test.ts`, plan Task 9)
+
+Selectors: `data-testid` `session-row` (`data-session`, `data-state`), `space-row`, `agent-row` (`data-pane`), `tab` (`data-tab`), `status-bar`, `drawer-toggle`; `.cell[data-pane]` inside `.main`/`.grid`; the rest by accessible name (zoom, "Take control", "Go live", "back to tab layout") and `.cell-head`, `.pane-switcher`.
+
+Harness additions: `Throwaway.splitFixture()` (new tab, 2x2 split, panes in reading order), `splitFixture5()` (plus a fifth pane), `Throwaway.widen(pane, cols)` (pty width via a short controller; herdr's split gives ~57 columns), `Throwaway.tab/workspace`, `h.openWorkspace(page, session?)`, `tabUrl()`, `trackWs(page)` (sent/received WebSocket JSON, used to prove "same stream" and "no reshuffle").
+Safety: `openPage()` routes the page's WebSocket and drops any `term.open` for a session that is not a throwaway of this run (the app lists the user's real sessions and `#/` opens the first running one); dropped names are in `E2EPage.blocked`.
+
+| Test | Review focus |
+|---|---|
+| 2x2 tab mirrors four cells positioned like the layout | cells ~50% each, aligned 2x2 |
+| single-pane tab shows one full-size framed cell with ONE title bar | exactly one `.cell-head` with the size chip (`N rows`), no Zoom button, >90% of the main area |
+| clicking an agent row zooms that exact pane and back restores the grid | `/t/<tab>/p/<pane>`, only that pane, back button |
+| zoom keeps control ... see z-42 | 1: same sid (no second `term.open`, no `term.close`), still Controlling, typing works |
+| 5-pane tab: 4 live + placeholder, Go live never evicts the controlled pane | 2: LRU made the controlled pane the oldest, still not evicted, never >4 streams |
+| text cell in a 2x2 grid: font >= 8px, 150-char line inside the cell | 5; measured on the characters S..E only (the DOM row also holds trailing blanks); needs a monospace font on the box (DejaVu Sans Mono in `~/.local/share/pi-cc-fonts`) |
+| herdr `tab focus` does not move the browser view | 4: URL, cells and streams unchanged after tree pushes with a new `focusedTabId` |
+| phone width: one pane + switcher, drawer | 5 |
+| phone (I1): herdr `pane focus` elsewhere | shown pane, its chip (`aria-pressed`), chip count and stream (no `term.open`/`term.close`) unchanged; a CONTROLLED pane still accepts typing (`i1-42`). The test waits for a tree push that really carries herdr's new `focusedPane` |
+| desktop (I1): herdr `pane focus` elsewhere | the `.cell.focused` cell and the live set (and stream count) unchanged |
+| `#/` redirects once | `location.replace` (history length), no second redirect after a re-read |
+| 2x2 grid at 1715x660 with ~105x23 panes (regression of frontend 671eb5f) | the user's case: `splitFixture()` + `widen(pane, 105, 23)` (rows are settable now), output in each pane, the 4th pane 150 columns wide with a 148-column line. For EVERY cell the `.term-frame` fills >= 85% of the stage (`.desk`) in its limiting dimension, the edge margin there is <= 16 px, the controls (Take control / History / Zoom) are inside the `.cell`; the three ~105-column cells have font >= 10 px (row height >= 10 px) and the wide cell, which is width-limited, is fitted on its own (smaller font) without shrinking the others (independent fit). Prints `GRID-FILL` with the measured fonts and frame sizes. Fails on 325ff2d (before 671eb5f: 8 px fonts, 81% fill). Opens with `?fill=off`: the tail view is the fallback of the grid, the fill mode is its own test |
+| single and zoomed views keep their frame | same fixture: zoom font within 8..22 px, frame inside its stage, back button inside the view; single view font 8..18 px, frame inside its stage, ONE title bar, no Zoom button |
+| grid cells show the bottom of the pane (tail view) | same fixture at 1715x660: every cell's `.term-wrap` carries `data-cut` (an integer, "0" = nothing cut); the rows above the clip counted from the `.xterm-rows` children equal `data-cut`; the clip edge lies on a whole row (the offset is a multiple of the row height); the chip text `V of N rows` matches `data-cut` (V = N - cut) and is a button while rows are cut; the last row (the prompt) lies fully inside the clip; the cut is at most 25 % of the rows (except at the 8 px floor); the font is maximal (one step up would overflow the stage width or break the 25 % rule; the cell width and row height at the next font size are measured the way xterm measures them - a hidden span of 32 "W" in the terminal's own font); nothing is clipped horizontally; the frame fills the stage. Prints `GRID-TAIL` with the fonts, cuts, chip texts and sizes. Opens with `?fill=off` (the tail view is the fallback of the grid) |
+| the size chip toggles the whole pane and back | the chip is a button while rows are cut (`aria-label` unset, the title names the action); clicking it shows all the rows in the same box at a smaller font (`aria-pressed="true"`, `N rows`, `data-cut="0"` - a cell always carries the attribute) and the font rests (two samples agree); clicking again cuts the same rows; zoom and back keeps the choice (in memory, keyed by the pane); no new `localStorage` key. Opens with `?fill=off` (the size chip belongs to the tail view) |
+| a controlled pane whose cursor is in the cut rows shows the marker | a 40-row pane (many rows cut): the `cursor-hidden` chip ("cursor hidden above") appears while the pane is controlled and the cursor row lies in the cut, and not for a pane whose cursor is at the bottom. Opens with `?fill=off` (the marker belongs to the tail view) |
+| single and zoom have no cut and no toggle chip | no `data-cut` on `.term-wrap`, the size chip is a plain span (`N rows`), no toggle button |
+
+`scripts/shoot-ui.mts <outdir>` (run with `timeout 300 node scripts/shoot-ui.mts <outdir>`) writes `sessions.png`, `grid-2x2.png`, `single.png`, `zoomed-agent.png`, `new-session-dialog.png`, `sidebar-narrow.png`, `sidebar-wide.png` (1400x850) and `grid-fill.png` (1715x660, 2x2 of ~105x23 panes) and `grid-tail.png` (the same grid in the tail view: the bottom of every pane, the first cell switched to the whole pane) and `phone.png` (390x800) from a throwaway session with simulated agents (`pane report-agent`). It writes `palette-graphite.png` and `palette-contrast.png` (the settings panel over the grid, 1400x850) and `palette-graphite-phone.png` and `palette-contrast-phone.png` (the same sheet as a full-screen 390x800 phone) as well, and puts the palette back to teal before it stops.
+
+## Settings panel and color palettes (`tests/e2e/settings.test.ts`, settings plan Task 8)
+
+Selectors: `data-testid` `settings-open` (the entry in the sidebar footer), `settings-panel` (the `role=dialog` overlay outside `.shell`), `settings-close`, `settings-status` and the radio cards `palette-teal` / `palette-graphite` / `palette-contrast` (each with a preview element carrying its own `data-palette`).
+
+Harness additions: `Harness.configDir` (the app's config dir, where `settings.json` lives), `startHarness({ settingsFile })` (seeds a `settings.json` before the app starts, e.g. a corrupt one) and `guardStreamsDroppable(context)` (like `guardStreams`, but the intercepted sockets can be dropped on demand: the browser's offline mode does **not** close an open websocket, so a reconnect can only be tested by killing the socket).
+
+Every test that changes the palette puts **teal** back in a `finally` block: the config dir (and with it `settings.json`) is shared by the tests of one file.
+
+The row **c2** belongs to the alert-delay change: the delay is a second server setting, stored in the same `settings.json` next to the palette.
+
+| Test | Review focus |
+|---|---|
+| a: the panel opens over a controlled pane | 2: `.shell` is `inert`, the panel is outside it, the terminal keeps its mount, its lease and its size (no `term.open`/`term.close`/`term.resize`), typing and clicking behind the panel send nothing, `z` does not zoom, the real pty size is unchanged |
+| b: a palette recolours the page, the status bar and the open terminal | `data-palette`, the computed `--bg`, one `theme-color` meta with the palette's status-bar color, the radio group's `aria-checked`, the card's preview, the terminal's xterm background/foreground (read from the painted element and `.xterm-rows`), no resize and no reconnect. Opens with `?fill=off`: with the fill mode on, the app's own resizes would blur "no resize" |
+| c: the palette survives a reload and is in the served page | `settings.json` holds it, `GET /` and an unknown path carry it in the raw HTML (no flash), a reload keeps it and starts with the panel closed |
+| c2: the alert delay (Notifications > Wait before alerting) persists across a reload and a second page follows it live | the row is a radio group (`data-testid` `delay-0` … `delay-15`), the default is 2 min, a click saves it in `settings.json` (`alertDelay`), a second page follows it live without sending a `settings.set`, ArrowRight selects and saves the next chip, a reload keeps it, no inline style (no CSP violation). The `finally` block puts the delay back to 2 min |
+| d: Esc and Back close the panel, a navigation or a vanishing tab closes it | the route never changes, a hashchange closes the panel, a tab that disappears under the panel makes the app redirect and the panel close, a reload with the panel open leaves the app where it was (the extra history entry without the marker makes that Back press a no-op) |
+| e: a second device follows the change live | a second browser context follows the palette over the websocket, also after its socket was dropped and reconnected (the subscription is replayed) |
+| f: on a phone the entry is in the drawer | 390 px with a touch context: the entry is hidden until the drawer is open, the sheet is full screen, the radio cards are >= 44 px, closing gives the focus back to the drawer toggle |
+| g: the panel works with the keyboard | the arrow keys move **and** select, Enter and Space keep the selection, no new `localStorage` key |
+| h: a corrupt `settings.json` starts teal | a second harness with a corrupt file: the page is teal, the server is alive and lists the sessions, one journal line without the content of the file |
+
+## Session lifecycle, sidebar and frames (`tests/e2e/lifecycle.test.ts`, lifecycle plan Task 10)
+
+These tests use the REAL lifecycle: the app starts herdr servers as transient systemd user units (`herdr-webui-<name>-<8 hex>.service`, needs a user manager: `systemctl --user` must work) for throwaway names `webui-test-<run id>-e2e<alnum>` only.
+
+**How the stub `pi` gets in** (`docs/spike-lifecycle.md` d/d2): `agent start --kind pi` types the bare word `pi` into the pane's interactive bash and waits until the foreground process is named `pi`; the user's `~/.bashrc` aliases `pi` to the real launcher, so `sessionPath` cannot inject a stub. The harness therefore runs the app with
+`HOME=<temp>/home` (its `.bashrc` puts `tests/e2e/stubs` first, no alias, prompt `e2e$`; `.profile` sources it) and `XDG_CONFIG_HOME=<real config dir>` (`configRoot` in the harness), so herdr's sessions stay where `herdr session list` sees them
+(the app's config-root rule since fix round 3: XDG when absolute, else `$HOME/.config`, for socket checks and session dirs alike; before it, a HOME different from the XDG dir failed every new session at the ping step). The config sets `sessionNamePrefix: "webui-test-"` and `sessionPath` = stubs dir first.
+`tests/e2e/stubs/pi` appends a line to `$HOME/pi-started` (`h.piStarts()`), prints a marker and runs `sleep 600` as a CHILD (an `exec` would never become ready). If `$HOME/pi-mode` contains `stuck` (`h.setPiMode("stuck")`) it `exec`s `sleep 80` instead: herdr never sees pi ready and the lifecycle's 75 s agent step ends in `failed: timeout`.
+
+**Parallel runs:** every `node --test` process (so every test file, and `scripts/shoot-ui.mts`) has its own `RUN_ID` (8 hex digits, `harness.ts`); the app's `sessionNamePrefix` is `webui-test-<RUN_ID>-`, all throwaway names (`throwawayName()`) and the guard (`guardSession`, the stream guard in `openPage`) accept only that prefix, units are listed and stopped by their EXACT names (never a glob), and the "nothing left" test and the sweep only look at the run's own prefix. Two `npm run e2e` (or an e2e and the screenshots) can therefore run side by side on one host without killing each other's sessions; tested 4 full runs in 2 parallel pairs, all 38/38. Leftovers of a hard-killed run: `herdr session list --json`, stop/delete its `webui-test-<id>-*` names and `systemctl --user stop` its units by name.
+
+Harness additions: `h.home`, `h.mkdir(name)`, `h.piStarts()`, `h.setPiMode()`, `h.sessionList()` (name -> running/default), `h.herdr(name, ...)` (for sessions the app started), `h.testUnits()`, `h.sweep()`. Cleanup (`stop()`, exit and signal handlers) sweeps the sessions of THIS run (unit stop by exact name, `session stop`, `session delete`); other names, including other runs' sessions, are never touched. The lifecycle has a global 2 s cooldown (and 250 ms after an in-mutex refusal): the tests wait `GAP` (2.4 s) before each lifecycle operation.
+
+| Test | Checks / review focus |
+|---|---|
+| new session: dialog -> progress -> opens the tab | steps `starting server`..`starting pi` and the sidebar `session-pending` row appear, the dialog closes on done, the route is the new session's tab, the row is running, the stub started once in the chosen directory, one unit, herdr sees agent `pi`, no console/CSP errors |
+| existing name is refused (exists) | the dialog pre-checks the list; the server answers `failed/exists` for a web-started and for a terminal-started session, a name without the prefix is `forbidden`; unit, session dir and panes of the existing session untouched (Focus 1) |
+| symlinked directory | `This directory resolves to <real path>`, nothing started until `Use this path`, the session's cwd is the resolved path |
+| start a stopped session | stop (typed name) then Start from the row menu: same hash, same tabs and pane ids, no new `pi` start, a new unit |
+| delete | running row has no Delete and the server refuses it (wrong and right typed name); stopped: typed name required, session dir and list entry gone |
+| default has no Delete | read only: the menu of the session flagged `default` has no Delete; Escape closes the row menu |
+| two browsers, same name | exactly one `done`, the other `busy`/`exists`; one unit, the winner keeps running (Focus 1) |
+| stuck pi | `stuck` stub: a second create is `busy`, stop of another session still works meanwhile (stop bypasses the mutex), after 75 s `failed/timeout`, the new session, its unit and dir are gone, a later create works (Focus 2) |
+| sidebar | drag (+120 px, stored as one number, survives reload), ArrowLeft/Right 16 px, Home 180 / End 520, double-click resets and removes the key, garbage / huge / negative stored values, 50vw bound, no other localStorage key (Focus 5) |
+| full-width line | a 250-column line (pty widened to 250) in single and zoom at 1920 and 1400 px: the `E` is inside the frame's scroller or reachable by scrolling it, never silently clipped (Focus 4). `?fill=off`: with the fill mode the single view would resize the real pane to the stage |
+| window grows -> text grows | font at 900x650 < font at 1800x1100, shrinks back, frame inside the window (`?fill=off`: with the fill mode the font is fixed at 14 px) |
+| grid 2x2 at 1400 with a 250-column pane | Zoom / Take control / title bar / Release lie inside their `.cell`, controlled frame has `data-mode=control` and a visible `.pill-control` "Controlling" (`?fill=off`: this is the manual control in a cell) |
+| phone: no resize handle | at 390 px the sidebar has no `sidebar-handle` |
+| nothing left | after `h.stop()`: none of this run's units, sessions, `--session <prefix>` processes, and the temp dir is gone |
+
+## Unit mode (`tests/e2e/unit.test.ts`, final fix wave)
+
+`startHarness({ unit: true })` starts the built app as a transient user SERVICE `herdr-webui-e2e-<run id>.service` with the directives of `deploy/herdr-webui.service`: `NoNewPrivileges=yes`, `TasksMax=200`, `MemoryMax=1G`, `KillMode=control-group`, `TimeoutStopSec=20`, `Restart=on-failure`/`RestartSec=3`, `WorkingDirectory=<repo>`, PATH `~/.local/bin:<node dir>:/usr/local/bin:/usr/bin:/bin`, plus the run-scoped config, the temp HOME and `XDG_CONFIG_HOME`. The app's log is the unit's journal (`h.serverLog()`); `h.restartApp()` (`systemctl --user restart`) and `h.killApp()` (SIGKILL of the whole unit, Restart=on-failure revives it) wait until the app answers again and invalidate the cached login. The unit is stopped (and `--collect`ed) by `stop()` and the exit handlers.
+The lifecycle's ownership proof (`/proc/net/unix` listener row, the unit's cgroup, `/proc/<pid>/fd`) only runs for real here; the plain-child runs of the other files never exercised it under the app's limits.
+
+| Test | Checks |
+|---|---|
+| hardened unit | `systemctl show`: active, `NoNewPrivileges=yes`, `TasksMax=200`, `MemoryMax=1073741824`, `KillMode=control-group`, `Restart=on-failure`; `/proc/<pid>/status` has `NoNewPrivs: 1` |
+| new session under NoNewPrivileges | dialog -> done (the proof passed; a failed proof would answer `exists`), stub marker in the chosen dir, `session_new ok` audit without cleanup, no EACCES/EPERM in the journal, the session's own pane shows `NoNewPrivs:0` (sessions are separate units without the flag, `sudo` works) |
+| /proc readability probe | `tests/e2e/stubs/procprobe.mjs` runs in a transient unit with `NoNewPrivileges=yes`, `TasksMax=200`, `MemoryMax=1G`: reads the LISTENING row for the session socket, the main pid's `0::` cgroup line, `cgroup.procs` and `/proc/<pid>/fd` links: no errors, the listener inode is held by a process of the session's cgroup (printed as `PROC-PROBE {...}`) |
+| stop, start, delete | through the browser against the unit-mode app |
+| app restart keeps sessions | `systemctl --user restart` while a web-started session runs: its unit, MainPID and the agent process are unchanged, no new pi, the new app process lists it and can stop it |
+| graceful restart during a create | SIGTERM goes to the app's whole cgroup, so the in-flight `herdr agent start` dies: the create fails `agent_unavailable`, the restart takes well under `TimeoutStopSec`, and the half session is cleaned up (session, unit, dir gone) |
+| crash (SIGKILL) during a create | no cleanup is possible: the half session (running unit, one pane, stuck stub) stays; the restarted app shows it in the sidebar, a new create works at once (free mutex), and the half session can be stopped and deleted through the UI |
+| nothing left | app unit, session units, sessions, processes and temp dir of the run are gone |
+
+A full `npm run e2e` takes about 5-6 minutes (the stuck-pi test alone waits 75 s for herdr's agent timeout).
+
+## Fill mode (`tests/e2e/fill.test.ts`) and the pane size (`tests/e2e/keepsize.test.ts`)
+
+The fill mode is ON by default: a grid cell, and the single view on a desktop, hold the pane's control lease underneath (the UI stays observe)
+and resize the REAL pane to exactly what their stage shows at a fixed font (14 px). Fill is off on touch devices (coarse pointer) and on a
+narrow phone layout (below 720 px, one pane per screen); the single view also needs a viewport >= 900 px.
+`tests/e2e/fill.test.ts` drives it against a real herdr session; every pane's real pty size is read from `/proc` (`ptySize`), the sent
+`term.resize` messages and the app's `fit_resize` audit lines are the second witness.
+
+| Test | Checks |
+|---|---|
+| grid 2x2: every cell fills its stage 1:1 | the four cells of a 2x2 grid at 1715x660: the font is 14 px, `data-cut="0"` (no row is cut), no scrollbar, the cell stays `observe` without a "Controlling" pill, the frame fills the stage to within one cell/row, the REAL pty of every pane is exactly the size the app sent, and the app's `fit_resize` audit says the same |
+| Take control in a filled cell | no `term.resize` is sent on take, the pty size does not change, typing works; after Release the cell takes the lease again and re-fits by itself (a new resize, the same size) |
+| a pane held by another browser | the second browser (with `?fill=off`) holds one pane: that cell stays observe with the note "Another browser controls this pane.", the other cells fill; the filling browser retries the held pane with a backoff (2..6 tries in 12 s, not a storm) and takes it when the holder lets go |
+| the single view fills on a desktop | one-pane tab at 1715x660: the pty is resized to the stage at 14 px, the frame fills the stage, no cut, no "Controlling" pill. A phone (390x844, touch) and a narrow window (800 px, fine pointer) never take a lease and never resize a pane |
+| a touch context (coarse pointer) at 1400 px | a `hasTouch` context (the page really is `(pointer: coarse)`): the grid cells do NOT fill - no `term.control`, no `term.resize`, every real pty stays at its size |
+| `?fill=off` | the grid takes no lease, sends no `term.resize` and leaves every real pty at its size (the tail view stays the fallback) |
+| a window resize is one debounced resize per cell | three viewport sizes in a row (a drag): every pane is resized at most twice and its real pty matches the last resize |
+| the state badge is visible in the grid cells | a pane that reports an agent status shows the pill ("working") in its cell header (and it is not the "Controlling" pill) |
+
+`tests/e2e/keepsize.test.ts` proves that a control start keeps the pane's REAL size: a throwaway pane whose pty is 173x31 (set with herdr's own
+control) stays 31x173 after "Take control" and after a Release plus a second "Take control" (the layout estimate is 119 columns there, so the
+test would fail without the fix), and the app's audit lines for those takes say `size_source=pty`. It opens with `?fill=off`, because with the
+fill mode ON the single view resizes the real pane on purpose.
+
+## Push notifications (`tests/e2e/push.test.ts`)
+
+**No network, fake subscriptions.** The page gets a stubbed `PushManager` and `Notification`, and the subscriptions use a fake (non-curve)
+`p256dh`, so no request ever leaves the host: nothing reaches Apple or Google and no real push is sent.
+
+Harness addition: `startHarness({ config: {...} })` spreads the given object into the app's `config.json` **before** the harness's own keys
+(`port`, `cookieSecure`, `herdrBin`, `sessionNamePrefix`, `sessionPath`), so the harness keys win. The push tests use it to set a
+`pushSubject` (e.g. `startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" } })`) or an `allowedOrigins` without an `https:`
+entry. All harnesses of one test file share the run id and `stop()` sweeps every throwaway of the run, so two harnesses in one file run one
+after the other (the file stops the default harness inside its first test, then starts the `pushSubject` one). The push tests also seed the
+settings file (`settingsFile`) with the alert delay `0` ("Right away"), because the default 2 min would outlast the test.
+
+| Test | Checks |
+|---|---|
+| a: no https origin and no `pushSubject` | the settings row says the server is not set up for push, the switch is disabled, the test button is gone, no `push.add`, the journal has `push_unavailable` |
+| b: unsupported, needs-install and denied | the three states of the notifications row (an iOS tab without the Home Screen, a browser without push, a blocked permission) |
+| c: subscribe, reload, switch off, subscribe again, test button | one `push.add` (87/22-char keys, `userVisibleOnly`, 65-byte key, permission asked before `subscribe`); On survives a reload; switching off sends `push.remove` then unsubscribes; after subscribing again the test button sends one `push.test`, the fake key cannot be delivered so the row shows its error state (no page banner) and the journal has `push_sent kind:test failed:1`; a `push.test` from another connection right after is refused with `limit` (the test cooldown is server-wide); no endpoint or key in the journal |
+| c2: logout-all | the device is Off afterwards, `push.json` is empty and the app does not subscribe by itself |
+| d: the alert path | with a subscription, `report-agent` working -> idle on the lead pane gives one `push_dropped {why:"viewing"}` and no `push_sent` while the page views that tab (retried once: the app also watches the real sessions); after a hidden `visibilitychange` the next cycle gives a `push_sent` `kind:finished devices:1 failed:1`, and the journal never contains the endpoint or a key |
+| e: the view frames | `{t:"view", session, tab}` on the lead's tab route, `{t:"view"}` after a hidden `visibilitychange`, the tab again when visible and the owner interacts. There is no "off a tab route" step: the shell resolves `#/` and `#/s/<session>` to a tab at once (that rule is unit-tested in `web/src/viewreport.test.ts`) |
+
+The page stubs force `document.hasFocus()` to true in d and e (headless focus is not guaranteed; the view reporter only reports a focused page).
+
+## Reply box (`tests/e2e/reply.test.ts`)
+
+**No network.** The fixture is a pane running a process literally named `pi` (a symlink `pi` -> `cat` in a temp dir, started by its full path as `<dir>/pi -v` so the bytes are visible), marked with
+`herdr pane report-agent <pane> --source e2e-reply --agent pi --state idle|working|blocked` (one new tab per fixture). herdr only accepts a
+prompt when the agent is the pane's foreground process, judged by its name, so a bare `cat -v` pane would be refused (`agent_not_ready`);
+the plain shell case is the throwaway's first pane. The tests run with **`?fill=off`**
+(`openPane(h, page, { pane, fill: "off" })`): the fill mode takes the control lease, and the reply box must work without it.
+
+All the prompts of the file share **one** login, and the server allows 1 per 1.5 s and 6 per minute per login (refusals included), so the
+file spaces its prompts with a `pace()` helper (test f breaks the spacing on purpose with two raw connections of the same login). The file
+therefore takes a few minutes.
+
+| Test | Checks |
+|---|---|
+| a: Reply -> type -> Send puts the text into the pane, no lease, the draft is gone afterwards | the marker appears in the pane, the dialog closes the moment the delivery is confirmed (no "Sent" pause), reopening shows an empty draft, the page stays read-only (`data-mode="observe"`, no `Controlling` pill) and no `term.input`/`term.control` goes over the websocket |
+| b: line breaks follow PROMPT_PASTE | while it is false a line break becomes a space in the pane and the dialog says so |
+| c: the textarea has the focus, typing sends no terminal input, Esc keeps the draft | `document.activeElement` is the textarea right after the Reply click, no `term.input` is sent, Esc closes the dialog and the draft is there on reopen |
+| d: blocked and working panes refuse, a plain shell has no Reply button | Send is disabled with the reason, a raw client gets `blocked`, the pane text stays unchanged |
+| e: a wrong gen or a wrong instance is not_found and types nothing | nothing is typed into the pane |
+| f: two prompts within 1.5 s from one login: the second is `limit` | the rate limit holds per login, not per connection |
+| g: prompt_sent carries chars and result; the marker is in no log, no received frame, no console line | the journal has the `prompt_sent` lines, the marker appears only in the request frame |
+| h: on a 390 px phone the dialog is a bottom sheet and the textarea is at least 16 px | the dialog's bottom edge touches the viewport bottom, the computed font-size of the textarea is >= 16 px |
+
+## Scroll history view (no e2e file yet)
+
+The scrollable history view (the **History** button of a pane) has **no e2e file**: it was built as a spike and only unit-tested (the server
+filter, the helpers). Nothing in this document contradicts it - the `pane-history` button that the grid test measures is still the button
+that opens it, and the old plain text popup is no longer reachable from it.
+
+A future e2e file would open the **History** button of a pane that printed known lines, assert that they appear with their colours, that
+the view stays put while the pane keeps printing, that **Live**/Esc/the button return to the live view, and that no terminal input is sent.
+
+## Session order (`tests/e2e/order.test.ts`) and tab rename (`tests/e2e/rename.test.ts`)
+
+**No network.** Both files work only on **throwaway sessions** of the run (the rows and tabs are filtered by the run's prefix; a real session's
+row, menu or stop button is never touched) and on the **harness app's own `settings.json`** (the order is stored there) and on the labels of
+throwaway tabs. Nothing of the owner's own machine is read or written. The order file is written by the store at most once per second, so the
+file lags the memory a little: the tests poll it for a few seconds. One login means 2 orders per second and 30 per minute, and 10 renames per
+minute and 1 per second, so a `pace()` helper spaces the sends.
+
+| Test | Checks |
+|---|---|
+| order (a): Edit order shows plain rows with move buttons; moving B above A and Done stores the order | in edit mode the rows are not links and have no menu, the ▲/▼ buttons are at least 44 px, a moved session stands where it was put and `settings.json` holds `sessionOrder` with the names |
+| order (b): the order survives a reload and a blocked session does not float above it | after a reload the order is the same, a `report-agent --state blocked` pane in a session does not lift it above the order, the badge still shows |
+| order (c): a second page follows live, a page in edit mode keeps its draft until its own Done | the second page follows the change live, a page in edit mode is not moved by the incoming order |
+| order (d): Reset to automatic stores an empty order and the rows return to the automatic order | `settings.json` holds `sessionOrder: []` and the rows go back to the automatic order |
+| order (e): duplicates, 201 names and an extra key are bad_request; a third order inside one second is limit; the stored order stays | the refusals change nothing on the server |
+| order (f): the audit has settings_change {key, count} and never a session name | the journal has the `settings_change` lines with `key: sessionOrder` and `count`, and **no session name** in them |
+| order (g): on a 390 px touch phone the entry is in the drawer, the buttons are 44 px and the focus follows the moved row | the Reorder button is reachable through the drawer, the buttons are at least 44 px, the focus goes back to the moved row's button |
+| rename (a): the pencil opens a focused field with the name selected; Enter saves, herdr and a second page show it | the field replaces the link with the name selected and focused, herdr's own `tab list` shows the new name, a second page shows it live, exactly one `tab.rename` frame goes out |
+| rename (b): a double click on the ACTIVE tab opens the field, on an inactive tab it only navigates | on the inactive tab it navigates and opens nothing |
+| rename (c): Esc cancels with no frame and does not close the phone drawer | no `tab.rename` frame goes out and the drawer's own Esc handler does not fire |
+| rename (d): an empty or whitespace name keeps Save disabled; a raw client sending one gets bad_request with the tab ref | ✓ stays disabled, a raw client gets `bad_request` |
+| rename (e): another tab's name in another case keeps the field open with the reason and the text | the field stays open with the reason, the text is kept |
+| rename (f): hidden characters are stripped, 41 code points are bad_request, a wrong instance is not_found; nothing else changes | a name with zero-width, bidi and tag characters around `ab` is stored as `ab`, herdr changes nothing else |
+| rename (g): a status flip leaves the typed text alone; closing the tab closes the field with the notice | a tree push leaves the typed text alone, a tab closed under the field closes it with a notice |
+| rename (h): two renames inside one second from one login: the second is limit | the rate limit holds per login, not per connection |
+| rename (i): the terminal never takes focus while the field is open, also on a controlled pane and after a re-grant | the terminal keeps the focus away from the field |
+| rename (j): tab_rename carries chars and result; the label is in no log, no console line and no non-tree frame | the journal has the `tab_rename` lines with `chars` and `result`, the marker is in no log, no console line and no received frame (the tree frame legitimately carries the tab's new name) |
+| rename (k): on a 390 px touch phone the pencil and the check/cancel buttons are 44 px and the input is at least 16 px | the pencil and the ✓/✕ buttons are at least 44 px, the input's computed font-size is at least 16 px |
+
+## Text size (`tests/e2e/textsize.test.ts`)
+
+**No network, throwaway session only.** The file drives the real app against a throwaway herdr session and reads the **real pane size** with the
+harness's `ptySize` (herdr's own `pane process-info` -> the foreground pid -> `stty`), never from the app.
+
+The three storage assertions of the older files (`settings.test.ts`, `ui.test.ts`, `lifecycle.test.ts`) now allow the two text size keys beside
+`hw.sidebar`: `["hw.sidebar", "hw.uitext", "hw.termtext"]`. They still assert that **nothing is written at startup** - the keys appear only
+after a real choice.
+
+| Test | Checks |
+|---|---|
+| a: choose Large | `<html data-ui-text="large">`, a reload keeps it, a second browser context stays Default, `localStorage` holds `hw.uitext`, and the storage was empty before the first choice |
+| b: a fixed terminal size in the fill single view | 18 px changes the **real** pane size, never below 80 columns, Auto restores the old size |
+| c: a bigger interface text in fill mode | the pane is resized as well (the panel says so) |
+| d: a 390 px touch context | the terminal scrolls sideways, the bottom row stays visible, and no `term.resize` frame goes out from a touch context |
+| e: Extra large | at 390 px and at 1100 px: no page overflow, every status bar child fits inside the bar, the sidebar and the tab strip stay in their boxes, `--tap` stays at least 44 px |
+| f: a garbage stored value | `hw.uitext` = "nope" gives Default and no exception in the page console |
+
+## Quick replies, snooze and usage alerts (three new e2e files)
+
+Three new files, all with **no network**:
+
+- `tests/e2e/quickreplies.test.ts` - the **helper** `tests/e2e/pifixture.ts` (extracted from `reply.test.ts`, which keeps its own copy) gives the `pi`-named process fixture: a symlink `pi` -> `cat` started by its full path as `<dir>/pi -v`, marked with `herdr pane report-agent ... --source e2e-reply --agent pi --state idle|working|blocked`, plus a `pace()` helper. The panes open with `?fill=off` (the fill mode would take the lease). One login may send 1 prompt per 1.5 s and 6 per minute and write 2 settings per second and 30 per minute, so the prompts and the puts are spaced. Every test that changes the list puts the starters back in a `finally`; **(f) needs its own harness (a seeded settings file) and runs LAST** (the two harnesses share the run id and `stop()` sweeps the run's throwaways).
+- `tests/e2e/snooze.test.ts` - one harness for the whole file with the alert delay `0` (the default 2 minutes would outlast the test) and a **fake device**: an endpoint on an allowlisted host with a `p256dh` that is not a curve point, so the sender fails in the encryption step **before any request** (`push_sent devices:1 failed:1`). The lead alert is a `report-agent --state working` then `--state idle` cycle. **The notifier keeps a 30 s cooldown per (pane, class) after a sent alert, so every test that expects an alert uses its own lead pane** (a new tab with a shell pane marked as an agent). **The notifier also watches the owner's real sessions: a real lead finishing inside a window below can add a `push_dropped` or `push_sent` line of its own**; the assertions are written so that a foreign line cannot make a test pass for the wrong reason, except in (b), where the window is short and the risk is accepted. **The logout-all test (e) removes every push subscription and invalidates the login, so it runs LAST.**
+- `tests/e2e/usagealert.test.ts` - **every test starts its own harness app** (a fresh detector memory, a fresh 3-per-hour cap, its own push store), one after the other (they share the run id and `stop()` sweeps the run's throwaways). The app runs with `HOME=<h.home>`, so its Claude cache file is `<h.home>/.cache/herdr-webui/claude-usage.json`: the **harness's own** file, never the owner's. No key file is configured, so Ollama is never contacted. The fake device has a valid-looking endpoint on an allowlisted host but a `p256dh` that is not a curve point, so nothing leaves the host (`push_sent ... ok:0 failed:1` is the proof). Only the `kind: "usage"` lines are looked at, so a foreign finished alert changes nothing.
+
+| Test | Checks |
+|---|---|
+| quick replies (a): a fresh config shows the four starters; a tap sends the text, keeps the draft and the page read-only | the four starters as chips, a tap puts the text into the pane, the dialog closes the moment the delivery is confirmed (no pause), the draft typed beforehand is still there, the page stays read-only (no controller badge, no `term.input`), exactly one `pane.prompt` frame |
+| quick replies (b): a second chip within 1.5 s is refused and the pane shows only the first | two pages of one login each tap a chip at once: the refusal (on one of them) reads "Too many prompts. Wait a moment.", the pane holds exactly one of the two texts |
+| quick replies (c): a working and a blocked pane disable every chip and the dialog says why | the chips are there but disabled, the dialog's own reason line names the state |
+| quick replies (d): the editor adds, moves and deletes; it persists, follows live, flags duplicates and holds at 12 | Enter commits a new row, a move changes the order, the list is in `settings.json` and survives a reload, a second page shows the new chip live, a duplicate is flagged and nothing is saved, the 13th Add is disabled, a typed draft is not overwritten by another page's change, deleting every row saves `[]` and the chip row disappears on the other page |
+| quick replies (e): U+202E is stored without it and the chip shows the stored text; !ls and 201 units are bad_request with the key ref | the hidden character is gone in the stored list and in the chip, `!ls` and a 201-character text are refused with `bad_request` and the ref `settings:quickReplies`, the stored list does not change |
+| quick replies (g): settings_change carries key and count; the reply text is in no log, no console line and no frame but settings and the request | the audit line has `key: quickReplies` and `count`, the marker travels in the request frame and in the `settings` push, and in no log line, no console line and no other frame |
+| quick replies (f): a settings file with an empty list shows no chips (own harness, LAST) | no chip row at all, the plain reply box still works |
+| snooze (a): 1 h shows the chip on both pages, a tap opens Settings, Cancel removes it on both | no chip before, the chip on both pages (live), a tap opens the settings with Cancel armed, Cancel removes it on both pages |
+| snooze (b): a lead finishing during a snooze is dropped (snoozed), nothing is sent; after Cancel the next cycle sends | `push_dropped` with `why: snoozed`, no `push_sent` for 8 s, and after Cancel the next cycle sends (`devices:1 failed:1`, the fake key) |
+| snooze (c): quiet hours covering now show the chip, drop the alert (quiet); switching them off restores alerts | the chip reads "Quiet hours now", a finish logs `why: quiet`, the page's own switch turns them off and the next cycle alerts again |
+| snooze (d): a test notification still sends during a snooze | `push_sent` with `kind: test` and one device |
+| snooze (f): a snooze 8 days ahead is stored as 0; a 17 h quiet window is bad_request with the key ref | the stored `snooze.until` is 0, the window is refused with `bad_request` and the ref `settings:quietHours`, and the refused window is not stored |
+| snooze (g): a snooze of 3 s shows the chip and removes it by itself; a finish afterwards alerts | the chip appears and goes by itself on its timer, the next cycle alerts |
+| snooze (h): the journal and the frames never contain the endpoint or a key | neither the journal nor the websocket frames hold the endpoint, the secret or the keys (and the journal did have push lines to scan) |
+| snooze (e): log out all browsers clears the snooze and keeps the quiet hours (LAST) | after logging in again the chip is gone, `settings.json` holds `snooze.until` 0 and the quiet hours stay |
+| usage alert (a): 95 % sends exactly ONE usage push; rewriting the same window for 25 s sends nothing more | one `push_sent` with `kind: usage` and `devices:1 failed:1`, five rewrites of the same window send nothing more |
+| usage alert (b): the same window with resetsAt +2 h (still within the 5-hour cap) and still 95 % alerts a second time | the second alert goes out for the new period (a reading further ahead than the window's cap is skipped) |
+| usage alert (c): switched off nothing is sent and nothing is marked; switching on delivers once for the window that is high | off: no alert; on: exactly one |
+| usage alert (d): a reading whose updatedAt is 7 hours old never alerts | no usage push and no `usage_cap` drop |
+| usage alert (e): during a snooze the crossing is dropped (snoozed) and stays silent afterwards | one `push_dropped` with `why: snoozed`, no push, and nothing follows after the snooze ends |
+| usage alert (f): the journal and the frames hold no endpoint, key or push payload text | the push payload text stays out of the journal and of the frames |
+
+## Start a team (`tests/e2e/team.test.ts`)
+
+**No network, no model call.** The app runs the **stub script** of `tests/e2e/teamstub.ts` (never the real `herdr-team-setup` scripts): a
+temporary directory under the system temp dir with a `herdr-team-full.sh` that answers `roles --json` from a canned catalogue, a
+`lib/herdr-team-lib.sh` stub file, an empty `templates/`, a `bin/pi` copy of the e2e stub and a `calls.log` with the argument arrays of
+every `up` call. The modes are `ok` (exit 0), `fail` (a unique marker on stderr, exit 1) and `sleep` (`sleep 60` under a unique per-run
+marker). The catalogue carries the **real** table's models and persona names, and the persona files are written under the harness's temp
+home (`<h.home>/.pi/agent/agents/<persona>.md`, dirs 0700, files 0600).
+
+The stub asserts up front that every directory of the app's `sessionPath` is closed to group and world writers (the trust check would
+refuse it with the bare token `path`) and that the harness home lies under the system temp dir. The harness config sets **`teamAgentCap: 0`**
+(the cap counts the host's **real** running agents, so it would refuse the test otherwise) and the stub's `bin` directory as the `sessionPath`.
+The three groups run one after the other (they share the run id and `stop()` sweeps the run's throwaways).
+
+The **pi-args file** (`<h.home>/pi-args`) is written by the e2e stub of `pi`: it holds the arguments herdr typed after `pi`, so the test can
+see that the lead was started as `--name <session>.lead`.
+
+| Test | Checks |
+|---|---|
+| team (a): no teamSetupDir: no Team choice in the dialog, and the catalogue answer is `roles: null` | without `teamSetupDir` the feature is off: no Team radio, no picker, and the catalogue answers with nothing (a late answer does not add the choice either) |
+| team (b): the Team choice, the suggestion, the owner's pick, Reset, the confirm screen; Solo sends no team key | the suggestion follows the answers with a reason per role, the owner's tap wins over a later suggestion, **Reset to suggestion** restores it, the confirm screen names the agents (workers **plus the lead**) and the model tally, **Back** runs nothing, and a Solo request carries no `team` key (the script never runs) |
+| team (c): a Small team: one `up` call, the lead's name, the result panel, the audit line | exactly one `up` call with the argument array `up --session <name> --dir <resolved dir> --roles <canonical order>`, the progress steps are server, workspace, agent, team, the lead is started as `<session>.lead` (in `pi-args`), the panel says "Team started: 4 workers." and "Ask the lead to read .herdr-team/lead-guidelines.md.", and the `team_start` line carries the workers, started, failed, reason and roles - **no path** in it |
+| team (d): a failing script: all roles named, the session and its lead stay, the stderr marker appears nowhere | the panel names every role that did not start and says the session and its lead are fine, the session still runs and the lead `pi` is still there, the audit line says `script_failed`, and the script's stderr marker is in neither the server log, nor a frame, nor the page console |
+| team (f): pre-flight refusals create no session and run no script | a project with an existing `.herdr-team/state.json` and one that **tracks** `.herdr-team` in git are refused with a clear text, a 42-character name and a directory with a space never send a `session.new` frame - in every case: no session, no unit, no script run |
+| team (g): Stop while the script sleeps: the session stops within seconds, the process group is gone, the dialog says it was stopped | the sleeping process group is gone, the session stops within seconds, the panel says "The team start was stopped.", the audit line says `stopped`, and Stop was not answered `busy` |
+
+## Ideas (`tests/e2e/ideas.test.ts`)
+
+**No network.** Every test gets its own throwaway session. The harness app runs with `HOME=<h.home>`, so its ideas dir is
+`<h.home>/.local/share/herdr-webui/ideas`; the **command and the skill are installed into that home only** (`deploy/ideas/install.sh` with
+`HOME=<h.home>`), and the test asserts that the **real** `~/.local/share/herdr-webui/ideas`, `~/.local/bin/herdr-ideas` and
+`~/.pi/agent/skills/herdr-ideas` are exactly as before (they do not exist). The **command's writes go straight into the file** and never
+touch the websocket budget; the writes from the page and from raw clients share **one per-login limiter (2/s, 30/min)**, so the UI steps
+sleep 1.1 s between two writes - only case (h) bursts on purpose. A hidden page is simulated by overriding `document.visibilityState` and
+dispatching a `visibilitychange` (the `push.test.ts` precedent).
+
+| Test | Checks |
+|---|---|
+| ideas (a): the ideas route highlights the chip and no tab; Add makes a row with `you` and the chip counts it | the route is `#/s/<session>/ideas`, the chip is the current page and no tab is, the new row says `task · you`, the chip reads "Ideas · 1" and the status line is empty |
+| ideas (b): a command add appears LIVE with `agent`, the chip count follows | an item added by the command appears in the open page without a reload, marked `feature · agent`, and the chip count follows the next add |
+| ideas (c): open -> doing -> done -> open from the UI; a command status with a note shows live | the status chips move the row between the groups, the chip shows the doing count ("Ideas · 1 ▶1"), a done item leaves the main list and is counted under the collapsed Done, it can be opened and set back to open, and a status with a note from the command shows up live |
+| ideas (d): edit text and Remove (inline confirm) hide the item; the log keeps the text, the command no longer lists it | the edit replaces the text, **Keep** changes nothing, **Remove** hides the item, the **log still holds both texts** (Remove hides, it does not purge) and the command no longer prints it |
+| ideas (e): a reload keeps the list; a second page of the same login sees changes live | the list survives a reload, the second page follows the changes |
+| ideas (f): a hidden page unsubscribes and gets nothing; showing it brings the list current; ideas.sub is replayed after a dropped socket | a hidden page sends `ideas.unsub` and gets no push (two watcher polls), showing it subscribes again and catches up, and after a dropped socket the reconnect replays `ideas.sub` and the changes arrive again |
+| ideas (g): a hostile file shows the sane items without an escape byte; a 2.5 MiB file shows the too-large state (never an empty list) and compact repairs it | the broken lines are skipped (the page says how many damaged lines), the sane items show, no escape byte reaches the page, an unterminated last line is not applied; **a second throwaway session** carries the 2.5 MiB file: it shows the too-large banner instead of an empty list, the page keeps working, and `herdr-ideas compact` repairs it ("compacted: 1 live, 0 done kept") |
+| ideas (h): a session that is not running -> not_found with the ideas ref; a third write inside one second -> limit; ideas.set with two fields -> bad_request | a session that is gone is refused with `not_found` and the `ideas:<session>` ref (nothing is written for it), the third write inside one second is refused with `limit` (exactly two lines were written) and a `set` with two fields is refused with `bad_request` |
+| ideas (i): idea_add / idea_set / idea_drop carry fixed fields; no idea text or note in the server log, an error frame or the page console | one audit line of each kind with the fixed fields only, and neither the item text nor the note appears in the server log, in an error frame or in the page console |
+
+## Terminal backgrounds (`tests/e2e/background.test.ts`)
+
+**No network, no model call.** The pictures are built in the test (a PNG with `node:zlib`, a crafted JPEG from `src/server/jpegfixture.ts`). The
+app runs with `HOME=<h.home>`, so the picture store is `<h.home>/.local/share/herdr-webui/backgrounds` - the **real** `~/.local/share/herdr-webui`
+of the owner is never touched. The upload budget is **per login** (2/s, 6/min), so every test that uploads a picture **logs in for itself**; the
+pages that only read share the harness login. Every page is its own browser **context**, so the per-device switch (`localStorage`) is per page.
+**Every row that needs a picture sets it up itself** (an upload + a `settings.put` over the websocket), so a single row can be run alone
+(`--test-name-pattern "backgrounds \(b\)"`). The home route is only reachable while the session list is missing (the app redirects `#/` to the
+first running session), so the "home" row drops the **list frame** and keeps every other frame: the app really knows the default and still shows
+no session.
+
+| Test | Checks |
+|---|---|
+| backgrounds (a): a picked PNG becomes a stripped JPEG in the store and shows behind the terminals in two browsers | the stored file has **no APPn and no COM** marker, is at most 400 KiB and has the SOF of **1600x800** (the browser shrank the 2400x1200 PNG); the `v` in `--bg-image` is the sha256 of the stored bytes and the file name; the xterm layer is `rgba(0, 0, 0, 0)`; a **second context** shows the same picture; the **History overlay** stays the opaque `--term-bg`; no CSP violation |
+| backgrounds (b): a fresh browser opened straight on the session's URL shows the picture | the row sets its **own** picture; the deep link `#/s/<A>/t/<tab>` in a cold context gives `.main[data-bg="image"]` (no click, no warm cache) |
+| backgrounds (c): the device switch turns the picture off on this device only, and survives a reload | the row sets its **own** picture (an upload + a `settings.put`); `hw.bgoff` removes `data-bg`, the terminal layer is opaque again, the switch is still off after a reload, and another context (its own localStorage) still shows the picture |
+| backgrounds (d): the fill measurement of a grid is the same with and without a background | a 2x2 grid: the terminal box, the scroll flags and the **real pty size** (`/proc`, never the app) are the same with a preset on; the reading waits for two identical measurements in a row (a pane that changes its state moves the cell head by a few pixels) |
+| backgrounds (e): a session without its own picture shows the default; "Use default" gives the session's picture back to the default | the row sets its **own** picture for the session and preset 1 as the default; the **other** session shows `data-bgp="1"`; "Use default" on the session with its own picture leaves the default preset and **no stale picture URL** on `.main` |
+| backgrounds (f): the three dimming levels give three different veils, in growing order | the percent is parsed from the computed `color-mix(...)` string: `subtle` < `medium` < `strong` (the stored dimming; the chips read Strong / Medium / Faint), each between 0 and 100 % (the settings budget is 2 writes per second: the clicks are spaced, and a refused save would revert the choice) |
+| backgrounds (g): the home screen has no session scope and asks for no picture, even with a picture as the default | the default **is** a picture and the app knows it (the "My picture" chip is the current choice of the default scope), yet the route without a session shows no "This session" chip and sends **no** `/api/bg` request |
+| backgrounds (h): a file the browser cannot read shows the fixed text and saves nothing | a HEIC-like file gives *"cannot read that picture"* in the status line and **no** `settings.put` is sent |
+| backgrounds (i): with the socket down the picture is uploaded but the choice is not saved | the websocket never connects: the status line says **"Not connected."**, the **store holds one file more** (the upload is an HTTP request) and **no setting references it** (the server's own value is read back over a websocket) |
+| backgrounds (j): the server strips the metadata of a picture uploaded outside the browser and serves it only to a login | the crafted GPS JPEG is stored without "GPSLATITUDE"; the journal line is `background_upload { size, v }`; **without a cookie** the upload and the read are **401**; with a cookie the picture comes with `image/jpeg`, `nosniff`, `private, max-age=31536000, immutable` and **no** `accept-ranges`; `?v=../x` is **404** |
+| backgrounds (k): two devices that change different scopes at the same time converge | one page changes the session scope, the other the default (at the same time): both end up with the **same** background (the server is the authority) and no stale picture URL |
+| backgrounds (l): a placeholder cell keeps its own background while the picture shows around it | a 5-pane tab shows 4 live cells and one placeholder; the placeholder's background **is** `--surface` (the same colour, not transparent) |

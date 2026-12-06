@@ -1,0 +1,110 @@
+// The stub of the herdr-team-setup checkout for the team e2e (start team spec). NEVER the real scripts and never a model call: the app runs `herdr-team-full.sh` of THIS directory.
+// The directory lives under os.tmpdir() with mode 0700, owned by the test user, so the app's trust chain (`/`, the sticky root-owned `/tmp`, this dir) accepts it:
+//   herdr-team-full.sh        `roles --json` prints the canned catalogue; `up ...` logs its argv as one JSON line to calls.log, then behaves by the file `mode`
+//   lib/herdr-team-lib.sh     a stub file (the trust check wants a regular file there)
+//   templates/                an empty directory
+//   bin/pi                    a copy of tests/e2e/stubs/pi: the app's sessionPath must hold `pi`, and the repo's own stubs dir is NOT trusted (a umask-002 checkout makes
+//                             tests/e2e/stubs and its ancestors group-writable, which the trust check refuses on purpose)
+// Modes (setMode): ok = exit 0; fail = a marker on stderr, exit 1; sleep = `sleep 60` under a unique per-run marker (argv0), for the process-group checks.
+// The catalogue carries the REAL table's models and persona names (herdr-team-full.sh), so the persona files the app checks are named like the real ones.
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface StubRole { key: string; persona: string; model: string; thinking: string; tab: string; lane: string; available: boolean }
+export type StubMode = "ok" | "fail" | "sleep";
+
+const OPUS = "claude-bridge/claude-opus-5-5";
+const SONNET = "claude-bridge/claude-sonnet-5-5";
+/** The real table of herdr-team-full.sh (key, persona, model, thinking, tab, lane). */
+export const REAL_ROLES: StubRole[] = [
+  { key: "architect", persona: "architect", model: OPUS, thinking: "high", tab: "design", lane: "design, trade-offs, whole-branch review (read-only). Ask: design intent, \"is this the right shape\"", available: true },
+  { key: "planner", persona: "planner", model: SONNET, thinking: "high", tab: "design", lane: "plans and task breakdown (read-only). Ask: plan/spec ambiguity, ordering, acceptance wording", available: true },
+  { key: "explorer", persona: "explorer", model: "ollama-cloud/glm-5.3-flash", thinking: "low", tab: "design", lane: "fast read-only code lookup on a cheap model. Ask: where is X defined, who calls Y, repo maps", available: true },
+  { key: "backend", persona: "backend-developer", model: "ollama-cloud/glm-5.3", thinking: "high", tab: "build", lane: "server-side code and its unit tests, protocol, lifecycle. Ask: server behaviour, message shapes, CLI wrappers", available: true },
+  { key: "frontend", persona: "frontend-developer", model: SONNET, thinking: "high", tab: "build", lane: "client / UI code. Ask: client behaviour, UI state, layout", available: true },
+  { key: "tests", persona: "test-engineer", model: "ollama-cloud/minimax-m3.1-flash", thinking: "medium", tab: "build", lane: "tests, harnesses, fixtures, test and deploy docs. Ask: how to test X, fixture questions", available: true },
+  { key: "reviewer", persona: "code-reviewer", model: OPUS, thinking: "high", tab: "verify", lane: "code review of one diff (read-only). Ask: a scoped review", available: true },
+  { key: "secrev", persona: "security-reviewer", model: OPUS, thinking: "high", tab: "verify", lane: "security review (read-only). Ask: a scoped opinion on a risky plan or diff", available: true },
+  { key: "debugger", persona: "debugger", model: SONNET, thinking: "high", tab: "verify", lane: "root cause of failures and flakes. Ask: repros, why does this fail or flake", available: true },
+];
+
+export interface TeamStub {
+  /** the `teamSetupDir` of the app's config */
+  dir: string;
+  /** the `sessionPath` of the app's config: a trusted bin dir holding `pi`, then the system dirs */
+  sessionPath: string;
+  /** every `up` call so far, as argv arrays (without the script name) */
+  calls(): string[][];
+  setMode(m: StubMode): void;
+  /** a unique-per-run string: the argv0 of the sleeping process in `sleep` mode (pgrep -f finds it) */
+  sleepMarker: string;
+  /** a unique-per-run string the `fail` mode writes to stderr: it must appear nowhere in the app */
+  stderrMarker: string;
+  /** the persona files of the catalogue's roles under `<home>/.pi/agent/agents/` (dirs 0700, files 0600; `home` itself is chmod 0700); asserts `home` lies under os.tmpdir() */
+  installPersonas(home: string): void;
+  cleanup(): void;
+}
+
+/** Throws a clear message unless every directory of the session PATH is closed to group and world writers (the app's trust check would refuse it with the bare token `path`). */
+function assertTrustedPath(sessionPath: string): void {
+  for (const d of sessionPath.split(":").filter(Boolean)) {
+    let st;
+    try { st = statSync(d); } catch { continue; } // a missing PATH entry is fine for the app too
+    if ((st.mode & 0o022) !== 0) throw new Error(`the session PATH directory ${d} is group/world-writable (mode ${(st.mode & 0o7777).toString(8)}): the app's team trust check would refuse it. Fix the mode, or (as this e2e does) use a trusted copy under ${tmpdir()}`);
+  }
+}
+
+export function makeTeamStub(opts: { roles?: StubRole[] } = {}): TeamStub {
+  const roles = opts.roles ?? REAL_ROLES;
+  const dir = mkdtempSync(join(tmpdir(), "hw-teamstub-"));
+  chmodSync(dir, 0o700);
+  const sleepMarker = `STUB-SLEEP-${randomBytes(6).toString("hex")}`;
+  const stderrMarker = `STUB-STDERR-${randomBytes(6).toString("hex")}`;
+  mkdirSync(join(dir, "lib"), { mode: 0o700 });
+  mkdirSync(join(dir, "templates"), { mode: 0o700 });
+  mkdirSync(join(dir, "bin"), { mode: 0o700 });
+  writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: the e2e never sources this\n", { mode: 0o600 });
+  writeFileSync(join(dir, "catalog.json"), JSON.stringify({ roles }), { mode: 0o600 });
+  writeFileSync(join(dir, "mode"), "ok\n", { mode: 0o600 });
+  const here = dirname(fileURLToPath(import.meta.url));
+  copyFileSync(join(here, "stubs", "pi"), join(dir, "bin", "pi"));
+  chmodSync(join(dir, "bin", "pi"), 0o755);
+  // run by /usr/bin/bash with an argument array: `roles --json` and `up ...` only
+  writeFileSync(join(dir, "herdr-team-full.sh"), `#!/usr/bin/env bash
+D="$(dirname "$(readlink -f "$0")")"
+case "$1" in
+  roles) [ "$2" = "--json" ] || exit 2; cat "$D/catalog.json"; exit 0 ;;
+  up)
+    jq -cn '$ARGS.positional' --args -- "$@" >> "$D/calls.log"
+    case "$(cat "$D/mode" 2>/dev/null)" in
+      ok) exit 0 ;;
+      fail) echo "${stderrMarker}" >&2; exit 1 ;;
+      sleep) exec -a "${sleepMarker}" sleep 60 ;;
+      *) exit 3 ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  chmodSync(join(dir, "herdr-team-full.sh"), 0o755);
+  const sessionPath = `${join(dir, "bin")}:/usr/local/bin:/usr/bin:/bin`;
+  assertTrustedPath(sessionPath);
+  return {
+    dir, sessionPath, sleepMarker, stderrMarker,
+    calls: () => {
+      const f = join(dir, "calls.log");
+      return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : [];
+    },
+    setMode: (m) => writeFileSync(join(dir, "mode"), `${m}\n`),
+    installPersonas(home) {
+      if (!home.startsWith(`${tmpdir()}/`)) throw new Error(`the harness home ${home} is not under ${tmpdir()}: refusing to write persona files there`);
+      chmodSync(home, 0o700);
+      for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) mkdirSync(join(home, sub), { recursive: true, mode: 0o700 });
+      for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) chmodSync(join(home, sub), 0o700); // mkdir -p applies the umask to what it creates
+      for (const r of roles) writeFileSync(join(home, ".pi", "agent", "agents", `${r.persona}.md`), `# ${r.persona}\n`, { mode: 0o600 });
+    },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}

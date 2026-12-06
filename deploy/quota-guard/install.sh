@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Installs the quota guard and the usage exporter as pi extensions for THIS user (no sudo, idempotent, never
+# touches anything it did not create). The OWNER runs it; a test only ever runs it with HOME = a temp dir.
+#   ~/.pi/agent/extensions/quota-guard/   index.ts + a COPY of the tree the guard imports (src/shared, deploy/lib,
+#                                         deploy/quota-guard) with paths.ts BAKED with three ABSOLUTE paths
+#   ~/.pi/agent/extensions/usage-export/  index.ts + a COPY of the exporter tree with its path baked
+# Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi
+# loads or disable the guard's input. The old usage-export.ts symlink into THIS repo is removed (the new directory
+# replaces it); any other usage-export.ts is refused. Running pis must be restarted (or /reload) to load it.
+# Paths: the config file is HERDR_WEBUI_CONFIG or ~/.config/herdr-webui/config.json (the server's own rule); its
+# `claudeUsageFile` (default ~/.cache/herdr-webui/claude-usage.json) is where the exporter writes and the guard
+# reads; the Ollama file lies next to it; settings.json lies next to the config file.
+set -euo pipefail
+
+die() { echo "quota-guard install: $*" >&2; exit 1; }
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+home="${HOME:-}"
+[ -n "$home" ] || die "HOME is not set"
+case "$home" in /*) ;; *) die "HOME is '$home', not an absolute path" ;; esac
+home="$(printf '%s' "$home" | tr -s /)"
+while [ "$home" != "/" ] && [ "${home%/}" != "$home" ]; do home="${home%/}"; done
+[ "$home" != "/" ] || die "HOME is '/': refusing to install into the root"
+home="$(cd "$home" 2>/dev/null && pwd -P)" || die "HOME does not exist or is not a directory"
+
+node_bin="$(command -v node || true)"
+[ -n "$node_bin" ] || die "node not found in PATH"
+case "$node_bin" in /*) ;; *) die "node resolves to '$node_bin', not an absolute path (alias, function or a relative PATH entry)" ;; esac
+node_v="$("$node_bin" --version 2>/dev/null || true)"
+case "$node_v" in v[0-9]*.[0-9]*.*) ;; *) die "could not read the node version (got '$node_v')" ;; esac
+node_major="${node_v#v}"; node_major="${node_major%%.*}"; node_rest="${node_v#v*.}"; node_minor="${node_rest%%.*}"
+{ [ "$node_major" -gt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -ge 18 ]; }; } || die "Node >= 22.18 is required (the extensions run .ts directly), found $node_v"
+
+# one normal form for a baked path: absolute, plain characters, no //, no /./, no /../, no trailing slash
+check_path() { # name path
+  local n="$1" p="$2"
+  case "$p" in /*) ;; *) die "$n is '$p', not an absolute path" ;; esac
+  case "$p" in *[!A-Za-z0-9._/+-]*) die "refusing $n '$p': only letters, digits and ._/+- are allowed" ;; esac
+  case "$p" in *//*|*/./*|*/../*|*/.|*/..|*/) die "refusing $n '$p': not a normalised path" ;; esac
+}
+
+ext="$home/.pi/agent/extensions"
+qg="$ext/quota-guard"
+ue="$ext/usage-export"
+oldlink="$ext/usage-export.ts"
+marker=".herdr-webui-installed"
+repo_exp="$repo/deploy/pi-extension/usage-export.ts"
+
+cfg="${HERDR_WEBUI_CONFIG:-$home/.config/herdr-webui/config.json}"
+check_path "the config path" "$cfg"
+claude="$home/.cache/herdr-webui/claude-usage.json"
+if [ -e "$cfg" ] || [ -L "$cfg" ]; then
+  # the config path goes to node as an ARGUMENT, never into the script text
+  val="$("$node_bin" --no-warnings -e '
+const fs = require("fs");
+let t; try { t = fs.readFileSync(process.argv[1], "utf8"); } catch { console.error("cannot read the config file"); process.exit(2); }
+let j; try { j = JSON.parse(t); } catch { console.error("the config file is not valid JSON"); process.exit(2); }
+if (j === null || typeof j !== "object" || Array.isArray(j)) { console.error("the config file is not a JSON object"); process.exit(2); }
+const v = j.claudeUsageFile;
+if (v === undefined) process.exit(0);
+if (typeof v !== "string" || !v.startsWith("/")) { console.error("claudeUsageFile must be an absolute path"); process.exit(2); }
+process.stdout.write(v);
+' "$cfg")" || die "cannot use the config file $cfg (see above): fix it or point HERDR_WEBUI_CONFIG at the right one"
+  [ -z "$val" ] || claude="$val"
+fi
+check_path "claudeUsageFile" "$claude"
+ollama="$(dirname "$claude")/ollama-usage.json"
+settings="$(dirname "$cfg")/settings.json"
+for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$settings"; do check_path "a path" "$p"; done
+
+sources=(src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts)
+for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
+
+# ---- refuse BEFORE changing anything: only our own installation may be replaced
+for d in "$qg" "$ue"; do
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/$marker" ] && [ ! -L "$d/$marker" ]; } || die "$d exists and was not installed by this script (no $marker file): not replacing it"
+  fi
+done
+if [ -e "$oldlink" ] || [ -L "$oldlink" ]; then
+  [ -L "$oldlink" ] || die "$oldlink is a regular file or directory, not the symlink this installer replaces: check it, move it away (your own copy of the exporter would load twice), and run the installer again"
+  [ "$(readlink -f -- "$oldlink")" = "$repo_exp" ] || die "$oldlink is a symlink to '$(readlink -f -- "$oldlink")', not to this repository's exporter ($repo_exp): check it, remove it if it is not needed, and run the installer again"
+fi
+if [ -f "$ext/package.json" ]; then
+  ptype="$("$node_bin" --no-warnings -e 'try { const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).type; process.stdout.write(typeof t === "string" ? t : ""); } catch {}' "$ext/package.json")" || ptype=""
+  [ "$ptype" != "commonjs" ] || die "$ext/package.json says \"type\": \"commonjs\": node would refuse the .ts modules (pi's own loader would still load them). Remove that line (or set \"module\") and run the installer again"
+fi
+
+mkdir -p "$home/.pi/agent" "$ext"
+# stage and move-aside OUTSIDE extensions/ (same filesystem, so every mv is a rename): pi never sees a half-installed dir
+stage="$(mktemp -d "$home/.pi/agent/.herdr-webui-stage.XXXXXX")"
+keep_stage=0
+trap 'if [ "$keep_stage" = 0 ]; then rm -rf "$stage"; fi' EXIT
+
+# the swap below must be a pure rename (atomic): across two filesystems mv is copy + delete, and a pi starting meanwhile
+# could load a half-copied directory
+[ "$(stat -c %d "$stage")" = "$(stat -c %d "$ext/.")" ] || die "$ext and the staging area $stage are on different filesystems: refusing (a move between them is not atomic). Make extensions/ a plain directory of the same filesystem as ~/.pi/agent, or move it there"
+
+# ---- swap state and rollback (defined BEFORE the signal trap that uses them): old dirs are MOVED ASIDE into the stage, never deleted first
+old_q="$stage/old-q"; old_u="$stage/old-u"; new_q=0; new_u=0
+rollback() {
+  local ok=1
+  if [ -d "$old_q" ]; then
+    rm -rf "$qg"
+    mv "$old_q" "$qg" || { ok=0; echo "quota-guard install: could not restore $qg from $old_q" >&2; }
+  elif [ "$new_q" = 1 ]; then rm -rf "$qg"; fi
+  if [ -d "$old_u" ]; then
+    rm -rf "$ue"
+    mv "$old_u" "$ue" || { ok=0; echo "quota-guard install: could not restore $ue from $old_u" >&2; }
+  elif [ "$new_u" = 1 ]; then rm -rf "$ue"; fi
+  if [ "$ok" = 1 ]; then keep_stage=0; fi # a failed restore keeps the stage (and the old dirs in it) for the owner
+}
+abort() { rollback; die "$1 failed: the previous installation was put back"; }
+# Ctrl-C or a stop at any point puts the old install back before the stage is removed
+trap 'rollback; exit 130' INT TERM
+
+copy() { # repo-relative file, stage dir root
+  mkdir -p "$2/$(dirname "$1")"
+  cp "$repo/$1" "$2/$1"
+}
+bake() { # file, content
+  printf '%s' "$2" > "$1"
+}
+# ---- the guard
+q="$stage/q"
+for f in src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts; do copy "$f" "$q"; done
+bake "$q/deploy/quota-guard/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute files this installation reads
+export const PATHS = { claude: \"$claude\", ollama: \"$ollama\", settings: \"$settings\" } as const;
+"
+bake "$q/index.ts" "// herdr-webui quota guard (installed by deploy/quota-guard/install.sh)
+export { default } from \"./deploy/quota-guard/quota-guard.ts\";
+"
+printf 'herdr-webui quota guard (installed by deploy/quota-guard/install.sh)\n' > "$q/$marker"
+# ---- the exporter
+u="$stage/u"
+for f in src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/pi-extension/usage-export.ts; do copy "$f" "$u"; done
+bake "$u/deploy/pi-extension/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute file this installation writes
+export const PATHS = { claude: \"$claude\" } as const;
+"
+bake "$u/index.ts" "// herdr-webui usage exporter (installed by deploy/quota-guard/install.sh)
+export { default } from \"./deploy/pi-extension/usage-export.ts\";
+"
+printf 'herdr-webui usage exporter (installed by deploy/quota-guard/install.sh)\n' > "$u/$marker"
+find "$q" "$u" -type d -exec chmod 755 {} +
+find "$q" "$u" -type f -exec chmod 644 {} +
+
+# ---- the staged entries must load, and register the events that matter, before anything is swapped
+load_check() { # entry, expected event
+  "$node_bin" --no-warnings -e '
+const { pathToFileURL } = require("url");
+import(pathToFileURL(process.argv[1]).href).then((m) => {
+  const seen = [];
+  m.default({ on: (ev) => { seen.push(ev); } });
+  process.exit(seen.includes(process.argv[2]) ? 0 : 3);
+}, (e) => { console.error(String(e && e.message ? e.message : e).slice(0, 300)); process.exit(4); });
+' "$1" "$2" >/dev/null 2>"$stage/check.err" || { echo "quota-guard install: $1 does not load (node $node_v): $(head -c 300 "$stage/check.err")" >&2; return 1; }
+}
+load_check "$q/index.ts" turn_start || die "nothing was changed"
+load_check "$u/index.ts" after_provider_response || die "nothing was changed"
+
+# ---- swap in: the new ones renamed in; any failure or interrupt puts the old ones back
+keep_stage=1 # from the first mv to the last step the old dirs live in the stage: never delete it before the swap is complete
+if [ -d "$qg" ]; then mv "$qg" "$old_q" || abort "moving the old guard aside"; fi
+if [ -d "$ue" ]; then mv "$ue" "$old_u" || abort "moving the old exporter aside"; fi
+mv "$q" "$qg" || abort "installing the guard"; new_q=1
+mv "$u" "$ue" || abort "installing the exporter"; new_u=1
+# the entries must load from their FINAL place too (under the real parent package.json), or everything is put back
+load_check "$qg/index.ts" turn_start || abort "loading the installed guard"
+load_check "$ue/index.ts" after_provider_response || abort "loading the installed exporter"
+# the old symlink goes LAST, and only if it still is the symlink to this repo's exporter right now
+removed_link=0
+if [ -L "$oldlink" ]; then
+  [ "$(readlink -f -- "$oldlink")" = "$repo_exp" ] || abort "re-checking the old usage-export.ts symlink"
+  rm -f -- "$oldlink" || abort "removing the old usage-export.ts symlink"
+  removed_link=1
+fi
+keep_stage=0 # complete: the stage (with the old dirs) may go
+trap - INT TERM
+
+echo "installed the guard    : $qg"
+echo "installed the exporter : $ue$([ "$removed_link" = 1 ] && echo " (replaced the symlink $oldlink)")"
+echo "config file used       : $cfg"
+echo "exporter writes / guard reads : $claude"
+echo "guard reads (server writes)   : $ollama"
+echo "guard reads (web settings)    : $settings"
+echo "restart running pis (or /reload) to load it"

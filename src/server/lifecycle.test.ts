@@ -1,0 +1,875 @@
+// Lifecycle module tests: fake herdr/systemd/fs, injected timers and clock (plan Task 3).
+// Every test builds its own fixture; no real processes, no real fs, no real timers.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { connect } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CEILING, createLifecycle, STEP_BUDGETS, unixInodesFor, unitCgroupPath, type SessionProgress } from "./lifecycle.ts";
+import type { CliSession } from "./herdr/cli.ts";
+import type { SessionState, SessionSummary, SessionTree } from "../shared/protocol.ts";
+import { isUnitName } from "./ids.ts";
+
+// --- fixture -----------------------------------------------------------------------------------
+
+const summary = (name: string, state: SessionState): SessionSummary => ({
+  name, state, directory: "/d", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 },
+});
+const tree = (name: string): SessionTree => ({ name, instance: "boot-1", workspaces: [], panes: {} });
+const cliSession = (name: string, running: boolean): CliSession => ({
+  name, running, directory: "/d", socket: "/s", default: false,
+});
+
+const tick = () => new Promise((r) => setImmediate(r));
+// A CONDITION wait bounded by wall clock, not by a tick count: the two real-ping
+// tests do real inter-process socket I/O (a fakeherdr child answers), whose latency
+// is unbounded under a loaded machine - 1000 setImmediates are only ~54 ms of real
+// time, which is exactly how the test flaked in a full parallel npm test run.
+const until = async (cond: () => boolean, what = "condition") => {
+  const end = Date.now() + 3000;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("timeout waiting for " + what);
+    await tick(); // cheap polling: no sleeps
+  }
+};
+
+const makeTimers = () => {
+  type H = { fn: () => void; ms: number; cleared: boolean; fired: boolean };
+  const pending = new Set<H>();
+  return {
+    setTimer: (fn: () => void, ms: number) => {
+      const h: H = { fn, ms, cleared: false, fired: false };
+      pending.add(h);
+      return h;
+    },
+    clearTimer: (h: unknown) => { (h as H).cleared = true; },
+    fire: (ms: number) => {
+      for (const h of [...pending]) if (h.ms === ms && !h.cleared && !h.fired) { h.fired = true; h.fn(); }
+    },
+    pendingCount: () => [...pending].filter((h) => !h.cleared && !h.fired).length,
+  };
+};
+
+const makeHub = () => {
+  const listFns = new Set<(s: SessionSummary[]) => void>();
+  const treeFns = new Map<string, Set<(t: SessionTree | { disconnected: true }) => void>>();
+  let refreshes = 0;
+  const state = { summaries: [] as SessionSummary[], trees: {} as Record<string, SessionTree | undefined> };
+  return {
+    state,
+    sessions: (): SessionSummary[] => state.summaries,
+    tree: (name: string): SessionTree | undefined => state.trees[name],
+    refresh: () => { refreshes++; },
+    promptGate: () => ({ ok: true }), // reply-box T3: inert (these tests never prompt)
+    prompt: async () => {},
+    tabExists: () => true, // tab rename R2: inert (these tests never rename)
+    tabGate: () => ({ ok: true, unchanged: false }),
+    renameTab: async () => {},
+    onList: (fn: (s: SessionSummary[]) => void) => { listFns.add(fn); return () => { listFns.delete(fn); }; },
+    onTree: (name: string, fn: (t: SessionTree | { disconnected: true }) => void) => {
+      let s = treeFns.get(name);
+      if (!s) treeFns.set(name, (s = new Set()));
+      s.add(fn);
+      return () => { s!.delete(fn); };
+    },
+    emitList: (list: SessionSummary[]) => { for (const f of [...listFns]) f(list); },
+    emitTree: (name: string, t: SessionTree) => { for (const f of [...(treeFns.get(name) ?? [])]) f(t); },
+    listCount: () => listFns.size,
+    refreshCount: () => refreshes,
+  };
+};
+
+const fakeBin = new URL("./fakeherdr.mjs", import.meta.url).pathname;
+const realChildren: ChildProcess[] = [];
+const realDirs: string[] = [];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+after(async () => {
+  for (const c of realChildren) { try { c.kill("SIGKILL"); } catch { /* already gone */ } }
+  // a dying socket server can still write into its root (state, logs): wait for
+  // real death before rm, else ENOTEMPTY fails the file or the dir leaks
+  const end = Date.now() + 3000;
+  while (Date.now() < end && realChildren.some((c) => c.pid !== undefined && alive(c.pid))) await sleep(20);
+  for (const d of realDirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+
+/** Boot a REAL fakeherdr socket server under a fresh XDG root, for tests that use the real ping path. */
+const bootSocketServer = async (state: Record<string, unknown>) => {
+  const root = mkdtempSync(join(tmpdir(), "hw-ping-"));
+  realDirs.push(root);
+  mkdirSync(join(root, "herdr-webui"), { recursive: true });
+  writeFileSync(join(root, "herdr-webui", "fakeherdr-state.json"), JSON.stringify(state));
+  const sockDir = join(root, "herdr", "sessions", "webui-test-1");
+  mkdirSync(sockDir, { recursive: true });
+  const sock = join(sockDir, "herdr.sock");
+  const child = spawn(process.execPath, [fakeBin, "socket", sock], { env: { ...process.env, XDG_CONFIG_HOME: root }, stdio: ["ignore", "pipe", "pipe"] });
+  realChildren.push(child);
+  for (let i = 0; i < 100; i++) {
+    await new Promise((r) => setTimeout(r, 30));
+    if (await new Promise<boolean>((res) => { const c = connect(sock); c.once("connect", () => { c.destroy(); res(true); }); c.once("error", () => res(false)); })) return { root, sock };
+  }
+  throw new Error("socket server did not come up");
+};
+
+const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean } = {}) => {
+  const cfg = {
+    herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
+    sessionPath: "/usr/bin:/bin", sessionNamePrefix: o.prefix ?? "", teamAgentCap: 30,
+  };
+  const dirs = new Set<string>(["/home/u/dev"]);
+  const files = new Set<string>();
+  const enterable = new Set<string>(["/home/u/dev"]);
+  const links = new Map<string, string>();
+  const sessions: CliSession[] = [];
+  const calls: string[] = [];
+  const timers = makeTimers();
+  const clock = { t: 10_000 };
+  const hub = makeHub();
+  const progress: SessionProgress[] = [];
+  const auditLines: { event: string; fields: Record<string, string | number>; browser?: string }[] = [];
+  const spawnCalls: { name: string; unit: string; path: string; env: NodeJS.ProcessEnv; xdgConfigHome?: string }[] = [];
+  const stopUnitCalls: string[] = [];
+  const deleteCalls: string[] = [];
+  const stopCalls: string[] = [];
+  const agentCalls: [string, string][] = [];
+  const workspaceCalls: [string, string, string][] = [];
+  // behavior flags the tests flip mid-flight
+  const fl = {
+    listHang: false, spawnFail: false, spawnErr: "", unitActive: true,
+    hold: undefined as Promise<void> | undefined, // when set, the list step waits for it
+    unitStates: undefined as Array<{ active: boolean; mainPid: number }> | undefined, // scripted sequence, else unitActive
+    pingFails: 0, pingNever: false, // the fake socket answers after N failed pings, or never
+    pingProtocol: 22, // what the fake pong claims
+    pingNoPong: false, // answer without a pong object
+    ownsResult: true, // the /proc ownership proof (faked): false = the socket is not ours
+    cgroupV2: true, // unified cgroup v2 present (faked): the proof needs it
+    registerOnSpawn: true, // herdr lists a session once its server runs; the socket uses herdr's spelling
+    spawnSocket: "", // empty: derive /cfg/herdr/sessions/<name>/herdr.sock
+    agentHold: undefined as Promise<void> | undefined, // when set, agentStart waits for it
+    workspaceFail: false, workspaceHang: false,
+    agentFail: "", deleteFail: false, cliStopFail: "", stopUnitFail: false,
+    onSpawn: undefined as (() => void) | undefined, onWorkspace: undefined as (() => void) | undefined,
+  };
+  const fs = {
+    lstat: async (p: string) => { calls.push("lstat"); if (dirs.has(p)) return {}; throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); },
+    realpath: async (p: string) => {
+      calls.push("realpath");
+      const q = p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p; // the real fs drops a trailing slash
+      if (links.has(q)) return links.get(q)!;
+      if (dirs.has(q) || files.has(q)) return q;
+      throw new Error("ENOENT");
+    },
+    stat: async (p: string) => {
+      calls.push("stat");
+      if (dirs.has(p)) return { isDirectory: () => true };
+      if (files.has(p)) return { isDirectory: () => false };
+      throw new Error("ENOENT");
+    },
+    access: async (p: string, _mode?: number) => { calls.push("access"); if (!enterable.has(p)) throw new Error("EACCES"); },
+  };
+  const cli = {
+    listSessions: async () => { calls.push("list"); await fl.hold; if (fl.listHang) return new Promise<CliSession[]>(() => {}); return sessions.map((s) => ({ ...s })); },
+    spawnServer: async (x: { name: string; unit: string; path: string; env: NodeJS.ProcessEnv }) => {
+      calls.push("spawn:" + x.unit);
+      spawnCalls.push(x);
+      fl.onSpawn?.();
+      if (fl.spawnErr) throw new Error(fl.spawnErr);
+      if (fl.spawnFail) throw new Error("failed");
+      if (fl.registerOnSpawn) {
+        // herdr registers the session when its server starts; the socket path is HERDR's spelling
+        sessions.push({
+          name: x.name, running: true, directory: `/cfg/herdr/sessions/${x.name}`,
+          socket: fl.spawnSocket || `/cfg/herdr/sessions/${x.name}/herdr.sock`, default: false,
+        });
+      }
+    },
+    unitState: async () => {
+      calls.push("unit");
+      if (fl.unitStates?.length) return fl.unitStates.shift()!;
+      return { active: fl.unitActive, mainPid: fl.unitActive ? 123 : 0 };
+    },
+    stopUnit: async (_bin: string, unit: string) => { calls.push("stopUnit"); stopUnitCalls.push(unit); if (fl.stopUnitFail) throw new Error("failed"); },
+    workspaceCreate: async (_bin: string, session: string, cwd: string, label: string) => {
+      calls.push("workspace");
+      workspaceCalls.push([session, cwd, label]);
+      fl.onWorkspace?.();
+      if (fl.workspaceHang) return new Promise<{ workspaceId: string; rootPane: string }>(() => {});
+      if (fl.workspaceFail) throw new Error("failed");
+      return { workspaceId: "w1", rootPane: "w1:p1" };
+    },
+    agentStart: async (_bin: string, session: string, pane: string) => {
+      calls.push("agent");
+      agentCalls.push([session, pane]);
+      await fl.agentHold;
+      if (fl.agentFail) throw new Error(fl.agentFail);
+    },
+    deleteSession: async (_bin: string, name: string) => { calls.push("deleteSession"); deleteCalls.push(name); if (fl.deleteFail) throw new Error("failed"); },
+    stopSession: async (_bin: string, name: string) => { calls.push("cliStop"); stopCalls.push(name); if (fl.cliStopFail) throw new Error(fl.cliStopFail); },
+    unitNameFor: (name: string, rand?: () => string) => `herdr-webui-${name}-${rand?.() ?? "0123abcd"}.service`,
+  };
+  const audit = {
+    log: (event: string, fields?: Record<string, string | number>, browser?: string) =>
+      auditLines.push({ event, fields: fields ?? {}, browser }),
+  };
+  let unitCounter = 0;
+  const lc = createLifecycle({
+    cfg, hub, cli, fs,
+    env: o.env ?? { HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", PATH: "/x", LANG: "en_US.UTF-8", SECRET: "nope" },
+    owns: async () => { calls.push("owns"); return fl.ownsResult; },
+    cgroupV2: () => fl.cgroupV2,
+    ...(o.realPing ? {} : {
+      ping: async () => {
+        calls.push("ping");
+        if (fl.pingNever) throw new Error("failed");
+        if (fl.pingFails > 0) { fl.pingFails--; throw new Error("failed"); }
+        if (fl.pingNoPong) return undefined;
+        return { type: "pong", protocol: fl.pingProtocol };
+      },
+    }),
+    now: () => clock.t, setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+    rand: o.seqUnits ? () => String(++unitCounter).padStart(8, "0") : () => "0123abcd",
+    audit,
+  });
+  const P = (x: SessionProgress) => { progress.push(x); };
+  return {
+    lc, cfg, dirs, files, enterable, links, sessions, calls, timers, clock, hub, progress,
+    auditLines, spawnCalls, stopUnitCalls, deleteCalls, stopCalls, agentCalls, workspaceCalls, fl, P,
+  };
+};
+
+// advance the injected clock and fire the pending 250 ms sleeps: drains every
+// deadline-bound poll loop (unit poll 10 s, socket ping 15 s) deterministically
+const drain = async (f: { timers: ReturnType<typeof makeTimers>; clock: { t: number } }, ms = 30_000) => {
+  for (let i = 0; i < ms / 250 + 4; i++) {
+    f.timers.fire(250);
+    f.clock.t += 250;
+    await tick();
+  }
+};
+
+// --- tests (names from the plan) ----------------------------------------------------------------
+
+test("new session runs the sequence in order and sends progress server, workspace (with the resolved path), agent, done", async () => {
+  const f = mk();
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p;
+  assert.deepEqual(f.progress, [
+    { step: "server" }, { step: "workspace", path: "/home/u/dev" }, { step: "agent" }, { step: "done" },
+  ]);
+  assert.deepEqual(f.calls, [
+    "list", "lstat", "realpath", "stat", "access",
+    "spawn:herdr-webui-webui-test-1-0123abcd.service", "unit", "list", "ping", "unit", "owns", "workspace", "agent",
+  ]);
+  assert.deepEqual(f.workspaceCalls, [["webui-test-1", "/home/u/dev", "webui-test-1"]]);
+  assert.deepEqual(f.agentCalls, [["webui-test-1", "w1:p1"]]);
+  assert.ok(f.hub.refreshCount() >= 1, "the hub is asked for a refresh");
+  const spawn = f.spawnCalls[0];
+  assert.equal(spawn.name, "webui-test-1");
+  assert.equal(spawn.path, "/usr/bin:/bin");
+  assert.equal(spawn.env.HOME, "/home/u");
+  assert.equal(spawn.env.XDG_CONFIG_HOME, "/cfg"); // spawnServer allowlists this env itself (cli.test pins childEnv)
+  const main = f.auditLines.find((l) => l.event === "session_new");
+  assert.equal(main?.fields.name, "webui-test-1");
+  assert.equal(main?.fields.code, "ok");
+  assert.equal(main?.fields.unit, "herdr-webui-webui-test-1-0123abcd.service");
+  assert.equal(main?.browser, "fp-1");
+});
+
+test("a second request while one runs is refused with busy and starts nothing", async () => {
+  const f = mk();
+  f.fl.unitActive = false; // the first op sticks in the unit poll
+  const a = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  const aDone = assert.rejects(a, /exists/); // consumed from the start: it settles mid-loop
+  await until(() => f.calls.includes("unit"), "the first op reached the unit poll");
+  await assert.rejects(f.lc.newSession({ name: "webui-test-2", cwd: "/home/u/dev" }, f.P, "fp-2"), /busy/);
+  assert.equal(f.spawnCalls.filter((s) => s.name === "webui-test-2").length, 0, "nothing started for the second");
+  assert.ok(!f.progress.some((x) => x.step === "failed"), "the refusal sent no progress");
+  await drain(f, 12_000);
+  await aDone;
+});
+
+test("two connections creating the same name: the second gets exists/busy and cleanup never touches the first's unit or session", async () => {
+  const f = mk();
+  f.fl.unitActive = false;
+  const a = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.calls.includes("unit"), "the first create is in flight");
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-2"), /busy/);
+  assert.deepEqual(f.stopUnitCalls, []);
+  assert.deepEqual(f.deleteCalls, []);
+  // the first create completes and owns the name
+  f.fl.unitActive = true;
+  await drain(f, 3_000);
+  await until(() => f.progress.some((x) => x.step === "agent"), "the first create passed the unit poll");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await a;
+  // a later create of the same name loses with exists and cleans nothing
+  f.sessions.push(cliSession("webui-test-1", true));
+  f.clock.t += 2001; // past the global cooldown
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-3"), /exists/);
+  assert.deepEqual(f.stopUnitCalls, [], "the loser never stops the winner's unit");
+  assert.deepEqual(f.deleteCalls, [], "the loser never deletes the winner's session");
+});
+
+test("a terminal user wins the name race: our unit dies and their socket answers ping -> exists, nothing of theirs touched", async () => {
+  const f = mk();
+  // our unit forks (active, pid 123) and then dies; the socket answers - it is THEIR server
+  f.fl.unitStates = [{ active: true, mainPid: 123 }, { active: false, mainPid: 0 }];
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /exists/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "exists" });
+  assert.equal(f.spawnCalls.length, 1);
+  assert.ok(!f.calls.includes("workspace"), "the workspace step never ran against their server");
+  assert.deepEqual(f.deleteCalls, [], "their session is never deleted");
+  assert.deepEqual(f.stopCalls, [], "no herdr session stop");
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "only OUR dead unit is stopped");
+});
+
+test("failure after the server start stops the unit and deletes the session only because this request created both", async () => {
+  const f = mk();
+  f.fl.workspaceFail = true;
+  f.fl.onWorkspace = () => f.dirs.add("/cfg/herdr/sessions/webui-test-1"); // the server created the session dir
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /failed/);
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f.deleteCalls, ["webui-test-1"]);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "failed" });
+  assert.ok(f.auditLines.some((l) => l.event === "session_new_cleanup" && l.fields.cleanup === "ok"));
+});
+
+test("a pre-existing session dir is never deleted by cleanup", async () => {
+  const f = mk();
+  f.dirs.add("/cfg/herdr/sessions/webui-test-1"); // a stale dir for a name the list does not show
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1"), /exists/);
+  assert.equal(f.spawnCalls.length, 0, "refused before any spawn");
+  assert.deepEqual(f.deleteCalls, []);
+  // a failure whose cleanup finds no session dir stops the unit but deletes nothing
+  const f2 = mk();
+  f2.fl.workspaceFail = true; // the dir never appears this time
+  await assert.rejects(f2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f2.P, "fp-1"), /failed/);
+  assert.deepEqual(f2.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f2.deleteCalls, [], "no session dir appeared: nothing to delete");
+});
+
+test("failed start of an existing session stops only the unit", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  f.fl.unitActive = false;
+  const p = f.lc.startSession("webui-test-1", f.P, "fp-1");
+  const pDone = assert.rejects(p, /exists/);
+  await drain(f, 12_000);
+  await pDone;
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f.deleteCalls, [], "the pre-existing session is never deleted");
+});
+
+test("no cleanup after the agent step succeeded; a slow list gives failed timeout", async () => {
+  const f = mk();
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.timers.fire(30_000); // the hub never confirms
+  await assert.rejects(p, /timeout/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "timeout" });
+  assert.deepEqual(f.stopUnitCalls, [], "the healthy session stays");
+  assert.deepEqual(f.deleteCalls, []);
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9"), /not_found/, "a new op would get busy if the lock leaked");
+});
+
+test("a step that hangs is cut at its timeout and the mutex is released", async () => {
+  const f = mk();
+  f.fl.workspaceHang = true;
+  f.fl.onWorkspace = () => f.dirs.add("/cfg/herdr/sessions/webui-test-1");
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.calls.includes("workspace"), "the workspace step is hung");
+  f.timers.fire(15_000); // the workspace step's own limit
+  await assert.rejects(p, /timeout/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "timeout" });
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f.deleteCalls, ["webui-test-1"]);
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9"), /not_found/, "a new op would get busy if the lock leaked");
+});
+
+test("the 150 s ceiling releases the mutex", async () => {
+  const f = mk();
+  f.fl.listHang = true; // the very first step never returns and has no step timeout of its own
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.timers.pendingCount() >= 1, "the ceiling timer exists");
+  f.timers.fire(150_000);
+  await assert.rejects(p, /timeout/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "timeout" });
+  assert.ok(await f.lc.waitIdle(100), "the ceiling freed the mutex");
+  assert.equal(f.spawnCalls.length, 0, "nothing was started");
+  f.clock.t += 2001;
+  // this fixture's list never resolves, so the probe only needs to PASS the mutex
+  const probe = f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9");
+  await until(() => f.calls.filter((c) => c === "list").length >= 2, "the probe passed the mutex (it would get busy if the lock leaked)");
+  void probe; // it hangs on the held list; the test only proves the lock is free
+});
+
+test("stop of an idle name works while a create is hung", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-2", true));
+  f.fl.unitActive = false;
+  const create = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  const createDone = assert.rejects(create, /exists/);
+  await until(() => f.calls.includes("unit"), "the create is stuck in the unit poll");
+  // stop of the OTHER name is not stuck behind the create
+  await f.lc.stopSession("webui-test-2", "webui-test-2", "fp-2");
+  assert.deepEqual(f.stopCalls, ["webui-test-2"]);
+  // stop of the name that is mid-create is refused
+  await assert.rejects(f.lc.stopSession("webui-test-1", "webui-test-1", "fp-3"), /busy/);
+  await drain(f, 12_000);
+  await createDone;
+});
+
+test("cooldown 2 s between operations", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  await f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+  await assert.rejects(f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-2"), /busy/);
+  await assert.rejects(f.lc.stopSession("webui-test-1", "webui-test-1", "fp-2"), /limit/, "stop's cooldown answers limit (pinned)");
+  f.clock.t += 2001;
+  await f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-3");
+  f.clock.t += 2001;
+  await f.lc.stopSession("webui-test-1", "webui-test-1", "fp-3");
+  assert.deepEqual(f.deleteCalls, ["webui-test-1", "webui-test-1"]);
+  assert.deepEqual(f.stopCalls, ["webui-test-1"]);
+});
+
+test("caps 16 running and 64 total give limit", async () => {
+  const f = mk();
+  for (let i = 0; i < 16; i++) f.sessions.push(cliSession(`webui-test-r${i}`, true));
+  await assert.rejects(f.lc.newSession({ name: "webui-test-new", cwd: "/home/u/dev" }, f.P, "fp-1"), /limit/);
+  assert.equal(f.spawnCalls.length, 0);
+  const f2 = mk();
+  for (let i = 0; i < 16; i++) f2.sessions.push(cliSession(`webui-test-r${i}`, true));
+  for (let i = 0; i < 48; i++) f2.sessions.push(cliSession(`webui-test-s${i}`, false));
+  await assert.rejects(f2.lc.newSession({ name: "webui-test-new", cwd: "/home/u/dev" }, f2.P, "fp-1"), /limit/);
+  const f3 = mk();
+  f3.sessions.push(cliSession("webui-test-1", false));
+  for (let i = 0; i < 16; i++) f3.sessions.push(cliSession(`webui-test-r${i}`, true));
+  await assert.rejects(f3.lc.startSession("webui-test-1", f3.P, "fp-1"), /limit/);
+  assert.equal(f3.spawnCalls.length, 0);
+});
+
+test("symlinked cwd fails bad_request with path set to the realpath", async () => {
+  const f = mk();
+  f.links.set("/link", "/home/u/dev");
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/link" }, f.P, "fp-1");
+  await assert.rejects(p, /bad_request/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "bad_request", path: "/home/u/dev" });
+  assert.equal(f.spawnCalls.length, 0);
+  // the refusal armed only the short 250 ms loop guard, not the 2 s cooldown:
+  // the user confirms by resending the resolved path
+  f.clock.t += 251;
+  const p2 = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-2");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p2;
+  // a typed path that equals its realpath modulo a trailing slash needs no confirm round trip
+  const f2 = mk();
+  const p3 = f2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev/" }, f2.P, "fp-3");
+  await until(() => f2.hub.listCount() > 0, "the done wait subscribes");
+  f2.hub.emitList([summary("webui-test-1", "running")]);
+  f2.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p3;
+  assert.ok(!f2.progress.some((x) => x.step === "failed"), "no confirm round trip for a trailing slash");
+  assert.deepEqual(f2.workspaceCalls, [["webui-test-1", "/home/u/dev", "webui-test-1"]], "the canonical path is used");
+});
+
+test("relative, NUL and non-directory cwd are refused before any spawn", async () => {
+  const f = mk();
+  f.files.add("/home/u/file");
+  f.dirs.add("/home/u/nolook");
+  f.enterable.delete("/home/u/nolook");
+  for (const cwd of ["relative/path", "/a\u0000b", "/a\u0001b", "/" + "a".repeat(4097), "/home/u/file", "/home/u/nolook", "/gone"]) {
+    f.clock.t += 251; // in-mutex refusals arm the short loop guard
+    await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd }, f.P, "fp-1"), /bad_request/, cwd);
+  }
+  assert.equal(f.spawnCalls.length, 0);
+});
+
+test("a session named x.service gets an explicit .service suffixed unit", async () => {
+  const f = mk();
+  const p = f.lc.newSession({ name: "x.service", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("x.service", "running")]);
+  f.hub.emitTree("x.service", tree("x.service"));
+  await p;
+  assert.equal(f.spawnCalls[0].unit, "herdr-webui-x.service-0123abcd.service");
+  assert.ok(isUnitName(f.spawnCalls[0].unit));
+  assert.deepEqual(f.agentCalls, [["x.service", "w1:p1"]]);
+});
+
+test("prefix set: names without it are forbidden for new, start, stop and delete", async () => {
+  const f = mk({ prefix: "webui-test-" });
+  await assert.rejects(f.lc.newSession({ name: "other", cwd: "/home/u/dev" }, f.P, "fp-1"), /forbidden/);
+  await assert.rejects(f.lc.startSession("other", f.P, "fp-1"), /forbidden/);
+  await assert.rejects(f.lc.stopSession("other", "other", "fp-1"), /forbidden/);
+  await assert.rejects(f.lc.deleteSession("other", "other", "fp-1"), /forbidden/);
+  await assert.rejects(f.lc.stopSession("default", "default", "fp-1"), /forbidden/, "even default while a prefix is set");
+  assert.deepEqual(f.calls, [], "nothing ran at all");
+  // every refusal is audited with its code, never the typed text
+  const refused = f.auditLines.filter((l) => l.event.endsWith("_refused"));
+  assert.ok(refused.some((l) => l.event === "session_new_refused" && l.fields.code === "forbidden"));
+  assert.ok(refused.some((l) => l.event === "session_start_refused" && l.fields.code === "forbidden"));
+  assert.ok(refused.some((l) => l.event === "session_delete_refused" && l.fields.code === "forbidden"));
+  assert.ok(!refused.some((l) => l.event === "session_stop_refused"), "stop refusals are audited once, by the ws layer");
+  assert.ok(!JSON.stringify(f.auditLines).includes("typedName"), "never the typed text");
+});
+
+test("delete refuses running, default-flagged, wrong typedName, and re-checks stopped in a fresh list", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-run", true));
+  f.sessions.push({ ...cliSession("webui-test-def", false), default: true });
+  f.sessions.push(cliSession("webui-test-ok", false));
+  await assert.rejects(f.lc.deleteSession("webui-test-run", "webui-test-run", "fp-1"), /forbidden/);
+  f.clock.t += 251; // in-mutex refusals arm the short loop guard
+  await assert.rejects(f.lc.deleteSession("webui-test-def", "webui-test-def", "fp-1"), /forbidden/);
+  await assert.rejects(f.lc.deleteSession("webui-test-ok", "wrong", "fp-1"), /forbidden/, "typedName must match");
+  f.clock.t += 251;
+  await assert.rejects(f.lc.deleteSession("webui-test-missing", "webui-test-missing", "fp-1"), /not_found/);
+  f.clock.t += 251; // past the short guard the last refusal armed
+  await f.lc.deleteSession("webui-test-ok", "webui-test-ok", "fp-1");
+  assert.deepEqual(f.deleteCalls, ["webui-test-ok"]);
+  f.clock.t += 2001; // the SUCCESS arms the cooldown; the refusals before it did not
+  // the fresh list is the truth: it says running again, the delete is refused
+  f.sessions.find((s) => s.name === "webui-test-ok")!.running = true;
+  await assert.rejects(f.lc.deleteSession("webui-test-ok", "webui-test-ok", "fp-1"), /forbidden/);
+  assert.deepEqual(f.deleteCalls, ["webui-test-ok"]);
+});
+
+test("a spawn that times out but came up leaves no running unit behind", async () => {
+  const f = mk();
+  f.fl.spawnErr = "timeout"; // systemd-run timed out, but the job may be queued anyway
+  f.fl.unitActive = true; // ... and the unit DID come up
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /timeout/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "timeout" });
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "a live unit of ours is stopped");
+  assert.deepEqual(f.deleteCalls, [], "no session dir existed: nothing to delete");
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  // a plain non-zero exit still stops the unit: a queued start job is cancelled by stop
+  const f2 = mk();
+  f2.fl.spawnErr = "failed";
+  f2.fl.unitActive = false;
+  await assert.rejects(f2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f2.P, "fp-1"), /failed/);
+  assert.deepEqual(f2.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f2.deleteCalls, []);
+  assert.ok(await f2.lc.waitIdle(100), "the mutex is free again");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9"), /not_found/, "a new op would get busy if the lock leaked");
+});
+
+test("audit lines carry name, fp, code, step, unit, cleanup outcome and never the cwd", async () => {
+  const f = mk();
+  f.fl.workspaceFail = true;
+  f.fl.onWorkspace = () => f.dirs.add("/cfg/herdr/sessions/webui-test-1");
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1"), /failed/);
+  const main = f.auditLines.find((l) => l.event === "session_new");
+  assert.equal(main?.fields.name, "webui-test-1");
+  assert.equal(main?.fields.code, "failed");
+  assert.equal(main?.fields.step, "workspace");
+  assert.equal(main?.fields.unit, "herdr-webui-webui-test-1-0123abcd.service");
+  assert.equal(main?.browser, "fp-1");
+  const cleanup = f.auditLines.find((l) => l.event === "session_new_cleanup");
+  assert.equal(cleanup?.fields.cleanup, "ok");
+  for (const l of f.auditLines) {
+    assert.ok(!JSON.stringify(l).includes("/home/u/dev"), "the directory never reaches the audit");
+  }
+});
+
+// --- fix round 2 ---------------------------------------------------------------------------------
+
+test("a late request after the ceiling never touches the second's session", async () => {
+  const f = mk({ seqUnits: true }); // distinct unit suffixes per request
+  f.fl.unitActive = false; // the first request hangs in the unit poll, past its spawn
+  f.fl.registerOnSpawn = false; // A never registers: it dies in the poll, and B must own the name
+  const a = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.calls.includes("unit"), "the first request is hung in the unit poll");
+  f.timers.fire(150_000); // the ceiling frees the mutex and aborts the body
+  await assert.rejects(a, /timeout/);
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  // the user retries the same name; the second request completes fully
+  f.clock.t += 2001;
+  f.fl.unitActive = true;
+  f.fl.registerOnSpawn = true;
+  const b = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-2");
+  await until(() => f.hub.listCount() > 0, "the retry waits for done");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await b;
+  assert.deepEqual(f.deleteCalls, [], "the second's session was never deleted");
+  // the first request's late body wakes: after an abort no new step runs, only its
+  // OWN unit may be stopped - never a session delete (that would hit the second's)
+  for (let i = 0; i < 8; i++) { f.timers.fire(250); f.clock.t += 250; await tick(); }
+  await until(() => f.stopUnitCalls.includes("herdr-webui-webui-test-1-00000001.service"), "its own unit is stopped");
+  assert.equal(f.workspaceCalls.length, 1, "the first request never reached a new step: only the second's workspace exists");
+  assert.deepEqual(f.deleteCalls, [], "still never a session delete after an abort");
+  assert.ok(!f.stopUnitCalls.includes("herdr-webui-webui-test-1-00000002.service"), "the second's unit is untouched");
+  assert.ok(f.auditLines.some((l) => l.event === "session_new_cleanup" && l.fields.cleanup === "aborted"));
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9"), /not_found/, "a new op would get busy if the lock leaked");
+});
+
+test("the hub already holding the state satisfies the done wait at once", async () => {
+  const f = mk();
+  f.hub.state.summaries = [summary("webui-test-1", "running")];
+  f.hub.state.trees["webui-test-1"] = tree("webui-test-1");
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await p; // no list/tree push needed: the current state already says running with a tree
+  assert.deepEqual(f.progress.at(-1), { step: "done" });
+  assert.ok(f.hub.refreshCount() >= 1, "a refresh was still requested");
+});
+
+test("our unit is alive but the server never listens: cleanup, not someone else's win", async () => {
+  const f = mk();
+  f.fl.pingNever = true; // the socket never answers
+  f.fl.onSpawn = () => f.dirs.add("/cfg/herdr/sessions/webui-test-1"); // the server made its dir
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  const pDone = assert.rejects(p, /failed/);
+  await drain(f, 20_000); // the 15 s ping deadline passes on the injected clock
+  await pDone;
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "failed" });
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"]);
+  assert.deepEqual(f.deleteCalls, ["webui-test-1"], "our broken server's fresh session is cleaned up");
+});
+
+test("no absolute session dir from the env: fail closed before any spawn", async () => {
+  const f = mk({ env: { PATH: "/x" } }); // neither XDG_CONFIG_HOME nor HOME
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1"), /failed/);
+  assert.equal(f.spawnCalls.length, 0);
+});
+
+// --- fix round 3 ---------------------------------------------------------------------------------
+
+test("their socket answers while our unit stays active: exists, nothing of theirs touched (new)", async () => {
+  const f = mk();
+  // our unit is alive with our pid, the ping answers - but the /proc proof says
+  // the listening socket belongs to someone else's process
+  f.fl.ownsResult = false;
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /exists/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "exists" });
+  assert.equal(f.workspaceCalls.length, 0, "the workspace never goes into their session");
+  assert.deepEqual(f.deleteCalls, [], "their session is never deleted");
+  assert.deepEqual(f.stopCalls, [], "no herdr session stop");
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "our own unit is stopped; it can only kill our cgroup");
+});
+
+test("their socket answers while our unit stays active: exists, nothing of theirs touched (start)", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  f.fl.ownsResult = false;
+  const p = f.lc.startSession("webui-test-1", f.P, "fp-1");
+  await assert.rejects(p, /exists/);
+  assert.equal(f.workspaceCalls.length, 0);
+  assert.deepEqual(f.deleteCalls, []);
+  assert.deepEqual(f.stopCalls, []);
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "our own unit is stopped");
+});
+
+test("no cleanup after the agent step succeeded, even when the ceiling fires mid-agent", async () => {
+  const f = mk();
+  let releaseAgent!: () => void;
+  f.fl.agentHold = new Promise<void>((r) => (releaseAgent = r));
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.calls.includes("agent"), "the agent step is in flight");
+  f.timers.fire(150_000); // the ceiling fires while herdr is still starting pi
+  releaseAgent(); // ... and herdr finishes successfully
+  await assert.rejects(p, /timeout/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "timeout" });
+  assert.deepEqual(f.stopUnitCalls, [], "a fully created session with pi running is never stopped");
+  assert.deepEqual(f.deleteCalls, []);
+  assert.ok(await f.lc.waitIdle(100), "the mutex is free again");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-none", "webui-test-none", "fp-9"), /not_found/, "a new op would get busy if the lock leaked");
+});
+
+test("a taken name cannot be looped: in-mutex refusals arm a short 250 ms guard", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", true));
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1"), /exists/);
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-2"), /busy/, "looped at once");
+  f.clock.t += 251;
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-3"), /exists/, "past the guard, the real answer again");
+});
+
+test("the ping path honors XDG_CONFIG_HOME while HOME differs (real ping)", async () => {
+  const srv = await bootSocketServer({});
+  const f = mk({ realPing: true, env: { HOME: "/home/u-elsewhere", XDG_CONFIG_HOME: srv.root, PATH: "/x", LANG: "C" } });
+  f.fl.spawnSocket = srv.sock; // the fresh list must spell the REAL socket
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p; // the REAL requestOnce ping reached the XDG-rooted socket
+  assert.deepEqual(f.workspaceCalls, [["webui-test-1", "/home/u/dev", "webui-test-1"]]);
+});
+
+test("an incompatible herdr fails the server step early, not at the workspace", async () => {
+  const srv = await bootSocketServer({ pingProtocol: 23 });
+  const f = mk({ realPing: true, env: { HOME: "/home/u-elsewhere", XDG_CONFIG_HOME: srv.root, PATH: "/x", LANG: "C" } });
+  f.fl.spawnSocket = srv.sock;
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /incompatible/); // fast: no 15 s ping deadline first
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "incompatible" });
+  assert.equal(f.workspaceCalls.length, 0);
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "our unit is cleaned up");
+  assert.deepEqual(f.deleteCalls, []);
+});
+
+// --- fix round 4 ---------------------------------------------------------------------------------
+
+test("their server answers with another protocol while our unit is alive: exists, their session untouched", async () => {
+  const f = mk();
+  f.fl.pingProtocol = 23; // THEIR server (another herdr version) answers the ping
+  f.fl.ownsResult = false; // the /proc proof says the socket is not ours
+  f.fl.onSpawn = () => f.dirs.add("/cfg/herdr/sessions/webui-test-1"); // THEIR dir appears mid-race
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /exists/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "exists" });
+  assert.equal(f.workspaceCalls.length, 0);
+  assert.deepEqual(f.deleteCalls, [], "the protocol is only checked AFTER the ownership proof: their dir is never deleted");
+  assert.deepEqual(f.stopCalls, []);
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "our own unit is stopped");
+});
+
+test("the /proc/net/unix parse counts only LISTENING rows (spaces, duplicates, accepted sockets)", () => {
+  const unix = [
+    "Num       RefCount Protocol Flags    Type St Inode Path",
+    "00000000: 00000002 00000000 00010000 0001 01 111 /tmp/ok.sock",
+    "00000000: 00000002 00000000 00010000 0001 01 222 /tmp/a path with spaces.sock",
+    // Linux copies the listener's address onto every ACCEPTED socket: the hub's
+    // long-lived events.subscribe connection repeats the path with St 03, Flags 0
+    "00000000: 00000002 00000000 00000000 0001 03 777 /tmp/a path with spaces.sock",
+    "00000000: 00000002 00000000 00000000 0001 03 888 /tmp/a path with spaces.sock",
+    // two LISTENERS on one path stays ambiguous: not provable
+    "00000000: 00000002 00000000 00010000 0001 01 333 /tmp/a path with spaces.sock",
+  ].join("\n");
+  assert.deepEqual(unixInodesFor(unix, "/tmp/a path with spaces.sock"), ["222", "333"], "only the __SO_ACCEPTCON/St 01 rows count");
+  assert.deepEqual(unixInodesFor(unix, "/tmp/ok.sock"), ["111"]);
+  assert.deepEqual(unixInodesFor(unix, "/tmp/absent.sock"), []);
+  // a listener plus its accepted connections: ONE inode, proven despite the open connections
+  const single = [
+    "00000000: 00000002 00000000 00010000 0001 01 999 /tmp/s.sock",
+    "00000000: 00000002 00000000 00000000 0001 03 1000 /tmp/s.sock",
+    "00000000: 00000002 00000000 00000000 0001 03 1001 /tmp/s.sock",
+  ].join("\n");
+  assert.deepEqual(unixInodesFor(single, "/tmp/s.sock"), ["999"]);
+});
+
+test("the unit cgroup match is exact, never a substring of another unit", () => {
+  const cg = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/herdr-webui-webui-test-1-0123abcd.service\n";
+  assert.equal(unitCgroupPath(cg, "herdr-webui-webui-test-1-0123abcd.service"), "/user.slice/user-1000.slice/user@1000.service/app.slice/herdr-webui-webui-test-1-0123abcd.service");
+  assert.equal(unitCgroupPath(cg, "herdr-webui-webui-test-1-0123abcd"), undefined, "no .service suffix");
+  assert.equal(unitCgroupPath(cg, "webui-test-1-0123abcd.service"), undefined, "substring of another unit");
+  assert.equal(unitCgroupPath("1:name=systemd:/x\n0::/other.service\n", "x"), undefined, "only the 0:: line counts");
+  assert.equal(unitCgroupPath(cg.replace("0::", "2::"), "herdr-webui-webui-test-1-0123abcd.service"), undefined);
+});
+
+test("refusal audits are rate-limited to one line per event and code per second", async () => {
+  const f = mk({ prefix: "webui-test-" });
+  for (const name of ["other1", "other2", "other3"]) {
+    await assert.rejects(f.lc.newSession({ name, cwd: "/home/u/dev" }, f.P, "fp-1"), /forbidden/);
+  }
+  assert.equal(f.auditLines.filter((l) => l.event === "session_new_refused").length, 1, "one line per second");
+  f.clock.t += 1001;
+  await assert.rejects(f.lc.newSession({ name: "other4", cwd: "/home/u/dev" }, f.P, "fp-1"), /forbidden/);
+  assert.equal(f.auditLines.filter((l) => l.event === "session_new_refused").length, 2, "the next second logs again");
+});
+
+test("a missing or malformed pong counts as incompatible once ownership is proven", async () => {
+  const f = mk();
+  f.fl.pingNoPong = true; // the server answered but sent nothing usable
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await assert.rejects(p, /incompatible/);
+  assert.deepEqual(f.progress.at(-1), { step: "failed", code: "incompatible" });
+  assert.deepEqual(f.stopUnitCalls, ["herdr-webui-webui-test-1-0123abcd.service"], "post-proof, so cleanup is safe");
+});
+
+// --- final wave ---------------------------------------------------------------------------------
+
+test("the worst-case step budgets stay under the ceiling", () => {
+  // the cli/socket caps are IMPORTED, not literals; poll/ping include one straddling
+  // attempt each (an in-flight unitState/list/ping can outlive its loop deadline)
+  const worst = STEP_BUDGETS.list + STEP_BUDGETS.spawn + STEP_BUDGETS.poll
+    + STEP_BUDGETS.ping + STEP_BUDGETS.confirm + STEP_BUDGETS.workspace + STEP_BUDGETS.agent;
+  assert.ok(worst < CEILING, `worst case ${worst} must fit the ${CEILING} ceiling`);
+});
+
+test("no unified cgroup v2: new and start refuse with failed before any spawn", async () => {
+  const f = mk();
+  f.fl.cgroupV2 = false;
+  await assert.rejects(f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1"), /failed/);
+  assert.equal(f.spawnCalls.length, 0, "nothing was started without the ownership proof");
+  f.sessions.push(cliSession("webui-test-1", false));
+  f.clock.t += 251; // past the refusal loop guard
+  await assert.rejects(f.lc.startSession("webui-test-1", f.P, "fp-1"), /failed/);
+  assert.equal(f.spawnCalls.length, 0);
+});
+
+test("waitIdle awaits an in-flight operation, bounded by its timeout", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  let release!: () => void;
+  f.fl.hold = new Promise<void>((r) => (release = r)); // the list step holds the op
+  const p = f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+  const bounded = f.lc.waitIdle(300);
+  f.timers.fire(300); // the bound passes while the op still runs
+  assert.equal(await bounded, false, "bounded, not stuck");
+  release();
+  await p;
+  assert.equal(await f.lc.waitIdle(300), true, "idle once the op settled");
+});
+
+test("delete and stop ask the hub for a refresh once they succeed", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  const r0 = f.hub.refreshCount();
+  await f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+  assert.ok(f.hub.refreshCount() > r0, "a finished delete refreshes the hub at once");
+  const r1 = f.hub.refreshCount();
+  f.clock.t += 2001;
+  await f.lc.stopSession("webui-test-1", "webui-test-1", "fp-1");
+  assert.ok(f.hub.refreshCount() > r1, "a finished stop refreshes the hub at once");
+});
+
+test("closing refuses new lifecycle ops with busy while an in-flight op drains", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", false));
+  let release!: () => void;
+  f.fl.hold = new Promise<void>((r) => (release = r)); // the list step holds the op
+  const p = f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1"); // in flight
+  await until(() => f.calls.includes("list"), "the op is in flight");
+  f.lc.closing(); // main.ts sets this before draining
+  await assert.rejects(f.lc.newSession({ name: "webui-test-2", cwd: "/home/u/dev" }, f.P, "fp-2"), /busy/);
+  await assert.rejects(f.lc.startSession("webui-test-2", f.P, "fp-2"), /busy/);
+  await assert.rejects(f.lc.deleteSession("webui-test-2", "webui-test-2", "fp-2"), /busy/);
+  await assert.rejects(f.lc.stopSession("webui-test-2", "webui-test-2", "fp-2"), /busy/);
+  assert.equal(f.calls.filter((c) => c === "list").length, 1, "no new op reached herdr");
+  release(); // the in-flight op still finishes
+  await p;
+  assert.equal(f.calls.filter((c) => c === "deleteSession").length, 1, "the in-flight op completed");
+  assert.ok(await f.lc.waitIdle(100), "drained");
+  f.clock.t += 2001;
+  await assert.rejects(f.lc.deleteSession("webui-test-2", "webui-test-2", "fp-3"), /busy/, "closing is one-way");
+});

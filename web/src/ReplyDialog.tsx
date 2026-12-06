@@ -1,0 +1,75 @@
+// The reply composer: ONE dialog (the composer slot), built on the .backdrop/.dialog pattern (a bottom sheet on a phone, centred from 700 px).
+// The draft text is a controlled <textarea> value and every message is a text node; it is deliberately not inside a form element (no form history, no accidental submit).
+import { useLayoutEffect, useRef } from "preact/hooks";
+import type { AgentStatus } from "../../src/shared/protocol.ts";
+import { composerState, draftOf, draftVersion, sendPrompt, sendQuick, setDraft } from "./composer.ts";
+import { paneKey } from "./panes.ts";
+import { quickReplies } from "./quickreplies.ts";
+import { settingsLoaded } from "./sessionorder.ts";
+import { replyView } from "./replyview.ts";
+import { useSignal } from "./useSignal.ts";
+
+const keep = (e: Event) => e.preventDefault(); // a chip tap must not take the focus (and the keyboard) away from the textarea
+
+export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { session: string; pane: string; label: string; paneStatus: AgentStatus | undefined; onClose(): void }) {
+  const text = useRef<HTMLTextAreaElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const state = useSignal(composerState);
+  const chips = useSignal(quickReplies);
+  const ready = useSignal(settingsLoaded); // before the first `settings` push the list is the starters, not the owner's: no chips
+  useSignal(draftVersion); // a draft change (text, unbinding) re-renders
+  const mine: typeof state = state.key === paneKey(session, pane) ? state : { status: "idle" };
+  const d = draftOf(session, pane);
+  const v = replyView({ status: mine.status, text: d.text, unbound: d.unbound, rebound: d.rebound === true, paneStatus, ...(mine.source === "chip" && mine.chip !== undefined ? { source: "chip" as const, chip: mine.chip } : {}) });
+
+  // layout effect: it runs inside the tap that opened the dialog, which is what makes iOS open the keyboard
+  useLayoutEffect(() => {
+    opener.current = document.activeElement as HTMLElement | null;
+    text.current?.focus();
+    return () => { if (opener.current?.isConnected) opener.current.focus?.(); };
+  }, []);
+  // delivery confirmed: close at once (a layout effect, so no frame of the finished dialog is painted); a stale "sent" cannot close a reopened dialog, openComposer resets it first
+  useLayoutEffect(() => { if (mine.status === "sent") onClose(); }, [mine.status]);
+
+  const send = () => { if (!v.sendDisabled) sendPrompt(session, pane); };
+  const onKey = (e: KeyboardEvent) => {
+    e.stopPropagation(); // typing here must reach no shortcut of the page
+    if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); send(); } // plain Enter stays a newline
+  };
+
+  return (
+    <div class="backdrop" onKeyDown={onKey}>
+      <div class="dialog reply-dialog" role="dialog" aria-modal="true" aria-labelledby="reply-title" data-testid="reply-dialog">
+        <h2 id="reply-title">Reply to {label}</h2>
+        {ready && chips.length > 0 && (
+          // the FULL text of every chip as a text node (wrapping, no ellipsis): what is shown is exactly what a tap sends
+          <div class="quick-row" data-testid="quick-reply-row" role="group" aria-label="Quick replies">
+            {chips.map((t, i) => (
+              <button key={`${i}:${t}`} type="button" class="quick-chip" data-testid="quick-reply" dir="auto" disabled={v.chipsDisabled} onPointerDown={keep} onClick={() => sendQuick(session, pane, t)}>{t}</button>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={text} class="reply-text" data-testid="reply-text" aria-label={`Prompt for ${label}`} rows={5}
+          autocomplete="off" autocapitalize="sentences" spellcheck={true}
+          value={d.text} onInput={(e) => setDraft(session, pane, (e.currentTarget as HTMLTextAreaElement).value)}
+        />
+        <div class="reply-meta">
+          <span class={`reply-counter${v.over ? " over" : ""}`} data-testid="reply-counter">{v.counter}</span>
+          {v.collapseNote !== undefined && <span class="hint" data-testid="reply-collapse">{v.collapseNote}</span>}
+        </div>
+        {v.note !== undefined && <p class="hint" role="status" data-testid="reply-note">{v.note}</p>}
+        {v.stale !== undefined && <p class="hint" role="status" data-testid="reply-stale">{v.stale}</p>}
+        {v.warning !== undefined && <p class="error" role="alert" data-testid="reply-warning">{v.warning}</p>}
+        {mine.status === "failed" && mine.reason !== undefined && <p class="error" role="alert" data-testid="reply-error">{mine.reason}</p>}
+        {v.chipNote !== undefined && <p class="error" role="alert" data-testid="reply-chip-note" dir="auto">{v.chipNote}</p>}
+        {mine.status === "idle" && mine.reason !== undefined && <p class="hint" role="status" data-testid="reply-note-kept">{mine.reason}</p>}
+        <div class="dialog-actions">
+          <button type="button" data-testid="reply-cancel" onClick={onClose}>Cancel</button>
+          <button type="button" class="primary" data-testid="reply-send" disabled={v.sendDisabled} onClick={send}>{v.sendLabel}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

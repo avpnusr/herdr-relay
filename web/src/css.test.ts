@@ -1,0 +1,541 @@
+// Static checks: the strict CSP (style-src 'self') forbids inline styles, so neither app.css nor any component may need them.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { colorLiterals, stripComments } from "./colortest.ts";
+
+const dir = new URL("./", import.meta.url);
+const css = readFileSync(new URL("app.css", dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("CSP: no external @import, no webfonts, no remote urls", () => {
+  assert.doesNotMatch(css, /@import/);
+  assert.doesNotMatch(css, /@font-face/);
+  assert.doesNotMatch(css, /url\(\s*["']?(https?:|data:|\/\/)/i);
+});
+
+test("CSP: no component sets a style attribute", () => {
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".tsx"))) {
+    assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /\sstyle=/, `${f} must not set style attributes`);
+  }
+});
+
+test("dark only: color-scheme dark, no light theme, reduced motion respected", () => {
+  assert.match(css, /:root\s*{[^}]*color-scheme:\s*dark/);
+  assert.doesNotMatch(css, /prefers-color-scheme:\s*light/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+const rootBlock = /(?:^|\n):root\s*{([^}]*)}/.exec(css)?.[1] ?? ""; // the plain :root: non-colour tokens only
+const tealBlock = /(?:^|\n):root, \[data-palette="teal"\]\s*{([^}]*)}/.exec(css)?.[1] ?? ""; // the default palette (the colour tokens)
+
+test("tokens defined: --term-bg, --sel, --accent (and the rest the workspace uses)", () => {
+  for (const t of ["--bg", "--surface", "--line", "--fg", "--muted", "--accent", "--sel", "--st-wait", "--st-run", "--st-idle", "--st-done", "--st-end", "--term-bg", "--term-cursor", "--ansi-0", "--ansi-15", "--backdrop"]) {
+    assert.match(tealBlock, new RegExp(`${t}\\s*:`), t);
+  }
+  for (const t of ["--sidebar-w", "--font-mono", "--tap"]) assert.match(rootBlock, new RegExp(`${t}\\s*:`), t);
+});
+
+test("css defines --sidebar-w with the clamp and the 26ch fallback", () => {
+  assert.match(rootBlock, /--sidebar-w:\s*clamp\(180px,\s*var\(--sidebar-user,\s*26ch\),\s*min\(520px,\s*50vw\)\)/);
+  assert.match(css, /\.sidebar-handle\s*{[^}]*cursor:\s*col-resize/);
+  assert.match(css, /@media \(max-width:\s*719px\)[\s\S]*\.sidebar-handle\s*{\s*display:\s*none/);
+});
+
+test("the terminal background is the token, not a hard-coded colour; chrome is monospace", () => {
+  assert.match(css, /\.cell-body\s*{[^}]*background:\s*var\(--term-bg\)/);
+  assert.match(css, /body\s*{[^}]*font:[^;}]*var\(--font-mono\)/);
+});
+
+test("the workspace classes later tasks rely on exist", () => {
+  for (const c of [".shell", ".sidebar", ".sidebar-section", ".section-head", ".row", ".row.selected", ".dot", ".tabstrip", ".tab", ".tab.active", ".main", ".grid", ".cell", ".cell.focused", ".cell-head", ".statusbar", ".drawer", ".pane-switcher", ".empty"]) {
+    const esc = c.replace(/\./g, "\\.");
+    assert.match(css, new RegExp(`(^|[\\s,}])${esc}([\\s,:{.\\[>]|$)`, "m"), c);
+  }
+  for (const st of ["blocked", "working", "idle", "done", "unknown", "running", "stopped"]) assert.match(css, new RegExp(`\\.dot\\[data-st="${st}"\\]`), `dot ${st}`);
+});
+
+test("a pane cell is positioned by the --x --y --w --h variables (set through a ref, never a style attribute)", () => {
+  const cell = /(?:^|\n)\.cell\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(cell, /position:\s*absolute/);
+  for (const [prop, v] of [["left", "--x"], ["top", "--y"], ["width", "--w"], ["height", "--h"]]) assert.match(cell, new RegExp(`${prop}:[^;]*var\\(${v}`), `${prop} from ${v}`);
+});
+
+test("the blocked pulse is disabled under prefers-reduced-motion", () => {
+  assert.match(css, /@keyframes pulse/);
+  assert.match(css, /\.dot\[data-st="blocked"\][^{]*{[^}]*animation:[^;}]*pulse/);
+  const rm = /@media \(prefers-reduced-motion: reduce\)\s*{([\s\S]*?)}\s*(?:\n|$)/.exec(css)?.[1] ?? "";
+  assert.match(rm, /animation:\s*none/);
+});
+
+test("the sidebar becomes a drawer on narrow screens (720px breakpoint)", () => {
+  assert.match(css, /@media \(max-width:\s*719px\)[\s\S]*\.drawer/);
+});
+
+test("every agent and session state has a pill colour", () => {
+  for (const s of ["blocked", "working", "idle", "done", "unknown", "running", "stopped", "incompatible", "disconnected"]) assert.match(css, new RegExp(`\\.pill-${s}\\b`), s);
+});
+
+test("a closed drawer is not focusable (visibility hidden) and becomes visible when open, after the slide", () => {
+  const rules = (sel: string) => [...css.matchAll(/@media \(max-width:\s*719px\)\s*{([\s\S]*?)\n}\n/g)].map((m) => m[1]).join("\n").split("}").filter((r) => r.includes(sel));
+  const closed = rules(".sidebar.drawer, .drawer {").join("");
+  assert.match(closed, /visibility:\s*hidden/);
+  assert.match(closed, /transition:[^;]*visibility[^;]*\.18s/); // hidden only after the slide-out finishes
+  const open = rules(".sidebar.drawer.open").join("");
+  assert.match(open, /visibility:\s*visible/);
+});
+
+test("the focused pane has a strong 2px accent focus ring", () => {
+  assert.match(css, /\.cell\.focused > \.pane[^{]*{[^}]*outline:\s*2px solid var\(--accent\)/);
+});
+
+test("no bare main rule caps the workspace width", () => {
+  assert.doesNotMatch(css, /(^|\n)main\s*{/);
+});
+
+test(".cell has the 4px padding (8px visible gap) and .cell-body keeps background var(--term-bg) under the dotted desk", () => {
+  assert.match(/(?:^|\n)\.cell\s*{([^}]*)}/.exec(css)?.[1] ?? "", /padding:\s*4px/);
+  const body = /(?:^|\n)\.cell-body\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(body, /background:\s*var\(--term-bg\)/);
+  assert.ok(body.indexOf("background:") < body.indexOf("background-image:"), "the shorthand comes first, the dots (background-image) after it");
+});
+
+test("the frame carries the state in its border and every state animation is switched off under prefers-reduced-motion", () => {
+  for (const st of ["blocked", "working", "done"]) assert.match(css, new RegExp(`\\.term-frame\\[data-st="${st}"\\]`), st);
+  assert.match(css, /\.term-frame\s*{[^}]*border:\s*1px solid var\(--frame-c\)/);
+  const animated = [...css.matchAll(/\.term-frame\[data-st="\w+"\][^{]*{[^}]*animation:\s*([\w-]+)/g)].map((m) => m[1]);
+  assert.deepEqual(animated.sort(), ["frame-breathe", "frame-pulse"]);
+  const rm = /@media \(prefers-reduced-motion: reduce\)\s*{([\s\S]*?)}\s*(?:\n|$)/.exec(css)?.[1] ?? "";
+  assert.match(rm, /\*\s*{[^}]*animation:\s*none\s*!important/); // the blanket rule covers the frame animations
+});
+
+test("every pane variant renders the title bar (single no longer has a bare toolbar) and the stage never uses FitAddon", () => {
+  const head = readFileSync(new URL("PaneHeader.tsx", dir), "utf8");
+  assert.doesNotMatch(head, /pane-toolbar|toolbar-title/);
+  assert.match(head, /cell-head cell-head-\$\{p\.variant\}/);
+  assert.doesNotMatch(css, /pane-toolbar|toolbar-title/);
+  assert.doesNotMatch(readFileSync(new URL("PaneTerminal.tsx", dir), "utf8"), /FitAddon|proposeDimensions/); // the fit comes from the stage's pixels, never a font-dependent parent
+});
+
+test("grid cells show the state pill like single and zoom (only the cwd chip is hidden there); the Controlling pill is untouched", () => {
+  assert.match(css, /\.cell-head-cell \.chip-dir\s*{[^}]*display:\s*none/); // the user asked for the badge only: the directory chip stays hidden in a narrow cell
+  const wide = css.replace(/@container \(max-width:\s*28\.75rem\)\s*{[\s\S]*?}\s*}/g, ""); // a frame under 460 px (28.75rem: it follows the interface text size) has no room for the badge: the dot carries the state again
+  assert.doesNotMatch(wide, /\.cell-head-cell[^{]*\.pill[^{]*{[^}]*display:\s*none/, "nothing hides a pill in a cell on a desktop window");
+  assert.match(css, /@container \(max-width:\s*28\.75rem\)\s*{[^}]*\.cell-head-cell \.pill:not\(\.pill-control\)\s*{\s*display:\s*none/);
+  assert.match(css, /\.pane-cell \.term-frame\s*{[^}]*container-type:\s*inline-size/);
+  assert.match(css, /@container \(max-width:\s*23\.75rem\)\s*{[^}]*\.cell-head-cell \.chip-size\s*{\s*display:\s*none/);
+  assert.doesNotMatch(css, /\.cell-head-single[^{]*\.pill[^{]*{[^}]*display:\s*none/);
+  assert.match(css, /\.cell-head-cell \.pill\s*{[^}]*flex:\s*none[^}]*white-space:\s*nowrap/); // one line: the pill never wraps
+  const head = readFileSync(new URL("PaneHeader.tsx", dir), "utf8");
+  assert.match(head, /p\.status !== undefined && <StatusPill state=\{p\.status\} \/>/); // rendered for every variant
+  assert.match(head, /pill pill-blocked pill-control/);
+});
+
+test("a grid cell header is ONE line whatever the frame width (a wrapped first frame would make holdTitle keep a taller header and the font ratchet down)", () => {
+  assert.match(css, /\.cell-head-cell\s*{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(css, /\.cell-head-cell \.cell-actions\s*{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(css, /\.term-frame\[data-mode="control"\] > \.cell-head-cell\s*{[^}]*flex-wrap:\s*wrap/);
+  // extra buttons (Take over while another browser holds the pane, Copy) may wrap the header instead of clipping Zoom/History
+  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(4\):not\(\.reply-btn\)\)\s*{[^}]*flex-wrap:\s*wrap[^}]*overflow:\s*visible/); // the last, always-present Reply button is not the 4th button that triggers it
+  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(4\):not\(\.reply-btn\)\) \.cell-actions\s*{[^}]*flex-wrap:\s*wrap/); // controlling adds buttons: they may wrap (the title hold key includes the mode)
+  assert.match(css, /\.cell-head-cell \.cell-title\s*{[^}]*flex-basis:\s*0[^}]*min-width:\s*3ch/); // the title gives way first (ellipsis)
+});
+
+test("the frame shows control itself (data-mode), in a way pane text cannot imitate, and is capped to its cell", () => {
+  assert.match(css, /\.term-frame\[data-mode="control"\]\s*{[^}]*--frame-c:\s*var\(--ctl\)/);
+  assert.match(css, /\.term-frame\[data-mode="control"\]::before[^{]*{[^}]*background:\s*var\(--ctl\)/);
+  assert.match(readFileSync(new URL("PaneTerminal.tsx", dir), "utf8"), /data-mode=\{mode\}/);
+  assert.match(/(?:^|\n)\.term-frame\s*{([^}]*)}/.exec(css)?.[1] ?? "", /max-width:\s*100%/); // the title bar can never leave the cell
+  assert.match(css, /\.term-scroll\s*{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.pane-zoom \.term-scroll, \.pane-single \.term-scroll\s*{[^}]*overflow-x:\s*auto/); // zoom/single scroll the terminal inside the frame
+});
+
+test("a grid cell's stage has a small edge (4px desk padding); single and zoom keep 6px", () => {
+  assert.match(/(?:^|\n)\.desk\s*{([^}]*)}/.exec(css)?.[1] ?? "", /padding:\s*6px/);
+  assert.match(/(?:^|\n)\.pane-cell \.desk\s*{([^}]*)}/.exec(css)?.[1] ?? "", /padding:\s*4px/);
+});
+
+test("tail view: a cut cell clips (overflow: clip) and bottom-anchors the terminal; the edge is a pseudo-element, no overlay element", () => {
+  const rule = /\.term-wrap\[data-cut\]:not\(\[data-cut="0"\]\)\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(rule, /overflow:\s*clip/);
+  assert.match(rule, /display:\s*flex/);
+  assert.match(rule, /flex-direction:\s*column/);
+  assert.match(rule, /justify-content:\s*flex-end/);
+  assert.match(css, /\.term-wrap\[data-cut\]:not\(\[data-cut="0"\]\) \.xterm\s*{[^}]*flex:\s*none/);
+  const edge = /\.term-wrap\[data-cut\]:not\(\[data-cut="0"\]\)::after\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(edge, /pointer-events:\s*none/);
+  assert.match(edge, /content:/);
+  assert.doesNotMatch(css, /\.(tail|cut)-[\w-]+/, "no overlay element class for the cut");
+});
+
+test("settings panel: a fixed overlay above the dialogs' scrim, a right-hand panel on desktop and a full-screen sheet below 720px; cards keep the tap size", () => {
+  const panel = /(?:^|\n)\.settings-panel\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(panel, /position:\s*fixed/);
+  assert.match(panel, /width:\s*min\(420px,\s*90vw\)/);
+  assert.match(panel, /z-index:\s*40/);
+  const narrow = [...css.matchAll(/@media \(max-width:\s*719px\)\s*{([\s\S]*?)\n}\n/g)].map((m) => m[1]).join("\n");
+  assert.match(/\.settings-panel\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /left:\s*0[^}]*width:\s*100%|width:\s*100%[^}]*left:\s*0/);
+  assert.ok(css.lastIndexOf("@media (max-width: 719px) {\n  .settings-panel") > css.indexOf("\n.settings-panel {"), "the sheet rule comes after the base rule (equal specificity: the later one wins)");
+  assert.match(/(?:^|\n)\.palette-card\s*{([^}]*)}/.exec(css)?.[1] ?? "", /min-height:\s*var\(--tap\)/);
+  assert.match(css, /\.palette-preview\s*{[^}]*background:\s*var\(--bg\)/); // a preview shows the colours of the palette it carries
+});
+
+test("an engine without `inert` (Safari before 15.5) still cannot click the background behind the panel; aria-hidden is not added (inert hides it where supported)", () => {
+  assert.match(css, /\.shell\[inert\]\s*{[^}]*pointer-events:\s*none[^}]*user-select:\s*none/);
+  assert.doesNotMatch(readFileSync(new URL("Shell.tsx", dir), "utf8"), /aria-hidden=\{open/);
+});
+
+test("settings panel wiring: outside .shell, .shell inert while open, entry in the sidebar footer, zoom key ignored, history rules registered", () => {
+  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const shell = read("Shell.tsx");
+  assert.match(shell, /<div class="shell" data-testid="shell" inert=\{open \? true : undefined\}>/);
+  assert.match(shell, /<\/div>\s*\n\s*\{open && <SettingsPanel \/>\}\s*\n\s*<\/>/, "the panel is rendered next to .shell, not inside it");
+  assert.match(shell, /import "\.\/settingsstore\.ts"/);
+  assert.match(shell, /initPanel\(window\)/);
+  assert.match(read("Sidebar.tsx"), /data-testid="settings-open"/);
+  assert.match(read("MainArea.tsx"), /panelOpen\.get\(\)/);
+  assert.doesNotMatch(read("SettingsPanel.tsx"), /\buseEffect\b/, "layout effects: focus and the Escape handler must exist the moment the panel shows");
+  assert.match(read("SettingsPanel.tsx"), /role="dialog" aria-modal="true" aria-label="Settings" data-testid="settings-panel"/);
+});
+
+test("SPIKE usage meters: chips in the status bar, a read-only Usage section, bars are <progress> elements coloured by level classes (no style attributes)", () => {
+  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  assert.match(read("StatusBar.tsx"), /data-testid=\{`usage-\${id}`\}/);
+  assert.match(read("StatusBar.tsx"), /<UsageChip id="claude"[^>]*\/>\s*\n\s*<UsageChip id="ollama"/);
+  assert.match(read("SettingsPanel.tsx"), /data-section=\{s\.id\}/);
+  assert.match(read("SettingsPanel.tsx"), /<progress class=\{`usage-progress level-/);
+  assert.match(css, /\.level-warn\s*{[^}]*--lv:\s*var\(--st-wait\)/);
+  assert.match(css, /\.level-crit\s*{[^}]*--lv:\s*var\(--danger\)/);
+  assert.match(css, /\.usage-progress::-webkit-progress-value\s*{[^}]*background:\s*var\(--lv\)/);
+  assert.match(css, /\.usage-progress::-moz-progress-bar\s*{[^}]*background:\s*var\(--lv\)/);
+  assert.match(/(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "", /min-height:\s*var\(--row-h\)/);
+  // the status-bar pill is label + a thin <progress> bar (a class-driven width, no style attribute) + the value; the full sentence is its aria-label
+  assert.match(read("StatusBar.tsx"), /<progress class=\{`usage-progress level-\${chip\.level}`\} max=\{100\} value=\{chip\.percent\} aria-hidden="true" \/>/);
+  assert.match(read("StatusBar.tsx"), /aria-label=\{chip\.aria\}/);
+  assert.doesNotMatch(read("StatusBar.tsx"), /style=/);
+  const bar = /\.usage-chip\.meter \.usage-bar\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(bar, /width:\s*64px/); // so both pills fit a 360 px phone
+  assert.match(bar, /flex:\s*none/);
+  // the pace tick: a second, transparent <progress> over the bar; its value edge is the mark (no style attribute anywhere in the pill or the panel)
+  assert.match(read("StatusBar.tsx"), /<progress class="usage-tick" max=\{1\} value=\{chip\.tick\} aria-hidden="true" \/>/);
+  assert.match(css, /\.usage-tick::-webkit-progress-value\s*{[^}]*background:\s*transparent;[^}]*border-right:/);
+  assert.match(css, /\.usage-tick::-moz-progress-bar\s*{[^}]*background:\s*transparent;[^}]*border-right:/);
+  assert.doesNotMatch(read("SettingsPanel.tsx"), /style=/);
+  // the panel bars get the same tick (only a row with a pace verdict has one: the Claude rows)
+  assert.match(read("SettingsPanel.tsx"), /<div class="usage-bar">\s*<progress class=\{`usage-progress level-[^\n]*\/>\s*\{row\.tick !== undefined && <progress class="usage-tick" max=\{1\} value=\{row\.tick\} aria-hidden="true" \/>\}/);
+  assert.match(/(?:^|\n)\.usage-bar\s*{([^}]*)}/.exec(css)?.[1] ?? "", /position:\s*relative/);
+  // the pill text is 15 px (0.9375rem) through one token
+  assert.match(css, /--fs-pill:\s*0\.9375rem/);
+  assert.match(/(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "", /font-size:\s*var\(--fs-pill\)/);
+});
+
+test("SPIKE usage chips on a phone: they get their own full-width status-bar line (wrapping inside it, ellipsis as the last resort), the other status items never wrap by themselves", () => {
+  assert.match(readFileSync(new URL("StatusBar.tsx", dir), "utf8"), /<span class="sb-usage">/);
+  assert.match(/(?:^|\n)\.statusbar \.sb-usage\s*{([^}]*)}/.exec(css)?.[1] ?? "", /display:\s*contents/); // a desktop: the chips sit in the one line as before
+  const narrow = [...css.matchAll(/@media \(max-width:\s*719px\)\s*{([\s\S]*?)\n}\n/g)].map((m) => m[1]).join("\n");
+  assert.match(/\.statusbar\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /flex-wrap:\s*wrap/);
+  assert.match(/\.statusbar \.sb-sel\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /flex:\s*1 1 0/); // shrinks (ellipsis) instead of wrapping
+  const usage = /\.statusbar \.sb-usage\s*{([^}]*)}/.exec(narrow)?.[1] ?? "";
+  assert.match(usage, /display:\s*flex/);
+  assert.match(usage, /flex:\s*1 0 100%/);
+  assert.match(usage, /order:\s*1/); // after the other items: they stay on line 1
+  assert.match(/\.statusbar\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /row-gap:\s*0/);
+  assert.match(usage, /flex-wrap:\s*wrap/);
+  const chip = /(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(chip, /max-width:\s*100%/);
+  assert.match(chip, /text-overflow:\s*ellipsis/);
+});
+
+test("settings Notifications row: tap-size buttons, no style attributes, no colour literals in its classes", () => {
+  for (const sel of [".push-toggle, .push-test"]) assert.match(css, new RegExp(`(?:^|\\n)${sel.replace(/[.,]/g, "\\$&")}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
+  const rules = [...css.matchAll(/(?:^|\n)(\.push-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  const src = readFileSync(new URL("SettingsPanel.tsx", dir), "utf8");
+  assert.doesNotMatch(src, /\bstyle=/);
+  assert.match(src, /data-testid="push-status" role="status"/);
+  assert.match(src, /data-testid="push-toggle" aria-pressed=/);
+  assert.match(src, /data-testid="push-test"/);
+});
+
+test("settings alert delay row: a radio group of tap-size chips, the checked one in the accent, tokens only, no style attributes", () => {
+  assert.match(css, /(?:^|\n)\.delay-chip\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(css, /\.delay-chip\[aria-checked="true"\]\s*{[^}]*background:\s*var\(--accent\)[^}]*color:\s*var\(--on-accent\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.delay-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  const src = readFileSync(new URL("SettingsPanel.tsx", dir), "utf8");
+  assert.doesNotMatch(src, /\bstyle=/);
+  assert.match(src, /role="radiogroup" aria-label="Wait before alerting"/);
+  assert.match(src, /data-testid=\{`delay-\$\{id\}`\}/);
+});
+
+test("reply dialog: iOS-safe textarea (16px), tap-size buttons, the existing .dialog sheet, tokens only, no style attributes", () => {
+  assert.match(css, /(?:^|\n)\.reply-text\s*{[^}]*font-size:\s*max\(16px/);
+  assert.match(css, /\.reply-dialog \.dialog-actions button\s*{[^}]*min-height:\s*var\(--tap\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.reply-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  assert.doesNotMatch(rules, /position:\s*fixed/, "no new fixed positioning: the dialog is the existing .backdrop/.dialog");
+  assert.match(css, /@media \(min-width: 700px\) { \.backdrop { align-items: center; } \.dialog { border-radius: var\(--radius\); } }/);
+  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const dlg = read("ReplyDialog.tsx");
+  assert.match(dlg, /class="backdrop"/);
+  assert.match(dlg, /class="dialog reply-dialog" role="dialog" aria-modal="true"/);
+  assert.match(read("PaneTerminal.tsx"), /<ReplyDialog /);
+});
+
+test("sidebar edit-order mode: tap-size move buttons, tokens only, nothing fixed or inline", () => {
+  assert.match(css, /(?:^|\n)\.order-btn\s*{[^}]*min-height:\s*var\(--tap\)[^}]*min-width:\s*var\(--tap\)/);
+  assert.match(css, /(?:^|\n)\.order-ctl\s*{[^}]*min-height:\s*var\(--tap\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.order-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  assert.doesNotMatch(rules, /position:\s*fixed/);
+  assert.doesNotMatch(readFileSync(new URL("Sidebar.tsx", dir), "utf8"), /\bstyle=/);
+});
+
+test("inline tab rename: iOS-safe input (16px), tap-size pencil and buttons, tokens only, the strip's horizontal scroll untouched", () => {
+  assert.match(css, /(?:^|\n)\.tab-rename-input\s*{[^}]*font-size:\s*max\(16px/);
+  for (const sel of [".tab-pencil", ".tab-rename-btn", ".tab-rename-input"]) assert.match(css, new RegExp(`(?:^|\\n)${sel.replace(".", "\\.")}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
+  for (const sel of [".tab-pencil", ".tab-rename-btn"]) assert.match(css, new RegExp(`(?:^|\\n)${sel.replace(".", "\\.")}\\s*{[^}]*min-width:\\s*var\\(--tap\\)`), sel);
+  const rules = [...css.matchAll(/(?:^|\n)(\.tab-(?:item|pencil|rename)[\w-]*[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  assert.match(css, /\.tablist\s*{[^}]*overflow-x:\s*auto/, "the tabs still scroll horizontally, inside the tab list");
+});
+
+test("text size: every interface step but default has a scale rule equal to uiScale(); :root defines --ui-scale: 1; html follows the scale", async () => {
+  const { UI_TEXT_IDS, uiScale } = await import("./textsize.ts");
+  assert.match(rootBlock, /--ui-scale:\s*1\s*;/);
+  for (const id of UI_TEXT_IDS.filter((x) => x !== "default")) {
+    const body = new RegExp(`(?:^|\\n)\\[data-ui-text="${id}"\\]\\s*{([^}]*)}`).exec(css)?.[1] ?? "";
+    assert.equal(Number(/--ui-scale:\s*([\d.]+)\s*;/.exec(body)?.[1]), uiScale(id), id);
+  }
+  assert.match(css, /(?:^|\n)html\s*{[^}]*font-size:\s*calc\(100% \* var\(--ui-scale\)\)/);
+  assert.ok(css.indexOf('[data-ui-text="large"]') > css.indexOf(":root {"), "the scale rules come after :root (equal specificity: the later wins)");
+});
+
+test("text size: --tap and --row-h follow the scale in the fine AND the coarse rule, and the coarse --tap is at least 44px at scale 1", () => {
+  assert.match(rootBlock, /--tap:\s*calc\(30px \* var\(--ui-scale\)\)/);
+  assert.match(rootBlock, /--row-h:\s*calc\(24px \* var\(--ui-scale\)\)/);
+  const coarse = /@media \(pointer: coarse\) \{ :root \{([^}]*)\} \}/.exec(css)?.[1] ?? "";
+  const tap = /--tap:\s*calc\((\d+)px \* var\(--ui-scale\)\)/.exec(coarse);
+  assert.ok(tap && Number(tap[1]) >= 44, "touch target stays at least 44px at scale 1");
+  assert.match(coarse, /--row-h:\s*calc\(40px \* var\(--ui-scale\)\)/);
+});
+
+test("text size: the cell-header container queries are in rem (they shift with the bigger header); no inline style, no raw colour in the new rules", () => {
+  assert.match(css, /@container \(max-width: 28\.75rem\) \{ \.cell-head-cell \.pill:not\(\.pill-control\)/);
+  assert.match(css, /@container \(max-width: 23\.75rem\) \{ \.cell-head-cell \.chip-size/);
+  assert.doesNotMatch(css, /@container \(max-width: \d+px\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\[data-ui-text[^{\n]*|html)\s*{([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(/);
+});
+
+test("settings Text size chips: the delay chips' markup (tap-size, accent when checked), no inline style, no raw colour", () => {
+  const src = readFileSync(new URL("ChipGroup.tsx", dir), "utf8"); // the chips' markup moved out of SettingsPanel into the shared ChipGroup
+  assert.match(src, /class="delay-chip" data-testid=\{`\$\{testPrefix\}-\$\{id\}`\}/);
+  assert.match(css, /(?:^|\n)\.delay-chip\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(css, /\.delay-chip\[aria-checked="true"\]\s*{[^}]*background:\s*var\(--accent\)/);
+  assert.doesNotMatch(src, /\bstyle=/);
+});
+
+test("text size: the seven extra keys may shrink (min-width: 0) so the row fits a phone at Extra large (7 x the scaled --tap would overflow)", () => {
+  assert.match(css, /\.extra-keys button\s*{[^}]*flex:\s*1;[^}]*min-width:\s*0/);
+});
+
+test("text size: a hovered chosen chip keeps its accent background (the generic button hover is darker than the chip's dark text allows), and settings rows are spaced", () => {
+  assert.match(css, /\.delay-chip\[aria-checked="true"\]:hover:not\(:disabled\)\s*{[^}]*background:\s*var\(--accent\)/);
+  assert.match(css, /\.settings-row \+ \.settings-row\s*{[^}]*margin-top:\s*var\(--space-3\)/);
+});
+
+test("usage alert switch: its own status line, tap-size button, exact hint, tokens only, no inline style", () => {
+  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const src = read("UsageAlertControl.tsx");
+  assert.match(src, /One alert per window at 90 %\. Stale readings never alert\./);
+  assert.match(src, /data-testid="usage-alert-switch" aria-pressed=/);
+  assert.match(src, /role="status" data-testid="usage-alert-status"/);
+  assert.doesNotMatch(src, /\bstyle=|dangerouslySetInnerHTML|settingsStatus/);
+  assert.match(css, /(?:^|\n)\.usage-alert-switch\s*{[^}]*min-height:\s*var\(--tap\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.usage-alert-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  assert.match(read("app.css"), /\/\* usage alert \*\//, "its own CSS block (the banner comment)");
+  assert.match(read("SettingsPanel.tsx"), /id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl/);
+});
+
+test("quota guard row: switch and chip testids, status line, summary lines in the row and in Usage, tap-size, tokens only, text nodes, no inline style", () => {
+  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const src = read("QuotaGuardControl.tsx");
+  assert.match(src, /data-testid="quota-guard-switch" aria-pressed=/);
+  assert.match(src, /data-testid=\{`quota-guard-\$\{p\}`\}/);
+  assert.match(src, /role="status" data-testid="quota-guard-status"/);
+  assert.match(src, /Off: agents run on and may fail at the limit/);
+  assert.match(src, /<p id="quota-guard-note" class="quota-guard-note">Agents wait instead of failing when a quota window is nearly used up, and carry on by themselves after the reset\. The Claude 7-day window pauses at 99 % at the earliest\.<\/p>/);
+  assert.match(src, /aria-describedby="quota-guard-note"/);
+  assert.match(src, /quota-guard-summary-\$\{/);
+  const panel = read("SettingsPanel.tsx");
+  assert.match(panel, /id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl/);
+  assert.match(src, /data-testid=\{`quota-summary-\$\{source\}`\}/);
+  assert.match(panel, /<QuotaSummaryLine source="claude" \/>/);
+  assert.match(panel, /<QuotaSummaryLine source="ollama" \/>/);
+  for (const f of ["QuotaGuardControl.tsx", "quotaguard.ts"]) assert.doesNotMatch(read(f), /\bstyle=|dangerouslySetInnerHTML/, f);
+  for (const sel of [".quota-guard-switch", ".quota-guard-chip"]) assert.match(css, new RegExp(`(?:^|\\n)\\${sel}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
+  const rules = [...css.matchAll(/(?:^|\n)(\.quota-guard-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
+  assert.match(read("app.css"), /\/\* quota guard \*\//, "its own CSS block (the banner comment)");
+});
+
+test("quick replies editor: iOS-safe input (16px), tap-size buttons, tokens only, no inline style", () => {
+  assert.match(css, /(?:^|\n)\.quick-input\s*{[^}]*font-size:\s*max\(16px/);
+  for (const sel of [".quick-input", ".quick-btn", ".quick-add"]) assert.match(css, new RegExp(`(?:^|\\n)\\${sel}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
+  assert.match(css, /(?:^|\n)\.quick-btn\s*{[^}]*min-width:\s*var\(--tap\)/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.quick-(?:editor|edit|input|btn|add|problem|status|note|count)[\w-]*[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+  assert.doesNotMatch(readFileSync(new URL("QuickRepliesEditor.tsx", dir), "utf8"), /\bstyle=/);
+});
+
+test("snooze and quiet hours: tap-size buttons and chip, an iOS-safe time input (16px), tokens only, no inline style", () => {
+  assert.match(css, /(?:^|\n)\.snooze-btn, \.quiet-switch\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(css, /(?:^|\n)\.quiet-input\s*{[^}]*min-height:\s*var\(--tap\)[^}]*font-size:\s*max\(16px/);
+  assert.match(css, /@media \(pointer: coarse\) { \.alert-chip { min-height: var\(--tap\); } }/);
+  const rules = [...css.matchAll(/(?:^|\n)(\.(?:snooze|quiet|alert-chip)[\w-]*[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
+  assert.ok(rules.length > 0);
+  assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+  assert.doesNotMatch(readFileSync(new URL("SnoozeControls.tsx", dir), "utf8"), /\bstyle=/);
+});
+
+// --- terminal backgrounds (spec rev 2, T5): ONE `/* backgrounds` block at the END of app.css; nothing outside `.main[data-bg]` / `[data-bgp=` may match without a background ---
+const rawCss = readFileSync(new URL("app.css", dir), "utf8");
+const bgAt = rawCss.indexOf("/* backgrounds");
+const bgEnd = rawCss.indexOf("/* end backgrounds */");
+const bgBlock = stripComments(rawCss.slice(bgAt, bgEnd)); // between the markers: a later block (T7's settings swatches) is not part of it
+const beforeBg = stripComments(rawCss.slice(0, bgAt));
+const rulesOf = (text: string): { sel: string; body: string; at: number }[] => [...text.matchAll(/([^{}]+){([^{}]*)}/g)].map((m) => ({ sel: m[1].trim(), body: m[2].trim(), at: m.index }));
+const BG_RULES = rulesOf(bgBlock);
+/** Splits a selector list at the commas outside parentheses. */
+function topLevel(sel: string): string[] {
+  const out: string[] = [];
+  let depth = 0, from = 0;
+  for (let i = 0; i < sel.length; i++) {
+    if (sel[i] === "(") depth++;
+    else if (sel[i] === ")") depth--;
+    else if (sel[i] === "," && depth === 0) { out.push(sel.slice(from, i).trim()); from = i + 1; }
+  }
+  return [...out, sel.slice(from).trim()];
+}
+
+test("backgrounds: one block between the /* backgrounds and /* end backgrounds */ markers, and every rule in it is `.main[data-bg]...` or `[data-bgp=...]`", () => {
+  assert.ok(bgAt > 0 && bgEnd > bgAt && rawCss.indexOf("/* backgrounds", bgAt + 1) === -1, "one block");
+  assert.ok(BG_RULES.length >= 8, `${BG_RULES.length} rules`);
+  for (const { sel } of BG_RULES) for (const part of topLevel(sel)) assert.match(part, /^(?:\.main\[data-bg\]|\[data-bgp="[1-4]"\])/, part);
+});
+
+test("backgrounds: nothing before the block mentions data-bg (an owner with no background gets today's CSS)", () => {
+  assert.doesNotMatch(beforeBg, /data-bg|--bg-veil|--bg-image/);
+});
+
+test("backgrounds: the [data-bgp] rules declare ONLY --bg-image, --bg-size and --bg-repeat, from palette tokens (color-mix over var(--...)), four presets", () => {
+  const presets = BG_RULES.filter((r) => r.sel.startsWith("[data-bgp="));
+  assert.deepEqual(presets.map((r) => r.sel), [1, 2, 3, 4].map((n) => `[data-bgp="${n}"]`));
+  for (const { sel, body } of presets) {
+    const props = body.split(";").map((d) => d.slice(0, d.indexOf(":")).trim()).filter(Boolean);
+    assert.deepEqual(props, ["--bg-image", "--bg-size", "--bg-repeat"], sel);
+    assert.match(body, /var\(--/, sel);
+    assert.deepEqual(colorLiterals(body), [], sel);
+  }
+});
+
+test("backgrounds: the veil shorthand is one picture layer under ONE translucent veil over --bg", () => {
+  const main = BG_RULES.find((r) => r.sel === ".main[data-bg]");
+  assert.ok(main, ".main[data-bg] exists");
+  assert.match(main.body, /--bg-veil:\s*color-mix\(in srgb, var\(--term-bg\) \d+%, transparent\)/);
+  assert.match(main.body, /background:\s*linear-gradient\(var\(--bg-veil\), var\(--bg-veil\)\), var\(--bg-image, none\) center \/ var\(--bg-size, cover\) var\(--bg-repeat, no-repeat\), var\(--bg\)/);
+});
+
+test("backgrounds: every terminal layer is transparent !important (xterm 6 writes an inline background); headers, placeholders and the History overlay are NOT in the list", () => {
+  const t = BG_RULES.find((r) => r.sel.startsWith(".main[data-bg] :is("));
+  assert.ok(t, "the transparent rule exists");
+  for (const s of [".pane:not(.pane-placeholder)", ".cell-body:not(.cell-placeholder)", ".term-frame", ".term-wrap", ".term-wrap .xterm", ".term-wrap .xterm-viewport", ".term-wrap .xterm-scrollable-element"]) assert.ok(t.sel.includes(s), s);
+  assert.match(t.body, /^background:\s*transparent !important;?$/);
+  for (const never of ["cell-head", "scroll-overlay", "pane-switcher", "tabstrip"]) assert.ok(!bgBlock.includes(`.${never}`), never);
+  assert.match(css, /(?:^|\n)\.pane-placeholder\s*{\s*background:\s*var\(--surface\)/, "a placeholder keeps --surface");
+  assert.match(css, /(?:^|\n)\.scroll-overlay\s*{[^}]*background:\s*var\(--term-bg\)/);
+});
+
+test("backgrounds: only the hint TEXT boxes get an opaque --term-bg (the frame hint's span, a shrink-wrapped pane hint), never a full-width stripe", () => {
+  assert.ok(BG_RULES.some((r) => r.sel === ".main[data-bg] .frame-hint > span, .main[data-bg] .pane-hint" && /background:\s*var\(--term-bg\)/.test(r.body)));
+  assert.ok(BG_RULES.some((r) => r.sel === ".main[data-bg] .pane-hint" && /width:\s*fit-content/.test(r.body)));
+  assert.ok(!BG_RULES.some((r) => /\.frame-hint(?!\s*>)/.test(r.sel)), "no rule paints the full-width .frame-hint itself");
+});
+
+test("backgrounds: inside the block only `.main[data-bg]` itself carries a background other than `transparent !important` and the hints' var(--term-bg)", () => {
+  for (const { sel, body } of BG_RULES) {
+    for (const d of body.split(";").map((x) => x.trim()).filter((x) => /^background(?:-\w+)?\s*:/.test(x))) {
+      const ok = sel === ".main[data-bg]"
+        || (sel.startsWith(".main[data-bg] :is(") && d === "background: transparent !important")
+        || ((sel === ".main[data-bg] .frame-hint > span, .main[data-bg] .pane-hint") && d === "background: var(--term-bg)");
+      assert.ok(ok, `${sel} { ${d} }`);
+    }
+  }
+});
+
+test("backgrounds: the veil rules come AFTER the opaque terminal rules they override (cascade order)", () => {
+  for (const sel of [".pane", ".cell-body", ".term-frame", ".term-wrap", ".term-wrap .xterm, .term-wrap .xterm-viewport"]) {
+    const at = css.search(new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*{`));
+    assert.ok(at >= 0 && at < css.indexOf(".main[data-bg]"), sel);
+  }
+});
+
+test("GUARD backgrounds: the existing opaque terminal rules are untouched", () => {
+  assert.match(css, /(?:^|\n)\.term-wrap\s*{[^}]*overflow: hidden; width: var\(--fw, 640px\); height: var\(--fh, 384px\); background: var\(--term-bg\);/);
+  assert.match(css, /(?:^|\n)\.term-wrap \.xterm, \.term-wrap \.xterm-viewport\s*{\s*background-color:\s*var\(--term-bg\) !important;/);
+  assert.match(css, /(?:^|\n)\.term-frame\s*{[^}]*border-radius: var\(--radius\); background: var\(--term-bg\);/);
+  assert.match(css, /(?:^|\n)\.pane\s*{[^}]*border: 1px solid var\(--line\); background: var\(--bg\);/);
+  assert.match(css, /(?:^|\n)\.main\s*{ flex: 1; min-height: 0; position: relative; background: var\(--bg\); }/);
+});
+
+test("GUARD backgrounds: no backdrop-filter and no background-attachment anywhere in app.css", () => {
+  assert.doesNotMatch(css, /backdrop-filter/);
+  assert.doesNotMatch(css, /background-attachment/);
+});
+
+// --- Settings > Background (T7): the swatches and the controls ---
+const swatchBlock = stripComments(rawCss.slice(rawCss.indexOf("/* background settings"), rawCss.indexOf("/* end background settings */")));
+const SWATCH_RULES = rulesOf(swatchBlock);
+
+test("background settings: its own block after the backgrounds block, every selector is a .bg- class (swatches only inside .settings-panel), tokens only, tap size on the controls", () => {
+  assert.ok(rawCss.indexOf("/* background settings") > bgEnd, "after the end marker: it refers to the --bg-* properties the first block defines");
+  assert.ok(SWATCH_RULES.length >= 6);
+  for (const { sel, body } of SWATCH_RULES) {
+    for (const part of topLevel(sel)) assert.match(part, /^(?:\.bg-|\.settings-panel \.bg-swatch)/, part);
+    assert.deepEqual(colorLiterals(body), [], sel);
+  }
+  assert.match(swatchBlock, /\.settings-panel \.bg-swatch,[^{]*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(swatchBlock, /\.bg-pick, \.bg-remove, \.bg-switch\s*{\s*min-height:\s*var\(--tap\)/);
+  assert.doesNotMatch(swatchBlock, /backdrop-filter|background-attachment|--bg-veil/);
+});
+
+test("background settings: the swatch paints the preset layer under the SAME veil percentage as the subtle level (it must not promise more than the terminal shows), also on hover", () => {
+  const subtle = /\.main\[data-bg\]\[data-dim="subtle"\]\s*{[^}]*--bg-veil:\s*color-mix\(in srgb, var\(--term-bg\) (\d+)%/.exec(css)?.[1];
+  assert.ok(subtle);
+  const sw = SWATCH_RULES.find((r) => r.sel.startsWith(".settings-panel .bg-swatch,"));
+  assert.ok(sw, "the swatch rule exists");
+  assert.match(sw.sel, /:hover:not\(:disabled\)/, "the generic button hover would flatten the preset");
+  assert.equal([...sw.body.matchAll(/color-mix\(in srgb, var\(--term-bg\) (\d+)%, transparent\)/g)].map((m) => m[1]).join(","), `${subtle},${subtle}`);
+  assert.match(sw.body, /var\(--bg-image, none\) center \/ var\(--bg-size, cover\) var\(--bg-repeat, no-repeat\)/);
+});
+
+test("background settings: the pressed swatch is an inset ring (the outline stays the keyboard focus ring); the picture label is focusable through its hidden input", () => {
+  assert.match(swatchBlock, /\.bg-swatch\[aria-pressed="true"\][^{]*{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--accent\)/);
+  assert.doesNotMatch(swatchBlock, /\.bg-swatch\[aria-pressed="true"\][^{]*{[^}]*outline/);
+  assert.match(swatchBlock, /\.bg-pick:focus-within\s*{[^}]*outline:/);
+  assert.match(swatchBlock, /\.bg-file\s*{[^}]*position:\s*absolute/);
+  assert.doesNotMatch(swatchBlock, /\.bg-file\s*{[^}]*display:\s*none/, "display:none would take the input out of the tab order");
+});
+
+test("background settings: the picture label is positioned, so its absolutely placed 1px input stays inside it (no panel scroll on focus)", () => {
+  assert.match(swatchBlock, /(?:^|\n)\.bg-pick\s*{[^}]*position:\s*relative/);
+});

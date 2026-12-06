@@ -1,0 +1,765 @@
+// One authenticated WebSocket connection: parse (Task 4's parseClientMsg),
+// rate-limit term.input by DROPPING (never killing the connection), route to the
+// hub and the stream manager, and keep the session's stream children alive only
+// while the cookie session is still valid (spec: streams flow without client
+// messages, so a timer checks stillValid periodically). Errors reach the browser
+// only as {t:"error", code} (+ ref for term.*). Pings every pingMs.
+import { createHash } from "node:crypto";
+import type { RawData, WebSocket } from "ws";
+import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import { isSessionName } from "./ids.ts";
+import { IDEA_NOTE_MAX, IDEA_TEXT_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
+import type { Hub } from "./hub.ts";
+import type { Audit } from "./audit.ts";
+import type { Lifecycle, SessionProgress } from "./lifecycle.ts";
+import type { ConnStreams } from "./streams.ts";
+import type { SettingsStore } from "./settingsstore.ts";
+import { auditPut, isPutKey } from "../shared/settings.ts";
+import type { UsageService } from "./usage.ts"; // SPIKE usage meters
+import type { PushService } from "./pushservice.ts";
+import type { ViewRegistry } from "./views.ts";
+import type { TeamService } from "./team.ts";
+import type { PromptLimiter } from "./promptlimits.ts";
+import type { SettingsLimiter } from "./settingslimits.ts";
+import type { IdeasStore, IdeaInput } from "./ideasstore.ts";
+import { normalizePrompt, promptRef } from "../shared/prompt.ts";
+import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
+import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
+
+export interface Limits {
+  loginMax: number; // attempts per source address per window
+  globalLoginMax: number; // attempts per window over all sources (a proxy hides the real address)
+  loginWindowMs: number;
+  sessionTtlMs: number;
+  sessionMax: number;
+  maxUrlLength: number;
+  inputPerSec: number; // term.input messages per second; over-limit input is dropped, never kills the connection
+  wsMaxPayloadBytes: number; // must cover a 1 MB paste plus its JSON envelope
+  maxWsConnections: number;
+  pingMs: number;
+  stillValidMs: number; // the session-validity check interval (stream children die with the session)
+  msgPerSec: number; // ALL messages per connection per second; excess dropped, ONE limit error per second
+  maxTreeSubs: number; // tree subscriptions per connection
+  sendBufferMaxBytes: number; // whole-connection send buffer cap (pane frames are capped per pane at 1 MB, this is the backstop)
+  promptPerMin: number; // pane.prompt per login-session (browser fingerprint) per minute
+  promptGapMs: number; // the spacing between two prompts of one login-session
+  promptGlobalPerMin: number; // pane.prompt per minute over the whole server
+  settingsPerSec: number; // settings.order/settings.put per login-session per second (settings put groundwork)
+  settingsPerMin: number; // settings.order/settings.put per login-session per minute
+  tabRenamePerMin: number; // tab.rename per login-session per minute (tab rename spec)
+  tabRenameGapMs: number; // the spacing between two renames of one login-session
+  tabRenameGlobalPerMin: number; // tab.rename per minute over the whole server
+  ideasPerSec: number; // ideas.add/set/drop per login-session per second (ideas view spec)
+  ideasPerMin: number; // ideas.add/set/drop per login-session per minute
+  backgroundPerSec: number; // background picture uploads per login-session per second (terminal backgrounds spec)
+  backgroundPerMin: number; // background picture uploads per login-session per minute
+}
+
+/** ONE predicate for sub AND writes: a running or disconnected session can use the ideas view. */
+export const ideaSessionUsable = (state: SessionState): boolean => state === "running" || state === "disconnected";
+
+export const DEFAULT_LIMITS: Limits = {
+  loginMax: 10,
+  globalLoginMax: 50,
+  loginWindowMs: 10 * 60_000,
+  sessionTtlMs: 24 * 3600_000, // spec: about 24 h, not pi-command-center's 7 days
+  sessionMax: 50,
+  maxUrlLength: 2048,
+  inputPerSec: 100,
+  wsMaxPayloadBytes: 4 * 1024 * 1024, // >= 1 MB paste + JSON escaping overhead
+  maxWsConnections: 20,
+  pingMs: 30_000,
+  stillValidMs: 5_000,
+  msgPerSec: 200,
+  maxTreeSubs: 64,
+  sendBufferMaxBytes: 32 * 1024 * 1024,
+  promptPerMin: 6,
+  promptGapMs: 1500,
+  promptGlobalPerMin: 30,
+  settingsPerSec: 2,
+  settingsPerMin: 30,
+  tabRenamePerMin: 10,
+  tabRenameGapMs: 1000,
+  tabRenameGlobalPerMin: 30,
+  ideasPerSec: 2,
+  ideasPerMin: 30,
+  backgroundPerSec: 2,
+  backgroundPerMin: 6,
+};
+
+export interface Connection {
+  /** Closes the socket, unsubscribes and disposes the connection's stream children. */
+  kill(code: number, reason: string): void;
+  /** The server ended a stream of this connection (term.closed): drop its input budget. */
+  sidEnded(sid: number): void;
+}
+
+const CODES: ErrorCode[] = ERROR_CODES; // the one shared list (final wave dedup)
+
+const HISTORY_MAX_BYTES = 256 * 1024; // the history view shows the last 256 KiB
+const HISTORY_COOLDOWN_MS = 2_000; // one history read per (session, pane) per 2 s (a big text payload)
+const MAX_INPUT_SIDS = 64; // only open sids have budget entries; far above the 4-live cap
+// scroll spike: at most 4 concurrent ANSI history reads server-WIDE (keyed by the hub:
+// one state per server, never shared between test servers in one process)
+const ANSI_HISTORY_MAX_CONCURRENT = 4;
+const ansiReads = new WeakMap<object, number>();
+const HISTORY_IN_FLIGHT_MAX = 2; // concurrent pane.read replies per connection (each can be ~2 MB raw)
+const IDEA_MAX_SUBS = 4; // ideas subscriptions per connection (ideas view spec)
+const IDEA_SUB_PER_SEC = 4; // ideas.sub per connection per second: a sub FOLDS a list, so a flood must not (M2b)
+/** A wire note: '' or whitespace-only clears with '', anything else must normalise under 200. */
+const ideaNote = (raw: string): string | "bad" => (raw.trim() === "" ? "" : normalizeIdeaText(raw, IDEA_NOTE_MAX)) ?? "bad";
+const SETTING_SET_PER_SEC = 5; // settings.set per connection per second: a flood must not spam the journal or the disk
+const PUSH_MSG_PER_SEC = 5; // push.sub/add/remove/test share ONE fixed window per connection (view is exempt)
+const PUSH_TEST_COOLDOWN_MS = 10_000; // push.test once per 10 s per connection (a real send, unlike push.sub)
+// reply box: the once-per-minute prompt_limited gate, keyed by the limiter object so the
+// state is per SERVER (one limiter per server), never per connection and never per process-wide
+// for unrelated test servers
+const promptLimitedAt = new WeakMap<object, number>();
+
+// ESC sequences, C0 and C1 controls are stripped except \n and \t (plain text from
+// herdr has no colours; C1 must go too - e.g. U+009D is OSC and a hostile pane could
+// smuggle an OSC 52 clipboard read into the history view through it)
+const stripHistory = (text: string): string => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+
+const capHistoryTail = (text: string): { text: string; truncated: boolean } => {
+  if (Buffer.byteLength(text, "utf8") <= HISTORY_MAX_BYTES) return { text, truncated: false };
+  const buf = Buffer.from(text, "utf8");
+  let start = buf.length - HISTORY_MAX_BYTES;
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++; // do not start mid-codepoint
+  return { text: buf.subarray(start).toString("utf8"), truncated: true };
+};
+
+/** Maps a hub/adapter error to a code. The message text is never forwarded. */
+export function classify(err: unknown): ErrorCode {
+  const text = err instanceof Error ? err.message : "";
+  return CODES.includes(text as ErrorCode) ? (text as ErrorCode) : "failed";
+}
+
+export function runConnection(ws: WebSocket, ctx: {
+  hub: Hub;
+  lifecycle: Lifecycle;
+  connStreams: ConnStreams;
+  audit: Audit;
+  /** Rate-limited (1/s per event+code) audit for stop failures, built in http.ts. */
+  stopFailAudit: (event: string, fields: Record<string, string | number>, browser?: string) => void;
+  browserFp: string;
+  limits: Limits;
+  settings: SettingsStore; // the instance's settings store (settings panel spec)
+  usage: UsageService; // SPIKE usage meters
+  push: PushService; // push notifications (push spec)
+  views: ViewRegistry; // what the owner is looking at (view messages)
+  team: TeamService; // the team start feature (start team spec)
+  prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
+  settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
+  ideas: IdeasStore; // the ideas store (ideas view spec)
+  ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
+  tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
+  now: () => number;
+  stillValid: () => boolean;
+  /** The single send path, buffer-cap included (the 32 MiB kill lives in http.ts). */
+  send: (m: ServerMsg) => void;
+}): Connection {
+  const { hub, connStreams, audit, limits } = ctx;
+  let dead = false;
+  let pingAlive = true;
+  let windowStart = ctx.now();
+  let msgCount = 0;
+  let limitErrSent = false;
+  // history cooldown per (session, pane); stale entries are pruned on each request
+  const lastHistoryBy = new Map<string, number>();
+  // per-connection in-flight pane.read cap: each reply can be ~2 MB before capping
+  let historyInFlight = 0;
+  // per-sid term.input budget (only sids the stream manager has open; entries are
+  // removed whenever the connection learns the stream ended)
+  const openSids = new Set<number>();
+  const inputBudget = new Map<number, { count: number; windowStart: number }>();
+  const sidEnded = (sid: number) => {
+    openSids.delete(sid);
+    inputBudget.delete(sid);
+  };
+  let listUnsub: (() => void) | undefined;
+  let settingsUnsub: (() => void) | undefined;
+  let usageUnsub: (() => void) | undefined; // SPIKE usage meters
+  // per-connection settings.set budget (fixed window, like the message budget)
+  let setWindowStart = 0;
+  let setCount = 0;
+  let setLimitSent = false;
+  // per-connection push.* budget (fixed window shared by sub/add/remove/test) + test cooldown
+  let pushWindowStart = 0;
+  let pushCount = 0;
+  let pushLimitSent = false;
+  let lastPushTestAt = -Infinity;
+  // this connection's identity in the view registry (cleared in kill: logout, timeout, close)
+  const viewId = {};
+  // reply box: one prompt in flight per connection (the once-per-minute prompt_limited
+  // state lives at module scope, keyed by the limiter: per server, not per connection)
+  let promptInFlight = false;
+  // tab rename: one rename in flight per connection
+  let renameInFlight = false;
+  const treeUnsubs = new Map<string, () => void>();
+  // ideas: the per-connection subscriptions and the sha256 of the last push per session
+  const ideaSubs = new Map<string, () => void>();
+  const ideaLast = new Map<string, string>();
+  // (M2b) a small fixed window for ideas.sub: a sub runs a read + fold, unlike the cheap tree.sub
+  let ideaSubWindowStart = 0;
+  let ideaSubCount = 0;
+  let ideaSubLimitSent = false;
+  // (m5) the hub list ends a subscription whose session stopped: the 2 s poll ends with it
+  let ideasListUnsub: (() => void) | undefined;
+  const watchIdeasList = (): void => {
+    if (ideasListUnsub !== undefined) return;
+    ideasListUnsub = hub.onList(() => {
+      for (const [session, unsub] of [...ideaSubs]) {
+        const sum = hub.sessions().find((x: SessionSummary) => x.name === session);
+        if (sum === undefined || !ideaSessionUsable(sum.state)) {
+          unsub();
+          ideaSubs.delete(session);
+          ideaLast.delete(session);
+        }
+      }
+    });
+  };
+  let pingTimer: NodeJS.Timeout;
+  let validTimer: NodeJS.Timeout;
+
+  const send = (m: ServerMsg) => {
+    if (dead) return;
+    ctx.send(m); // the one send path with the whole-connection buffer cap (http.ts)
+  };
+
+  const kill = (code: number, reason: string, hard = false) => {
+    if (dead) return;
+    dead = true;
+    listUnsub?.();
+    settingsUnsub?.();
+    usageUnsub?.();
+    ctx.views.clear(viewId);
+    for (const u of treeUnsubs.values()) u();
+    treeUnsubs.clear();
+    for (const u of ideaSubs.values()) u();
+    ideaSubs.clear();
+    ideaLast.clear();
+    ideasListUnsub?.();
+    clearInterval(pingTimer);
+    clearInterval(validTimer);
+    connStreams.dispose(); // stream children never outlive their connection's session
+    if (hard) ws.terminate();
+    else if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(code, reason);
+  };
+
+  // push.* share ONE fixed window per connection (like settings.set): excess dropped, told once per second
+  const pushBudget = (): boolean => {
+    const t = ctx.now();
+    if (t - pushWindowStart >= 1000) {
+      pushWindowStart = t;
+      pushCount = 0;
+      pushLimitSent = false;
+    }
+    if (++pushCount > PUSH_MSG_PER_SEC) {
+      if (!pushLimitSent) {
+        pushLimitSent = true;
+        send({ t: "error", code: "limit", ref: "push" });
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const handle = (m: ClientMsg) => {
+    switch (m.t) {
+      case "list.sub":
+        listUnsub?.();
+        listUnsub = hub.onList((sessions) => send({ t: "list", sessions }));
+        send({ t: "list", sessions: hub.sessions() });
+        return;
+      case "tree.unsub":
+      case "tree.sub": {
+        if (m.t === "tree.sub" && treeUnsubs.size >= limits.maxTreeSubs) {
+          return send({ t: "error", code: "limit", ref: `tree:${m.session}` }); // the client can attribute it
+        }
+        treeUnsubs.get(m.session)?.();
+        treeUnsubs.delete(m.session);
+        if (m.t === "tree.unsub") return;
+        treeUnsubs.set(
+          m.session,
+          hub.onTree(m.session, (t) => {
+            if ((t as { disconnected?: true }).disconnected === true) return; // the list carries the state
+            send({ t: "tree", tree: t as SessionTree });
+          }),
+        );
+        // never silence: the last tree, or an explicit empty one for stopped/disconnected sessions
+        const tree = hub.tree(m.session) ?? { name: m.session, instance: "", workspaces: [], panes: {} };
+        send({ t: "tree", tree });
+        return;
+      }
+      case "term.open":
+        // only a stream the manager actually registered counts as open: a refused
+        // open (not_found, limit, incompatible, bad ids) must not occupy the set -
+        // and a REFUSED RE-OPEN already killed the previous stream of this sid, so
+        // its openSids/inputBudget entries are stale and must go
+        if (connStreams.open(m.sid, m.session, m.pane, m.instance)) {
+          if (openSids.size < MAX_INPUT_SIDS) openSids.add(m.sid); // bounded; the manager caps live streams at 4 anyway
+        } else {
+          sidEnded(m.sid);
+        }
+        return;
+      case "term.control":
+        connStreams.control(m.sid, false);
+        return;
+      case "term.takeover":
+        connStreams.control(m.sid, true);
+        return;
+      case "term.input":
+        connStreams.input(m.sid, m.lease, m.data);
+        return;
+      case "term.resize":
+        connStreams.resize(m.sid, m.lease, m.cols, m.rows);
+        return;
+      case "term.release":
+        connStreams.release(m.sid);
+        return;
+      case "term.close":
+        sidEnded(m.sid); // a reopened sid starts with a fresh budget
+        connStreams.close(m.sid);
+        return;
+      case "pane.history": {
+        // scrollback via pane.read (source recent); the text is never audited.
+        // Cooldown per (session, pane): another pane is never blocked by this one.
+        const hkey = `${m.session}\u0000${m.pane}`;
+        for (const [k, at] of [...lastHistoryBy]) if (ctx.now() - at >= HISTORY_COOLDOWN_MS) lastHistoryBy.delete(k);
+        const last = lastHistoryBy.get(hkey);
+        if (last !== undefined && ctx.now() - last < HISTORY_COOLDOWN_MS) {
+          return send({ t: "error", code: "limit", ref: `history:${m.session}/${m.pane}` });
+        }
+        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) {
+          return send({ t: "error", code: "limit", ref: `history:${m.session}/${m.pane}` });
+        }
+        lastHistoryBy.set(hkey, ctx.now());
+        historyInFlight++;
+        const done = () => {
+          historyInFlight--;
+        };
+        const ansi = m.ansi === true; // scroll spike: coloured history, SGR-only sanitized
+        if (ansi) {
+          const inFlight = ansiReads.get(ctx.hub) ?? 0;
+          if (inFlight >= ANSI_HISTORY_MAX_CONCURRENT) {
+            historyInFlight--; // this connection's slot is free again
+            return send({ t: "error", code: "limit", ref: `history:${m.session}/${m.pane}` });
+          }
+          ansiReads.set(ctx.hub, inFlight + 1);
+        }
+        const releaseAnsi = (): void => { if (ansi) ansiReads.set(ctx.hub, Math.max(0, (ansiReads.get(ctx.hub) ?? 1) - 1)); };
+        void ctx.hub.history(m.session, m.pane, m.instance, ansi ? { ansi: true } : undefined).then(
+          (raw) => {
+            done();
+            releaseAnsi();
+            const { text, truncated } = ansi ? capAnsiTail(sanitizeSgr(raw)) : capHistoryTail(stripHistory(raw));
+            send({ t: "pane.history", session: m.session, pane: m.pane, text, truncated });
+          },
+          (err) => {
+            done();
+            releaseAnsi();
+            send({ t: "error", code: classify(err), ref: `history:${m.session}/${m.pane}` });
+          },
+        );
+        return;
+      }
+      case "settings.order": {
+        // ONE settings limiter shared with settings.put (2/s, 30/min per login), NOT the 5/s settings.set window
+        if (!ctx.settingsLimiter.take(ctx.browserFp)) return send({ t: "error", code: "limit", ref: "settings:order" });
+        const r = ctx.settings.setOrder(m.order);
+        if (r === "ok") audit.log("settings_change", { key: "sessionOrder", count: m.order.length }, ctx.browserFp); // never the names
+        else if (r === "bad") send({ t: "error", code: "bad_request", ref: "settings:order" });
+        else if (r === "failed") send({ t: "error", code: "failed", ref: "settings:order" });
+        return; // "unchanged": no write, no push, no audit line
+      }
+      case "settings.put": {
+        const ref = `settings:${m.key}`;
+        if (!ctx.settingsLimiter.take(ctx.browserFp)) return send({ t: "error", code: "limit", ref }); // shared with settings.order
+        const r = ctx.settings.put(m.key, m.value);
+        if (r === "ok") audit.log("settings_change", { key: m.key, ...auditPut(m.key, ctx.settings.get()[m.key]) }, ctx.browserFp);
+        else if (r === "bad") send({ t: "error", code: "bad_request", ref });
+        else if (r === "failed") send({ t: "error", code: "failed", ref });
+        return; // "unchanged": nothing
+      }
+      case "team.catalog": {
+        // the catalogue ask: any failure answers roles null (the client shows nothing hostile)
+        void ctx.team.catalog().then(
+          (roles) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })) }),
+          () => send({ t: "team.catalog", roles: null }),
+        );
+        return;
+      }
+      case "settings.sub":
+        settingsUnsub?.(); // like list.sub: subscribing twice keeps ONE subscription
+        settingsUnsub = ctx.settings.onChange((s) => send({ t: "settings", settings: s }));
+        send({ t: "settings", settings: ctx.settings.get() });
+        return;
+      case "usage.sub": // SPIKE usage meters: answered at once, ONE subscription, dropped on close
+        if (usageUnsub === undefined) ctx.usage.poke(); // the first subscription wants fresh data
+        usageUnsub?.();
+        usageUnsub = ctx.usage.onChange((u) => send({ t: "usage", usage: u }));
+        send({ t: "usage", usage: ctx.usage.get() });
+        return;
+      case "settings.set": {
+        const t = ctx.now();
+        if (t - setWindowStart >= 1000) {
+          setWindowStart = t;
+          setCount = 0;
+          setLimitSent = false;
+        }
+        if (++setCount > SETTING_SET_PER_SEC) {
+          // dropped: NOT applied, NOT audited - and told at most once per second
+          if (!setLimitSent) {
+            setLimitSent = true;
+            send({ t: "error", code: "limit", ref: "settings" });
+          }
+          return;
+        }
+        const r = ctx.settings.set(m.key, m.value);
+        if (r === "ok") audit.log("settings_change", { key: m.key, value: m.value }, ctx.browserFp); // value is enum-validated by the store
+        else if (r === "bad") send({ t: "error", code: "bad_request", ref: "settings" }); // the value is never echoed
+        else if (r === "failed") send({ t: "error", code: "failed", ref: "settings" });
+        return; // "unchanged": a no-op - no push, no error, no audit line
+      }
+      case "push.sub":
+        if (!pushBudget()) return;
+        send({ t: "push.state", ...ctx.push.state(m.endpoint) });
+        return;
+      case "push.add": {
+        if (!pushBudget()) return;
+        const r = ctx.push.add(m);
+        if (r === "ok") {
+          audit.log("push_add", {}, ctx.browserFp); // never the endpoint or the keys
+          send({ t: "push.state", ...ctx.push.state(m.endpoint) });
+        } else if (r === "unavailable") {
+          send({ t: "push.state", available: false, subscribed: false });
+        } else if (r === "limit") {
+          send({ t: "error", code: "limit", ref: "push" });
+        } else if (r === "bad") {
+          send({ t: "error", code: "bad_request", ref: "push" });
+        } else {
+          send({ t: "error", code: "failed", ref: "push" });
+        }
+        return;
+      }
+      case "push.remove": {
+        if (!pushBudget()) return;
+        const removed = ctx.push.remove(m.endpoint);
+        if (removed) audit.log("push_remove", {}, ctx.browserFp); // only when something actually went
+        send({ t: "push.state", ...ctx.push.state(m.endpoint) });
+        return;
+      }
+      case "push.test": {
+        if (!pushBudget()) return;
+        const t = ctx.now();
+        if (t - lastPushTestAt < PUSH_TEST_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: "push" });
+        lastPushTestAt = t;
+        void ctx.push.test(m.endpoint).then((r) => {
+          if (r === "unknown") send({ t: "error", code: "not_found", ref: "push" });
+          else if (r === "limit") send({ t: "error", code: "limit", ref: "push" });
+          else if (r === "failed") send({ t: "error", code: "failed", ref: "push" });
+          // "ok": silent
+        });
+        return;
+      }
+      case "view": {
+        // exempt from every budget: a dropped focus change would leave a stale suppression
+        const v = m.session !== undefined && m.tab !== undefined ? { session: m.session, tab: m.tab } : undefined;
+        ctx.views.set(viewId, v);
+        return;
+      }
+      case "pane.prompt": {
+        // reply-box gates, the design's order; the text never reaches an error, an audit line or a log
+        const ref = promptRef(m.session, m.pane);
+        const norm = normalizePrompt(m.text);
+        if (!norm.ok) return send({ t: "error", code: "bad_request", ref }); // (2) no budget, no audit
+        if (promptInFlight) return send({ t: "error", code: "limit", ref }); // (3) one in flight per connection
+        if (!ctx.prompts.takeLogin(ctx.browserFp)) { // (4) shared by every connection of this login
+          const t = ctx.now();
+          const last = promptLimitedAt.get(ctx.prompts) ?? -Infinity;
+          if (t - last >= 60_000) {
+            promptLimitedAt.set(ctx.prompts, t);
+            audit.log("prompt_limited", { session: m.session }, ctx.browserFp); // at most one line per minute, whole server
+          }
+          return send({ t: "error", code: "limit", ref });
+        }
+        const gate = ctx.hub.promptGate(m.session, m.pane, m.instance, m.gen); // (5)
+        if (!gate.ok) {
+          audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: norm.text.length, result: gate.code }, ctx.browserFp);
+          return send({ t: "error", code: gate.code, ref });
+        }
+        if (!ctx.prompts.takeGlobal()) { // (6) taken last: a gate refusal never consumed it
+          audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: norm.text.length, result: "limit" }, ctx.browserFp);
+          return send({ t: "error", code: "limit", ref });
+        }
+        promptInFlight = true; // (7)
+        const text = norm.text;
+        void ctx.hub.prompt(m.session, m.pane, m.instance, m.gen, text).then(
+          () => {
+            promptInFlight = false;
+            audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: text.length, result: "ok" }, ctx.browserFp);
+            send({ t: "prompt.result", session: m.session, pane: m.pane });
+          },
+          (err: unknown) => {
+            promptInFlight = false;
+            const code = classify(err);
+            audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: text.length, result: code }, ctx.browserFp);
+            send({ t: "error", code, ref }); // send is dead-safe: the socket may already be closed
+          },
+        );
+        return;
+      }
+      case "tab.rename": {
+        // tab rename gates, the design's order; the label never reaches an error, an audit line or a log
+        const ref = tabRef(m.session, m.tab);
+        const norm = normalizeTabLabel(m.label);
+        if (!norm.ok) return send({ t: "error", code: "bad_request", ref }); // (2) no budget, no audit
+        if (renameInFlight) return send({ t: "error", code: "limit", ref }); // (3) one in flight per connection
+        if (!ctx.tabRenames.takeLogin(ctx.browserFp)) return send({ t: "error", code: "limit", ref }); // (4) no audit
+        const gate = ctx.hub.tabGate(m.session, m.tab, m.instance, norm.label, m.from); // (5)
+        if (!gate.ok) {
+          audit.log("tab_rename", { session: m.session, tab: m.tab, chars: labelChars(m.label), result: gate.code }, ctx.browserFp);
+          return send({ t: "error", code: gate.code, ref });
+        }
+        if (gate.unchanged) {
+          // the label is already its own: answered, audited, no herdr call, no global budget
+          audit.log("tab_rename", { session: m.session, tab: m.tab, chars: labelChars(m.label), result: "unchanged" }, ctx.browserFp);
+          return send({ t: "tab.rename.result", session: m.session, tab: m.tab });
+        }
+        if (!ctx.tabRenames.takeGlobal()) return send({ t: "error", code: "limit", ref }); // (6) taken last, no audit
+        renameInFlight = true; // (7)
+        const label = norm.label;
+        void ctx.hub.renameTab(m.session, m.tab, m.instance, label, m.from).then(
+          () => {
+            renameInFlight = false;
+            audit.log("tab_rename", { session: m.session, tab: m.tab, chars: labelChars(m.label), result: "ok" }, ctx.browserFp);
+            send({ t: "tab.rename.result", session: m.session, tab: m.tab }); // send is dead-safe: the socket may be gone
+          },
+          (err: unknown) => {
+            renameInFlight = false;
+            const code = classify(err);
+            audit.log("tab_rename", { session: m.session, tab: m.tab, chars: labelChars(m.label), result: code }, ctx.browserFp);
+            send({ t: "error", code, ref });
+          },
+        );
+        return;
+      }
+      case "ideas.sub": {
+        const ref = `ideas:${m.session}`;
+        const t = ctx.now();
+        if (t - ideaSubWindowStart >= 1000) {
+          ideaSubWindowStart = t;
+          ideaSubCount = 0;
+          ideaSubLimitSent = false;
+        }
+        if (++ideaSubCount > IDEA_SUB_PER_SEC) {
+          // a sub folds a list: 200 subs/s must not freeze the event loop (M2b)
+          if (!ideaSubLimitSent) {
+            ideaSubLimitSent = true;
+            send({ t: "error", code: "limit", ref });
+          }
+          return;
+        }
+        const sum = hub.sessions().find((x: SessionSummary) => x.name === m.session);
+        if (sum === undefined || !ideaSessionUsable(sum.state)) return send({ t: "error", code: "not_found", ref });
+        const replacing = ideaSubs.has(m.session);
+        ideaSubs.get(m.session)?.(); // re-subscribing replaces: ONE subscription per session
+        if (!replacing && ideaSubs.size >= IDEA_MAX_SUBS) return send({ t: "error", code: "limit", ref });
+        ideaLast.delete(m.session); // the first answer after a (re)sub is always sent
+        watchIdeasList(); // (m5) a stopped session releases its watcher on the next list change
+        ideaSubs.set(m.session, ctx.ideas.watch(m.session, (r) => {
+          if (r === undefined) return send({ t: "error", code: "failed", ref }); // unreadable: told, never silent
+          const view = viewOf(r.items);
+          const push: ServerMsg = { t: "ideas", session: m.session, items: view.items, doneTotal: view.doneTotal, skipped: r.skipped, state: r.state };
+          const hash = createHash("sha256").update(JSON.stringify(push)).digest("hex"); // fixed size, no list in memory
+          if (ideaLast.get(m.session) === hash) return; // dedupe: one push per change
+          ideaLast.set(m.session, hash);
+          send(push);
+        }));
+        return;
+      }
+      case "ideas.unsub": {
+        ideaSubs.get(m.session)?.();
+        ideaSubs.delete(m.session);
+        ideaLast.delete(m.session);
+        return; // silent: the pushes stop
+      }
+      case "ideas.add":
+      case "ideas.set":
+      case "ideas.drop": {
+        const ref = `ideas:${m.session}`;
+        if (!ctx.ideasLimiter.take(ctx.browserFp)) return send({ t: "error", code: "limit", ref }); // (1) the budget first
+        const sum = hub.sessions().find((x: SessionSummary) => x.name === m.session);
+        if (sum === undefined || !ideaSessionUsable(sum.state)) return send({ t: "error", code: "not_found", ref }); // (2)
+        let input: IdeaInput; // (3) normalise: the raw text is never written, never echoed
+        let event: "idea_add" | "idea_set" | "idea_drop";
+        let fields: Record<string, string | number>;
+        if (m.t === "ideas.add") {
+          const text = normalizeIdeaText(m.text, IDEA_TEXT_MAX);
+          if (text === undefined) return send({ t: "error", code: "bad_request", ref });
+          input = { op: "add", kind: m.kind, text };
+          event = "idea_add";
+          fields = { session: m.session, kind: m.kind };
+        } else if (m.t === "ideas.set") {
+          if (m.status !== undefined) {
+            const note = m.note !== undefined ? ideaNote(m.note) : undefined;
+            if (note === "bad") return send({ t: "error", code: "bad_request", ref });
+            input = { op: "status", id: m.id, status: m.status, ...(note !== undefined ? { note } : {}) };
+            fields = { session: m.session, status: m.status }; // status only when the message had one
+          } else if (m.text !== undefined) {
+            const text = normalizeIdeaText(m.text, IDEA_TEXT_MAX);
+            if (text === undefined) return send({ t: "error", code: "bad_request", ref });
+            input = { op: "edit", id: m.id, text };
+            fields = { session: m.session };
+          } else {
+            const note = ideaNote(m.note!); // the parser guarantees exactly one field
+            if (note === "bad") return send({ t: "error", code: "bad_request", ref });
+            input = { op: "status", id: m.id, ...(note !== undefined ? { note } : {}) };
+            fields = { session: m.session };
+          }
+          event = "idea_set";
+        } else {
+          input = { op: "drop", id: m.id };
+          event = "idea_drop";
+          fields = { session: m.session };
+        }
+        const r = ctx.ideas.append(m.session, input); // (4)
+        if (r !== "ok") return send({ t: "error", code: r === "full" ? "full" : r, ref }); // never the text in the frame
+        audit.log(event, fields, ctx.browserFp); // (5) fixed fields, never a text or a note
+        return; // the watcher's push is the success answer
+      }
+      case "session.stop": {
+        // Stop keeps its reply channel (errors only, the list carries success) and its
+        // codes; busy and the cooldown are the lifecycle's (per-name lock + global 2 s).
+        void ctx.lifecycle.stopSession(m.name, m.typedName, ctx.browserFp).then(
+          () => audit.log("session_stop", { name: m.name }, ctx.browserFp),
+          (err) => {
+            const code = classify(err);
+            ctx.stopFailAudit("session_stop_failed", { name: m.name, code }, ctx.browserFp); // never the typed text, no flood
+            send({ t: "error", code, ref: `stop:${m.name}` }); // the client can attribute it
+          },
+        );
+        return;
+      }
+      case "session.new":
+      case "session.start": {
+        // progress failed with a code IS the error channel - also for pre-flight
+        // refusals (busy/forbidden/exists/limit): the name is known, so the dialog
+        // can attribute it. Only parse failures and the message budget stay bare.
+        let sawFailed = false;
+        const prog = (p: SessionProgress) => {
+          if (p.step === "failed") sawFailed = true;
+          send({ t: "session.progress", name: m.name, ...p });
+        };
+        const fail = (err: unknown) => {
+          if (sawFailed) return;
+          const why = (err as { why?: import("../shared/team.ts").TeamWhy }).why;
+          send({ t: "session.progress", name: m.name, step: "failed", code: classify(err), ...(why !== undefined ? { why } : {}) });
+        };
+        const run = m.t === "session.new"
+          ? ctx.lifecycle.newSession({ name: m.name, cwd: (m as { cwd: string }).cwd, ...(m.team !== undefined ? { team: m.team } : {}) }, prog, ctx.browserFp)
+          : ctx.lifecycle.startSession(m.name, prog, ctx.browserFp);
+        void run.catch(fail);
+        return;
+      }
+      case "session.delete": {
+        // the lifecycle has no progress callback here: done/failed are synthesized
+        // from the promise, still as session.progress (the error channel for delete)
+        void ctx.lifecycle.deleteSession(m.name, m.typedName, ctx.browserFp).then(
+          () => send({ t: "session.progress", name: m.name, step: "done" }),
+          (err) => send({ t: "session.progress", name: m.name, step: "failed", code: classify(err) }),
+        );
+        return;
+      }
+    }
+  };
+
+  ws.on("message", (data: RawData, isBinary: boolean) => {
+    if (dead) return;
+    if (!ctx.stillValid()) return kill(1008, "session ended");
+    const t = ctx.now();
+    if (t - windowStart >= 1000) {
+      windowStart = t;
+      msgCount = 0;
+      limitErrSent = false;
+    }
+    if (++msgCount > limits.msgPerSec) {
+      // per-connection budget: drop the excess, tell the client once per second (M6: drop, never kill)
+      if (!limitErrSent) {
+        limitErrSent = true;
+        send({ t: "error", code: "limit" });
+      }
+      return;
+    }
+    let msg: ClientMsg | undefined;
+    if (!isBinary) {
+      try {
+        msg = parseClientMsg(data.toString("utf8"));
+      } catch {
+        msg = undefined; // never throw on client input
+      }
+    }
+    if (!msg) {
+      // a term.* message that is valid JSON but fails validation still carries its sid
+      // so the client can attribute the error to its stream (board contract)
+      let ref: string | undefined;
+      try {
+        const raw: unknown = JSON.parse(data.toString("utf8"));
+        const r = raw as Record<string, unknown>;
+        if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("term.") && Number.isSafeInteger(r.sid) && (r.sid as number) >= 0) ref = String(r.sid);
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("settings.")) {
+          // settings.put routes to its key, a malformed order to settings:order, anything else stays bare
+          if (r.t === "settings.put") ref = isPutKey(r.key) ? `settings:${r.key}` : "settings";
+          else if (r.t === "settings.order") ref = "settings:order";
+          else ref = "settings";
+        }
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("push.")) ref = "push"; // routable to the notifications row, endpoints never echoed
+        else if (raw && typeof raw === "object" && r.t === "pane.prompt") ref = promptRef(r.session, r.pane); // the pane when the ids are valid, else the bare prompt ref; the text is never read
+        else if (raw && typeof raw === "object" && r.t === "tab.rename") ref = tabRef(r.session, r.tab); // the tab when the ids are valid, else the bare tab ref; the label is never read
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("ideas.")) ref = isSessionName(r.session) ? `ideas:${r.session}` : "ideas"; // the session when valid; the text is never read
+        // a malformed view (or anything else) stays bare: only push/settings/term are attributable
+      } catch {
+        /* not even JSON */
+      }
+      return send(ref === undefined ? { t: "error", code: "bad_request" } : { t: "error", code: "bad_request", ref }); // malformed: refused, the socket stays open
+    }
+    const m = msg;
+    if (m.t === "term.input") {
+      // per-sid budget, ONLY for sids the stream manager has open: unopened-sid
+      // floods never occupy the map; dropped silently, never a kill
+      if (!openSids.has(m.sid)) return;
+      let b = inputBudget.get(m.sid);
+      if (b !== undefined && t - b.windowStart >= 1000) {
+        b.windowStart = t;
+        b.count = 0;
+      }
+      if (b === undefined) {
+        if (inputBudget.size >= MAX_INPUT_SIDS) return; // beyond any live stream count: drop
+        b = { count: 0, windowStart: t };
+        inputBudget.set(m.sid, b);
+      }
+      if (++b.count > limits.inputPerSec) return; // dropped silently, never a kill
+    }
+    handle(m);
+  });
+  ws.on("pong", () => {
+    pingAlive = true;
+  });
+  ws.on("error", () => kill(1011, "error"));
+  ws.on("close", () => kill(1000, "closed"));
+
+  pingTimer = setInterval(() => {
+    if (!pingAlive) return kill(1001, "ping timeout", true);
+    pingAlive = false;
+    ws.ping();
+  }, limits.pingMs);
+  pingTimer.unref();
+  validTimer = setInterval(() => {
+    if (!ctx.stillValid()) kill(1008, "session ended");
+  }, limits.stillValidMs);
+  validTimer.unref();
+
+  send({ t: "list", sessions: hub.sessions() });
+  return { kill, sidEnded };
+}

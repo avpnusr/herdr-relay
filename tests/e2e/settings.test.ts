@@ -1,0 +1,487 @@
+// E2E for the settings panel and the color palettes.
+// The DOM contract: the entry data-testid="settings-open" (sidebar footer), the panel
+// data-testid="settings-panel" (role=dialog, aria-modal, outside .shell; .shell is inert while it is open), data-testid="settings-close",
+// data-testid="settings-status" ("" / "Saved" / an error) and the radio cards palette-teal|palette-graphite|palette-contrast, each with a
+// preview element that carries its own data-palette.
+//
+// Rules of this file: only throwaway herdr sessions (the harness), and EVERY palette change is undone in a finally block: the harness
+// config dir (and with it settings.json) is shared by the tests of one file, so the next test must start in teal.
+import { test, before, after, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { BrowserContext, Page } from "playwright-core";
+import { PALETTES, type PaletteId } from "../../src/shared/settings.ts";
+import {
+  cspViolations, guardStreams, guardStreamsDroppable, openPage, openPane, ptySize, rawClient, screenText, sleep, startHarness, tabUrl,
+  takeControl, trackWs, waitTabKnown, waitUntil, type Harness, type Throwaway, type WsLog,
+} from "./harness.ts";
+
+let h: Harness;
+const contexts: BrowserContext[] = [];
+before(async () => { h = await startHarness(); });
+after(async () => { await h?.stop(); });
+afterEach(async () => { while (contexts.length) await contexts.pop()!.close().catch(() => {}); });
+
+const DESKTOP = { width: 1100, height: 800 };
+const PHONE = { width: 390, height: 800 };
+
+/** A page with the websocket traffic and the socket count recorded (a reconnect opens a new socket). */
+async function open(size = DESKTOP) {
+  const p = await openPage(h, true, size);
+  contexts.push(p.context);
+  p.page.setDefaultTimeout(15_000); // a broken feature must fail fast, not after 30 s per selector
+  const log = trackWs(p.page);
+  let sockets = 0;
+  p.page.on("websocket", () => { sockets++; });
+  return { ...p, log, sockets: () => sockets };
+}
+
+const sent = (log: WsLog, t: string) => log.sent.filter((m) => m.t === t);
+const panel = (page: Page) => page.getByTestId("settings-panel");
+
+/** The palette the page shows: the attribute the server rendered and the client keeps. */
+const htmlPalette = (page: Page) => page.evaluate(() => document.documentElement.getAttribute("data-palette"));
+/** A CSS variable of the current palette, as the browser resolved it ("" when it is not set). */
+const cssVar = (page: Page, name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+/** The status-bar meta of the page: exactly one, with the palette's color. */
+const themeColor = (page: Page) => page.evaluate(() => {
+  const metas = [...document.querySelectorAll('meta[name="theme-color"]')];
+  return { count: metas.length, content: metas[0]?.getAttribute("content") ?? "" };
+});
+/** The colors the open terminal is painted with: the background xterm paints on and the foreground of its rows. */
+const terminalColors = (page: Page) => page.evaluate(() => {
+  const wrap = document.querySelector(".main .term-wrap");
+  const bg = wrap?.querySelector(".xterm-scrollable-element");
+  const rows = wrap?.querySelector(".xterm-rows");
+  return { bg: bg ? getComputedStyle(bg).backgroundColor : "", fg: rows ? getComputedStyle(rows).color : "" };
+});
+
+/** Two color strings mean the same color ("#111315" and "rgb(17, 19, 21)" are one color). */
+const sameColor = (a: string, b: string): boolean => {
+  const rgb = (c: string): string | undefined => {
+    const hex = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c.trim());
+    if (hex) {
+      const h = hex[1].length === 3 ? hex[1].split("").map((x) => x + x).join("") : hex[1];
+      const n = parseInt(h, 16);
+      return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+    }
+    const nums = c.match(/[\d.]+/g);
+    return nums && nums.length >= 3 ? `${Math.round(Number(nums[0]))},${Math.round(Number(nums[1]))},${Math.round(Number(nums[2]))}` : undefined;
+  };
+  const x = rgb(a); const y = rgb(b);
+  return x !== undefined && y !== undefined && x === y;
+};
+
+/** The palette the server stored on disk (settings.json next to config.json). */
+const storedPalette = (): string | undefined => {
+  const file = join(h.configDir, "settings.json");
+  if (!existsSync(file)) return undefined;
+  try { return (JSON.parse(readFileSync(file, "utf8")) as { palette?: string }).palette; } catch { return "corrupt"; }
+};
+
+const openSettings = async (page: Page): Promise<void> => {
+  await page.getByTestId("settings-open").click();
+  await panel(page).waitFor({ state: "visible" });
+};
+/** The focus moves into the panel (the entry button stays inside the inert .shell until the panel takes the focus). */
+const waitFocusInPanel = (page: Page) => waitUntil("the focus to be in the panel", async () =>
+  panel(page).evaluate((el) => el.contains(document.activeElement)), 10_000);
+const closeSettings = async (page: Page): Promise<void> => {
+  await page.getByTestId("settings-close").click();
+  await panel(page).waitFor({ state: "detached" });
+};
+/** Picks a palette in the panel and waits until the page shows it. */
+const choosePalette = async (page: Page, id: PaletteId): Promise<void> => {
+  await page.getByTestId(`palette-${id}`).click();
+  await waitUntil(`the page to show the palette ${id}`, async () => (await htmlPalette(page)) === id, 15_000);
+};
+/** The status line of the panel says "Saved" once the server answered our own set. */
+const waitSaved = (page: Page) => waitUntil('the status line to say "Saved"', async () =>
+  (await page.getByTestId("settings-status").innerText().catch(() => "")).includes("Saved"), 15_000);
+
+/** Waits until the websocket traffic is quiet: no new term.resize in two consecutive checks (the fill mode resizes with a debounce). */
+const settleResizes = async (page: Page, log: WsLog): Promise<void> => {
+  let last = sent(log, "term.resize").length;
+  let quiet = 0;
+  for (let i = 0; i < 40 && quiet < 2; i++) {
+    await page.waitForTimeout(250);
+    const now = sent(log, "term.resize").length;
+    quiet = now === last ? quiet + 1 : 0;
+    last = now;
+  }
+};
+
+/** Waits until the real pty size of the pane stops moving (the fill mode resizes the real pane with a debounce). */
+const settlePtySize = async (t: Throwaway, pane: string): Promise<{ rows: number; cols: number }> => {
+  let last = ptySize(t, pane);
+  let quiet = 0;
+  for (let i = 0; i < 40 && quiet < 2; i++) {
+    await sleep(250);
+    const now = ptySize(t, pane);
+    quiet = now.cols === last.cols && now.rows === last.rows ? quiet + 1 : 0;
+    last = now;
+  }
+  return last;
+};
+
+/** Puts the shared config back into teal (the page if it is alive, the server over the websocket otherwise). */
+const restoreTeal = async (page: Page | undefined): Promise<void> => {
+  try {
+    if (page) {
+      if ((await panel(page).count()) === 0) await openSettings(page);
+      await choosePalette(page, "teal");
+    }
+  } catch { /* the page is broken: the server-side reset below still applies */ }
+  const c = await rawClient(h);
+  try { c.send({ t: "settings.set", key: "palette", value: "teal" }); } finally { c.close(); }
+  await waitUntil("the server to store teal", () => storedPalette() === "teal", 15_000).catch(() => { /* reported by its own test */ });
+};
+
+test("a: the panel opens over a controlled pane and nothing behind it is reached", async () => {
+  const { page, log } = await open();
+  try {
+    await openPane(h, page);
+    // a fresh config starts teal (no settings.json yet)
+    assert.equal(await htmlPalette(page), "teal", "a fresh config starts teal");
+    assert.equal(storedPalette(), undefined, "a fresh config has no settings.json");
+
+    await takeControl(page);
+    const size = await settlePtySize(h.session, h.session.pane); // the size must not move later either
+    const inputs = sent(log, "term.input").length;
+    const opens = sent(log, "term.open").length;
+    const resizes = sent(log, "term.resize").length;
+    const hash = await page.evaluate(() => location.hash);
+
+    await openSettings(page);
+
+    // a modal dialog outside the shell, with the shell inert behind it
+    assert.equal(await panel(page).getAttribute("role"), "dialog", "the panel is a dialog");
+    assert.equal(await panel(page).getAttribute("aria-modal"), "true", "the panel is modal");
+    assert.equal(await panel(page).getAttribute("aria-label"), "Settings", "the panel is labelled");
+    assert.equal(await panel(page).evaluate((el) => el.closest('[data-testid="shell"]') !== null), false, "the panel is not inside .shell");
+    assert.equal(await page.locator('[data-testid="shell"]').evaluate((el) => el.hasAttribute("inert")), true, ".shell is inert while the panel is open");
+    await waitFocusInPanel(page);
+
+    // the terminal keeps its mount, its lease and its size
+    assert.equal(sent(log, "term.open").length, opens, "the terminal was not opened again");
+    assert.equal(sent(log, "term.close").length, 0, "the terminal was not closed");
+    assert.equal(sent(log, "term.resize").length, resizes, "no resize was sent");
+    assert.equal(await page.locator('.main [data-testid="pane"][data-mode="control"]').count(), 1, "the pane keeps the control lease");
+
+    // typing behind the panel sends nothing
+    await page.keyboard.type("echo BEHIND");
+    await page.keyboard.press("Enter");
+    assert.equal(sent(log, "term.input").length, inputs, "no keystroke reached the pane");
+    assert.ok(!(await screenText(page)).includes("BEHIND"), "the pane did not receive the text");
+
+    // a click on the terminal behind the panel reaches nothing either
+    const box = await page.locator(".main .term-wrap").first().boundingBox();
+    assert.ok(box !== null, "the terminal is on screen");
+    await page.mouse.click(box!.x + 8, box!.y + 8);
+    assert.equal(sent(log, "term.input").length, inputs, "the click behind the panel sent nothing");
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-testid="shell"]') !== null), false, "the focus stayed out of the inert shell");
+
+    // "z" does not zoom the pane behind the panel
+    await page.keyboard.press("z");
+    assert.equal(await page.evaluate(() => location.hash), hash, "z did not zoom the pane");
+
+    // the real pty of the pane did not move
+    assert.deepEqual(ptySize(h.session, h.session.pane), size, "the pane was not resized");
+  } finally {
+    await restoreTeal(page);
+  }
+});
+
+test("b: a palette recolours the page, the status bar and the open terminal, without a resize or a reconnect", async () => {
+  const { page, log, sockets } = await open();
+  try {
+    // the fill mode off: with it on, the app resizes the real pane to the stage and its own resizes would blur "no resize"
+    await openPane(h, page, { fill: "off" });
+    await takeControl(page); // in control mode the app tells the server the terminal size: a resize would show up in the log
+    await settleResizes(page, log);
+    const before = await terminalColors(page);
+    const opens = sent(log, "term.open").length;
+    const resizes = sent(log, "term.resize").length;
+    const socketsBefore = sockets();
+
+    for (const id of ["graphite", "contrast"] as const) {
+      await openSettings(page);
+      await choosePalette(page, id);
+
+      // the page itself
+      assert.equal(await htmlPalette(page), id, `the page shows ${id}`);
+      assert.ok(sameColor(await cssVar(page, "--bg"), PALETTES[id].statusBar), `the background of ${id}`);
+      const meta = await themeColor(page);
+      assert.equal(meta.count, 1, "the page has exactly one theme-color meta");
+      assert.ok(sameColor(meta.content, PALETTES[id].statusBar), `the theme-color meta carries the status bar color of ${id} (${meta.content})`);
+
+      // the radio group
+      assert.equal(await page.getByTestId(`palette-${id}`).getAttribute("aria-checked"), "true", `${id} is checked`);
+      for (const other of ["teal", "graphite", "contrast"].filter((o) => o !== id)) {
+        assert.equal(await page.getByTestId(`palette-${other}`).getAttribute("aria-checked"), "false", `${other} is not checked`);
+      }
+      // the card carries a preview of its own palette
+      assert.equal(await page.getByTestId(`palette-${id}`).locator("[data-palette]").first().getAttribute("data-palette"), id, "the card previews its palette");
+
+      // the open terminal followed, without a resize and without a new socket
+      await waitUntil("the terminal to follow the palette", async () => {
+        const c = await terminalColors(page);
+        return sameColor(c.bg, await cssVar(page, "--term-bg")) && sameColor(c.fg, await cssVar(page, "--term-fg"));
+      }, 15_000);
+      const after = await terminalColors(page);
+      assert.notEqual(after.bg, before.bg, "the terminal background changed");
+      assert.notEqual(after.fg, before.fg, "the terminal foreground changed");
+      assert.equal(sent(log, "term.open").length, opens, "the terminal was not opened again");
+      assert.equal(sent(log, "term.resize").length, resizes, "no resize was sent");
+      assert.equal(sockets(), socketsBefore, "the websocket did not reconnect");
+
+      // the server confirmed the change
+      await waitSaved(page);
+      await closeSettings(page);
+    }
+    assert.deepEqual(await cspViolations(page), [], "the palettes need no inline style");
+  } finally {
+    await restoreTeal(page);
+  }
+});
+
+test("c: the palette survives a reload and is in the served page (no flash)", async () => {
+  const { page } = await open();
+  try {
+    await h.openWorkspace(page);
+    await openSettings(page);
+    await choosePalette(page, "graphite");
+    await waitSaved(page);
+    // the server kept it
+    await waitUntil("settings.json to hold graphite", () => storedPalette() === "graphite", 15_000);
+
+    // the served page carries it: the first bytes, not a later fetch
+    const root = await (await fetch(`${h.url}/`)).text();
+    assert.match(root, /<html[^>]*data-palette="graphite"/, "GET / carries the saved palette");
+    const unknown = await (await fetch(`${h.url}/some-unknown-path`)).text();
+    assert.match(unknown, /<html[^>]*data-palette="graphite"/, "an unknown path carries the saved palette");
+    assert.match(root, /<meta name="theme-color" content="#111315"/, "the served page has the theme-color meta of the palette");
+
+    // a reload keeps the palette and starts with the panel closed
+    await page.reload();
+    await page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
+    assert.equal(await htmlPalette(page), "graphite", "the reload keeps the palette");
+    assert.equal(await page.getByTestId("settings-panel").count(), 0, "the panel is closed after a reload");
+  } finally {
+    await restoreTeal(page);
+  }
+});
+
+test("c2: the alert delay (Notifications > Wait before alerting) persists across a reload and a second page follows it live", async () => {
+  const stored = (): string | undefined => {
+    try { return (JSON.parse(readFileSync(join(h.configDir, "settings.json"), "utf8")) as { alertDelay?: string }).alertDelay; } catch { return undefined; }
+  };
+  const checked = (page: Page, id: string) => page.getByTestId(`delay-${id}`).getAttribute("aria-checked");
+  const a = await open();
+  const b = await open();
+  try {
+    await h.openWorkspace(a.page);
+    await h.openWorkspace(b.page);
+    await openSettings(a.page);
+    await openSettings(b.page);
+    assert.equal(await checked(a.page, "2"), "true", "the default is 2 min");
+    await a.page.getByTestId("delay-5").click();
+    await waitSaved(a.page);
+    await waitUntil("settings.json to hold 5", () => stored() === "5", 15_000);
+    assert.equal(await checked(a.page, "5"), "true");
+    await waitUntil("the second page to show 5 min", async () => (await checked(b.page, "5")) === "true", 15_000);
+    assert.equal(await checked(b.page, "2"), "false");
+    assert.equal(sent(b.log, "settings.set").length, 0, "the second page only followed");
+
+    // keyboard: ArrowRight selects the next chip and saves it
+    await a.page.getByTestId("delay-5").focus();
+    await a.page.keyboard.press("ArrowRight");
+    await waitUntil("10 min to be chosen", async () => (await checked(a.page, "10")) === "true", 15_000);
+    await waitUntil("settings.json to hold 10", () => stored() === "10", 15_000);
+    await a.page.getByTestId("delay-5").click();
+    await waitUntil("settings.json to hold 5 again", () => stored() === "5", 15_000);
+
+    // a reload keeps it
+    await a.page.reload();
+    await a.page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
+    await openSettings(a.page);
+    await waitUntil("the reloaded page to show 5 min", async () => (await checked(a.page, "5")) === "true", 15_000);
+    assert.deepEqual(await cspViolations(a.page), [], "the row needs no inline style");
+  } finally {
+    const c = await rawClient(h);
+    try { c.send({ t: "settings.set", key: "alertDelay", value: "2" }); } finally { c.close(); }
+    await waitUntil("the server to store 2", () => stored() === "2", 15_000).catch(() => { /* reported by its own assertions */ });
+  }
+});
+
+test("d: Esc and Back close the panel, a redirect closes it, and the route never changes", async () => {
+  const { page } = await open();
+  try {
+    await h.openWorkspace(page);
+    // the app redirects the entry route to the focused tab: wait for the route to settle before watching it
+    await waitUntil("the route to settle", async () => (await page.evaluate(() => location.hash)).startsWith("#/s/"), 20_000);
+    const hash = await page.evaluate(() => location.hash);
+
+    // Esc closes the panel
+    await openSettings(page);
+    await waitFocusInPanel(page);
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => location.hash), hash, "Esc did not change the route");
+
+    // the browser back closes it too
+    await openSettings(page);
+    await page.goBack();
+    await panel(page).waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => location.hash), hash, "Back did not change the route");
+
+    // a navigation while the panel is open closes it
+    await openSettings(page);
+    await page.evaluate((s) => { location.hash = `#/s/${s}`; }, h.session.name);
+    await panel(page).waitFor({ state: "detached" });
+
+    // a vanishing tab closes it too: the app redirects when the tab of the route is gone
+    const f = await h.session.splitFixture();
+    await waitTabKnown(h, h.session.name, f.tab);
+    await page.goto(tabUrl(h, h.session, f.tab));
+    await page.getByTestId("cell").first().waitFor({ timeout: 20_000 });
+    await openSettings(page);
+    h.session.herdr("tab", "close", f.tab);
+    await panel(page).waitFor({ state: "detached" });
+
+    // a reload with the panel open leaves one extra history entry with the same URL (without the marker): the panel is
+    // closed after the reload and that Back press is a no-op - the app stays where it was (known limitation)
+    await openSettings(page);
+    await page.reload();
+    await page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
+    assert.equal(await page.getByTestId("settings-panel").count(), 0, "the panel is closed after the reload");
+    const after = await page.evaluate(() => location.hash);
+    await page.goBack();
+    // the app settles again (the Back is a same-URL entry: a no-op)
+    await waitUntil("the app to settle after Back", async () =>
+      (await page.getByTestId("settings-panel").count()) === 0 && (await page.getByTestId("session-row").count()) > 0, 10_000);
+    assert.equal(await page.evaluate(() => location.hash), after, "Back did not leave the app");
+    assert.ok(await page.getByTestId("session-row").count() > 0, "the app is still there after Back");
+  } finally {
+    await restoreTeal(page);
+  }
+});
+
+test("e: a second device follows the change live, also after a reconnect", async () => {
+  const a = await open();
+  // the second device gets its own context with a droppable socket (the browser's offline mode does not close an open websocket)
+  const ctxB = await h.browser.newContext({ viewport: DESKTOP, storageState: await h.storageState() });
+  contexts.push(ctxB);
+  const guard = await guardStreamsDroppable(ctxB);
+  const b = await ctxB.newPage();
+  b.setDefaultTimeout(15_000);
+  try {
+    await h.openWorkspace(a.page);
+    await h.openWorkspace(b);
+
+    // the change reaches the other device over the websocket
+    await openSettings(a.page);
+    await choosePalette(a.page, "graphite");
+    await waitUntil("the second device to follow", async () => (await htmlPalette(b)) === "graphite", 15_000);
+
+    // its socket drops and comes back
+    guard.drop();
+    await waitUntil("the second device to notice the drop", async () =>
+      (await b.getByText("Disconnected").count()) > 0, 20_000);
+    await waitUntil("the second device to reconnect", async () =>
+      (await b.getByText("Disconnected").count()) === 0, 30_000);
+
+    // and the next change still arrives (the subscription is replayed after a reconnect)
+    await choosePalette(a.page, "contrast");
+    await waitUntil("the reconnected device to follow", async () => (await htmlPalette(b)) === "contrast", 20_000);
+  } finally {
+    await restoreTeal(a.page);
+  }
+});
+
+test("f: on a phone the entry is in the drawer, the sheet is full screen and the focus returns", async () => {
+  const ctx = await h.browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true, storageState: await h.storageState() });
+  contexts.push(ctx);
+  await guardStreams(ctx); // the app lists the real sessions of the host: never open a stream to one of them
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15_000);
+  try {
+    await page.goto(`${h.url}/#/`); // a touch viewport: the sidebar is a drawer
+    await page.getByTestId("drawer-toggle").waitFor({ timeout: 20_000 });
+    assert.equal(await page.getByTestId("settings-open").isVisible(), false, "the entry is hidden while the drawer is closed");
+
+    await page.getByTestId("drawer-toggle").click();
+    await page.getByTestId("settings-open").waitFor({ state: "visible" });
+    await page.getByTestId("settings-open").click();
+    await panel(page).waitFor({ state: "visible" });
+
+    // the sheet covers the screen
+    const box = await panel(page).boundingBox();
+    assert.ok(box !== null, "the panel is on screen");
+    assert.ok(box!.width >= PHONE.width - 2 && box!.height >= PHONE.height - 2, `the sheet is not full screen (${box!.width}x${box!.height})`);
+
+    // the cards are big enough for a finger
+    const card = await page.getByTestId("palette-graphite").boundingBox();
+    assert.ok(card !== null, "the card is on screen");
+    assert.ok(card!.height >= 44, `the radio card is ${card!.height}px tall`);
+
+    // closing gives the focus back to the drawer toggle
+    await page.getByTestId("settings-close").click();
+    await panel(page).waitFor({ state: "detached" });
+    await waitUntil("the focus to return to the drawer toggle", async () =>
+      (await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))) === "drawer-toggle", 10_000);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+});
+
+test("g: the panel works with the keyboard and stores nothing in the browser", async () => {
+  const { page } = await open();
+  try {
+    await h.openWorkspace(page);
+    await openSettings(page);
+
+    // the arrow keys move AND select
+    await page.getByTestId("palette-teal").click(); // focus the selected card
+    await page.keyboard.press("ArrowRight");
+    await waitUntil("the arrow key to select graphite", async () => (await htmlPalette(page)) === "graphite", 15_000);
+    assert.equal(await page.getByTestId("palette-graphite").getAttribute("aria-checked"), "true", "graphite is checked");
+
+    // Enter and Space keep the selection (they select the focused card)
+    await page.keyboard.press("Enter");
+    await waitSaved(page);
+    assert.equal(await htmlPalette(page), "graphite", "Enter kept the selection");
+    await page.keyboard.press("ArrowRight");
+    await waitUntil("the arrow key to select contrast", async () => (await htmlPalette(page)) === "contrast", 15_000);
+    await page.keyboard.press(" ");
+    await waitSaved(page);
+    assert.equal(await htmlPalette(page), "contrast", "Space kept the selection");
+
+    // nothing new is stored in the browser
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => !["hw.sidebar", "hw.uitext", "hw.termtext"].includes(k))), [], "no new localStorage key");
+  } finally {
+    await restoreTeal(page);
+  }
+});
+
+test("h: a corrupt settings.json starts teal and the server stays alive", async () => {
+  const bad = await startHarness({ settingsFile: "{ this is not json" });
+  try {
+    const ctx = await bad.browser.newContext({ viewport: DESKTOP, storageState: await bad.storageState() });
+    await guardStreams(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.goto(`${bad.url}/#/`);
+    await page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
+    assert.equal(await htmlPalette(page), "teal", "a corrupt settings.json starts teal");
+    assert.ok(await page.getByTestId("session-row").count() > 0, "the server is alive and lists the sessions");
+    // one warning, without the content of the file
+    const log = bad.serverLog();
+    assert.ok(log.includes("settings_file_default"), "the server logged the ignored file");
+    assert.ok(!log.includes("this is not json"), "the warning does not contain the content of the file");
+    await ctx.close().catch(() => {});
+  } finally {
+    await bad.stop();
+  }
+});

@@ -1,0 +1,172 @@
+// Web Push fan-out (push spec: Subscriptions). One Alert goes to every stored
+// subscription, concurrency 4, TTL 1 h, urgency high for blocked. Pruning rule: HTTP
+// 404/410 (gone) always removes; 400/403/413 (rejected) removes a device ONLY when
+// another device of the same fan-out answered ok or gone — a server-side VAPID fault
+// (e.g. Apple's 403 BadJwtToken) must never wipe every subscription (tripwire).
+// Endpoints and keys never reach the audit lines.
+import { buildPayload, buildUsagePayload, type UsageWindow } from "../shared/push.ts";
+import type { Alert, Budget } from "./notify.ts";
+import { canonicalEndpoint } from "./pushendpoint.ts";
+import type { PushSub, PushStore } from "./pushstore.ts";
+import type { PushSender, SendOutcome } from "./pushsender.ts";
+
+const TTL_SEC = 3600;
+// 3, not 4: each send starts with a DNS lookup on libuv's 4-thread pool; a slow resolver
+// must not be able to starve the whole server's fs work (security review). The bound is
+// GLOBAL: one shared counter + FIFO queue for every deliver and test send combined.
+const MAX_INFLIGHT = 3;
+// a server-wide gate on push.test: several connections must not drain the global alert
+// budget through one test each (the ws layer keeps its own per-connection 10 s on top)
+const SERVER_TEST_COOLDOWN_MS = 10_000;
+
+export interface PushService {
+  available(): boolean;
+  state(endpoint?: string): { available: boolean; publicKey?: string; subscribed: boolean }; // publicKey only when available
+  add(s: { endpoint: string; p256dh: string; auth: string }): "ok" | "limit" | "bad" | "failed" | "unavailable";
+  remove(endpoint: string): boolean;
+  removeAll(): number;
+  count(): number; // stored subscriptions (for the failed-revoke audit)
+  deliver(a: Alert): Promise<void>;
+  deliverUsage(window: UsageWindow, pct: number): Promise<void>; // usage alert spec: a fixed vocabulary payload, same fan-out and pruning as deliver
+  test(endpoint: string): Promise<"ok" | "unknown" | "limit" | "failed">;
+}
+
+export function createPushService(o: {
+  store: PushStore;
+  sender?: PushSender; // undefined = push unavailable
+  publicKey?: string;
+  audit(event: string, fields: Record<string, string | number>): void;
+  budget: Budget;
+  now?: () => number; // default Date.now: the server-wide test cooldown needs a clock
+}): PushService {
+  const available = (): boolean => o.sender !== undefined;
+  let lastServerTestAt = -Infinity;
+
+  // ONE global send queue for the whole service: at most MAX_INFLIGHT sends in flight
+  // across ALL concurrent deliver() and test() calls; further sends wait in FIFO order.
+  // The slot transfers from the releasing send straight to the next waiter, so a late
+  // arrival can never sneak past the bound while a waiter is waking up.
+  let inflight = 0;
+  const waiting: Array<() => void> = [];
+  const acquire = async (): Promise<void> => {
+    if (inflight < MAX_INFLIGHT) {
+      inflight += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    // the slot was handed over by release(): inflight already counts this send
+  };
+  const release = (): void => {
+    const next = waiting.shift();
+    if (next === undefined) inflight -= 1;
+    else next();
+  };
+  const sendOne = async (t: PushSub, payload: string, urgency: "normal" | "high"): Promise<SendOutcome> => {
+    const sender = o.sender;
+    if (sender === undefined) return "failed"; // unreachable: callers check availability
+    await acquire();
+    try {
+      return await sender.send(t, payload, { ttl: TTL_SEC, urgency });
+    } catch {
+      return "failed"; // a rejecting sender never escapes deliver
+    } finally {
+      release();
+    }
+  };
+  const sendAll = async (targets: PushSub[], payload: string, urgency: "normal" | "high"): Promise<Map<string, SendOutcome>> => {
+    const outcomes = new Map<string, SendOutcome>();
+    await Promise.all(targets.map(async (t) => { outcomes.set(t.endpoint, await sendOne(t, payload, urgency)); }));
+    return outcomes;
+  };
+
+  // ONE shared tail for every fan-out (deliver and deliverUsage): count the outcomes, apply the tripwire/prune table, audit. Never an endpoint or a key.
+  const finish = (kind: string, subs: PushSub[], outcomes: Map<string, SendOutcome>): void => {
+    let ok = 0;
+    let failed = 0;
+    const gone: string[] = [];
+    const rejected: string[] = [];
+    for (const [endpoint, oc] of outcomes) {
+      if (oc === "ok") ok += 1;
+      else if (oc === "gone") gone.push(endpoint);
+      else if (oc === "rejected") rejected.push(endpoint);
+      else failed += 1;
+    }
+    const anyGood = ok > 0 || gone.length > 0;
+    if (rejected.length > 0 && !anyGood) o.audit("push_dropped", { why: "all_rejected" });
+    const doomed = rejected.length > 0 && anyGood ? [...gone, ...rejected] : gone;
+    const removed = doomed.length > 0 ? o.store.remove(doomed) : 0;
+    // gone = removed count; a rejected-but-kept device counts as failed
+    const keptRejected = rejected.length > 0 && !anyGood ? rejected.length : 0;
+    o.audit("push_sent", { kind, devices: subs.length, ok, gone: removed, failed: failed + keptRejected });
+    if (removed > 0) o.audit("push_pruned", { count: removed });
+  };
+
+  return {
+    available,
+
+    state(endpoint) {
+      const a = available();
+      const st = { available: a, subscribed: endpoint !== undefined && o.store.has(endpoint) };
+      return a && o.publicKey !== undefined ? { ...st, publicKey: o.publicKey } : st;
+    },
+
+    add(s) {
+      if (!available()) return "unavailable";
+      return o.store.add(s);
+    },
+
+    remove: (endpoint) => o.store.remove([endpoint]) > 0,
+
+    removeAll: () => o.store.removeAll(),
+
+    count: () => o.store.list().length,
+
+    async deliver(a) {
+      try {
+        if (!available()) return;
+        const subs = o.store.list();
+        if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
+        const payload = buildPayload(a.kind, { session: a.session, tab: a.tab, pane: a.pane });
+        if (payload === undefined) { o.audit("push_dropped", { why: "bad_id" }); return; }
+        finish(a.kind, subs, await sendAll(subs, payload, a.kind === "blocked" ? "high" : "normal"));
+      } catch {
+        /* deliver never throws: an alert is ephemeral, the next one tells the same story */
+      }
+    },
+
+    async deliverUsage(window, pct) {
+      try {
+        if (!available()) return;
+        const subs = o.store.list();
+        if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
+        const payload = buildUsagePayload(window, pct);
+        if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return; }
+        finish("usage", subs, await sendAll(subs, payload, "normal"));
+      } catch {
+        /* never throws: the next crossing tells the story */
+      }
+    },
+
+    async test(endpoint) {
+      try {
+        const sender = o.sender;
+        if (sender === undefined) return "failed";
+        if (!o.store.has(endpoint)) return "unknown"; // never touches the budget
+        const now = (o.now ?? Date.now)();
+        if (now - lastServerTestAt < SERVER_TEST_COOLDOWN_MS) return "limit"; // server-wide, BEFORE the budget
+        lastServerTestAt = now;
+        if (!o.budget.take()) return "limit";
+        const c = canonicalEndpoint(endpoint);
+        const sub = c === undefined ? undefined : o.store.list().find((s) => s.endpoint === c);
+        if (sub === undefined) return "unknown"; // raced away between has and list
+        const payload = buildPayload("test");
+        if (payload === undefined) return "failed";
+        const oc = await sendOne(sub, payload, "normal");
+        finish("test", [sub], new Map([[sub.endpoint, oc]])); // the one prune/audit tail (review item 12)
+        return oc === "ok" ? "ok" : "failed"; // gone prunes but reports failed: nothing was delivered
+      } catch {
+        return "failed";
+      }
+    },
+  };
+}

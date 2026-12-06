@@ -1,0 +1,252 @@
+// Shared settings (settings panel spec Rev 2): the palette setting, its enum and the
+// settings.json file parser. One source of truth for the server, the client and the tests.
+// Nothing here trusts file content: values outside the enum are dropped, warnings are fixed
+// strings that never echo what was read.
+import { isSessionName } from "../server/ids.ts";
+import { QUICK_REPLY_MAX, STARTER_QUICK_REPLIES, validQuickReplies } from "./quickreplies.ts";
+import { DEFAULT_QUIET, DEFAULT_SNOOZE, validQuietHours, validSnooze, type QuietHours, type Snooze } from "./quiet.ts";
+import { DEFAULT_QUOTA_GUARD, validQuotaGuard, type QuotaGuard } from "./quotaguard.ts";
+import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
+
+export const PALETTE_IDS = ["teal", "graphite", "contrast"] as const;
+export type PaletteId = (typeof PALETTE_IDS)[number];
+
+// Alert delay (alert delay spec): how long the lead must stay finished before the phone
+// buzzes. Fixed enum of minutes; "0" restores today's immediate (3 s debounce) behaviour.
+export const ALERT_DELAY_IDS = ["0", "1", "2", "5", "10", "15"] as const;
+export type AlertDelayId = (typeof ALERT_DELAY_IDS)[number];
+
+// --- the settings.put validator table (settings put groundwork) --------------------------------
+
+/** Validation context: `file` marks the file parser (lists may drop duplicates instead of refusing). */
+export interface PutCtx {
+  nowMs: number;
+  file?: boolean;
+}
+
+export interface PutDef<T> {
+  default: T;
+  valid(v: unknown, c: PutCtx): T | undefined;
+  equal(a: T, b: T): boolean;
+  audit(v: T): Record<string, string | number>;
+}
+
+/** Every key that travels over `settings.put` (later tasks add their lines here). */
+export interface PutValues {
+  usageAlert: { readonly on: boolean };
+  quickReplies: readonly string[];
+  snooze: Snooze;
+  quietHours: QuietHours;
+  quotaGuard: QuotaGuard;
+  backgrounds: Backgrounds;
+}
+export type PutKey = keyof PutValues;
+
+/** The one table used by the file parser, the wire parser and the client. */
+export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
+  usageAlert: {
+    default: Object.freeze({ on: true }),
+    valid: (v): PutValues["usageAlert"] | undefined => {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+      const r = v as Record<string, unknown>;
+      if (Object.keys(r).length !== 1 || typeof r.on !== "boolean") return undefined; // exactly the key `on`
+      return Object.freeze({ on: r.on });
+    },
+    equal: (a, b) => a.on === b.on,
+    audit: (v) => ({ on: v.on ? 1 : 0 }),
+  },
+  quickReplies: {
+    default: STARTER_QUICK_REPLIES,
+    valid: (v, c) => validQuickReplies(v, c.file === true), // the file parser dedupes, the wire refuses
+    equal: (a, b) => a.join("\n") === b.join("\n"), // stored texts contain no newlines
+    audit: (v) => ({ count: v.length }),
+  },
+  snooze: {
+    default: DEFAULT_SNOOZE,
+    valid: (v, c) => validSnooze(v, c.nowMs), // the past and over 7 days normalise to 0, never refused
+    equal: (a, b) => a.until === b.until,
+    audit: (v) => ({ until: v.until }),
+  },
+  quietHours: {
+    default: DEFAULT_QUIET,
+    valid: (v) => validQuietHours(v),
+    equal: (a, b) => a.on === b.on && a.from === b.from && a.to === b.to && a.tz === b.tz,
+    audit: (v) => ({ on: v.on ? 1 : 0, from: v.from, to: v.to }), // never the tz
+  },
+  quotaGuard: {
+    default: DEFAULT_QUOTA_GUARD,
+    valid: (v) => validQuotaGuard(v),
+    equal: (a, b) => a.on === b.on && a.percent === b.percent,
+    audit: (v) => ({ on: v.on ? 1 : 0, percent: v.percent }),
+  },
+  backgrounds: {
+    default: DEFAULT_BACKGROUNDS,
+    valid: (v) => validBackgrounds(v),
+    // whole-value put: a canonical JSON with sorted session keys, so a rebuilt key order
+    // (or another device's push) is still the same value
+    equal: (a, b) => JSON.stringify(canonBackgrounds(a)) === JSON.stringify(canonBackgrounds(b)),
+    audit: (v) => ({ count: Object.keys(v.sessions).length }),
+  },
+};
+
+/** Session keys sorted: the canonical form of a `backgrounds` value for equality. */
+const canonBackgrounds = (v: Backgrounds): unknown => ({
+  default: v.default,
+  sessions: Object.fromEntries(Object.keys(v.sessions).sort().map((k) => [k, v.sessions[k]])),
+});
+
+/** Own-property lookup only: `__proto__`, `constructor` and `toString` never reach the table. */
+export function isPutKey(k: unknown): k is PutKey {
+  return typeof k === "string" && Object.hasOwn(PUT_TABLE, k);
+}
+
+/** Validate one put; the result carries the narrowed, frozen value. */
+export function validPut(key: unknown, value: unknown, c: PutCtx): { key: PutKey; value: PutValues[PutKey] } | undefined {
+  if (!isPutKey(key)) return undefined;
+  const v = PUT_TABLE[key].valid(value, c);
+  return v === undefined ? undefined : { key, value: v };
+}
+
+const tableDefaults = (): PutValues => {
+  const out = {} as Record<PutKey, unknown>;
+  for (const k of Object.keys(PUT_TABLE) as PutKey[]) out[k] = PUT_TABLE[k].default;
+  return out as PutValues;
+};
+
+/** The table's equal through the union index (TS cannot correlate the key on its own). */
+export function putEqual(key: PutKey, a: PutValues[PutKey], b: PutValues[PutKey]): boolean {
+  return (PUT_TABLE[key] as PutDef<PutValues[PutKey]>).equal(a, b);
+}
+
+/** Audit one stored put value; the correlated entry lookup TS cannot do through the union index. */
+export function auditPut(key: PutKey, v: PutValues[PutKey]): Record<string, string | number> {
+  return (PUT_TABLE[key] as PutDef<PutValues[PutKey]>).audit(v);
+}
+
+
+export interface Settings extends PutValues {
+  palette: PaletteId;
+  alertDelay: AlertDelayId;
+  sessionOrder: readonly string[]; // session order spec: the owner's sidebar order, [] = automatic
+}
+
+// the table defaults are picked up dynamically: a later task adds one PutValues line and one
+// PUT_TABLE entry, and DEFAULT_SETTINGS gains the key without touching this line
+export const DEFAULT_SETTINGS: Settings = Object.freeze({ palette: "teal", alertDelay: "2", sessionOrder: Object.freeze([]), ...tableDefaults() });
+
+// The session order cap (session order spec): at most 200 names, ~13 KB worst case, far under the 64 KiB file cap.
+export const SESSION_ORDER_MAX = 200;
+
+/**
+ * Validate a session order (session order spec). Array-ness and length are checked BEFORE
+ * any element is touched; every element must be a session name. Duplicates refuse the value
+ * unless `dedupe` (the file parser keeps the first). Returns a frozen copy, or undefined.
+ */
+export function validSessionOrder(v: unknown, dedupe?: boolean): readonly string[] | undefined {
+  if (!Array.isArray(v) || v.length > SESSION_ORDER_MAX) return undefined;
+  const out: string[] = [];
+  for (const name of v) {
+    if (!isSessionName(name)) return undefined;
+    if (out.includes(name)) {
+      if (dedupe) continue; // the first stays
+      return undefined;
+    }
+    out.push(name);
+  }
+  return Object.freeze(out);
+}
+
+/** The finished-alert delay in ms: "0" -> 0 (the notifier's 3 s debounce), else minutes. */
+export function alertDelayMs(s: Pick<Settings, "alertDelay">): number {
+  return s.alertDelay === "0" ? 0 : Number(s.alertDelay) * 60_000;
+}
+
+// label: shown in the panel and the radio card; note: one line under it;
+// statusBar: the palette's --bg, for the <meta name="theme-color"> (css tests assert they match).
+export const PALETTES: Record<PaletteId, { label: string; note: string; statusBar: string }> = Object.freeze({
+  teal: Object.freeze({
+    label: "Herdr Teal",
+    note: "Today's dark teal look.",
+    statusBar: "#0a1418",
+  }),
+  graphite: Object.freeze({
+    label: "Graphite",
+    note: "Neutral dark greys with a blue accent.",
+    statusBar: "#111315",
+  }),
+  contrast: Object.freeze({
+    label: "High contrast",
+    note: "Black and white with strong accent colors.",
+    statusBar: "#000000",
+  }),
+});
+
+export const MAX_SETTING_VALUE_CHARS = 32;
+const PALETTE_SET = new Set<string>(PALETTE_IDS);
+const ALERT_DELAY_SET = new Set<string>(ALERT_DELAY_IDS);
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+
+/**
+ * Validate one setting from an untrusted client message or the settings file.
+ * Returns the narrowed setting, or undefined when the key is unknown or the value is not
+ * a string of at most 32 chars in the key's enum.
+ */
+export function validateSetting(
+  key: unknown,
+  value: unknown,
+): { key: "palette"; value: PaletteId } | { key: "alertDelay"; value: AlertDelayId } | undefined {
+  if (typeof key !== "string" || !isStr(value)) return undefined;
+  if (value.length === 0 || value.length > MAX_SETTING_VALUE_CHARS) return undefined;
+  if (key === "palette" && PALETTE_SET.has(value)) return { key: "palette", value: value as PaletteId };
+  if (key === "alertDelay" && ALERT_DELAY_SET.has(value)) return { key: "alertDelay", value: value as AlertDelayId };
+  return undefined;
+}
+
+const CORRUPT_WARNING = "settings.json is missing, corrupt, unreadable or holds an unknown value; using defaults";
+
+/**
+ * Parse the settings file's text. Always returns fresh settings (defaults when anything is
+ * off) plus one fixed-reason warning when the file could not be honored. Unknown keys are
+ * dropped; an object with NO known key is well-formed and silently gives defaults.
+ * Each known key is read independently: an unknown value of one key falls back to that
+ * key's default and warns, but does not reset the other key. The PUT_TABLE keys are looped
+ * after the fixed ones: a missing key keeps its default silently, an invalid one resets only
+ * that key and sets the one fixed warning; the file parser passes `file: true` (lists drop
+ * duplicates instead of refusing).
+ * The warning never contains the file's content.
+ */
+export function parseSettingsFile(text: string, nowMs: number = Date.now()): { settings: Settings; warning?: string } {
+  const defaults = (): Settings => ({ ...DEFAULT_SETTINGS });
+  let m: unknown;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    return { settings: defaults(), warning: CORRUPT_WARNING };
+  }
+  if (typeof m !== "object" || m === null || Array.isArray(m)) {
+    return { settings: defaults(), warning: CORRUPT_WARNING };
+  }
+  const rec = m as Record<string, unknown>;
+  const tableKeys = Object.keys(PUT_TABLE) as PutKey[];
+  if (rec.palette === undefined && rec.alertDelay === undefined && rec.sessionOrder === undefined && !tableKeys.some((k) => rec[k] !== undefined)) return { settings: defaults() }; // no known key: defaults, no warning
+  const out = defaults();
+  let warned = false;
+  const v = rec.palette !== undefined ? validateSetting("palette", rec.palette) : undefined;
+  if (v !== undefined && v.key === "palette") out.palette = v.value;
+  else if (rec.palette !== undefined) warned = true;
+  const d = rec.alertDelay !== undefined ? validateSetting("alertDelay", rec.alertDelay) : undefined;
+  if (d !== undefined && d.key === "alertDelay") out.alertDelay = d.value;
+  else if (rec.alertDelay !== undefined) warned = true;
+  // the file parser dedupes an order (a stale duplicate is not corruption), the wire never does
+  const o = rec.sessionOrder !== undefined ? validSessionOrder(rec.sessionOrder, true) : undefined;
+  if (o !== undefined) out.sessionOrder = o;
+  else if (rec.sessionOrder !== undefined) warned = true;
+  for (const k of tableKeys) {
+    if (rec[k] === undefined) continue; // missing: the default stays, silently
+    const v = PUT_TABLE[k].valid(rec[k], { nowMs, file: true });
+    if (v !== undefined) (out as unknown as Record<string, unknown>)[k] = v;
+    else warned = true; // invalid: only this key resets, with the one fixed warning
+  }
+  return warned ? { settings: out, warning: CORRUPT_WARNING } : { settings: out }; // unknown keys are simply not copied
+}

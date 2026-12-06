@@ -1,0 +1,342 @@
+// Client state: tiny signals (no extra dependency) for the session list, the trees and the connection, plus the
+// registry of live terminals. Everything here is a cache that the server's messages refresh (spec: the UI never
+// keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
+import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
+import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
+import type { Idea } from "../../src/shared/ideas.ts";
+import type { Settings } from "../../src/shared/settings.ts";
+import type { Usage } from "../../src/shared/usage.ts";
+import type { Connection } from "./ws.ts";
+
+export interface Signal<T> {
+  get(): T;
+  set(v: T): void;
+  subscribe(fn: () => void): () => void;
+}
+
+export function signal<T>(initial: T): Signal<T> {
+  let value = initial;
+  const subs = new Set<() => void>();
+  return {
+    get: () => value,
+    set(v) {
+      if (Object.is(v, value)) return;
+      value = v;
+      for (const fn of [...subs]) fn();
+    },
+    subscribe(fn) {
+      subs.add(fn);
+      return () => { subs.delete(fn); };
+    },
+  };
+}
+
+/** SPIKE (throwaway): the usage meters' readings, pushed by the server after `usage.sub`; "unconfigured" until the first answer. */
+export const UNKNOWN_USAGE: Usage = { ollama: { state: "unconfigured" }, claude: { state: "unconfigured" } };
+export const usage = signal<Usage>(UNKNOWN_USAGE);
+const isUsage = (u: unknown): u is Usage => {
+  const o = u as { ollama?: { state?: unknown }; claude?: { state?: unknown } } | null | undefined;
+  return typeof o?.ollama?.state === "string" && typeof o?.claude?.state === "string";
+};
+
+export const sessions = signal<SessionSummary[]>([]);
+/** False until the first `list` arrived: tells "loading" from "no sessions". */
+export const sessionsLoaded = signal(false);
+/** A Map, not an object: session names such as "constructor" must not hit Object.prototype. */
+export const trees = signal<ReadonlyMap<string, SessionTree>>(new Map());
+export const connection = signal<"up" | "down">("down");
+/** Lifecycle operations of THIS connection (new/start): a step while in flight, `failed` until dismissed. `done` clears the entry (see `finished`). */
+export interface Progress { step: "server" | "workspace" | "agent" | "team" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy }
+export const progress = signal<ReadonlyMap<string, Progress>>(new Map());
+/** The name of the last operation that reached `done`; the new-session dialog opens that session's tab and closes. */
+export const finished = signal<string | undefined>(undefined);
+/** The server's own ceiling per operation is 150 s: past that the client stops waiting, so a pending row can never stick. A TEAM start runs under 150 s + 180 s on the server: the client waits 10 s longer than that. */
+const PENDING_MAX_MS = 160_000;
+export const PENDING_MAX_TEAM_MS = OP_CEILING_MS + TEAM_EXTRA_MS + 10_000;
+
+/** The result of the last team start that reached `done` (the dialog shows it); the allowlisted shape only. Cleared by dismissProgress, a new new-session and logout. */
+export const teamResult = signal<{ name: string; result: TeamResult } | undefined>(undefined);
+/** The role catalogue the server's team script offers: `undefined` = not asked yet, `null` = teams are off (or the answer was not valid), else the roles. */
+export const teamCatalog = signal<TeamRole[] | null | undefined>(undefined);
+let catalogPending = false;
+let catalogTimer: ReturnType<typeof setTimeout> | undefined;
+const CATALOG_WAIT_MS = 5_000; // a request can be dropped by the server's message budget: do not wait for an answer forever
+const catalogDone = (): void => { catalogPending = false; clearTimeout(catalogTimer); catalogTimer = undefined; };
+const KNOWN_WHY: ReadonlySet<string> = new Set(TEAM_WHY);
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const stopTimer = (name: string): void => { clearTimeout(pendingTimers.get(name)); pendingTimers.delete(name); };
+const watch = (name: string, ms: number = PENDING_MAX_MS): void => {
+  stopTimer(name);
+  const t = setTimeout(() => {
+    pendingTimers.delete(name);
+    const p = progress.get().get(name);
+    if (p !== undefined && p.step !== "failed") setProgress(name, { step: "failed", code: "timeout" });
+  }, ms);
+  (t as { unref?(): void }).unref?.(); // a node test process must not wait for it
+  pendingTimers.set(name, t);
+};
+const setProgress = (name: string, p: Progress | undefined): void => {
+  if (p === undefined || p.step === "failed") stopTimer(name);
+  const next = new Map(progress.get());
+  if (p === undefined) next.delete(name); else next.set(name, p);
+  progress.set(next);
+};
+export const dismissProgress = (name: string): void => {
+  setProgress(name, undefined);
+  if (teamResult.get()?.name === name) teamResult.set(undefined);
+};
+/**
+ * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
+ * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one.
+ */
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[]): boolean => {
+  const team = roles !== undefined && roles.length > 0;
+  if (!send(team ? { t: "session.new", name, cwd, team: { roles: [...roles] } } : { t: "session.new", name, cwd })) return false;
+  finished.set(undefined);
+  teamResult.set(undefined);
+  setProgress(name, { step: "server" });
+  watch(name, team ? PENDING_MAX_TEAM_MS : PENDING_MAX_MS);
+  return true;
+};
+/** Asks for the team role catalogue; one request in flight, nothing when offline (the dialog asks again when it opens). */
+export function requestTeamCatalog(): void {
+  if (catalogPending) return;
+  if (!send({ t: "team.catalog" })) return;
+  catalogPending = true;
+  catalogTimer = setTimeout(catalogDone, CATALOG_WAIT_MS);
+  (catalogTimer as { unref?(): void }).unref?.();
+}
+export const sendStartSession = (name: string): boolean => {
+  if (!send({ t: "session.start", name })) return false;
+  setProgress(name, { step: "server" });
+  watch(name);
+  return true;
+};
+export const sendDeleteSession = (name: string, typedName: string): boolean => send({ t: "session.delete", name, typedName });
+
+export const lastError = signal<{ code: ErrorCode; ref?: string } | undefined>(undefined);
+
+/** What a live terminal view registers so the store can route `term.*` messages and tear it down. */
+export interface TerminalHandle {
+  onMsg(m: Extract<ServerMsg, { t: `term.${string}` }>): void;
+  /** The socket went down or came back; a terminal needs a fresh `term.open` after a reconnect (term.* is never replayed). */
+  onConnection?(up: boolean): void;
+  /** A server error attributed to this stream (`ref` = its sid): a failed open, control, takeover or resize. */
+  onError?(code: ErrorCode): void;
+  dispose(): void;
+}
+const terminals = new Map<number, TerminalHandle>();
+let sidCounter = 0;
+export const nextSid = (): number => ++sidCounter;
+/** How many streams this browser holds open right now (the status bar's n/4): registered and not closed (refused, ended). */
+export const liveStreams = signal(0);
+const closedSids = new Set<number>();
+const recount = (): void => { liveStreams.set([...terminals.keys()].filter((s) => !closedSids.has(s)).length); };
+export const registerTerminal = (sid: number, h: TerminalHandle): void => { terminals.set(sid, h); recount(); };
+export const unregisterTerminal = (sid: number): void => { terminals.delete(sid); closedSids.delete(sid); recount(); };
+/** The stream ended or was refused (term.closed, a failed open): it no longer counts as live, though its pane is still mounted. */
+export const markStreamClosed = (sid: number): void => { if (terminals.has(sid)) { closedSids.add(sid); recount(); } };
+/** The main area's own view state for the status bar: the pane that has the browser's focus and the pane under control (at most one per view). */
+export const viewState = signal<{ focused?: string; controlled?: string }>({});
+
+// Tree subscriptions, reference counted: two views of one session share one `tree.sub`.
+const treeRefs = new Map<string, number>();
+export const wantedTrees = (): string[] => [...treeRefs.keys()];
+
+/** More messages to restore after a (re)connect, computed at replay time (pushstore: `push.sub`, viewreport: `view`). They register themselves here, so store.ts imports neither. */
+export const replayHooks: (() => ClientMsg[])[] = [];
+
+/** The read subscriptions to restore after a (re)connect: the list, the settings, every wanted tree, then whatever the replay hooks add. */
+export const wantedSubs = (): ClientMsg[] => [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, ...wantedTrees().map((session): ClientMsg => ({ t: "tree.sub", session })), ...replayHooks.flatMap((h) => h())];
+
+// The live connection (set by main.tsx per login). Views send through here and never hold a socket themselves.
+let transport: Pick<Connection, "send"> | undefined;
+export const setTransport = (t: Pick<Connection, "send"> | undefined): void => { transport = t; };
+/** False if the message was dropped (offline or logged out). Nothing is queued. */
+export const send = (m: ClientMsg): boolean => transport?.send(m) ?? false;
+
+/** Subscribes the view to a session's tree; the returned function releases it. Offline, the reconnect replay sends `tree.sub`. */
+export function followTree(session: string): () => void {
+  if (wantTree(session)) send({ t: "tree.sub", session });
+  return () => { if (unwantTree(session)) send({ t: "tree.unsub", session }); };
+}
+
+/** Returns true if the caller must send `tree.sub` (first reference). */
+export function wantTree(session: string): boolean {
+  const n = treeRefs.get(session) ?? 0;
+  treeRefs.set(session, n + 1);
+  return n === 0;
+}
+
+/** Returns true if the caller must send `tree.unsub` (last reference gone). The cached tree is dropped too. */
+export function unwantTree(session: string): boolean {
+  const n = treeRefs.get(session);
+  if (n === undefined) return false;
+  if (n > 1) { treeRefs.set(session, n - 1); return false; }
+  treeRefs.delete(session);
+  dropTree(session);
+  return true;
+}
+
+function dropTree(name: string): void {
+  if (!trees.get().has(name)) return;
+  const next = new Map(trees.get());
+  next.delete(name);
+  trees.set(next);
+}
+
+/**
+ * A bare bad_request/limit carries no name. It fails only operations still at the first step ("server": nothing answered yet, so the refused message
+ * can be theirs); once the server reported a later step it cannot be theirs (e.g. a tree-subscription cap). False if there was none.
+ */
+function failInFlight(code: ErrorCode): boolean {
+  const next = new Map(progress.get());
+  let any = false;
+  for (const [name, p] of next) if (p.step === "server") { next.set(name, { step: "failed", code }); any = true; }
+  if (any) progress.set(next);
+  return any;
+}
+
+/** settingsstore.ts imports this file (the signal), so it registers its handlers here instead of being imported (no import cycle). */
+export const settingsHooks: { push?(s: Settings): void; error?(code: ErrorCode, key?: string): void; reset?(lost: boolean): void } = {};
+
+/** tabrename.ts registers its handlers here (same reason as settingsHooks). */
+export const tabHooks: { result?(m: { session: string; tab: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+
+/** pushstore.ts registers its handlers here (same reason as settingsHooks). */
+/** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
+export const ideasHooks: { push?(m: { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }): void; error?(ref: string | undefined, code: ErrorCode): void; reset?(): void; down?(): void } = {};
+export const pushHooks: { state?(s: { available: boolean; publicKey?: string; subscribed: boolean }): void; error?(code: ErrorCode): void; reset?(): void } = {};
+
+/** composer.ts registers its handlers here (same reason as settingsHooks). */
+export const promptHooks: { result?(m: { session: string; pane: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+
+/** scrollstate.ts registers here: it takes the history replies and errors of its own requests. */
+export const scrollHooks: { answer?(m: { session: string; pane: string; text: string; truncated: boolean }): boolean; error?(ref: string | undefined, code: ErrorCode): boolean; closeAll?(): void; down?(): void } = {};
+
+export function applyServerMsg(m: ServerMsg): void {
+  switch (m.t) {
+    case "list": {
+      sessions.set(m.sessions);
+      sessionsLoaded.set(true);
+      const names = new Set(m.sessions.map((s) => s.name));
+      for (const name of trees.get().keys()) if (!names.has(name)) dropTree(name); // a vanished session leaves no stale tree
+      return;
+    }
+    case "tree":
+      if (!treeRefs.has(m.tree.name)) return; // late message of a view that is already gone
+      trees.set(new Map(trees.get()).set(m.tree.name, m.tree));
+      return;
+    case "pane.history":
+      scrollHooks.answer?.(m); // the history overlay's own reply (anything else is a late answer and dropped)
+      return;
+    case "team.catalog":
+      catalogDone();
+      teamCatalog.set(m.roles === null ? null : validCatalogRoles(m.roles) ?? null); // a catalogue that does not validate is no catalogue
+      return;
+    case "session.progress": {
+      if (m.step === "done") {
+        const r = m.team === undefined ? undefined : validTeamResult(m.team);
+        if (r !== undefined) teamResult.set({ name: m.name, result: r }); // BEFORE `finished`: whoever reacts to the finish sees the result
+        setProgress(m.name, undefined);
+        finished.set(m.name);
+        return;
+      }
+      setProgress(m.name, { step: m.step, ...(m.code !== undefined ? { code: m.code } : {}), ...(m.path !== undefined ? { path: m.path } : {}), ...(m.why !== undefined && KNOWN_WHY.has(m.why) ? { why: m.why } : {}) });
+      return;
+    }
+    case "error": {
+      if (m.ref === "settings") { settingsHooks.error?.(m.code); return; } // belongs to the settings panel's status line, not the page banner
+      if (m.ref?.startsWith("settings:")) { settingsHooks.error?.(m.code, m.ref.slice("settings:".length)); return; } // a keyed setting (`settings:order`, `settings:usageAlert`): its own status line, never the banner or lastError
+      if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
+      if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
+      if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
+      if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
+      if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
+      if (m.ref?.startsWith("history:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
+      const h = m.ref !== undefined && /^\d+$/.test(m.ref) ? terminals.get(Number(m.ref)) : undefined;
+      if (h?.onError) { h.onError(m.code); return; } // belongs to a stream: not a page-level error
+      lastError.set({ code: m.code, ...(m.ref !== undefined ? { ref: m.ref } : {}) });
+      return;
+    }
+    case "settings":
+      settingsHooks.push?.(m.settings);
+      return;
+    case "tab.rename.result":
+      tabHooks.result?.({ session: m.session, tab: m.tab });
+      return;
+    case "prompt.result":
+      promptHooks.result?.({ session: m.session, pane: m.pane });
+      return;
+    case "push.state":
+      pushHooks.state?.({ available: m.available, subscribed: m.subscribed, ...(m.publicKey !== undefined ? { publicKey: m.publicKey } : {}) });
+      return;
+    case "usage":
+      if (isUsage(m.usage)) usage.set(m.usage); // a malformed push (version skew) leaves the last reading
+      return;
+    case "ideas":
+      ideasHooks.push?.({ session: m.session, items: m.items, doneTotal: m.doneTotal, skipped: m.skipped, state: m.state });
+      return;
+    default:
+      if (m.t === "term.closed") markStreamClosed(m.sid);
+      terminals.get(m.sid)?.onMsg(m); // unknown sid: a stream we already closed, drop
+  }
+}
+
+/** Which sessions the app follows in the background: every one that is up (a stopped one is released and its tree dropped). */
+export const followable = (list: SessionSummary[]): string[] =>
+  list.filter((s) => s.state === "running" || s.state === "disconnected").map((s) => s.name).sort();
+
+/** What to follow and release to go from the held sessions to the wanted ones; the others keep their subscription and cached tree. */
+export function diffFollow(held: Iterable<string>, want: string[]): { follow: string[]; release: string[] } {
+  const have = new Set(held);
+  const wanted = new Set(want);
+  return { follow: want.filter((n) => !have.has(n)), release: [...have].filter((n) => !wanted.has(n)) };
+}
+
+export function setConnection(c: "up" | "down"): void {
+  if (connection.get() === c) return;
+  connection.set(c);
+  if (c === "down") { // the progress goes to the requesting connection only: its pending rows end with it
+    for (const [n, p] of progress.get()) if (p.step !== "failed") stopTimer(n);
+    const kept = new Map([...progress.get()].filter(([, p]) => p.step === "failed"));
+    if (kept.size !== progress.get().size) progress.set(kept);
+  }
+  if (c === "down") ideasHooks.down?.(); // a write that was sent may or may not have been saved
+  if (c === "down") catalogDone(); // a catalogue answer cannot arrive on the dead socket
+  if (c === "down") scrollHooks.down?.();
+  if (c === "down") tabHooks.down?.();
+  if (c === "down") promptHooks.down?.(); // a prompt that was sent may or may not have arrived
+  if (c === "down") settingsHooks.reset?.(true); // an answer to a settings.set cannot arrive any more
+  for (const h of [...terminals.values()]) h.onConnection?.(c === "up");
+}
+
+/** Logout or an expired login: nothing of this login survives (spec: frames never persist, terminals cleared). */
+export function resetOnLogout(): void {
+  const handles = [...terminals.values()];
+  terminals.clear();
+  closedSids.clear();
+  liveStreams.set(0);
+  viewState.set({});
+  for (const h of handles) h.dispose();
+  treeRefs.clear();
+  transport = undefined;
+  sessions.set([]);
+  sessionsLoaded.set(false);
+  trees.set(new Map());
+  lastError.set(undefined);
+  for (const n of [...pendingTimers.keys()]) stopTimer(n);
+  progress.set(new Map());
+  finished.set(undefined);
+  teamResult.set(undefined);
+  teamCatalog.set(undefined);
+  catalogDone();
+  settingsHooks.reset?.(false);
+  pushHooks.reset?.();
+  ideasHooks.reset?.();
+  promptHooks.reset?.();
+  tabHooks.reset?.();
+  scrollHooks.closeAll?.();
+  usage.set(UNKNOWN_USAGE);
+  connection.set("down");
+}

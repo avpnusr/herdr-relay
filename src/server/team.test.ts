@@ -1,0 +1,342 @@
+// createTeamService with a fake fs, a fake spawn and a fake clock (start team spec, B4).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { createTeamService, parseRolesJson, teamEnv, TEAM_CATALOG_TTL_MS, TEAM_CATALOG_DEADLINE_MS, TEAM_STARTS_PER_HOUR } from "./team.ts";
+import { TEAM_SCRIPT } from "./teamtrust.ts";
+import type { TrustFs } from "./teamtrust.ts";
+
+const UID = 1000;
+const OTHER = 1001;
+const DIR = "/opt/team";
+const SCRIPT = `${DIR}/${TEAM_SCRIPT}`;
+
+const stat = (uid: number, mode: number, kind: "file" | "dir" | "symlink" = "file") => ({
+  uid, mode, isFile: () => kind === "file", isDirectory: () => kind === "dir", isSymbolicLink: () => kind === "symlink",
+});
+
+const goodFs = (): TrustFs & { readdir(p: string): Promise<string[]> } => {
+  const table: Record<string, ReturnType<typeof stat>> = {
+    "/": stat(0, 0o755, "dir"),
+    "/opt": stat(0, 0o755, "dir"),
+    [DIR]: stat(UID, 0o700, "dir"),
+    [SCRIPT]: stat(UID, 0o755),
+    [`${DIR}/lib`]: stat(UID, 0o755, "dir"),
+    [`${DIR}/lib/herdr-team-lib.sh`]: stat(UID, 0o644),
+    [`${DIR}/templates`]: stat(UID, 0o755, "dir"),
+    [`${DIR}/templates/protocol.md`]: stat(UID, 0o600),
+  };
+  // the persona chain under /home/u is healthy for ANY path a persona file asks about
+  const readdir = async (p: string): Promise<string[]> => {
+    const kids = new Set<string>();
+    for (const k of Object.keys(table)) {
+      if (k.startsWith(`${p}/`)) kids.add(k.slice(p.length + 1).split("/")[0]!);
+    }
+    return [...kids];
+  };
+  const lstat = async (p: string) => {
+    if (p === "/home/u") return stat(UID, 0o700, "dir");
+    if (p.startsWith("/home/u/")) return p.endsWith(".md") ? stat(UID, 0o600) : stat(UID, 0o700, "dir");
+    const e = table[p];
+    if (e === undefined) { const err = new Error("no") as NodeJS.ErrnoException; err.code = "ENOENT"; throw err; }
+    return e;
+  };
+  return { lstat, realpath: async (p: string) => p, readdir };
+};
+
+// the 9-role catalogue the script would print
+const ROLES = ["architect", "planner", "explorer", "backend", "frontend", "tests", "reviewer", "secrev", "debugger"];
+const catalogueJson = (roles = ROLES): string => JSON.stringify({
+  roles: roles.map((key) => ({
+    key, persona: `${key}-persona`, model: "claude-bridge/claude-opus-5-5", thinking: "high", tab: "design", lane: `lane of ${key}`, available: true,
+  })),
+});
+
+interface SpawnCall { bash: string; argv: string[]; env: NodeJS.ProcessEnv }
+interface FakeRun { code: number | null; stdout: string; truncated: boolean }
+const fakeSpawn = (outcome: (call: SpawnCall) => FakeRun) => {
+  const calls: SpawnCall[] = [];
+  const spawn = ((bash: string, argv: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+    calls.push({ bash, argv: [...argv], env: options.env });
+    const out = outcome(calls[calls.length - 1]!);
+    // a minimal stream pair: the recorded stdout is delivered as one data event, stderr is a sink
+    const stdout = { on: (event: string, cb: (d?: Buffer) => void) => { if (event === "data") setTimeout(() => cb(Buffer.from(out.stdout)), 2); } };
+    const stderr = { resume: () => {} };
+    const fake = { stdout, stderr, pid: 12345 + calls.length };
+    const proc = Object.assign(fake, {
+      on: (event: string, cb: (a?: unknown, b?: unknown) => void) => {
+        if (event === "close") setTimeout(() => cb(out.code, null), 5);
+        return proc;
+      },
+    });
+    return proc as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+  return { spawn, calls };
+};
+
+const REAL_PATH = process.env.PATH ?? "/usr/bin:/bin"; // contains pi and jq on this host
+const make = (o: { spawn?: typeof import("node:child_process").spawn; fs?: TrustFs; env?: NodeJS.ProcessEnv } = {}) => {
+  let t = 1_000_000;
+  const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+  const svc = createTeamService({
+    cfg: { teamSetupDir: DIR, sessionPath: REAL_PATH, herdrBin: "/usr/local/bin/herdr" },
+    env: o.env ?? { HOME: "/home/u" },
+    now: () => t,
+    audit: { log: (event: string, fields: Record<string, string | number> = {}) => audits.push({ event, fields }) },
+    uid: UID,
+    fs: o.fs ?? goodFs(),
+    spawn: o.spawn,
+  });
+  return { svc, audits, tick: (ms: number) => { t += ms; }, now: () => t };
+};
+
+test("constants", () => {
+  assert.equal(TEAM_CATALOG_TTL_MS, 60_000);
+  assert.equal(TEAM_CATALOG_DEADLINE_MS, 20_000);
+  assert.equal(TEAM_STARTS_PER_HOUR, 3);
+});
+
+test("parseRolesJson: exactly the seven keys, the vocabulary shapes, anything off rejects whole", () => {
+  const roles = parseRolesJson(catalogueJson())!;
+  assert.equal(roles.length, 9);
+  assert.deepEqual(Object.keys(roles[0]!).sort(), ["available", "key", "lane", "model", "persona", "tab", "thinking"]);
+  assert.equal(parseRolesJson("{}"), undefined, "no roles key");
+  assert.equal(parseRolesJson('{"roles":"x"}'), undefined);
+  assert.equal(parseRolesJson('{"roles":[],"x":1}'), undefined, "an extra top key");
+  assert.equal(parseRolesJson(catalogueJson(Array.from({ length: 17 }, (_, i) => `r${i}`))), undefined, "17 roles");
+  assert.equal(parseRolesJson(catalogueJson(["Evil"])), undefined);
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m x", thinking: "high", tab: "design", lane: "l", available: true }] })), undefined, "a model with a space");
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "../x", thinking: "high", tab: "design", lane: "l", model: "m", available: true }] })), undefined, "a persona with ..");
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "max", tab: "design", lane: "l", available: true }] })), undefined, "thinking outside the enum");
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "l", available: "yes" }] })), undefined);
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "a".repeat(300), available: true }] })), undefined, "a huge lane");
+  assert.equal(parseRolesJson(JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "a\u001bl", available: true }] })), undefined, "an ESC in the lane");
+  assert.equal(parseRolesJson("not json"), undefined);
+});
+
+test("teamEnv: the childEnv allowlist plus PATH and HERDR_BIN; HERDR_* and HERDR_TEAM_* never survive", () => {
+  const env = teamEnv(
+    { HOME: "/home/u", PATH: "/should-not-leak", HERDR_SESSION: "evil", HERDR_TEAM_TEST_UID: "5", HERDR_TEAM_AGENTS_DIR: "/x", HERDR_TEAM_MODEL_BACKEND: "evil-model", LANG: "C.UTF-8" } as NodeJS.ProcessEnv,
+    { sessionPath: "/usr/bin:/bin", herdrBin: "/usr/local/bin/herdr" },
+  );
+  assert.deepEqual( Object.keys(env).sort(), ["HERDR_BIN", "HOME", "LANG", "PATH"]);
+  assert.equal(env.PATH, "/usr/bin:/bin");
+  assert.equal(env.HERDR_BIN, "/usr/local/bin/herdr");
+});
+
+test("off: null without audit, enabled() false", async () => {
+  let t = 1_000_000;
+  const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+  const svc = createTeamService({
+    cfg: { teamSetupDir: undefined, sessionPath: "/usr/bin", herdrBin: "/herdr" },
+    env: { HOME: "/home/u" }, now: () => t, audit: { log: (event: string, fields: Record<string, string | number> = {}) => audits.push({ event, fields }) }, uid: UID,
+  });
+  assert.equal(svc.enabled(), false);
+  assert.equal(await svc.catalog(), null);
+  assert.equal(audits.length, 0);
+});
+
+test("catalog: trust failure -> null, ONE audit line, cached 60 s; valid -> entries in table order; single-flight", async () => {
+  const fs = goodFs();
+  const origLstat = fs.lstat.bind(fs);
+  fs.lstat = async (p: string) => {
+    if (p === SCRIPT) { const e = new Error("no") as NodeJS.ErrnoException; e.code = "ENOENT"; throw e; }
+    return origLstat(p); // everything else stays healthy: the FIRST failure is the script
+  };
+  const { spawn, calls } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: spawn as never, fs });
+  assert.equal(await m.svc.catalog(), null, "the script is missing: trust fails");
+  assert.equal(m.audits.length, 1);
+  assert.ok(m.audits[0]!.fields.why === "script");
+  assert.equal((await m.svc.catalog()) === null, true, "cached");
+  assert.equal(m.audits.length, 1, "no second audit inside the TTL");
+  assert.equal(calls.length, 0, "nothing was ever spawned");
+  m.tick(61_000);
+  assert.equal((await m.svc.catalog()) === null, true, "still failing after the retry");
+  assert.equal(m.audits.length, 1, "the SAME reason audits once");
+  void fs;
+});
+
+test("catalog: a valid answer returns the entries; hostile catalogues reject whole and cache the failure", async () => {
+  const { spawn: okSpawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: okSpawn as never });
+  const roles = await m.svc.catalog();
+  assert.equal(roles!.length, 9);
+  assert.equal(roles![3]!.key, "backend", "table order");
+  assert.equal(m.audits.length, 0, "success audits nothing");
+  m.tick(61_000);
+  const { spawn: badSpawn, calls: badCalls } = fakeSpawn(() => ({ code: 0, stdout: '{"roles":[]}', truncated: false }));
+  const m2 = make({ spawn: badSpawn as never });
+  assert.equal(await m2.svc.catalog(), null, "an empty catalogue rejects whole (parse)");
+  assert.ok(m2.audits.some((a) => a.event === "team_unavailable" && a.fields.why === "parse"));
+  assert.equal(badCalls.length, 1);
+  assert.equal(await m2.svc.catalog(), null, "the failure is cached");
+  assert.equal(badCalls.length, 1, "no second spawn inside the TTL");
+  m2.tick(61_000);
+  assert.equal(await m2.svc.catalog(), null, "after the TTL: retry (still bad)");
+  assert.equal(badCalls.length, 2);
+});
+
+test("catalog: exit 1, truncated stdout, an exec error -> null + the exec/parse tokens", async () => {
+  for (const [out, why] of [
+    [{ code: 1, stdout: "", truncated: false }, "exec"],
+    [{ code: 0, stdout: `${catalogueJson()}${"x".repeat(70_000)}`, truncated: false }, "parse"], // over the 64 KiB cap: runScript truncates
+    [{ code: null, stdout: "", truncated: false }, "exec"],
+  ] as const) {
+    const { spawn } = fakeSpawn(() => out as FakeRun);
+    const m = make({ spawn: spawn as never });
+    assert.equal(await m.svc.catalog(), null);
+    assert.ok(m.audits.some((a) => a.fields.why === why), `token ${why}`);
+  }
+});
+
+test("catalog: the spawn argv and env are exactly the spec (bash named, roles --json, no HERDR_*)", async () => {
+  const { spawn, calls } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: spawn as never, env: { HOME: "/home/u", HERDR_SESSION: "evil", HERDR_TEAM_MODEL_BACKEND: "x" } as NodeJS.ProcessEnv });
+  await m.svc.catalog();
+  assert.equal(calls[0]!.bash, "/usr/bin/bash");
+  assert.deepEqual(calls[0]!.argv, [SCRIPT, "roles", "--json"]);
+  assert.deepEqual(Object.keys(calls[0]!.env).sort(), ["HERDR_BIN", "HOME", "PATH"]);
+  assert.equal(calls[0]!.env.PATH, REAL_PATH, "PATH = the config sessionPath");
+  assert.equal(calls[0]!.env.HERDR_BIN, "/usr/local/bin/herdr");
+});
+
+test("catalog: pi and jq must be findable on the session PATH (no exec), else the tools token", async () => {
+  // an injectable PATH lookup: without pi and jq the catalogue is null with why: tools
+  const { spawn, calls } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: spawn as never });
+  const svc = createTeamService({
+    cfg: { teamSetupDir: DIR, sessionPath: "/nonexistent-bin", herdrBin: "/herdr" },
+    env: { HOME: "/home/u" }, now: () => m.now(), audit: { log: () => {} },
+    uid: UID, fs: goodFs(), spawn: spawn as never,
+  });
+  assert.equal(await svc.catalog(), null, "neither pi nor jq live on /nonexistent-bin");
+  assert.equal(m.audits.length, 0, "the audit collector belongs to the other service");
+  void calls;
+});
+
+test("prepare: table-order canonicalisation, unknown/unavailable/duplicate-free-empty -> roles, null catalogue -> off, persona trust failure -> off + audit", async () => {
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: spawn as never });
+  const r = await m.svc.prepare(["tests", "backend", "explorer"]);
+  assert.ok(r.ok);
+  assert.deepEqual((r as { roles: string[] }).roles, ["explorer", "backend", "tests"], "catalogue order");
+  for (const bad of [["nonesuch"], ["a", "a"]]) {
+    const rr = await m.svc.prepare(bad as string[]);
+    assert.ok(!rr.ok && rr.why === "roles", JSON.stringify(bad));
+  }
+  { // an unavailable role: a catalogue where secrev is present but not available
+    const unavailable = JSON.parse(catalogueJson()) as { roles: Array<{ key: string; available: boolean }> };
+    unavailable.roles.find((r) => r.key === "secrev")!.available = false;
+    const { spawn } = fakeSpawn(() => ({ code: 0, stdout: JSON.stringify(unavailable), truncated: false }));
+    const mu = make({ spawn: spawn as never });
+    const rr = await mu.svc.prepare(["secrev"]);
+    assert.ok(!rr.ok && rr.why === "roles", "an unavailable role");
+  }
+  assert.equal((await m.svc.prepare([])).ok, false, "a duplicate-free empty list");
+  const off = await make().svc.prepare(["backend"]);
+  assert.ok(!off.ok && off.why === "off", "no teamSetupDir: the catalogue is null");
+  // a persona trust failure: the fs rejects the persona file
+  const fsBad = goodFs();
+  (fsBad.lstat as unknown as (p: string) => Promise<unknown>) = async (p: string) => {
+    if (p.includes("agents/")) { const e = new Error("no") as NodeJS.ErrnoException; e.code = "ENOENT"; throw e; }
+    return stat(UID, 0o700, "dir");
+  };
+  const m2 = make({ spawn: spawn as never, fs: fsBad });
+  await m2.svc.catalog();
+  const pr = await m2.svc.prepare(["backend"]);
+  assert.ok(!pr.ok && pr.why === "off", "the persona chain is broken");
+  assert.ok(m2.audits.some((a) => a.event === "team_unavailable"));
+  // a hostile key never reaches a spawn
+  const m3 = make({ spawn: spawn as never });
+  const bad = await m3.svc.prepare(["a;b"] as unknown as string[]);
+  assert.ok(!bad.ok && bad.why === "roles");
+});
+
+test("take(fp): 3/hour per login AND 6/hour overall; nothing consumed on a refusal", async () => {
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const m = make({ spawn: spawn as never });
+  assert.equal(m.svc.take("a"), true);
+  assert.equal(m.svc.take("a"), true);
+  assert.equal(m.svc.take("a"), true);
+  assert.equal(m.svc.take("a"), false, "login a used 3: the 4th refused");
+  assert.equal(m.svc.take("b"), true, "login b still can (and the overall budget only counts 3)");
+  assert.equal(m.svc.take("c"), true, "the 5th overall");
+  assert.equal(m.svc.take("d"), true, "the 6th overall");
+  assert.equal(m.svc.take("e"), false, "the 7th overall refused");
+  m.tick(3600_000);
+  assert.equal(m.svc.take("a"), true, "the windows slid");
+});
+
+test("start: the exact argv, roles joined and never starting with -, the trust re-check, the deadline passes through", async () => {
+  const { spawn, calls } = fakeSpawn((call) => (call.argv[1] === "roles" ? { code: 0, stdout: catalogueJson(), truncated: false } : { code: 0, stdout: "", truncated: false }));
+  const m = make({ spawn: spawn as never });
+  await m.svc.catalog();
+  const run = await m.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["explorer", "backend"], endsAt: 1_000_000 + 123_456 });
+  assert.ok(run);
+  const c = calls.at(-1)!;
+  assert.deepEqual(c.argv, [SCRIPT, "up", "--session", "webui-test-1", "--dir", "/home/u/dev", "--roles", "explorer,backend"]);
+  // a failing trust check spawns nothing
+  const fsBad = goodFs();
+  (fsBad.lstat as unknown as (p: string) => Promise<unknown>) = async (p: string) => {
+    if (p === SCRIPT) { const e = new Error("no") as NodeJS.ErrnoException; e.code = "ENOENT"; throw e; }
+    return stat(UID, 0o700, "dir");
+  };
+  const m2 = make({ spawn: spawn as never, fs: fsBad });
+  assert.equal(await m2.svc.start({ name: "s", dir: "/d", roles: ["backend"], endsAt: 1_200_000 }), undefined);
+  assert.equal(calls.filter((x) => x.argv[1] === "up").length, 1, "no new spawn");
+});
+
+// --- B4 fix: the start re-check uses the CATALOGUE personas, not the role keys (M1) -----------------
+
+test("start re-check: personas come from the catalogue, a group-writable backend-developer.md fails, a stray backend.md is irrelevant", async () => {
+  // a catalogue whose persona names differ from the keys (the real table: backend -> backend-developer)
+  const cat = JSON.parse(catalogueJson()) as { roles: Array<{ key: string; persona: string }> };
+  for (const r of cat.roles) r.persona = `${r.key}-developer`;
+  const { spawn, calls } = fakeSpawn(() => ({ code: 0, stdout: JSON.stringify(cat), truncated: false }));
+  // the fs answers for ANY /home/u path: a group-writable backend-developer.md
+  const fsGood = goodFs();
+  const origLstat = fsGood.lstat.bind(fsGood);
+  fsGood.lstat = async (p: string) => {
+    if (p === "/home/u/.pi/agent/agents/backend-developer.md") return stat(UID, 0o660, "file"); // group-writable
+    return origLstat(p);
+  };
+  const m = make({ spawn: spawn as never, fs: fsGood });
+  await m.svc.catalog();
+  const run = await m.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_200_000 });
+  assert.equal(run, undefined, "the CATALOGUE persona file is the one inspected: a broken one refuses");
+  // the role-KEY-named file is irrelevant: a healthy backend-developer.md passes even with a stray backend.md
+  const fsOk = goodFs();
+  const origOk = fsOk.lstat.bind(fsOk);
+  fsOk.lstat = async (p: string) => {
+    if (p === "/home/u/.pi/agent/agents/backend.md") return stat(OTHER, 0o777, "file"); // a stray file nobody looks at
+    if (p.endsWith("-developer.md")) return stat(UID, 0o600, "file");
+    return origOk(p);
+  };
+  const m2 = make({ spawn: spawn as never, fs: fsOk });
+  await m2.svc.catalog();
+  const run2 = await m2.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_200_000 });
+  assert.ok(run2, "the re-check looked at backend-developer.md, not backend.md");
+  assert.ok(calls.some((c) => c.argv[1] === "up" && c.argv.includes("backend")), "the team started");
+});
+
+// --- B5-final: F1 -- 'too late after prep' is a distinct marker, never conflated with a refusal ----
+
+test("start returns { late: true } below TEAM_MIN_MS (never undefined): a refusal stays undefined", async () => {
+  const { spawn } = fakeSpawn((call) => (call.argv[1] === "roles" ? { code: 0, stdout: catalogueJson(), truncated: false } : { code: 0, stdout: "", truncated: false }));
+  const m = make({ spawn: spawn as never });
+  await m.svc.catalog();
+  // the prep (catalogue + trust) consumed the clock: endsAt - now - the post-run budget < TEAM_MIN_MS
+  const late = await m.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_050_000 });
+  assert.deepEqual(late, { late: true }, "'too late after prep' is the late marker, distinct from a refusal");
+  // a refused start (a broken persona file) is STILL undefined: the two never mix
+  const fsBad = goodFs();
+  const orig = fsBad.lstat.bind(fsBad);
+  fsBad.lstat = async (p: string) => {
+    if (p === "/home/u/.pi/agent/agents/backend-developer.md") return stat(OTHER, 0o666, "file"); // group-writable
+    return orig(p);
+  };
+  const m2 = make({ fs: fsBad });
+  await m2.svc.catalog();
+  assert.equal(await m2.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_200_000 }), undefined, "a trust refusal is undefined");
+});

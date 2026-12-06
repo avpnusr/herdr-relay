@@ -1,0 +1,170 @@
+// Entrypoint. `main.ts init` / `rotate` create the login token (run by the user in a terminal: the plaintext is shown once);
+// `main.ts serve` runs the web app. The service never creates a token itself, and no token is ever read from an env var or a CLI flag.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { initToken, rotateToken } from "./auth.ts";
+import { accessLists, configWarnings, loadConfig } from "./config.ts";
+import { createAudit } from "./audit.ts";
+import { createHub } from "./hub.ts";
+import { createLifecycle } from "./lifecycle.ts";
+import { createStreamManager } from "./streams.ts";
+import { createSettingsStore } from "./settingsstore.ts";
+import { createUsageService } from "./usage.ts"; // SPIKE usage meters
+import { resolvePushSubject } from "./config.ts";
+import { alertDelayMs } from "../shared/settings.ts";
+import { loadOrCreateVapid } from "./vapid.ts";
+import { createPushStore } from "./pushstore.ts";
+import { createBudget, createNotifier } from "./notify.ts";
+import { createPushSender } from "./pushsender.ts";
+import { createPushService } from "./pushservice.ts";
+import { createViewRegistry } from "./views.ts";
+import { createQuietGate } from "./quietgate.ts";
+import { createUsageAlerts } from "./usagealert.ts";
+import { createServer } from "./http.ts";
+import { createTeamService } from "./team.ts";
+import { createIdeasStore } from "./ideasstore.ts";
+import { backgroundStoreFor } from "./backgroundstore.ts";
+
+const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
+const authDir = dirname(configPath); // token.hash lives next to config.json
+const staticDir = fileURLToPath(new URL("../../dist/web", import.meta.url));
+
+function die(message: string): never {
+  process.stderr.write(`${message}\n`);
+  process.exit(1);
+}
+
+// The token goes to stdout alone (so `init` can be captured), the explanation to stderr.
+function showToken(plaintext: string, note: string): void {
+  process.stderr.write(`${note} It is shown only now and cannot be displayed again; only a hash is stored in ${join(authDir, "token.hash")}.\n`);
+  process.stdout.write(`${plaintext}\n`);
+}
+
+/** The first 8 hex of the sha256 of the stored token hash file: a changed fingerprint in the journal means the token was replaced. */
+function tokenFingerprint(dir: string): string {
+  return createHash("sha256").update(readFileSync(join(dir, "token.hash"))).digest("hex").slice(0, 8);
+}
+
+async function serve(): Promise<void> {
+  process.umask(0o077); // everything the server creates is private
+  if (!existsSync(join(authDir, "token.hash"))) die(`No login token yet. Run once in a terminal: node ${process.argv[1]} init`);
+  let cfg;
+  try { cfg = loadConfig(configPath); } catch (err) { return die((err as Error).message); }
+  for (const w of configWarnings(cfg)) console.warn(`warning: ${w}`);
+  // a missing systemd binary is a warning, never a refusal: the app still serves
+  // terminals; only starting/stopping sessions from the browser fails until it appears
+  if (!existsSync(cfg.systemdRunBin)) console.warn(`warning: systemdRunBin does not exist: ${cfg.systemdRunBin} (new sessions cannot be started from the app)`);
+  if (!existsSync(cfg.systemctlBin)) console.warn(`warning: systemctlBin does not exist: ${cfg.systemctlBin} (web-started sessions cannot be stopped or checked)`);
+  if (!existsSync("/sys/fs/cgroup/cgroup.controllers")) console.warn("warning: no unified cgroup v2 at /sys/fs/cgroup: the app cannot prove a web-started session is ours, so creating and starting sessions is refused with failed before anything is started");
+  const audit = createAudit((line) => console.log(line));
+  let fingerprint = ""; // reused for the push store: a rotated token empties it at the next start
+  try { fingerprint = tokenFingerprint(authDir); } catch { /* unreadable hash file: createServer reports it below */ }
+  audit.log("token_fingerprint", { fingerprint });
+  const hub = createHub({ bin: cfg.herdrBin });
+  // the team start feature: off unless teamSetupDir is configured (start team spec);
+  // the lifecycle pre-flights with it, the ws catalogue asks it, the startup ask warms the cache
+  const team = createTeamService({ cfg, env: process.env, now: Date.now, audit });
+  const lifecycle = createLifecycle({ cfg, hub, audit, team });
+  const streams = createStreamManager({ bin: cfg.herdrBin, hub, audit });
+  const settings = createSettingsStore({ dir: authDir, log: (event, fields) => audit.log(event, fields) });
+  const usage = createUsageService({
+    keyFile: cfg.ollamaKeyFile,
+    claudeFile: cfg.claudeUsageFile,
+    ollamaUsageFile: join(dirname(cfg.claudeUsageFile), "ollama-usage.json"), // next to the Claude file: no new config key
+    guardPercent: () => { const g = settings.get().quotaGuard; return g.on ? g.percent : undefined; },
+    log: (event, fields) => audit.log(event, fields),
+  });
+  usage.start(); // the Ollama poll (60 s near the guard threshold, else 5 min; only with a key file) and the 10 s Claude mtime check
+  // push spec: VAPID keys + a sub claim decide availability; a missing piece is a warning, never a refusal
+  const vapid = loadOrCreateVapid({ dir: authDir, log: (event, fields) => audit.log(event, fields) });
+  const subject = resolvePushSubject(cfg);
+  if (vapid === undefined || subject === undefined) {
+    audit.log("push_unavailable", { why: vapid === undefined ? "vapid_file" : "no_subject" });
+  }
+  const pushStore = createPushStore({ dir: authDir, fingerprint, log: (event, fields) => audit.log(event, fields) });
+  const pushBudget = createBudget({ now: Date.now });
+  const pushSender = vapid !== undefined && subject !== undefined
+    ? createPushSender({ subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey }) // the private key reaches ONLY the sender
+    : undefined;
+  const push = createPushService({ store: pushStore, sender: pushSender, publicKey: vapid?.publicKey, audit: (event, fields) => audit.log(event, fields), budget: pushBudget });
+  const views = createViewRegistry({ now: Date.now });
+  // the ideas store: the ONE derivation from the home dir, no config key (ideas view spec)
+  const ideas = createIdeasStore({ home: homedir(), log: (event, fields) => audit.log(event, fields) });
+  // the background picture store: the same home derivation; the GC reads the live settings value
+  const backgrounds = backgroundStoreFor(settings, homedir());
+  let notifier: { close(): void } | undefined;
+  let usageAlerts: { close(): void } | undefined;
+  if (push.available()) {
+    const quietReason = createQuietGate({ settings, now: Date.now, audit: (event, fields) => audit.log(event, fields) }); // ONE gate for both alert kinds
+    notifier = createNotifier({
+      hub,
+      deliver: (a) => void push.deliver(a),
+      views,
+      budget: pushBudget,
+      audit: (event, fields) => audit.log(event, fields),
+      now: Date.now,
+      setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; },
+      clearTimer: (h) => clearTimeout(h as NodeJS.Timeout),
+      finishedDelayMs: () => alertDelayMs(settings.get()),
+      quietReason,
+    });
+    usageAlerts = createUsageAlerts({
+      usage, settings, quietReason, budget: pushBudget, now: Date.now,
+      deliver: (w, p) => void push.deliverUsage(w, p),
+      audit: (event, fields) => audit.log(event, fields),
+    });
+  }
+  const { allowedHosts, allowedOrigins } = accessLists(cfg);
+  let server: ReturnType<typeof createServer>;
+  try {
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds });
+  } catch (err) { hub.close(); return die((err as Error).message); }
+  server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
+  await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));
+
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) process.exit(0); // a SECOND signal during the drain exits at once
+    stopping = true;
+    console.log("shutting down");
+    // refuse first, then drain: while the drain waits, no browser may start a NEW
+    // lifecycle operation that the drain would cut in half
+    lifecycle.closing(); // new lifecycle ops answer busy
+    try { server.close(); } catch { /* already closed */ } // no new connections or WS upgrades; live ones drain
+    // an in-flight lifecycle operation (create with cleanup, stop) finishes or cleans
+    // up on its own: bounded by 15 s, well under the unit's TimeoutStopSec=20
+    try { await lifecycle.waitIdle(15_000); } catch { /* the app exits anyway */ }
+    try { await settings.flush(); } catch { /* the value stays in memory; never block the exit */ }
+    usage.stop(); // SPIKE usage meters: no poll outlives the shutdown
+    try { server.closeWebSockets(); } catch { /* already closed */ }
+    try { server.close(); } catch { /* already closed */ }
+    try { server.closeAllConnections(); } catch { /* already closed */ }
+    try { streams.closeAll(); } catch { /* already closed */ }
+    try { usageAlerts?.close(); } catch { /* already closed */ } // before the hub, like the notifier
+    try { notifier?.close(); } catch { /* already closed */ } // pending debounced alerts never fire after the hub is gone
+    try { hub.close(); } catch { /* already closed */ }
+    process.exit(0);
+  };
+  process.on("SIGINT", () => { void stop(); });
+  process.on("SIGTERM", () => { void stop(); });
+  // the handlers are registered BEFORE the listening line: a parent that reads the log and
+  // signals at once must hit them, never the default kill action (the log write is sync)
+  console.log(`listening on ${cfg.host}:${cfg.port}`);
+  void team.catalog(); // warm the cache; a failure writes the one team_unavailable line
+}
+
+const command = process.argv[2];
+if (command === "init") {
+  const { created, plaintext } = initToken(authDir);
+  if (created) showToken(plaintext!, "Login token created.");
+  else process.stderr.write(`A token already exists in ${authDir}. It cannot be shown again; run "rotate" to replace it.\n`);
+} else if (command === "rotate") {
+  showToken(rotateToken(authDir), "New login token created. The running service keeps the old one until it is restarted (systemctl --user restart herdr-webui).");
+} else if (command === undefined || command === "serve") {
+  await serve();
+} else {
+  die(`usage: main.ts [serve | init | rotate]`);
+}

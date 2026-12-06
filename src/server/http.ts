@@ -1,0 +1,390 @@
+// The only network surface of the app: login, cookie sessions, the WebSocket
+// upgrade and the static client. Adapted from pi-command-center's http.ts with
+// the design's changes: cookie __Host-hw_session (24 h TTL), CSP with
+// style-src 'unsafe-inline' ONLY (xterm injects styles; script-src stays 'self'),
+// Origin required for every method except GET/HEAD, /api/me returns the browser
+// count (no roots), POST /api/logout-all, all login/logout/refusal events go
+// through the audit log, and ws connections die with their cookie session
+// (stillValid timer) so stream children never outlive it.
+import { createServer as createHttpServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
+import type { Duplex } from "node:stream";
+import { WebSocketServer, type WebSocket } from "ws";
+import { LoginLimiter, loadTokenHash, SessionStore, verifyToken } from "./auth.ts";
+import { serveStatic } from "./static.ts";
+import { renderIndex } from "./indexpage.ts";
+import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
+import type { Hub } from "./hub.ts";
+import { createCodeAuditLimiter, type Lifecycle } from "./lifecycle.ts";
+import type { StreamManager } from "./streams.ts";
+import type { Audit } from "./audit.ts";
+import type { SettingsStore } from "./settingsstore.ts";
+import type { UsageService } from "./usage.ts"; // SPIKE usage meters
+import type { PushService } from "./pushservice.ts";
+import type { ViewRegistry } from "./views.ts";
+import type { TeamService } from "./team.ts";
+import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
+import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
+import type { IdeasStore } from "./ideasstore.ts";
+import type { BackgroundStore } from "./backgroundstore.ts";
+import { BG_V_RE } from "../shared/background.ts";
+import { JPEG_MAX_BYTES, stripJpeg } from "./jpegstrip.ts";
+import type { ServerMsg } from "../shared/protocol.ts";
+
+export type { Limits } from "./ws-handler.ts";
+
+export interface ServerDeps {
+  hub: Hub;
+  lifecycle: Lifecycle;
+  streams: StreamManager;
+  audit: Audit;
+  settings: SettingsStore;
+  usage: UsageService; // SPIKE usage meters
+  push: PushService; // push notifications (push spec): logout-all is the revoke
+  views: ViewRegistry; // what the owner is looking at (per connection, cleared in kill)
+  team: TeamService; // the team start feature (start team spec)
+  ideas: IdeasStore; // the ideas store (ideas view spec): one per server
+  backgrounds: BackgroundStore; // the background picture store (terminal backgrounds spec): one per server
+  authDir: string;
+  allowedHosts: string[];
+  allowedOrigins: string[];
+  staticDir: string;
+  cookieSecure?: boolean; // default true; false only for plain-http development
+  limits?: Partial<Limits>;
+  now?: () => number;
+}
+
+const COOKIE_VALUE = /^[A-Za-z0-9_-]{43}$/;
+const MAX_LOGIN_BODY = 4096;
+// Controller-approved (xterm's DomRenderer needs inline styles; script-src is never relaxed)
+const SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cache-Control": "no-store",
+};
+// A credential in a URL ends up in logs, history and Referer headers: refuse any parameter that looks like one.
+const AUTHISH_PARAM = /token|auth|pass|secret|key|session|cookie|jwt|bearer|credential/;
+
+class BodyTooLarge extends Error {}
+
+function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > max) {
+        req.removeAllListeners("data");
+        req.resume();
+        reject(new BodyTooLarge());
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+    req.on("close", () => reject(new Error("closed")));
+  });
+}
+
+function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === cookieName) {
+      const v = part.slice(i + 1).trim();
+      return COOKIE_VALUE.test(v) ? v : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Throws (a plain message) when the token hash is missing, loose or corrupt: the service must not start with a login nobody can use or anybody could replace. */
+export function createServer(deps: ServerDeps): Server & { closeWebSockets(): void } {
+  const tokenHash = loadTokenHash(deps.authDir); // read once: swapping the file on disk later changes nothing until a restart
+  const limits: Limits = { ...DEFAULT_LIMITS, ...deps.limits };
+  const now = deps.now ?? Date.now;
+  const audit = deps.audit;
+  const hosts = new Set(deps.allowedHosts.map((h) => h.toLowerCase()));
+  const stopFailAudit = createCodeAuditLimiter(audit, now); // 1/s per (event, code): no journal flood
+  const prompts: PromptLimiter = createPromptLimiter({ now, perMin: limits.promptPerMin, gapMs: limits.promptGapMs, globalPerMin: limits.promptGlobalPerMin }); // ONE per server
+  const settingsLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.settingsPerSec, perMin: limits.settingsPerMin }); // ONE per server, shared by settings.order and settings.put
+  const ideasLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.ideasPerSec, perMin: limits.ideasPerMin }); // the SECOND instance: idea writes have their own budget
+  const backgroundLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.backgroundPerSec, perMin: limits.backgroundPerMin }); // the THIRD instance: picture uploads have their own budget
+  const bgRefusedAudit = createCodeAuditLimiter(audit, now); // background refusals: one line per second per code, so a thief's probing shows up without flooding the journal
+  const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
+  const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
+  const origins = new Set(deps.allowedOrigins);
+  const store = new SessionStore({ ttlMs: limits.sessionTtlMs, max: limits.sessionMax, now });
+  const ipLimiter = new LoginLimiter(limits.loginMax, limits.loginWindowMs, now);
+  const globalLimiter = new LoginLimiter(limits.globalLoginMax, limits.loginWindowMs, now);
+  // __Host- (Secure, Path=/, no Domain) cannot be planted or overwritten from a sibling subdomain or over plain http
+  const COOKIE = deps.cookieSecure === false ? "hw_session" : "__Host-hw_session";
+  const cookieFlags = `HttpOnly;${deps.cookieSecure === false ? "" : " Secure;"} SameSite=Strict; Path=/`;
+  const connections = new Map<string, Set<Connection>>(); // cookie session id -> its sockets
+  let open = 0;
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes, perMessageDeflate: false });
+  wss.on("headers", (headers) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.push(`${k}: ${v}`);
+  });
+
+  const ipOf = (req: IncomingMessage) => (req.socket.remoteAddress ?? "unknown").replace(/^::ffff:/, ""); // never X-Forwarded-For: the client controls it
+  const fpOf = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 8); // spec M5: 8 hex of sha256
+
+  function json(res: ServerResponse, status: number, body: object | string, extra: Record<string, string | number | string[]> = {}): void {
+    const text = typeof body === "string" ? JSON.stringify({ error: body }) : JSON.stringify(body);
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(text), ...extra });
+    res.end(text);
+  }
+
+  function preflight(req: IncomingMessage): { status: number; code: string } | { path: string } {
+    const host = req.headers.host?.toLowerCase();
+    if (!host || !hosts.has(host)) return { status: 421, code: "misdirected" }; // DNS rebinding
+    const url = req.url ?? "";
+    if (url.length > limits.maxUrlLength) return { status: 414, code: "uri_too_long" };
+    if (!url.startsWith("/")) return { status: 400, code: "bad_request" };
+    const q = url.indexOf("?");
+    if (q >= 0) for (const key of new URLSearchParams(url.slice(q + 1)).keys()) if (AUTHISH_PARAM.test(key.toLowerCase())) return { status: 400, code: "bad_request" };
+    return { path: q >= 0 ? url.slice(0, q) : url };
+  }
+
+  const originAllowed = (req: IncomingMessage) => typeof req.headers.origin === "string" && origins.has(req.headers.origin);
+  // the saved palette goes into every navigation response (settings panel spec); the file is rendered per request
+  const renderPalette = (html: string): string | undefined => {
+    const out = renderIndex(html, deps.settings.get().palette);
+    if (out === undefined) indexWarnAudit("index_render_skipped", { code: "anchor" }); // served unchanged below
+    return out;
+  };
+
+  async function login(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!/^application\/json\s*(;.*)?$/i.test(req.headers["content-type"] ?? "")) return json(res, 415, "unsupported_media_type");
+    const ip = ipOf(req);
+    if (!ipLimiter.allow(ip) || !globalLimiter.allow("*")) {
+      audit.log("login_rate_limited", { ip });
+      return json(res, 429, "too_many_requests", { "Retry-After": Math.ceil(limits.loginWindowMs / 1000) });
+    }
+    if (Number(req.headers["content-length"]) > MAX_LOGIN_BODY) return json(res, 413, "payload_too_large", { Connection: "close" });
+    let token: unknown;
+    try {
+      const body: unknown = JSON.parse((await readBody(req, MAX_LOGIN_BODY)).toString("utf8"));
+      token = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>).token : undefined;
+    } catch (err) {
+      if (err instanceof BodyTooLarge) return json(res, 413, "payload_too_large", { Connection: "close" });
+      if (err instanceof Error && err.message === "closed") return; // the client aborted mid-body: a non-event
+      return json(res, 400, "bad_request");
+    }
+    if (typeof token !== "string") return json(res, 400, "bad_request");
+    if (!verifyToken(tokenHash, token)) {
+      audit.log("login_failed", { ip });
+      return json(res, 401, "unauthorized");
+    }
+    const id = store.create();
+    audit.log("login_ok", { ip }, fpOf(id));
+    json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=${id}; ${cookieFlags}; Max-Age=${Math.floor(limits.sessionTtlMs / 1000)}` });
+  }
+
+  function logout(req: IncomingMessage, res: ServerResponse): void {
+    const id = sessionIdOf(req, COOKIE);
+    if (id) {
+      audit.log("logout", {}, fpOf(id));
+      store.destroy(id);
+      for (const c of connections.get(id) ?? []) c.kill(1008, "logged out");
+      connections.delete(id);
+    }
+    json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` });
+  }
+
+  function logoutAll(req: IncomingMessage, res: ServerResponse): void {
+    const id = sessionIdOf(req, COOKIE);
+    if (!store.valid(id)) return json(res, 401, "unauthorized"); // a destructive endpoint needs a logged-in caller
+    audit.log("logout_all", {}, fpOf(id!));
+    void deps.lifecycle.cancelTeams(); // a running team start dies with the logout (B5c)
+    store.destroyAll();
+    // logout-all also clears a STANDING snooze: a device that logged out everywhere must
+    // not keep the owner's alerts silenced; quiet hours stay (a configuration, not a state).
+    // No standing snooze: nothing to clear, no write, no audit line (review item 6)
+    if (deps.settings.get().snooze.until > 0) {
+      const snooze = deps.settings.force("snooze", { until: 0 });
+      if (snooze === "ok") audit.log("settings_change", { key: "snooze", until: 0 }, fpOf(id!));
+      else if (snooze === "failed") audit.log("snooze_clear_failed", {}, fpOf(id!)); // the in-memory clear stands: fail closed
+    }
+    const before = deps.push.count();
+    const count = deps.push.removeAll(); // logout-all is the revoke: every stored subscription goes
+    if (count > 0) audit.log("push_remove", { count, all: 1 }, fpOf(id!));
+    else if (before > 0) audit.log("push_remove_failed", { count: before }, fpOf(id!)); // the write failed, memory rolled back
+    for (const set of connections.values()) for (const c of set) c.kill(1008, "logged out");
+    connections.clear();
+    json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` });
+  }
+
+  const me = (req: IncomingMessage, res: ServerResponse) =>
+    store.valid(sessionIdOf(req, COOKIE)) ? json(res, 200, { ok: true, browsers: store.size() }) : json(res, 401, "unauthorized");
+
+  const BG_LENGTH_RE = /^\d{1,6}$/; // digits only: Node's parser already refuses anything else at the socket (HPE_INVALID_CONTENT_LENGTH -> 400)
+
+  /** PUT /api/background. The check order is pinned by the tests (background-http.test.ts):
+   *  preflight -> Origin (generic, non-GET) -> cookie (401) -> type (415) -> length (411) ->
+   *  size (413) -> limiter (429) -> body -> strip (400) -> store (409 full / 500 failed) -> 200.
+   *  Every refusal BEFORE the body is read closes the connection, and none of 401/415/411/413
+   *  ever touches the limiter, so anonymous or cross-site probing can never lock the owner out. */
+  async function backgroundUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const id = sessionIdOf(req, COOKIE);
+    const authed = store.valid(id);
+    const refuse = (status: number, code: string, auditCode: string, extra: Record<string, string | number> = {}): void => {
+      // a well-formed but unknown cookie must never be hashed into the journal: the attribution
+      // is the caller's fp only for a VALID session, else the fixed word
+      bgRefusedAudit("background_refused", { code: auditCode }, authed ? fpOf(id!) : "anonymous");
+      json(res, status, code, { Connection: "close", ...extra });
+    };
+    if (!authed) return refuse(401, "unauthorized", "unauthorized");
+    if (!/^image\/jpeg\s*(;.*)?$/i.test(String(req.headers["content-type"] ?? ""))) return refuse(415, "unsupported_media_type", "type");
+    const declared = req.headers["content-length"];
+    if (typeof declared !== "string" || !BG_LENGTH_RE.test(declared)) return refuse(411, "length_required", "length"); // chunked without a length is 411 too
+    if (Number(declared) > JPEG_MAX_BYTES) return refuse(413, "payload_too_large", "too_large");
+    const fp = fpOf(id!);
+    if (!backgroundLimiter.take(fp)) return refuse(429, "too_many_requests", "rate", { "Retry-After": 60 });
+    let body: Buffer;
+    try {
+      body = await readBody(req, JPEG_MAX_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLarge) return refuse(413, "payload_too_large", "too_large");
+      if (err instanceof Error && (err.message === "closed" || req.destroyed)) return; // the client aborted or the socket died mid-body: a non-event, never a refusal audit
+      return refuse(400, "bad_request", "invalid");
+    }
+    const stripped = stripJpeg(body);
+    if (!stripped.ok) return refuse(400, "bad_request", "invalid");
+    const stored = deps.backgrounds.put(stripped.bytes, stripped.v);
+    if (stored === "full") return refuse(409, "full", "full");
+    if (stored !== "ok") return refuse(500, "internal", "failed");
+    audit.log("background_upload", { size: stripped.bytes.length, v: stripped.v }, fp); // size is a number; the audit never carries client bytes
+    json(res, 200, { v: stripped.v });
+  }
+
+  /** GET /api/bg?v=<16 hex>: login required, the exact header set from the spec, no ranges. */
+  function backgroundGet(req: IncomingMessage, res: ServerResponse): void {
+    const id = sessionIdOf(req, COOKIE);
+    if (!store.valid(id)) return json(res, 401, "unauthorized");
+    const url = req.url ?? "";
+    const q = url.indexOf("?");
+    const v = q >= 0 ? new URLSearchParams(url.slice(q + 1)).get("v") : null;
+    if (v === null || !BG_V_RE.test(v)) return json(res, 404, "not_found"); // only a validated hex v reaches a path
+    const data = deps.backgrounds.read(v);
+    if (data === undefined) return json(res, 404, "not_found");
+    res.writeHead(200, {
+      "Content-Type": "image/jpeg",
+      "Content-Length": data.length,
+      // content-addressed and login-only, so immutable is exactly right; these override the
+      // security-header loop's no-store/CSP defaults for this response only (/api/me keeps no-store)
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Cache-Control": "private, max-age=31536000, immutable",
+    });
+    res.end(data); // a Range header is ignored: always the full file
+  }
+
+  const apiRoutes: Record<string, [method: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown] | undefined> = {
+    "/api/login": ["POST", login],
+    "/api/logout": ["POST", logout],
+    "/api/logout-all": ["POST", logoutAll],
+    "/api/me": ["GET", me],
+    "/api/background": ["PUT", backgroundUpload],
+    "/api/bg": ["GET", backgroundGet],
+  };
+
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const pre = preflight(req);
+    if ("status" in pre) return json(res, pre.status, pre.code);
+    const { path } = pre;
+    const method = req.method ?? "";
+    // CSRF/cross-site: every state-changing method needs an exact allowed Origin; the refusal
+    // closes the connection so a cross-site prober's unread body never drains into the server
+    if (method !== "GET" && method !== "HEAD" && !originAllowed(req)) return json(res, 403, "forbidden", { Connection: "close" });
+    if (path === "/ws") return method === "GET" ? json(res, 426, "upgrade_required", { Upgrade: "websocket" }) : json(res, 405, "method_not_allowed", { Allow: "GET" });
+    if (path.startsWith("/api/")) {
+      const api = apiRoutes[path];
+      if (!api) return json(res, 404, "not_found");
+      if (api[0] !== method) return json(res, 405, "method_not_allowed", { Allow: api[0] });
+      return void (await api[1](req, res));
+    }
+    if (method !== "GET" && method !== "HEAD") return json(res, 405, "method_not_allowed", { Allow: "GET, HEAD" });
+    const failed = await serveStatic(deps.staticDir, path, method === "HEAD", res, renderPalette);
+    if (failed) json(res, failed, failed === 400 ? "bad_request" : "not_found");
+  }
+
+  const server = createHttpServer({ maxHeaderSize: 8192, requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000 }, (req, res) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    route(req, res).catch((err: unknown) => {
+      audit.log("internal_error", { name: err instanceof Error ? err.name : "unknown" });
+      if (!res.headersSent) json(res, 500, "internal");
+      else res.destroy();
+    });
+  });
+  server.maxHeadersCount = 50;
+
+  function refuse(socket: Duplex, status: number, code: string, why: string): void {
+    audit.log("ws_refused", { status, why });
+    const body = JSON.stringify({ error: code });
+    const headers = Object.entries({ ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body), Connection: "close" })
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join("");
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n${headers}\r\n${body}`);
+  }
+
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => {});
+    const pre = preflight(req);
+    if ("status" in pre) return refuse(socket, pre.status, pre.code, "request");
+    if (pre.path !== "/ws" || req.method !== "GET") return refuse(socket, 404, "not_found", "path");
+    if (!originAllowed(req)) return refuse(socket, 403, "forbidden", "origin");
+    const id = sessionIdOf(req, COOKIE);
+    if (id === undefined || !store.valid(id)) return refuse(socket, 401, "unauthorized", "no session");
+    if (open >= limits.maxWsConnections) return refuse(socket, 503, "unavailable", "too many connections");
+    wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+      open++;
+      const fp = fpOf(id);
+      audit.log("ws_open", { ip: ipOf(req) }, fp);
+      let killConn: Connection | undefined;
+      const send = (m: ServerMsg) => {
+        if (ws.readyState !== ws.OPEN) return;
+        if (m.t === "term.closed") killConn?.sidEnded(m.sid); // the server ended a stream: drop its input budget
+        if (ws.bufferedAmount > limits.sendBufferMaxBytes) {
+          killConn?.kill(1013, "overloaded"); // the client never reads: bound the memory (pane frames, list/tree pushes)
+          return;
+        }
+        ws.send(JSON.stringify(m));
+      };
+      const connStreams = deps.streams.connection(fp, send, () => ws.bufferedAmount);
+      const conn = runConnection(ws, {
+        hub: deps.hub, lifecycle: deps.lifecycle, connStreams, audit, browserFp: fp, limits, now, stopFailAudit,
+        settings: deps.settings,
+        usage: deps.usage,
+        push: deps.push,
+        views: deps.views,
+        team: deps.team,
+        ideas: deps.ideas,
+        ideasLimiter,
+        prompts,
+        settingsLimiter,
+        tabRenames,
+        stillValid: () => store.valid(id),
+        send, // the ONE send path with the 32 MiB whole-connection buffer cap
+      });
+      killConn = conn;
+      if (!connections.has(id)) connections.set(id, new Set());
+      connections.get(id)!.add(conn);
+      ws.on("close", () => {
+        open--;
+        connections.get(id)?.delete(conn);
+        if (connections.get(id)?.size === 0) connections.delete(id);
+      });
+    });
+  });
+
+  return Object.assign(server, {
+    closeWebSockets() {
+      for (const ws of wss.clients) ws.terminate();
+    },
+  });
+}

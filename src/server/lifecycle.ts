@@ -1,0 +1,824 @@
+// Session lifecycle (lifecycle spec): new / start / delete behind one process-wide
+// mutex with an at-once `busy` refusal, stop via a per-name lock that bypasses the
+// mutex, a 2 s global cooldown, a 150 s hard ceiling, and ownership-checked cleanup.
+// Servers start as transient systemd user services (see herdr/cli.ts for the argv);
+// session names and directories are validated, never passed through a shell.
+import * as cliModule from "./herdr/cli.ts";
+import { SPAWN_TIMEOUT_MS, TIMEOUT_MS as CLI_TIMEOUT_MS } from "./herdr/cli.ts";
+import { herdrConfigRoot, requestOnce } from "./herdr/socket.ts";
+import { isSessionName } from "./ids.ts";
+import type { Audit } from "./audit.ts";
+import type { Config } from "./config.ts";
+import { ERROR_CODES, PROTOCOL, isCwd, type ErrorCode, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import {
+  OP_CEILING_MS, TEAM_CEILING, TEAM_GRACE_MS, TEAM_POST_RUN_MS,
+  type TeamRequest, type TeamResult, type TeamWhy,
+} from "../shared/team.ts";
+import type { TeamService } from "./team.ts";
+import { teamPreflight } from "./teampreflight.ts";
+import { teamEnv } from "./team.ts";
+import { isAbsolute, join } from "node:path";
+import { existsSync } from "node:fs";
+import { readFile, readdir, readlink } from "node:fs/promises";
+
+export interface SessionProgress {
+  step: "server" | "workspace" | "agent" | "team" | "done" | "failed";
+  code?: ErrorCode;
+  path?: string;
+  why?: TeamWhy; // the fixed refusal token (start team spec)
+  team?: TeamResult; // the team step's outcome on done
+}
+
+type ProgressFn = (p: SessionProgress) => void;
+
+// structural on purpose: the Hub gains refresh() in the wiring task; this module only
+// needs the four members, and a structural type keeps the tree compilable until then
+type HubLike = {
+  sessions(): SessionSummary[];
+  tree(name: string): SessionTree | undefined;
+  refresh(): void;
+  onList(fn: (s: SessionSummary[]) => void): () => void;
+  onTree(name: string, fn: (t: SessionTree | { disconnected: true }) => void): () => void;
+};
+
+type FsLike = {
+  lstat(path: string): Promise<unknown>;
+  realpath(path: string): Promise<string>;
+  stat(path: string): Promise<{ isDirectory(): boolean }>;
+  access(path: string, mode?: number): Promise<void>;
+};
+
+type Cli = Pick<typeof cliModule,
+  "listSessions" | "spawnServer" | "unitState" | "stopUnit" | "workspaceCreate"
+  | "agentStart" | "deleteSession" | "stopSession" | "unitNameFor">;
+
+export interface Lifecycle {
+  newSession(req: { name: string; cwd: string; team?: TeamRequest }, onProgress: ProgressFn, browserFp: string): Promise<void>;
+  startSession(name: string, onProgress: ProgressFn, browserFp: string): Promise<void>;
+  deleteSession(name: string, typedName: string, browserFp: string): Promise<void>;
+  stopSession(name: string, typedName: string, browserFp: string): Promise<void>;
+  /** Aborts every running team start (Stop's kill switch, logout-all, shutdown); resolves when they are gone. */
+  cancelTeams(): Promise<void>;
+  /** Awaits every in-flight operation, bounded by timeoutMs (main.ts drains on SIGTERM). */
+  waitIdle(timeoutMs: number): Promise<boolean>;
+  /** ONE-WAY: new operations refuse busy while main.ts drains in-flight ones on shutdown. */
+  closing(): void;
+}
+
+// the error codes live in shared/protocol.ts (ERROR_CODES); the protocol version too
+
+/** One audit line per (event, code) per second: a cookie holder looping messages must
+ * not flood the journal. Shared by the lifecycle's <event>_refused lines and the ws
+ * layer's session_stop_failed lines. */
+export function createCodeAuditLimiter(audit: Audit, now: () => number): (event: string, fields: Record<string, string | number>, browser?: string) => void {
+  const lastAt = new Map<string, number>();
+  return (event, fields, browser) => {
+    const key = `${event}:${fields.code}`;
+    const at = lastAt.get(key) ?? -Infinity;
+    if (now() - at < 1000) return;
+    lastAt.set(key, now());
+    audit.log(event, fields, browser);
+  };
+}
+const codeOf = (err: unknown): ErrorCode => {
+  const m = (err as Error | undefined)?.message;
+  return typeof m === "string" && ERROR_CODES.includes(m as ErrorCode) ? (m as ErrorCode) : "failed";
+};
+
+const COOLDOWN_MS = 2_000; // global, between lifecycle operations
+const CEILING_MS = 150_000; // hard per-operation limit; the mutex survives a stuck step
+const UNIT_POLL_MS = 250; // systemd-run returns at once: poll until the unit is really up
+const UNIT_POLL_DEADLINE_MS = 5_000; // the unit must be active within 5 s
+const POLL_ATTEMPT_MS = 2_000; // one unitState attempt may straddle the deadline
+const PING_POLL_MS = 250; // Type=simple lies: active long before herdr listens
+const PING_DEADLINE_MS = 10_000; // the session socket must answer ping within 10 s
+const LIST_ATTEMPT_MS = 2_000; // one list lookup inside the ping loop
+const PING_ATTEMPT_MS = 3_000; // one ping attempt inside the loop
+const CONFIRM_UNITSTATE_MS = 2_000; // the post-ping unit re-check
+const WORKSPACE_MS = 15_000;
+const AGENT_MS = 75_000; // herdr waits for the agent's readiness (its own --timeout matches)
+const STOP_UNIT_MS = 20_000;
+const DONE_WAIT_MS = 30_000; // the hub must show the session running with a tree
+
+// Worst-case step budgets: the caps are IMPORTED from the cli wrappers, and the
+// poll/ping phases include one straddling attempt each (an in-flight call can
+// outlive its loop deadline). Kept tight enough that everything before the agent
+// step plus the agent step fits the 150 s ceiling; pinned by a test.
+export const STEP_BUDGETS = {
+  list: CLI_TIMEOUT_MS, // the fresh list at the start of the op
+  spawn: SPAWN_TIMEOUT_MS, // systemd-run itself
+  poll: UNIT_POLL_DEADLINE_MS + POLL_ATTEMPT_MS,
+  ping: PING_DEADLINE_MS + LIST_ATTEMPT_MS + PING_ATTEMPT_MS, // deadline + one straddling iteration
+  confirm: CONFIRM_UNITSTATE_MS,
+  workspace: WORKSPACE_MS,
+  agent: AGENT_MS,
+} as const;
+export const CEILING = CEILING_MS;
+/** The RAW ms left for the team step (no floor): the op's end minus every post-run cost.
+ *  start() itself refuses below TEAM_MIN_MS (the late marker) after its prep: the decision
+ *  lives in ONE place, on the clock the child will actually run under. */
+export const teamDeadline = (opEndsAt: number, now: number): number =>
+  opEndsAt - now - TEAM_POST_RUN_MS;
+/** The host's running agents (approximate): the sum of every counts value. */
+export const agentsRunning = (list: readonly { counts: Record<string, number> }[]): number =>
+  list.reduce((n, s) => n + Object.values(s.counts).reduce((a, b) => a + b, 0), 0);
+const MAX_RUNNING = 16;
+const MAX_TOTAL = 64;
+const X_OK = 1; // fs.constants.X_OK on Linux
+const REFUSAL_COOLDOWN_MS = 250; // in-mutex refusals before the spawn: one cookie cannot loop a taken name
+
+/** All LISTENING socket inodes /proc/net/unix lists for the EXACT path. Linux copies
+ * the listener's address onto every ACCEPTED socket, so each open connection (the
+ * hub's events.subscribe, a slow ping) adds a row with the same path and its own
+ * inode - only __SO_ACCEPTCON (Flags 0x10000) rows in listening state (St 01) count.
+ * A header line never matches; spaces are legal in paths. More than one = ambiguous. */
+export function unixInodesFor(unix: string, socket: string): string[] {
+  const out: string[] = [];
+  for (const line of unix.split("\n")) {
+    // Num RefCount Protocol Flags Type St Inode Path - the path is everything after the 7th field
+    const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!m || m[8] !== socket || !/^\d+$/.test(m[7])) continue;
+    if ((parseInt(m[4], 16) & 0x10000) === 0 || m[6] !== "01") continue; // not a listening row
+    out.push(m[7]);
+  }
+  return out;
+}
+
+/** The 0::<path> cgroup line of a process, only when it ends EXACTLY with /<unit>
+ * (a unit name that is a substring of another unit must never match). */
+export function unitCgroupPath(cgroup: string, unit: string): string | undefined {
+  for (const line of cgroup.split("\n")) {
+    if (line.startsWith("0::")) {
+      const path = line.slice(3);
+      return path.endsWith("/" + unit) ? path : undefined;
+    }
+  }
+  return undefined;
+}
+
+export function createLifecycle(deps: {
+  cfg: Pick<Config, "herdrBin" | "systemdRunBin" | "systemctlBin" | "sessionPath" | "sessionNamePrefix" | "teamAgentCap">;
+  hub: HubLike;
+  cli?: Partial<Cli>;
+  fs?: FsLike;
+  env?: NodeJS.ProcessEnv;
+  now?: () => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  rand?: () => string;
+  /** Answers the session socket's ping with herdr's pong; the protocol is gated after the ownership proof. */
+  ping?: (socket: string) => Promise<unknown>;
+  /** PROVES the socket is served by our unit's processes; the default reads /proc. */
+  owns?: (socket: string, mainPid: number, unit: string) => Promise<boolean>;
+  /** Unified cgroup v2 present? The ownership proof needs it; without it no spawn happens. */
+  cgroupV2?: () => boolean;
+  audit: Audit;
+  /** The team start feature (start team spec); absent = a team request is refused 'off'. */
+  team?: TeamService;
+}): Lifecycle {
+  const { cfg, hub, audit } = deps;
+  const teamSvc = deps.team;
+  const cli = { ...cliModule, ...deps.cli } as Cli;
+  const fs: FsLike = deps.fs ?? {
+    lstat: (p) => import("node:fs/promises").then((m) => m.lstat(p)),
+    realpath: (p) => import("node:fs/promises").then((m) => m.realpath(p)),
+    stat: (p) => import("node:fs/promises").then((m) => m.stat(p)),
+    access: (p, mode) => import("node:fs/promises").then((m) => m.access(p, mode)),
+  };
+  const env = deps.env ?? process.env;
+  const cgroupV2 = deps.cgroupV2 ?? (() => existsSync("/sys/fs/cgroup/cgroup.controllers"));
+  const now = deps.now ?? Date.now;
+  const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout));
+  const rand = deps.rand;
+  // the default ping returns herdr's pong; the PROTOCOL gate runs only after the
+  // ownership proof (fix round 4: a pre-proof gate could have deleted a terminal
+  // user's session that merely speaks another herdr version)
+  const ping = deps.ping ?? ((socket: string) => requestOnce<unknown>(socket, "ping", undefined, env));
+  // who LISTENS on the socket? The inode(s) /proc/net/unix lists for the exact path
+  // must be held by a process of OUR unit. herdr serves the api socket from a forked
+  // child, so the candidates are the pids of the unit's own cgroup (read from the
+  // main pid's 0:: line, matched EXACTLY, then /sys/fs/cgroup cgroup.procs - bounded
+  // to our own processes). Anything ambiguous is NOT provable: fail closed.
+  const owns = deps.owns ?? (async (socket: string, mainPid: number, unit: string): Promise<boolean> => {
+    try {
+      const inodes = unixInodesFor(await readFile("/proc/net/unix", "utf8"), socket);
+      if (inodes.length !== 1) return false; // unknown or ambiguous (two sockets on one path)
+      const target = `socket:[${inodes[0]}]`;
+      const cgPath = unitCgroupPath(await readFile(`/proc/${mainPid}/cgroup`, "utf8"), unit);
+      if (!cgPath) return false;
+      const holds = async (pid: number): Promise<boolean> => {
+        try {
+          for (const fd of await readdir(`/proc/${pid}/fd`)) {
+            try {
+              if ((await readlink(`/proc/${pid}/fd/${fd}`)) === target) return true;
+            } catch { /* fd vanished */ }
+          }
+        } catch { /* process gone */ }
+        return false;
+      };
+      const procs = await readFile(`/sys/fs/cgroup${cgPath}/cgroup.procs`, "utf8");
+      for (const p of procs.split("\n")) {
+        if (/^\d+$/.test(p) && (await holds(Number(p)))) return true;
+      }
+      return false;
+    } catch {
+      return false; // not provable: fail closed
+    }
+  });
+
+  let mutex: object | undefined; // the token of the op that holds the process-wide mutex
+  let closedForOps = false; // set by closing(): the shutdown drain has begun
+  let lastOpAt = -Infinity;
+  const runningOps = new Set<Promise<unknown>>(); // awaited by waitIdle on shutdown
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    runningOps.add(p);
+    p.then(() => runningOps.delete(p), () => runningOps.delete(p)); // both arms: no derived rejection
+    return p;
+  };
+  let refusalAt = -Infinity; // armed by in-mutex refusals before the spawn (short loop guard)
+  const inFlight = new Set<string>(); // every name with an operation in flight
+  // the running team starts: name -> an abort that ends the child and the step's tally.
+  // A Stop during a team op BYPASSES the busy refusal through this map (B5c).
+  const teamAbort = new Map<string, () => Promise<void>>();
+  // a per-name stop lock: two Stops for one name run cli.stopSession exactly once
+  const stopInFlight = new Set<string>();
+  const cancelTeamsInternal = async (): Promise<void> => {
+    const aborts = [...teamAbort.values()].map((a) => a().catch(() => {}));
+    await Promise.all(aborts);
+  };
+
+  const sleep = (ms: number) => new Promise<void>((r) => { setTimer(r, ms); });
+  const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const h = setTimer(() => reject(new Error("timeout")), ms);
+      p.then((v) => { clearTimer(h); resolve(v); }, (e) => { clearTimer(h); reject(e); });
+    });
+
+  // ONE rule with the socket check (fix round 3): XDG_CONFIG_HOME absolute+set, else HOME/.config
+  const sessionDir = (name: string) => join(herdrConfigRoot(env), "herdr", "sessions", name);
+
+  // at most ONE refusal audit line per (event, code) per second (the shared limiter)
+  const limitedAudit = createCodeAuditLimiter(audit, now);
+  const refusalAudit = (event: string, name: string, code: ErrorCode, fp: string) => {
+    limitedAudit(`${event}_refused`, { name, code }, fp); // never typed text
+  };
+  const checkName = (name: string) => {
+    if (!isSessionName(name)) throw new Error("not_found");
+    if (cfg.sessionNamePrefix !== "" && !name.startsWith(cfg.sessionNamePrefix)) throw new Error("forbidden");
+  };
+  const acquire = (name: string): { aborted: boolean } => {
+    if (closedForOps) throw new Error("busy"); // shutdown: nothing new may start
+    if (mutex !== undefined || inFlight.has(name)) throw new Error("busy");
+    if (now() - lastOpAt < COOLDOWN_MS || now() - refusalAt < REFUSAL_COOLDOWN_MS) throw new Error("busy");
+    const token = { aborted: false };
+    mutex = token;
+    inFlight.add(name);
+    return token;
+  };
+  const release = (token: object, name: string) => {
+    if (mutex === token) mutex = undefined;
+    inFlight.delete(name);
+  };
+
+  interface OpHandles {
+    emit(p: SessionProgress): void;
+    finish(p: SessionProgress): void;
+    step(s: string): void;
+    unit(u: string): void;
+    armed(): void; // the op passed validation and started the server: the cooldown applies
+    aborted(): boolean; // the 150 s ceiling fired: no new step, no session delete, ever
+    endsAt(): number; // the op's wall-clock end: the team step's deadline is derived from it
+  }
+
+  // one mutex operation under the ceiling; emits the final progress and audits the result
+  const runLocked = async (event: string, name: string, fp: string, onProgress: ProgressFn, body: (h: OpHandles) => Promise<void | { team?: TeamResult }>, ceilingMs: number = CEILING_MS): Promise<void> => {
+    const startedAt = now();
+    let token: { aborted: boolean };
+    try {
+      token = acquire(name);
+    } catch (err) {
+      refusalAudit(event, name, codeOf(err), fp);
+      throw err;
+    }
+    let settled = false;
+    let teamOut: TeamResult | undefined;
+    const ctx = { unit: "", step: "validate", armed: false };
+    const h: OpHandles = {
+      emit: (p) => { try { onProgress(p); } catch { /* a dead callback must not kill the op */ } },
+      finish: (p) => {
+        if (p.step === "done" || p.step === "failed") {
+          if (settled) return;
+          settled = true;
+        }
+        h.emit(p);
+      },
+      step: (s) => { ctx.step = s; },
+      unit: (u) => { ctx.unit = u; },
+      armed: () => { ctx.armed = true; },
+      aborted: () => token.aborted,
+      endsAt: () => startedAt + ceilingMs,
+    };
+    let ceiling: unknown;
+    let ok = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ceiling = setTimer(() => {
+          token.aborted = true; // the late body may only stop its own unit from now on
+          release(token, name); // the mutex must be free even if the body is stuck
+          const abort = teamAbort.get(name);
+          if (abort !== undefined) void abort().catch(() => {}); // the ceiling kills a team start too
+          ctx.step = "ceiling";
+          h.finish({ step: "failed", code: "timeout" });
+          reject(new Error("timeout"));
+        }, ceilingMs);
+        body(h).then((r) => { if (r !== undefined && r !== null && r.team !== undefined) teamOut = r.team; resolve(); }, reject);
+      });
+      ok = true;
+      h.finish({ step: "done", ...(teamOut !== undefined ? { team: teamOut } : {}) });
+      audit.log(event, { name, code: "ok", step: "done", ...(ctx.unit ? { unit: ctx.unit } : {}) }, fp);
+    } catch (err) {
+      const code = codeOf(err);
+      const why = (err as { why?: TeamWhy }).why;
+      h.finish({ step: "failed", code, ...(why !== undefined ? { why } : {}) });
+      audit.log(event, { name, code, step: ctx.step, ...(ctx.unit ? { unit: ctx.unit } : {}) }, fp);
+      throw err;
+    } finally {
+      clearTimer(ceiling);
+      release(token, name); // no-op when the ceiling already released this token
+      // a success or a started server arms the full 2 s cooldown; a refusal that
+      // made it INTO the mutex but never started anything arms only the 250 ms
+      // loop guard, so the user can correct and resend while one cookie cannot
+      // hammer session.new for a taken name
+      if (ok || ctx.armed) lastOpAt = now();
+      else refusalAt = now();
+    }
+  };
+
+  // poll the transient unit until it is really up (deadline-bound); a unit that
+  // never activates lost the name to someone: exists, and our dead unit is stopped
+  const pollUnitPid = async (unit: string): Promise<number> => {
+    const deadline = now() + UNIT_POLL_DEADLINE_MS;
+    for (;;) {
+      const st = await withTimeout(cli.unitState(cfg.systemctlBin, unit), POLL_ATTEMPT_MS).catch(() => undefined);
+      if (st?.active && st.mainPid > 0) return st.mainPid;
+      if (now() >= deadline) {
+        await stopUnitQuiet(unit); // ours by the random suffix: harmless, kills a queued job
+        throw new Error("exists");
+      }
+      await sleep(UNIT_POLL_MS);
+    }
+  };
+
+  // the session socket must answer ping: Type=simple reports active long before
+  // herdr listens, so the unit check alone proves nothing about readiness. The
+  // socket path comes from a FRESH session list (herdr's own spelling, like the
+  // start path) - our derived join(dir, "herdr.sock") could differ from it.
+  const waitListedPing = async (name: string): Promise<{ socket: string; pong: unknown } | false> => {
+    const deadline = now() + PING_DEADLINE_MS;
+    let socket = "";
+    for (;;) {
+      if (!socket) {
+        const list = await withTimeout(cli.listSessions(cfg.herdrBin), LIST_ATTEMPT_MS).catch(() => undefined);
+        const entry = list?.find((x) => x.name === name);
+        if (entry) socket = entry.socket;
+      }
+      if (socket) {
+        try {
+          return { socket, pong: await withTimeout(Promise.resolve(ping(socket)), PING_ATTEMPT_MS) };
+        } catch {
+          /* registered but not listening yet */
+        }
+      }
+      if (now() >= deadline) return false;
+      await sleep(PING_POLL_MS);
+    }
+  };
+
+  // the listening socket must be PROVEN ours: a ping alone is a timing heuristic
+  // (their server answers within milliseconds, before our losing herdr exits), so
+  // after the ping we require the socket's inode to be held by a process of OUR
+  // unit. Our own random-suffix unit only ever kills our cgroup, so stopping it is
+  // always safe; their session is never stopped or deleted on this path.
+  const confirmOurs = async (unit: string, name: string, pid0: number): Promise<void> => {
+    const pinged = await waitListedPing(name);
+    const st = await withTimeout(cli.unitState(cfg.systemctlBin, unit), CONFIRM_UNITSTATE_MS).catch(() => ({ active: false, mainPid: 0 }));
+    if (!(st.active && st.mainPid === pid0)) {
+      await stopUnitQuiet(unit); // ours by suffix, dead: harmless
+      throw new Error("exists"); // their server owns the name: never touch their session
+    }
+    if (!pinged) throw new Error("failed"); // our unit is alive but herdr never listened
+    if (!(await owns(pinged.socket, st.mainPid, unit))) {
+      await stopUnitQuiet(unit); // ours by the random suffix: stops only our cgroup
+      throw new Error("exists");
+    }
+    // PROVEN ours: only now may the protocol gate run. A pre-proof gate would have
+    // treated a terminal user's other-version herdr as OUR broken server and
+    // deleted THEIR session (fix round 4). Like the hub, a missing or malformed
+    // pong counts as incompatible.
+    if (Number((pinged.pong as { protocol?: unknown } | undefined)?.protocol) !== PROTOCOL) {
+      throw new Error("incompatible");
+    }
+  };
+
+  const stopUnitQuiet = async (unit: string): Promise<void> => {
+    try { await withTimeout(cli.stopUnit(cfg.systemctlBin, unit), STOP_UNIT_MS); } catch { /* best effort */ }
+  };
+
+  // done is sent once the hub shows the session running with a tree; a slow hub only fails the request
+  const waitDone = (name: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      let listOk = false;
+      let treeOk = false;
+      let over = false;
+      let offList: () => void = () => {};
+      let offTree: () => void = () => {};
+      let timer: unknown;
+      const finish = (fn: () => void) => {
+        if (over) return;
+        over = true;
+        offList();
+        offTree();
+        clearTimer(timer);
+        fn();
+      };
+      offList = hub.onList((list) => {
+        if (list.some((s) => s.name === name && s.state === "running")) {
+          listOk = true;
+          if (treeOk) finish(resolve);
+        }
+      });
+      offTree = hub.onTree(name, (t) => {
+        if (t && !("disconnected" in t)) {
+          treeOk = true;
+          if (listOk) finish(resolve);
+        }
+      });
+      timer = setTimer(() => finish(() => reject(new Error("timeout"))), DONE_WAIT_MS);
+      // the hub may already hold the state (identical pushes are deduped): seed now
+      if (hub.sessions().some((s) => s.name === name && s.state === "running")) listOk = true;
+      if (hub.tree(name)) treeOk = true;
+      if (listOk && treeOk) finish(resolve);
+      hub.refresh();
+    });
+
+  const spawnOpts = (name: string, unit: string) => ({
+    systemdRunBin: cfg.systemdRunBin,
+    herdrBin: cfg.herdrBin,
+    name,
+    unit,
+    path: cfg.sessionPath,
+    env, // raw: spawnServer applies the childEnv allowlist itself
+  });
+
+  // cleanup of a failed new: we own the unit and the session dir was fresh, so stop
+  // the unit, then delete the session only if the server actually created its dir
+  const cleanupNew = async (name: string, unit: string, dir: string): Promise<"ok" | "failed"> => {
+    try {
+      await withTimeout(cli.stopUnit(cfg.systemctlBin, unit), STOP_UNIT_MS);
+    } catch {
+      return "failed";
+    }
+    try {
+      await fs.lstat(dir);
+    } catch (err) {
+      // only ENOENT means absent: anything else is unknown, so never delete blind
+      return (err as { code?: string })?.code === "ENOENT" ? "ok" : "failed";
+    }
+    try {
+      await cli.deleteSession(cfg.herdrBin, name);
+      return "ok";
+    } catch {
+      return "failed";
+    }
+  };
+
+  return {
+    async newSession(req, onProgress, fp) {
+      try {
+        checkName(req.name);
+        if (!isCwd(req.cwd)) throw new Error("bad_request"); // shared validator (final wave dedup)
+      } catch (err) {
+        refusalAudit("session_new", req.name, codeOf(err), fp);
+        throw err;
+      }
+      // a fixed-token refusal: the code reaches the ws layer, the why reaches the client (B5)
+      const refuse = (code: ErrorCode, why: TeamWhy): never => { throw Object.assign(new Error(code), { why }); };
+      const teamSvcRef = teamSvc;
+      return track(runLocked("session_new", req.name, fp, onProgress, async (h) => {
+      const guard = () => { if (h.aborted()) throw new Error("timeout"); }; // the ceiling fired: stop
+        // every check is repeated inside the mutex: another request may have raced us
+        const list = await cli.listSessions(cfg.herdrBin);
+        guard();
+        if (list.some((s) => s.name === req.name)) throw new Error("exists");
+        if (list.filter((s) => s.running).length >= MAX_RUNNING || list.length >= MAX_TOTAL) throw new Error("limit");
+        const dir = sessionDir(req.name);
+        if (!isAbsolute(dir)) throw new Error("failed"); // neither XDG_CONFIG_HOME nor HOME: fail closed
+        try {
+          await fs.lstat(dir);
+          throw new Error("exists"); // a dir for that name exists: the name is taken
+        } catch (err) {
+          if ((err as Error).message === "exists") throw err;
+          if ((err as { code?: string })?.code !== "ENOENT") throw new Error("failed"); // not "absent": fail closed
+        }
+        const resolved = await fs.realpath(req.cwd).catch(() => { throw new Error("bad_request"); });
+        guard();
+        if (resolved !== req.cwd && resolved + "/" !== req.cwd) {
+          // a symlink: the user confirms by resending the resolved path
+          h.finish({ step: "failed", code: "bad_request", path: resolved });
+          throw new Error("bad_request");
+        }
+        const st = await fs.stat(resolved).catch(() => { throw new Error("bad_request"); });
+        if (!st.isDirectory()) throw new Error("bad_request");
+        await fs.access(resolved, X_OK).catch(() => { throw new Error("bad_request"); });
+        guard();
+
+        // --- the team pre-flight (start team spec): every foreseeable refusal happens HERE,
+        // BEFORE the server exists, so a refusal leaves no unit, no session, no budget spent.
+        // (Arms only the 250 ms guard: nothing was started.)
+        let teamReq: TeamRequest | undefined;
+        if (req.team !== undefined) {
+          teamReq = req.team;
+          if (teamSvcRef === undefined || !teamSvcRef.enabled()) refuse("bad_request", "off");
+          const prep = await teamSvcRef!.prepare(teamReq.roles);
+          guard();
+          if (!prep.ok) refuse("bad_request", prep.why);
+          const why = await teamPreflight({ name: req.name, dir: resolved, uid: process.getuid?.() ?? 0, env: teamEnv(env, cfg) });
+          guard();
+          if (why !== undefined) refuse("bad_request", why);
+          const cap = cfg.teamAgentCap; // the config key (0 = the resource guard is off)
+          if (cap > 0 && agentsRunning(hub.sessions()) + (prep as { roles: string[] }).roles.length + 1 > cap) refuse("limit", "cap");
+          teamReq = { roles: (prep as { roles: string[] }).roles }; // canonicalised: what the confirm screen showed
+        }
+
+        // the ownership proof needs unified cgroup v2: without it nothing may spawn
+        if (!cgroupV2()) throw new Error("failed");
+        // the rate is taken LAST (after every other gate, still before anything spawns):
+        // a refused name/path/cap/prepare consumes no budget (review cleanup)
+        if (teamReq !== undefined && teamSvcRef !== undefined && !teamSvcRef.take(fp)) refuse("limit", "rate");
+        h.step("server");
+        h.emit({ step: "server" });
+        const unit = cli.unitNameFor(req.name, rand);
+        h.unit(unit);
+        h.armed(); // from here on the op started something: the cooldown applies
+        try {
+          await cli.spawnServer(spawnOpts(req.name, unit));
+        } catch (err) {
+          await stopUnitQuiet(unit); // always: a queued start job is cancelled by stop
+          throw err;
+        }
+        let agentOk = false; // once the agent step resolved, there is NEVER a cleanup
+        try {
+          guard();
+          // the unit must come up, the server must LISTEN before the workspace step
+          // (Type=simple lies about readiness), and the socket must be PROVEN ours
+          const pid0 = await pollUnitPid(unit); // handles its own exists + stop of our dead unit
+          guard();
+          await confirmOurs(unit, req.name, pid0);
+          guard();
+          h.step("workspace");
+          h.emit({ step: "workspace", path: resolved });
+          const ws = await withTimeout(cli.workspaceCreate(cfg.herdrBin, req.name, resolved, req.name), WORKSPACE_MS);
+          guard();
+          h.step("agent");
+          h.emit({ step: "agent" });
+          try {
+            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined), AGENT_MS);
+          } catch (err) {
+            throw codeOf(err) === "timeout" ? err : new Error("agent_unavailable");
+          }
+          agentOk = true;
+          // no guard here: the ceiling may have fired mid-agent; the session is fully
+          // created with pi running, and it must survive even a failed: timeout request
+        } catch (err) {
+          if (codeOf(err) === "exists") throw err; // someone else's win: nothing of theirs touched
+          if (h.aborted() && !agentOk) {
+            // after an abort only OUR unit may be stopped, never a session delete
+            await stopUnitQuiet(unit);
+            audit.log("session_new_cleanup", { name: req.name, unit, cleanup: "aborted" }, fp);
+            throw err;
+          }
+          if (agentOk) throw err; // the healthy session stays, whatever happens now
+          const outcome = await cleanupNew(req.name, unit, dir);
+          audit.log("session_new_cleanup", { name: req.name, unit, cleanup: outcome }, fp);
+          throw err;
+        }
+        h.step("done");
+        await waitDone(req.name); // timeout only fails the request; the healthy session stays
+        // --- the team step (start team spec): only when a team was asked for and waitDone
+        // resolved. OUTSIDE the agentOk try: the session and its lead are healthy by now,
+        // and NO cleanup path is reachable from here, whatever the script does.
+        if (teamReq !== undefined && teamSvc !== undefined) {
+          const roles = teamReq.roles;
+          const workers = roles.length;
+          const result: TeamResult = { started: 0, failed: [...roles], reason: "script_failed" };
+          const tallyResult = async (r: { aborted: boolean; timedOut: boolean; code: number | null }): Promise<void> => {
+            if (r.code === 0) {
+              result.started = workers;
+              result.failed = [];
+              delete result.reason; // everything started: no reason
+              return;
+            }
+            result.reason = r.aborted ? "stopped" : r.timedOut ? "timeout" : "script_failed";
+            hub.refresh(); // the tree re-read shows which workers really exist
+            if (result.reason !== "stopped") await new Promise<void>((res) => setTimer(res, TEAM_GRACE_MS)); // stopped: no grace, the child just died
+            const tree = hub.tree(req.name);
+            const present = new Set<string>();
+            if (tree !== undefined) {
+              for (const p of Object.values(tree.panes)) if (p.agentName !== undefined) present.add(p.agentName);
+            }
+            result.failed = roles.filter((k) => !present.has(k));
+            result.started = workers - result.failed.length;
+          };
+          try {
+            guard();
+            { // (F1) no pre-check: start() refuses below TEAM_MIN_MS itself, with a distinct marker
+              h.step("team");
+              h.emit({ step: "team" });
+              // (m2) register a PENDING abort BEFORE start(): the catalogue/trust phase can take
+              // seconds, and Stop/logout-all must reach it. The pending abort resolves only after
+              // start() returned AND the Run's abort settled (m-c): cli.stopSession waits behind it.
+              let cancelled = false;
+              let pendingAbort: (() => void) | undefined;
+              let startDone: (() => void) | undefined;
+              const started = new Promise<void>((res) => { startDone = res; });
+              let theRun: Awaited<ReturnType<TeamService["start"]>> extends infer R ? (R extends { late: true } ? never : R) | undefined : undefined; // a real Run only (the late marker aborts nothing)
+              let abortOnce: Promise<void> | undefined;
+              // ONE entry for the whole team step (pending phase + run phase): Stop/logout-all
+              // reach it whether start() is mid-flight or the child is already running. The
+              // promise resolves only after the Run's abort SETTLED (m-c): cli.stopSession
+              // waits behind it, and MEMOIZED abortOnce keeps two overlapping Stops to one kill.
+              const abortNow = (): Promise<void> => {
+                if (theRun !== undefined && abortOnce === undefined) abortOnce = theRun.abort().catch(() => {});
+                return abortOnce ?? Promise.resolve();
+              };
+              teamAbort.set(req.name, async () => {
+                cancelled = true;
+                pendingAbort?.();
+                await started; // (m-c) never before start() returned
+                await abortNow(); // (m-c) and never before the spawned run is gone
+              });
+              let run: Awaited<ReturnType<TeamService["start"]>> | undefined;
+              try {
+                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt() });
+              } finally {
+                theRun = run !== undefined && "late" in run ? undefined : run; // (only a real Run is abortable)
+                teamAbort.delete(req.name); // (the pending entry hands over to the run entry below)
+                startDone!();
+              }
+              if (run === undefined) {
+                result.reason = "script_failed"; // start refused (a trust failure): nothing ran
+              } else if ("late" in run) {
+                result.reason = "timeout"; // F1: 'too late after prep' is the ONLY late timeout
+              } else {
+                // the run phase re-registers ONLY when not cancelled (m-d): after a cancelled
+                // start the abort already ran through the pending entry; a later Stop must not
+                // take the bypass again
+                if (!cancelled) teamAbort.set(req.name, async () => abortNow());
+                pendingAbort = () => { void abortNow(); };
+                try {
+                  const r = await run.result;
+                  await tallyResult(r);
+                } finally {
+                  teamAbort.delete(req.name);
+                  pendingAbort = undefined;
+                }
+              }
+            }
+          } catch {
+            result.reason = "script_failed"; // the step NEVER throws: the op still ends done
+          }
+          // the audit line: fixed fields only, never a path or an argument line
+          audit.log("team_start", {
+            name: req.name, workers, started: result.started, failed: result.failed.length,
+            reason: result.reason ?? "none", roles: roles.join(","),
+          }, fp);
+          return { team: result };
+        }
+        return undefined;
+      }, req.team !== undefined ? TEAM_CEILING : CEILING_MS));
+    },
+
+    async startSession(name, onProgress, fp) {
+      try {
+        checkName(name);
+      } catch (err) {
+        refusalAudit("session_start", name, codeOf(err), fp);
+        throw err;
+      }
+      return track(runLocked("session_start", name, fp, onProgress, async (h) => {
+        const guard = () => { if (h.aborted()) throw new Error("timeout"); };
+        const list = await cli.listSessions(cfg.herdrBin);
+        guard();
+        const entry = list.find((s) => s.name === name);
+        if (!entry) throw new Error("not_found");
+        if (entry.running) throw new Error("exists");
+        if (list.filter((s) => s.running).length >= MAX_RUNNING) throw new Error("limit");
+        if (!cgroupV2()) throw new Error("failed");
+        h.step("server");
+        h.emit({ step: "server" });
+        const unit = cli.unitNameFor(name, rand);
+        h.unit(unit);
+        h.armed();
+        let spawned = false;
+        try {
+          await cli.spawnServer(spawnOpts(name, unit));
+          spawned = true;
+          guard();
+          const pid0 = await pollUnitPid(unit);
+          guard();
+          await confirmOurs(unit, name, pid0);
+          guard();
+        } catch (err) {
+          // a spawn failure may still have queued the job: a live unit of ours is stopped;
+          // the session dir existed before, so it is never deleted either way
+          // exists verdicts handled their own (or no) cleanup; everything else stops
+          // our unit - a queued start job is cancelled by stop, a broken server dies
+          if (codeOf(err) !== "exists") await stopUnitQuiet(unit);
+          throw err;
+        }
+        h.step("done");
+        await waitDone(name); // herdr restores the saved layout; no pi is started
+      }));
+    },
+
+    async deleteSession(name, typedName, fp) {
+      try {
+        checkName(name);
+        if (typedName !== name) throw new Error("forbidden");
+      } catch (err) {
+        refusalAudit("session_delete", name, codeOf(err), fp);
+        throw err;
+      }
+      return track(runLocked("session_delete", name, fp, () => Promise.resolve(), async () => {
+        const list = await cli.listSessions(cfg.herdrBin); // the fresh list is the truth
+        const entry = list.find((s) => s.name === name);
+        if (!entry) throw new Error("not_found");
+        if (entry.running) throw new Error("forbidden"); // stop first: never delete a running session
+        if (entry.default) throw new Error("forbidden"); // herdr's default flag, never the literal name
+        await cli.deleteSession(cfg.herdrBin, name);
+        hub.refresh(); // the list must show the deletion at once
+      }));
+    },
+
+    async stopSession(name, typedName, fp) {
+      // refusals AND failures are audited once, by the ws layer (session_stop_failed);
+      // this module's fp only feeds the caller through
+      if (closedForOps) throw new Error("busy"); // shutdown: nothing new may start
+      checkName(name);
+      if (typedName !== name) throw new Error("forbidden");
+      // the team-start bypass (B5c): a Stop during a running team op ABORTS the script and
+      // then stops the session. EVERY other refusal is evaluated BEFORE the abort (a refused
+      // Stop must never kill a team); the kill switch itself skips the cooldown (M2).
+      if (stopInFlight.has(name)) throw new Error("busy"); // a stop for this name is already running
+      let own = !inFlight.has(name);
+      const abort = teamAbort.get(name);
+      if (abort !== undefined) {
+        // single-shot: the bypass fires once per team start; a later Stop (before the op
+        // settles) falls through to the busy check below instead of a second cli.stopSession
+        teamAbort.delete(name);
+        await abort(); // bounded: the child is gone, the step has tallied
+        // (m3) the abort may settle the team op and release its entry while we never took
+        // one: the stop now OWNS the name, so its finally releases it (Start/Delete answer busy meanwhile)
+        own = !inFlight.has(name);
+      } else {
+        if (!own) throw new Error("busy"); // no team registered: an in-flight op keeps the name busy
+        if (now() - lastOpAt < COOLDOWN_MS) throw new Error("limit"); // pinned: stop's cooldown answers limit
+      }
+      if (own) inFlight.add(name); // per-name lock: stop never waits for the global mutex
+      stopInFlight.add(name);
+      const op = (async () => {
+        try {
+          await cli.stopSession(cfg.herdrBin, name); // herdr refuses a missing session: not_found
+          hub.refresh(); // the list must show the stopped session at once
+        } finally {
+          stopInFlight.delete(name);
+          if (own) inFlight.delete(name); // the bypass stop never releases the OP's entry
+          lastOpAt = now();
+        }
+      })();
+      return track(op);
+    },
+
+    async cancelTeams(): Promise<void> {
+      const aborts = [...teamAbort.values()].map((a) => a().catch(() => {}));
+      await Promise.all(aborts);
+    },
+
+    closing(): void {
+      closedForOps = true;
+      void cancelTeamsInternal(); // the kill switch fires BEFORE the drain begins
+    },
+
+    async waitIdle(timeoutMs: number): Promise<boolean> {
+      if (runningOps.size === 0) return true;
+      return Promise.race([
+        (async () => {
+          while (runningOps.size > 0) await Promise.all([...runningOps]);
+          return true;
+        })(),
+        sleep(timeoutMs).then(() => false),
+      ]);
+    },
+  };
+}

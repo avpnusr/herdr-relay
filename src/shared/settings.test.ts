@@ -1,0 +1,332 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ALERT_DELAY_IDS,
+  PALETTE_IDS,
+  PALETTES,
+  DEFAULT_SETTINGS,
+  SESSION_ORDER_MAX,
+  alertDelayMs,
+  validateSetting,
+  parseSettingsFile,
+  validSessionOrder,
+  validPut,
+  putEqual,
+  auditPut,
+} from "./settings.ts";
+import { DEFAULT_BACKGROUNDS, validBackgrounds } from "./background.ts";
+import { STARTER_QUICK_REPLIES } from "./quickreplies.ts";
+
+test("PALETTE_IDS, ALERT_DELAY_IDS and DEFAULT_SETTINGS", () => {
+  assert.deepEqual(PALETTE_IDS, ["teal", "graphite", "contrast"]);
+  assert.deepEqual(ALERT_DELAY_IDS, ["0", "1", "2", "5", "10", "15"]);
+  assert.equal(SESSION_ORDER_MAX, 200);
+  assert.deepEqual(DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, palette: "teal" });
+});
+
+test("alertDelayMs: 0 means no delay, everything else is minutes", () => {
+  assert.equal(alertDelayMs({ alertDelay: "0" }), 0);
+  assert.equal(alertDelayMs({ alertDelay: "1" }), 60_000);
+  assert.equal(alertDelayMs({ alertDelay: "2" }), 120_000);
+  assert.equal(alertDelayMs({ alertDelay: "5" }), 300_000);
+  assert.equal(alertDelayMs({ alertDelay: "10" }), 600_000);
+  assert.equal(alertDelayMs({ alertDelay: "15" }), 900_000);
+});
+
+test("PALETTES: labels and 7-char hex status bars", () => {
+  assert.equal(PALETTES.teal.label, "Herdr Teal");
+  assert.equal(PALETTES.graphite.label, "Graphite");
+  assert.equal(PALETTES.contrast.label, "High contrast");
+  for (const id of PALETTE_IDS) {
+    assert.ok(PALETTES[id].note.length > 0, `${id} has a note`);
+    assert.match(PALETTES[id].statusBar, /^#[0-9a-f]{6}$/i, `${id} statusBar is 7-char hex`);
+  }
+  assert.equal(PALETTES.teal.statusBar, "#0a1418");
+  assert.equal(PALETTES.graphite.statusBar, "#111315");
+  assert.equal(PALETTES.contrast.statusBar, "#000000");
+});
+
+test("validateSetting accepts known settings", () => {
+  assert.deepEqual(validateSetting("palette", "graphite"), { key: "palette", value: "graphite" });
+  assert.deepEqual(validateSetting("palette", "teal"), { key: "palette", value: "teal" });
+  assert.deepEqual(validateSetting("palette", "contrast"), { key: "palette", value: "contrast" });
+  for (const v of ALERT_DELAY_IDS) assert.deepEqual(validateSetting("alertDelay", v), { key: "alertDelay", value: v });
+});
+
+test("validateSetting rejects unknown keys, bad values, non-strings and over-long values", () => {
+  assert.equal(validateSetting("palette", "pink"), undefined);
+  assert.equal(validateSetting("theme", "teal"), undefined);
+  assert.equal(validateSetting("palette", 5), undefined);
+  assert.equal(validateSetting("palette", ["teal"]), undefined);
+  assert.equal(validateSetting(5, "teal"), undefined);
+  assert.equal(validateSetting("palette", "x".repeat(33)), undefined);
+  assert.equal(validateSetting("palette", "x".repeat(32)), undefined);
+  assert.equal(validateSetting("palette", null), undefined);
+  assert.equal(validateSetting("palette", undefined), undefined);
+  for (const v of ["3", "60", "", "02", " 2", "2 ", 0, 2, null, ["2"], "x".repeat(33)]) assert.equal(validateSetting("alertDelay", v), undefined, `alertDelay ${JSON.stringify(v)}`);
+});
+
+test("parseSettingsFile: valid file, unknown keys dropped, no warning", () => {
+  const r = parseSettingsFile('{"palette":"contrast","x":1}');
+  assert.deepEqual(r, { settings: { ...DEFAULT_SETTINGS, palette: "contrast" } }); // an old file with only a palette gets the defaults silently
+  assert.equal(r.warning, undefined);
+  assert.deepEqual(parseSettingsFile('{"palette":"graphite"}'), { settings: { ...DEFAULT_SETTINGS, palette: "graphite" } });
+  assert.deepEqual(parseSettingsFile('{"palette":"contrast","alertDelay":"5"}'), { settings: { ...DEFAULT_SETTINGS, palette: "contrast", alertDelay: "5" } });
+  assert.deepEqual(parseSettingsFile('{"alertDelay":"10"}'), { settings: { ...DEFAULT_SETTINGS, alertDelay: "10" } }); // palette default, no warning
+});
+
+test("parseSettingsFile: each key is read independently; an unknown value drops only its own key", () => {
+  const r = parseSettingsFile('{"palette":"nope","alertDelay":"15"}');
+  assert.deepEqual(r.settings, { ...DEFAULT_SETTINGS, alertDelay: "15" }); // the valid delay survives
+  assert.ok(r.warning, "warning present");
+  assert.ok(!r.warning.includes("nope"), "warning must not contain file content");
+  const r2 = parseSettingsFile('{"palette":"graphite","alertDelay":"3"}');
+  assert.deepEqual(r2.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }); // the valid palette survives
+  assert.ok(r2.warning, "warning present");
+  assert.equal(r2.warning, r.warning, "the same fixed reason string");
+  const r3 = parseSettingsFile('{"palette":"nope","alertDelay":"3"}');
+  assert.deepEqual(r3.settings, DEFAULT_SETTINGS);
+  assert.ok(r3.warning, "warning present");
+});
+
+test("parseSettingsFile: unknown value falls back to defaults with a warning that does not echo the input", () => {
+  const r = parseSettingsFile('{"palette":"nope"}');
+  assert.deepEqual(r.settings, DEFAULT_SETTINGS);
+  assert.ok(r.warning, "warning present");
+  assert.ok(!r.warning.includes("nope"), "warning must not contain file content");
+  assert.equal(r.warning, parseSettingsFile('{"palette":"other"}').warning, "fixed reason string");
+});
+
+test("parseSettingsFile: corrupt or empty content gives defaults and a warning without the content", () => {
+  for (const text of ["not json", "", "{", '{"palette":', "[]", "null", '"teal"', '{"palette":5}', '{"palette":1e309}']) {
+    const r = parseSettingsFile(text);
+    assert.deepEqual(r.settings, DEFAULT_SETTINGS, `defaults for ${JSON.stringify(text)}`);
+    assert.ok(r.warning, `warning for ${JSON.stringify(text)}`);
+    if (text !== "" && text !== "{" && text !== "[]") {
+      assert.ok(!r.warning.includes(text), `warning must not echo ${JSON.stringify(text)}`);
+    }
+    assert.ok(!r.warning.includes("not json"), "warning must not echo the content");
+  }
+});
+
+test("parseSettingsFile: an object with no known key gives defaults without a warning", () => {
+  for (const text of ["{}", '{"x":1}', '{"palette-x":"teal"}']) {
+    const r = parseSettingsFile(text);
+    assert.deepEqual(r.settings, DEFAULT_SETTINGS, `defaults for ${text}`);
+    assert.equal(r.warning, undefined, `no warning for ${text}`);
+  }
+});
+
+test("parseSettingsFile: __proto__ and constructor keys never pollute and never change the result", () => {
+  const r = parseSettingsFile('{"__proto__":{"palette":"contrast"},"constructor":{"a":1},"palette":"graphite","x":9}');
+  assert.deepEqual(r.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "the own palette key wins");
+  assert.equal(({} as Record<string, unknown>).palette, undefined, "no prototype pollution");
+  const r2 = parseSettingsFile('{"__proto__":{"palette":"contrast"}}');
+  assert.deepEqual(r2.settings, DEFAULT_SETTINGS, "__proto__ is not a known key");
+  assert.equal(({} as Record<string, unknown>).palette, undefined, "still no prototype pollution");
+});
+
+test("parseSettingsFile: returned settings are fresh copies, DEFAULT_SETTINGS and PALETTES are frozen", () => {
+  const r = parseSettingsFile('{"palette":"nope"}');
+  try { (r.settings as unknown as Record<string, unknown>).palette = "evil"; } catch { /* frozen or not: the default must survive */ }
+  assert.equal(DEFAULT_SETTINGS.palette, "teal");
+  try { (DEFAULT_SETTINGS as unknown as Record<string, unknown>).palette = "evil"; } catch { /* frozen: throws */ }
+  assert.equal(DEFAULT_SETTINGS.palette, "teal");
+  try { (PALETTES.teal as unknown as Record<string, unknown>).label = "evil"; } catch { /* frozen: throws */ }
+  assert.equal(PALETTES.teal.label, "Herdr Teal");
+  const r2 = parseSettingsFile('{"palette":"contrast","x":1}');
+  try { (r2.settings as unknown as Record<string, unknown>).palette = "evil"; } catch { /* n/a */ }
+  assert.equal(parseSettingsFile('{"palette":"contrast"}').settings.palette, "contrast");
+  assert.equal(parseSettingsFile('{"palette":"contrast"}').settings.alertDelay, "2");
+  assert.equal(DEFAULT_SETTINGS.palette, "teal");
+});
+
+test("parseSettingsFile: a hostile value never appears in the result", () => {
+  const hostile = '<script>alert(1)</script>';
+  const r = parseSettingsFile(JSON.stringify({ palette: hostile }));
+  assert.deepEqual(r.settings, DEFAULT_SETTINGS);
+  assert.ok(r.warning && !JSON.stringify(r).includes(hostile));
+});
+
+// --- sessionOrder (session order spec) -----------------------------------------------------------
+
+test("validSessionOrder: shape and length first, every element a session name, frozen result", () => {
+  assert.deepEqual(validSessionOrder([]), []);
+  assert.deepEqual(validSessionOrder(["a", "b"]), ["a", "b"]);
+  const twoHundred = Array.from({ length: 200 }, (_, i) => `s${i}`);
+  assert.deepEqual(validSessionOrder(twoHundred), twoHundred, "exactly 200 ok");
+  assert.equal(validSessionOrder(Array.from({ length: 201 }, (_, i) => `s${i}`)), undefined, "201 names");
+  assert.equal(validSessionOrder("a"), undefined);
+  assert.equal(validSessionOrder(null), undefined);
+  assert.equal(validSessionOrder({ length: 1 }), undefined, "a fake array");
+  for (const el of [["../x"], [""], [5], ["a b"], ["a".repeat(65)], ["a..b"], [undefined]] as unknown[][]) {
+    assert.equal(validSessionOrder(el), undefined, JSON.stringify(el));
+  }
+  assert.equal(validSessionOrder(["a", "a"]), undefined, "duplicates refused (strict, the wire)");
+  assert.deepEqual(validSessionOrder(["a", "a", "b"], true), ["a", "b"], "dedupe keeps the first (the file parser)");
+  const r = validSessionOrder(["a", "b"])!;
+  assert.throws(() => (r as unknown as string[]).push("c"), "the result is a frozen copy");
+  assert.throws(() => (DEFAULT_SETTINGS.sessionOrder as unknown as string[]).push("x"), "the default order is frozen");
+});
+
+test("parseSettingsFile reads sessionOrder independently; an invalid order resets only that key", () => {
+  assert.deepEqual(parseSettingsFile('{"sessionOrder":["b","a"]}'), { settings: { ...DEFAULT_SETTINGS, sessionOrder: ["b", "a"] } }, "a file with only the order is valid and silent");
+  const bad = parseSettingsFile('{"palette":"graphite","sessionOrder":"x"}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "the valid palette survives");
+  assert.ok(bad.warning, "one fixed warning");
+  assert.ok(!bad.warning!.includes("graphite"), "the warning never carries file content");
+  assert.deepEqual(parseSettingsFile('{"alertDelay":"5","sessionOrder":["a",5]}').settings, { ...DEFAULT_SETTINGS, alertDelay: "5" }, "the valid delay survives");
+  assert.deepEqual(parseSettingsFile('{"sessionOrder":["a","b","a"]}').settings.sessionOrder, ["a", "b"], "the file parser dedupes");
+  assert.equal(parseSettingsFile('{"sessionOrder":["a","b","a"]}').warning, undefined, "dedupe is not a warning");
+  const big = parseSettingsFile(JSON.stringify({ sessionOrder: Array.from({ length: 201 }, (_, i) => `s${i}`) }));
+  assert.deepEqual(big.settings.sessionOrder, []);
+  assert.ok(big.warning && !big.warning.includes("s0"), "the warning never carries a session name");
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.sessionOrder, [], "an old file gets the empty order");
+  assert.equal(old.warning, undefined);
+  const p1 = parseSettingsFile('{"sessionOrder":["a","b"]}');
+  const p2 = parseSettingsFile('{"sessionOrder":["a","b"]}');
+  assert.ok(p1.settings.sessionOrder !== p2.settings.sessionOrder, "two parses do not share one array");
+  assert.throws(() => (p1.settings.sessionOrder as unknown as string[]).push("x"), "each parse result is frozen");
+});
+
+// --- settings.put groundwork: the validator table (PUT_TABLE) ------------------------------------
+
+test("isPutKey/validPut: prototype keys are refused; usageAlert validates exactly {on: boolean}", () => {
+  assert.equal(validPut("__proto__", { on: true }, { nowMs: 0 }), undefined);
+  assert.equal(validPut("constructor", { on: true }, { nowMs: 0 }), undefined);
+  assert.equal(validPut("toString", { on: true }, { nowMs: 0 }), undefined);
+  assert.equal(validPut(5, { on: true }, { nowMs: 0 }), undefined);
+  assert.equal(validPut(undefined, { on: true }, { nowMs: 0 }), undefined);
+  assert.equal(validPut("usageAlert", "x", { nowMs: 0 }), undefined, "a non-object value");
+  const okT = validPut("usageAlert", { on: true }, { nowMs: 0 });
+  const okF = validPut("usageAlert", { on: false }, { nowMs: 0 });
+  assert.deepEqual(okT, { key: "usageAlert", value: { on: true } });
+  assert.deepEqual(okF, { key: "usageAlert", value: { on: false } });
+  assert.throws(() => (okT!.value as { on: boolean }).on = false, "the validated value is frozen");
+  for (const bad of [{ on: "yes" }, {}, { on: true, x: 1 }, [], true, { on: 1 }, null]) {
+    assert.equal(validPut("usageAlert", bad, { nowMs: 0 }), undefined, JSON.stringify(bad));
+  }
+  assert.deepEqual(DEFAULT_SETTINGS.usageAlert, { on: true }, "the table default");
+  assert.throws(() => (DEFAULT_SETTINGS.usageAlert as { on: boolean }).on = false, "the default is frozen");
+});
+
+test("parseSettingsFile reads usageAlert independently; an old file loads silently", () => {
+  const r = parseSettingsFile('{"usageAlert":{"on":false}}');
+  assert.deepEqual(r, { settings: { ...DEFAULT_SETTINGS, usageAlert: { on: false } } }, "only the key, others at defaults, silent");
+  const bad = parseSettingsFile('{"palette":"graphite","usageAlert":5}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "the valid palette survives, only usageAlert resets");
+  assert.ok(bad.warning, "one warning");
+  assert.ok(!bad.warning!.includes("graphite"), "no content echo");
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings, { ...DEFAULT_SETTINGS, palette: "contrast" }, "an old file gets the table default silently");
+  assert.equal(old.warning, undefined);
+  assert.equal(parseSettingsFile('{"alertDelay":"5"}').settings.usageAlert.on, true, "the default is on");
+});
+
+// --- quickReplies (quick replies spec, Q1) --------------------------------------------------------
+
+test("parseSettingsFile reads quickReplies independently; the default is the starters", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.quickReplies, STARTER_QUICK_REPLIES, "the starters by default");
+  const r = parseSettingsFile('{"quickReplies":[]}');
+  assert.deepEqual(r, { settings: { ...DEFAULT_SETTINGS, quickReplies: [] } }, "[] is distinct from missing, silent");
+  const bad = parseSettingsFile('{"palette":"graphite","quickReplies":"x"}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite", quickReplies: STARTER_QUICK_REPLIES }, "only the key resets, the palette survives");
+  assert.ok(bad.warning && !bad.warning.includes("graphite"), "one warning, no content echo");
+  const tooMany = parseSettingsFile(JSON.stringify({ quickReplies: Array.from({ length: 13 }, (_, i) => `r${i}`) }));
+  assert.deepEqual(tooMany.settings, { ...DEFAULT_SETTINGS, quickReplies: STARTER_QUICK_REPLIES }, "13 entries reset to the starters");
+  assert.ok(tooMany.warning && !tooMany.warning.includes("r0"), "no reply text in the warning");
+  const dup = parseSettingsFile('{"quickReplies":["yes"," yes ","no"]}');
+  assert.deepEqual(dup.settings.quickReplies, ["yes", "no"], "the file parser drops duplicates silently");
+  assert.equal(dup.warning, undefined);
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.quickReplies, STARTER_QUICK_REPLIES, "an old file gets the starters silently");
+});
+
+test("validPut quickReplies: strict on the wire, dedupe in the file", () => {
+  assert.deepEqual(validPut("quickReplies", ["a", "a"], { nowMs: 0 }), undefined, "a duplicate is refused (no file flag)");
+  assert.deepEqual(validPut("quickReplies", ["yes", " yes "], { nowMs: 0, file: true })!.value, ["yes"], "the file parser dedupes");
+  assert.equal(validPut("quickReplies", ["!ls"], { nowMs: 0 }), undefined, "a shell escape never validates");
+});
+
+// --- snooze and quiet hours (snooze spec, N1) -----------------------------------------------------
+
+test("parseSettingsFile reads snooze and quietHours; the past and far future load as 0 silently", () => {
+  const past = parseSettingsFile('{"snooze":{"until":123}}');
+  assert.deepEqual(past.settings.snooze, { until: 0 }, "a past until normalises to 0");
+  assert.equal(past.warning, undefined, "silently: normalisation is not corruption");
+  const far = parseSettingsFile(JSON.stringify({ snooze: { until: Date.now() + 8 * 24 * 3600_000 } }));
+  assert.deepEqual(far.settings.snooze, { until: 0 }, "over 7 days normalises to 0");
+  assert.equal(far.warning, undefined);
+  const bad = parseSettingsFile('{"palette":"graphite","snooze":"x"}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "only the key resets, the palette survives");
+  assert.ok(bad.warning && !bad.warning.includes("graphite"), "one warning, no content echo");
+  const onlyQuiet = parseSettingsFile('{"quietHours":{"on":true,"from":0,"to":960,"tz":"UTC"}}');
+  assert.deepEqual(onlyQuiet, { settings: { ...DEFAULT_SETTINGS, quietHours: { on: true, from: 0, to: 960, tz: "UTC" } } }, "only quietHours is valid and silent");
+  assert.deepEqual(DEFAULT_SETTINGS.snooze, { until: 0 });
+  assert.deepEqual(DEFAULT_SETTINGS.quietHours, { on: false, from: 1320, to: 420, tz: "UTC" });
+  assert.deepEqual(validPut("snooze", { until: 0 }, { nowMs: 1_700_000_000_000 })!.value, { until: 0 }, "0 is a valid put");
+  assert.equal(validPut("quietHours", { on: true, from: 0, to: 961, tz: "UTC" }, { nowMs: 0 }), undefined, "a 17 h window is refused");
+});
+
+// --- backgrounds (terminal backgrounds spec, T1) ------------------------------------------------------
+
+test("parseSettingsFile reads backgrounds independently; an invalid one resets only that key", () => {
+  const r = parseSettingsFile('{"palette":"graphite","backgrounds":{"default":{"kind":"none"},"sessions":{"a":{"kind":"preset","id":9,"dim":"medium"}}}}');
+  assert.deepEqual(r.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "only the key resets, the palette survives");
+  assert.ok(r.warning, "the one fixed warning");
+  assert.ok(!r.warning!.includes("preset"), "no content echo");
+  const ok = parseSettingsFile('{"backgrounds":{"default":{"kind":"preset","id":2,"dim":"strong"},"sessions":{"sess-a":{"kind":"image","v":"0123456789abcdef","dim":"subtle"}}}}');
+  assert.equal(ok.warning, undefined, "a valid value loads silently");
+  assert.equal(ok.settings.backgrounds.default.kind, "preset");
+  assert.ok(Object.hasOwn(ok.settings.backgrounds.sessions, "sess-a"), "the session entry is kept");
+  const entry = ok.settings.backgrounds.sessions["sess-a"]!;
+  assert.equal(entry.kind, "image");
+  if (entry.kind === "image") assert.equal(entry.v, "0123456789abcdef");
+  assert.equal(Object.getPrototypeOf(ok.settings.backgrounds.sessions), null, "the file value revalidates into the null-prototype map");
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.backgrounds, DEFAULT_BACKGROUNDS, "an old file gets the default silently");
+  assert.equal(old.warning, undefined);
+  assert.deepEqual(DEFAULT_SETTINGS.backgrounds, DEFAULT_BACKGROUNDS, "the table default is wired in");
+  assert.deepEqual(DEFAULT_SETTINGS.backgrounds, JSON.parse(JSON.stringify(DEFAULT_SETTINGS.backgrounds)), "JSON round trips");
+});
+
+test("putEqual(backgrounds) ignores session key order; auditPut counts the entries", () => {
+  const a = validBackgrounds({ default: { kind: "none" }, sessions: { "s-b": { kind: "none" }, "s-a": { kind: "preset", id: 1, dim: "subtle" } } });
+  const b = validBackgrounds({ default: { kind: "none" }, sessions: { "s-a": { kind: "preset", id: 1, dim: "subtle" }, "s-b": { kind: "none" } } });
+  assert.ok(a && b);
+  assert.ok(putEqual("backgrounds", a, b), "a different key order is the same value");
+  const dropped = validBackgrounds({ default: { kind: "none" }, sessions: { "s-b": { kind: "none" } } });
+  assert.ok(dropped);
+  assert.equal(putEqual("backgrounds", a, dropped), false, "a dropped entry is a change");
+  const v = validBackgrounds({
+    default: { kind: "image", v: "0123456789abcdef", dim: "medium" },
+    sessions: { s1: { kind: "none" }, s2: { kind: "preset", id: 4, dim: "strong" } },
+  })!;
+  assert.deepEqual(auditPut("backgrounds", v), { count: 2 });
+});
+
+// --- quotaGuard (quota guard spec, T2) -------------------------------------------------------------
+
+test("validPut quotaGuard: exactly {on: boolean, percent: one of the chips}", () => {
+  const ok = validPut("quotaGuard", { on: false, percent: 99 }, { nowMs: 0 });
+  assert.deepEqual(ok, { key: "quotaGuard", value: { on: false, percent: 99 } });
+  assert.throws(() => (ok!.value as { on: boolean }).on = true, "the validated value is frozen");
+  for (const bad of [{ on: true, percent: 96 }, { on: "yes", percent: 97 }, { on: true }, { on: true, percent: 97, x: 1 }, [], null, "x", 5]) {
+    assert.equal(validPut("quotaGuard", bad, { nowMs: 0 }), undefined, JSON.stringify(bad));
+  }
+  assert.deepEqual(DEFAULT_SETTINGS.quotaGuard, { on: true, percent: 97 }, "the table default");
+  assert.throws(() => (DEFAULT_SETTINGS.quotaGuard as { on: boolean }).on = false, "the default is frozen");
+});
+
+test("parseSettingsFile reads quotaGuard independently; an invalid one resets only that key", () => {
+  const r = parseSettingsFile('{"quotaGuard":{"on":false,"percent":90}}');
+  assert.deepEqual(r, { settings: { ...DEFAULT_SETTINGS, quotaGuard: { on: false, percent: 90 } } }, "only the key, others at defaults, silent");
+  const bad = parseSettingsFile('{"palette":"graphite","quotaGuard":{"on":true,"percent":96}}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "the valid palette survives, only quotaGuard resets");
+  assert.ok(bad.warning, "the one fixed warning");
+  assert.ok(!bad.warning!.includes("graphite"), "no content echo");
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.quotaGuard, { on: true, percent: 97 }, "an old file gets the default silently");
+  assert.equal(old.warning, undefined);
+});

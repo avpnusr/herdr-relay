@@ -1,0 +1,10 @@
+#!/bin/sh
+# e2e stand-in for `pi` (docs/spike-lifecycle.md d/d2): herdr's `agent start --kind pi` types `pi` into the pane's shell and waits until the
+# FOREGROUND PROCESS NAME is `pi`. So the long-running part runs as a CHILD (an `exec sleep` would never become ready). $HOME is the e2e
+# temp home (the server of a web-started session gets the app's HOME), so the files below live in the harness's temp dir.
+echo "$*" >> "$HOME/pi-args" # the arguments herdr typed after `pi` (the team e2e looks for `--name <session>.lead`)
+echo "STUBPI-MARKER $$ $PWD" >> "$HOME/pi-started"
+echo "STUB PI READY"
+# `stuck` mode: a foreground process that is not named pi, so herdr never sees the agent become ready (the lifecycle's agent step times out)
+if [ "$(cat "$HOME/pi-mode" 2>/dev/null)" = stuck ]; then exec sleep 80; fi
+sleep 600

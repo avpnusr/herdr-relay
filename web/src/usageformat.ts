@@ -1,0 +1,189 @@
+// SPIKE (throwaway until the user decides): pure formatting of the usage meters (status-bar chips and the Settings "Usage" section).
+// Units: Claude `updatedAt`/`resetsAt` are epoch SECONDS, Ollama `checkedAt` is epoch MILLISECONDS, Ollama dates are ISO strings, utilization is a 0..1 fraction.
+import type { ClaudeUsage, ClaudeWindow, OllamaUsage } from "../../src/shared/usage.ts";
+
+export type Level = "ok" | "warn" | "crit";
+export const WARN_USED = 80;
+export const CRIT_USED = 95;
+/** The palette token each level is drawn with (the CSS classes use the same tokens). */
+export const LEVEL_TOKEN: Record<Level, string> = { ok: "--muted", warn: "--st-wait", crit: "--danger" };
+
+/** The level of a share (0..100) that is USED. */
+export const levelOf = (usedPercent: number): Level => (usedPercent >= CRIT_USED ? "crit" : usedPercent >= WARN_USED ? "warn" : "ok");
+
+const clampPct = (n: number): number => (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0);
+
+export const usd = (n: number): string => (!Number.isFinite(n) ? "$?" : n >= 10 ? `$${Math.round(n)}` : `$${Math.max(0, n).toFixed(2)}`);
+
+/** A status-bar pill: `percent` (0..100 used) draws the bar, without it the pill is just the short text in `label`; `aria` is the full sentence. */
+export interface Chip { label: string; value: string; percent?: number; tick?: number; level: Level; dim: boolean; aria: string }
+
+const textChip = (text: string, level: Level, dim: boolean): Chip => ({ label: text, value: "", level, dim, aria: text });
+
+/** "5 min ago" in the short form of the chip: just now, 12m, 3h, 2d. */
+export function formatAsOf(nowMs: number, thenMs: number): string {
+  const s = (nowMs - thenMs) / 1000;
+  if (!(s >= 45)) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+/** A countdown in its two biggest units: in 12m, in 3h 20m, in 2d 4h. */
+export function formatResetIn(nowMs: number, resetMs: number): string {
+  const ms = resetMs - nowMs;
+  if (!(ms > 0)) return "now";
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return "in under a minute";
+  if (m < 60) return `in ${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `in ${h}h ${m % 60}m`;
+  return `in ${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+const WINDOWS = ["5h", "7d"] as const;
+const WINDOW_SEC = { "5h": 18_000, "7d": 604_800 } as const;
+const MIN_ELAPSED = 0.05;
+
+export interface Pace { used: number; elapsed: number; projected: number; fast: boolean; reached: boolean; toLimitSec?: number; beforeResetSec?: number }
+
+/**
+ * Is the usage ahead of the time? `utilization` 0..1 (a raw value above 1 counts as 1), `resetsAtSec`/`nowSec` epoch seconds, `windowSec` the window length.
+ * `projected` = the usage at the reset if the rate continues; `fast` = the limit is reached before the reset. No verdict (undefined) without a reset or in the first 5 % of the window.
+ */
+export function pace(utilization: number, resetsAtSec: number | undefined, windowSec: number, nowSec: number): Pace | undefined {
+  if (resetsAtSec === undefined || ![utilization, resetsAtSec, windowSec, nowSec].every(Number.isFinite) || windowSec <= 0) return undefined;
+  const elapsed = Math.min(1, Math.max(0, 1 - (resetsAtSec - nowSec) / windowSec));
+  if (elapsed < MIN_ELAPSED) return undefined;
+  const used = Math.min(1, Math.max(0, utilization));
+  const projected = used / elapsed;
+  const reached = used >= 1;
+  const fast = projected >= 1;
+  if (!fast || reached) return { used, elapsed, projected, fast, reached };
+  const toLimitSec = ((1 - used) * elapsed * windowSec) / used;
+  return { used, elapsed, projected, fast, reached, toLimitSec, beforeResetSec: Math.max(0, resetsAtSec - nowSec - toLimitSec) };
+}
+
+/** A span of seconds in minutes, hours or days: 40 min, 1 h 20 min, 2 d 4 h. */
+function formatSpan(sec: number): string {
+  const m = Math.max(0, Math.round(sec / 60));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+  return h % 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${Math.floor(h / 24)} d`;
+}
+
+/** The elapsed share of the window for the bar's tick, as `{ tick }`; empty while there is no pace verdict. */
+export function paceTick(w: ClaudeWindow | undefined, k: typeof WINDOWS[number], nowMs: number): { tick?: number } {
+  const p = w && pace(w.utilization, w.resetsAt, WINDOW_SEC[k], nowMs / 1000);
+  return p ? { tick: p.elapsed } : {};
+}
+
+/** The plain sentence about the pace of one Claude window (panel and aria); undefined without a reset time or reading. */
+export function paceSentence(w: ClaudeWindow | undefined, k: typeof WINDOWS[number], nowMs: number): string | undefined {
+  if (!w || !Number.isFinite(w.utilization) || w.resetsAt === undefined || !Number.isFinite(w.resetsAt)) return undefined;
+  if (w.utilization >= 1) return `Limit reached, resets ${formatResetIn(nowMs, w.resetsAt * 1000)}.`;
+  const p = pace(w.utilization, w.resetsAt, WINDOW_SEC[k], nowMs / 1000);
+  if (!p) return "Too early to judge the pace.";
+  const used = Math.round(p.used * 100);
+  const gone = Math.round(p.elapsed * 100);
+  if (p.fast) return `Ahead of pace: ${used}% used after ${gone}% of the window; at this rate the limit is reached in ${formatSpan(p.toLimitSec ?? 0)}, ${formatSpan(p.beforeResetSec ?? 0)} before the reset.`;
+  return `${used}% used, ${gone}% of the window gone, projected ${Math.round(p.projected * 100)}% at the reset: on pace.`;
+}
+const WINDOW_LABEL = { "5h": "5-hour window", "7d": "7-day window" } as const;
+/** The percent (0..100, unrounded) a window has used; a NaN reading counts as no reading. */
+const usedOf = (w: ClaudeWindow | undefined): number | undefined => (w && Number.isFinite(w.utilization) ? clampPct(w.utilization * 100) : undefined);
+
+/** The 5-hour window as a bar (the 7-day one only when there is no 5h reading); the 7-day figure stays in the panel. */
+export function claudeChip(c: ClaudeUsage, nowMs: number): Chip | undefined {
+  if (c.state === "unconfigured") return undefined;
+  const k = WINDOWS.find((w) => usedOf(c.windows[w]) !== undefined);
+  if (!k) return undefined;
+  const p = usedOf(c.windows[k]) as number;
+  const pct = Math.round(p);
+  const stale = c.state === "stale";
+  const asOf = formatAsOf(nowMs, c.updatedAt * 1000);
+  const resetsAt = c.windows[k]?.resetsAt;
+  const reset = resetsAt !== undefined && Number.isFinite(resetsAt) ? `, resets ${formatResetIn(nowMs, resetsAt * 1000)}` : "";
+  const pc = stale ? undefined : pace(c.windows[k]?.utilization ?? Number.NaN, resetsAt, WINDOW_SEC[k], nowMs / 1000); // a stale reading says nothing about the pace now
+  const sentence = stale ? undefined : paceSentence(c.windows[k], k, nowMs);
+  return {
+    label: `claude ${k}`, value: stale ? `${pct}% · ${asOf}` : `${pct}%${pc?.fast ? " ▲" : ""}`, percent: p, ...(pc ? { tick: pc.elapsed } : {}), level: levelOf(p), dim: stale,
+    aria: `Claude ${k === "5h" ? "5-hour" : "7-day"} limit ${pct} % used${reset}${stale ? `, as of ${asOf}` : sentence ? `. ${sentence}` : ""}`,
+  };
+}
+
+/** Used percent of a credits plan: nothing to divide by without an allowance, and a top-up above it is not negative usage. */
+const creditsUsed = (o: { balanceUsd: number; allowanceUsd: number }): number => (o.allowanceUsd > 0 ? clampPct(((o.allowanceUsd - o.balanceUsd) * 100) / o.allowanceUsd) : 0);
+
+export function ollamaChip(o: OllamaUsage, nowMs: number): Chip | undefined {
+  switch (o.state) {
+    case "unconfigured": return undefined;
+    case "unauthorized": return textChip("ollama key rejected", "crit", false);
+    case "rate_limited": return textChip("ollama busy", "warn", true);
+    case "unavailable": return textChip("ollama unavailable", "warn", true);
+    case "ok": {
+      if (o.plan === "credits") {
+        const p = creditsUsed(o);
+        return { label: "ollama", value: usd(o.balanceUsd), percent: p, level: levelOf(p), dim: false, aria: `Ollama credits ${usd(o.balanceUsd)} of ${usd(o.allowanceUsd)} left` };
+      }
+      const p = 100 - clampPct(o.session.remainingPercent);
+      const t = Date.parse(o.session.resetsAt);
+      return {
+        label: "ollama", value: `${Math.round(p)}%`, percent: p, level: levelOf(p), dim: false,
+        aria: `Ollama session limit ${Math.round(p)} % used${Number.isFinite(t) ? `, resets ${formatResetIn(nowMs, t)}` : ""}`,
+      };
+    }
+  }
+}
+
+export interface Row { label: string; percent: number; level: Level; text: string; reset?: string; resetAtMs?: number; raw?: string; pace?: string; tick?: number }
+
+const resetFrom = (nowMs: number, ms: number): { reset: string; resetAtMs: number } | undefined => (Number.isFinite(ms) ? { reset: `resets ${formatResetIn(nowMs, ms)}`, resetAtMs: ms } : undefined);
+
+/** The panel's Claude bars: percent used per window, its reset countdown and the RAW utilization (to verify the 0..1 assumption). */
+export function claudeRows(c: ClaudeUsage, nowMs: number): Row[] {
+  if (c.state === "unconfigured") return [];
+  const rows: Row[] = [];
+  for (const k of WINDOWS) {
+    const w = c.windows[k];
+    const p = usedOf(w);
+    if (!w || p === undefined) continue;
+    const reset = w.resetsAt === undefined ? undefined : resetFrom(nowMs, w.resetsAt * 1000);
+    rows.push({ label: WINDOW_LABEL[k], percent: Math.round(p), level: levelOf(p), text: `${Math.round(p)}% used`, raw: String(w.utilization), ...(c.state === "ok" ? { pace: paceSentence(w, k, nowMs), ...paceTick(w, k, nowMs) } : {}), ...reset });
+  }
+  return rows;
+}
+
+/** The panel's Ollama bars (used percent): one for credits, session and week for a legacy plan. */
+export function ollamaRows(o: OllamaUsage, nowMs: number): Row[] {
+  if (o.state !== "ok") return [];
+  if (o.plan === "credits") {
+    const p = creditsUsed(o);
+    const reset = resetFrom(nowMs, Date.parse(o.until));
+    return [{ label: "Included credits", percent: Math.round(p), level: levelOf(p), text: `${usd(o.balanceUsd)} of ${usd(o.allowanceUsd)} left`, ...reset }];
+  }
+  return ([["Session", o.session], ["Week", o.weekly]] as const).map(([label, w]) => {
+    const left = clampPct(w.remainingPercent);
+    const reset = resetFrom(nowMs, Date.parse(w.resetsAt));
+    return { label, percent: Math.round(100 - left), level: levelOf(100 - left), text: `${Math.round(left)}% left`, ...reset };
+  });
+}
+
+/** What is wrong with the Ollama meter and what to do; undefined while it works. */
+export function ollamaStatusText(o: OllamaUsage): string | undefined {
+  switch (o.state) {
+    case "unconfigured": return "Not configured: set ollamaKeyFile in config.json";
+    case "unauthorized": return "Ollama key rejected (401)";
+    case "rate_limited": return "Ollama rate limit reached; trying again later";
+    case "unavailable": return "Ollama usage is unavailable right now";
+    case "ok": return undefined;
+  }
+}
+
+export function claudeStatusText(c: ClaudeUsage, nowMs = Date.now()): string | undefined {
+  if (c.state === "unconfigured") return "No reading yet: install the usage-export pi extension, a reading arrives with the next Claude reply";
+  if (c.state === "stale") return `Last reading as of ${formatAsOf(nowMs, c.updatedAt * 1000)}; it updates with the next Claude reply`;
+  return undefined;
+}
