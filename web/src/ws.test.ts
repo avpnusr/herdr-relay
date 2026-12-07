@@ -44,6 +44,7 @@ test("ws replays list, settings and tree subscriptions after reconnect but not t
     { t: "list.sub" },
     { t: "settings.sub" },
     { t: "usage.sub" },
+    { t: "activity.sub" },
     { t: "settings.set", key: "palette", value: "graphite" },
     { t: "tree.sub", session: "default" },
     { t: "term.open", sid: 1, session: "default", pane: "w1:p1", instance: "i1" },
@@ -54,12 +55,12 @@ test("ws replays list, settings and tree subscriptions after reconnect but not t
   const e = env({ replay: () => replay });
   connect(e.opts);
   FakeWS.instances[0].open();
-  assert.deepEqual(FakeWS.instances[0].sent.map((s) => JSON.parse(s)), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "tree.sub", session: "default" }]); // a settings.set is never replayed
+  assert.deepEqual(FakeWS.instances[0].sent.map((s) => JSON.parse(s)), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "activity.sub" }, { t: "tree.sub", session: "default" }]); // a settings.set is never replayed
   FakeWS.instances[0].drop();
   assert.equal(e.timers.length, 1);
   e.timers[0].fn();
   FakeWS.instances[1].open();
-  assert.deepEqual(FakeWS.instances[1].sent.map((s) => JSON.parse(s).t), ["list.sub", "settings.sub", "usage.sub", "tree.sub"]);
+  assert.deepEqual(FakeWS.instances[1].sent.map((s) => JSON.parse(s).t), ["list.sub", "settings.sub", "usage.sub", "activity.sub", "tree.sub"]);
 });
 
 test("ws replays push.sub and view after a reconnect, in the order given", () => {
@@ -171,4 +172,9 @@ test("only ideas.sub is replayed; ideas.unsub, add, set and drop never are", () 
   connect(e.opts);
   FakeWS.instances[0].open();
   assert.deepEqual(FakeWS.instances[0].sent.map((s) => JSON.parse(s).t), ["list.sub", "ideas.sub"]);
+});
+
+test("activity.sub is replayed after a reconnect; activity.list never is", () => {
+  assert.equal(isReplayable({ t: "activity.sub" }), true);
+  assert.equal(isReplayable({ t: "activity.list" }), false);
 });

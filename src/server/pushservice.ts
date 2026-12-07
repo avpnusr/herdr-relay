@@ -27,7 +27,7 @@ export interface PushService {
   removeAll(): number;
   count(): number; // stored subscriptions (for the failed-revoke audit)
   deliver(a: Alert): Promise<void>;
-  deliverUsage(window: UsageWindow, pct: number): Promise<void>; // usage alert spec: a fixed vocabulary payload, same fan-out and pruning as deliver
+  deliverUsage(window: UsageWindow, pct: number, seq?: number): Promise<void>; // usage alert spec + activity seq: a fixed vocabulary payload, same fan-out and pruning as deliver
   test(endpoint: string): Promise<"ok" | "unknown" | "limit" | "failed">;
 }
 
@@ -126,7 +126,7 @@ export function createPushService(o: {
         if (!available()) return;
         const subs = o.store.list();
         if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
-        const payload = buildPayload(a.kind, { session: a.session, tab: a.tab, pane: a.pane });
+        const payload = buildPayload(a.kind, { session: a.session, tab: a.tab, pane: a.pane }, a.seq);
         if (payload === undefined) { o.audit("push_dropped", { why: "bad_id" }); return; }
         finish(a.kind, subs, await sendAll(subs, payload, a.kind === "blocked" ? "high" : "normal"));
       } catch {
@@ -134,12 +134,12 @@ export function createPushService(o: {
       }
     },
 
-    async deliverUsage(window, pct) {
+    async deliverUsage(window, pct, seq) {
       try {
         if (!available()) return;
         const subs = o.store.list();
         if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
-        const payload = buildUsagePayload(window, pct);
+        const payload = buildUsagePayload(window, pct, seq);
         if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return; }
         finish("usage", subs, await sendAll(subs, payload, "normal"));
       } catch {

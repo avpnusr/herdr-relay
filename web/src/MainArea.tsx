@@ -6,7 +6,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { SessionTree, TabNode } from "../../src/shared/protocol.ts";
 import { ExtraKeys } from "./ExtraKeys.tsx";
-import { applyGoLive, controlledElsewhere, effectiveFocus, extraKeyTarget, nextPhonePane, planMain, reduceControl, repin, STREAM_CAP, touch, zoomKeyAllowed, type Rect } from "./mainstate.ts";
+import { applyGoLive, controlledElsewhere, effectiveFocus, extraKeyTarget, nextPhonePane, planMain, reduceControl, repin, replyKeyAllowed, replyTarget, STREAM_CAP, touch, zoomKeyAllowed, type Rect } from "./mainstate.ts";
 import { extraCtrl, sendExtraKey } from "./paneio.ts";
 import { paneKey, paneLabel } from "./panes.ts";
 import { PaneTerminal } from "./PaneTerminal.tsx";
@@ -14,6 +14,7 @@ import { PlaceholderCell } from "./PlaceholderCell.tsx";
 import { tabHref } from "./route.ts";
 import { StatusPill } from "./StatusPill.tsx";
 import { panelOpen } from "./panelstate.ts";
+import { composerSlot, openComposer } from "./composer.ts";
 import { trees, viewState } from "./store.ts";
 import { useBackground } from "./useBackground.ts";
 import { useSignal } from "./useSignal.ts";
@@ -88,20 +89,40 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
 
   const toggleZoom = (p: string) => { location.hash = plan.zoomed === p ? tabHref(session, tab) : tabHref(session, tab, p); };
 
-  // `z` zooms the focused pane, but only from outside a terminal: a controlled xterm receives the key. One listener, kept current through a ref.
-  const zoomRef = useRef({ effFocused, narrow, panes: tabNode?.paneIds.length ?? 0, toggleZoom });
-  zoomRef.current = { effFocused, narrow, panes: tabNode?.paneIds.length ?? 0, toggleZoom };
+  // `z` zooms the focused pane and `r` opens its reply dialog, both only from outside a terminal under control or a text field. Listeners are kept current through a ref.
+  const liveShown = plan.items.filter((i) => i.kind === "live" && !i.hidden).map((i) => i.paneId); // the cells that mount a PaneTerminal (the dialog lives inside it)
+  const statusOf = (p: string) => (tree !== undefined && Object.hasOwn(tree.panes, p) ? tree.panes[p].status : undefined);
+  const zoomRef = useRef({ effFocused, narrow, panes: tabNode?.paneIds.length ?? 0, toggleZoom, session, liveShown, statusOf });
+  zoomRef.current = { effFocused, narrow, panes: tabNode?.paneIds.length ?? 0, toggleZoom, session, liveShown, statusOf };
   useEffect(() => {
-    const on = (e: KeyboardEvent) => {
+    const keyOf = (e: KeyboardEvent) => ({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, target: e.target as Element | null });
+    const onZoom = (e: KeyboardEvent) => { // bubble phase, as before (xterm swallows a `z` typed into a terminal body: the same limit it always had)
       const z = zoomRef.current;
       if (panelOpen.get()) return; // the settings panel is open: nothing behind it reacts
       if (z.effFocused === undefined || z.narrow || z.panes < 2) return;
-      if (!zoomKeyAllowed({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, target: e.target as Element | null })) return;
+      if (!zoomKeyAllowed(keyOf(e))) return;
       e.preventDefault();
       z.toggleZoom(z.effFocused);
     };
-    document.addEventListener("keydown", on);
-    return () => document.removeEventListener("keydown", on);
+    // CAPTURE phase: after a click in a terminal body xterm's helper textarea has the focus and xterm stops the keydown from bubbling, so a bubble listener would never see the `r`.
+    // A refused target returns before anything touches the event (the open dialog's own textarea keeps its keys).
+    const onReply = (e: KeyboardEvent) => {
+      if (e.isComposing) return; // an IME composition owns its keys
+      const z = zoomRef.current;
+      if (panelOpen.get()) return;
+      if (!replyKeyAllowed(keyOf(e))) return;
+      const target = replyTarget({
+        focused: z.effFocused, statusOf: z.statusOf, live: z.liveShown, composerOpen: composerSlot.get() !== undefined,
+        dialogOpen: document.querySelector(".backdrop, .scroll-overlay") !== null, // reply, confirm, new session, ideas dialogs and the History overlay (the settings panel returned above)
+      });
+      if (target === undefined) return; // not handled: the key keeps its normal meaning
+      e.preventDefault(); // so the `r` is not typed into the freshly focused textarea
+      e.stopPropagation(); // and xterm never also sees it
+      openComposer(z.session, target);
+    };
+    document.addEventListener("keydown", onZoom);
+    document.addEventListener("keydown", onReply, true);
+    return () => { document.removeEventListener("keydown", onZoom); document.removeEventListener("keydown", onReply, true); };
   }, []);
 
   const focus = (p: string) => { setFocused(p); setRecent((r) => (plan.live.includes(p) ? touch(r, p) : r)); };

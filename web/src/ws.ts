@@ -1,5 +1,5 @@
 // The WebSocket client: auto-reconnect with exponential backoff.
-// After every (re)connect it replays ONLY the read subscriptions (`list.sub`, `settings.sub`, `tree.sub`) plus `push.sub` and `view` (device state). Terminal messages
+// After every (re)connect it replays ONLY the read subscriptions (`list.sub`, `settings.sub`, `tree.sub`) plus `activity.sub`, `push.sub` and `view` (device state). Terminal messages
 // (`term.*`) are never replayed and never queued while offline: control must be taken again by a click
 // (spec "Keystrokes must never land in the wrong place"), and input typed while disconnected is dropped.
 import type { ClientMsg, ServerMsg } from "../../src/shared/protocol.ts";
@@ -32,7 +32,7 @@ const MIN_BACKOFF = 500;
 const MAX_BACKOFF = 15_000;
 
 /** The only messages that survive a reconnect. */
-export const isReplayable = (m: ClientMsg): boolean => m.t === "list.sub" || m.t === "tree.sub" || m.t === "settings.sub" || m.t === "usage.sub" || m.t === "push.sub" || m.t === "ideas.sub" || m.t === "view"; // ideas.unsub, add, set and drop never are
+export const isReplayable = (m: ClientMsg): boolean => m.t === "list.sub" || m.t === "tree.sub" || m.t === "settings.sub" || m.t === "usage.sub" || m.t === "activity.sub" || m.t === "push.sub" || m.t === "ideas.sub" || m.t === "view"; // ideas.unsub, add, set and drop never are
 
 export function connect(opts: ConnectOpts): Connection {
   const WS = opts.WebSocketCtor ?? WebSocket;

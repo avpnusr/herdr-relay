@@ -93,7 +93,7 @@ test("text handling in the sources: text nodes only, no form, autocomplete off, 
 
 test("the Reply button: on every agent pane (any status), not on shells; it does not steal the terminal's focus", () => {
   const head = read("PaneHeader.tsx");
-  assert.match(head, /p\.status !== undefined && <button type="button" class="reply-btn" data-testid="pane-reply" onPointerDown=\{keep\}/);
+  assert.match(head, /p\.status !== undefined && <button type="button" class="reply-btn" data-testid="pane-reply" title="Reply \(r\)" aria-keyshortcuts="r" onPointerDown=\{keep\}/);
   assert.match(head, /aria-label=\{`Reply to \$\{p\.label\}`\}/);
   assert.doesNotMatch(head, /data-testid="pane-reply"[^>]*disabled/);
 });

@@ -81,6 +81,10 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
   characters). The default is the first `https:` entry of `allowedOrigins`; it is never your personal mail address, because the `sub` goes to
   Apple and Google. Without an `https:` origin and without this key the service starts normally, logs `push_unavailable` once and serves the
   app; only the push feature is off (see "Push notifications").
+- `alertIgnoreSessions` (default `["webui-test-"]`): session-name **prefixes** whose panes never produce push alerts or activity-feed
+  rows (the web UI's throwaway `webui-test-*` sessions must not buzz the phone during test runs). Each entry must match
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$` (like `sessionNamePrefix`), at most 20 entries; `[]` watches every session. No restart-sensitive
+  interplay: the list is read once at startup like every other config key.
 - `teamSetupDir` (default unset): absolute, normalised path of a `herdr-team-setup` checkout (a separate project, not included here and not published yet). Without it the **Start a team** feature is off
   (the dialog shows no Team choice and a team start is refused with `bad_request`). With it, the service runs
   `<dir>/herdr-team-full.sh roles --json` for the role catalogue and `<dir>/herdr-team-full.sh up --session <name> --dir <dir> --roles <list>`

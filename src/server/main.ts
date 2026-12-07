@@ -27,6 +27,7 @@ import { createServer } from "./http.ts";
 import { createTeamService } from "./team.ts";
 import { createIdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor } from "./backgroundstore.ts";
+import { activityFor } from "./activityrecorder.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -95,6 +96,10 @@ async function serve(): Promise<void> {
   const ideas = createIdeasStore({ home: homedir(), log: (event, fields) => audit.log(event, fields) });
   // the background picture store: the same home derivation; the GC reads the live settings value
   const backgrounds = backgroundStoreFor(settings, homedir());
+  // the activity log (activity feed spec): created OUTSIDE the push block - the store exists
+  // with or without push (T4 wires it into createServer); only `record` feeds the alert paths,
+  // and those only exist when push is configured (no feed without push: documented)
+  const { store: activity, record } = activityFor(homedir(), audit, Date.now);
   let notifier: { close(): void } | undefined;
   let usageAlerts: { close(): void } | undefined;
   if (push.available()) {
@@ -110,17 +115,20 @@ async function serve(): Promise<void> {
       clearTimer: (h) => clearTimeout(h as NodeJS.Timeout),
       finishedDelayMs: () => alertDelayMs(settings.get()),
       quietReason,
+      record,
+      watch: (n) => !cfg.alertIgnoreSessions.some((p) => n.startsWith(p)), // [lc30-fix] the e2e throwaway sessions never push
     });
     usageAlerts = createUsageAlerts({
       usage, settings, quietReason, budget: pushBudget, now: Date.now,
-      deliver: (w, p) => void push.deliverUsage(w, p),
+      deliver: (w, p, seq) => void push.deliverUsage(w, p, seq),
       audit: (event, fields) => audit.log(event, fields),
+      record,
     });
   }
   const { allowedHosts, allowedOrigins } = accessLists(cfg);
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity });
   } catch (err) { hub.close(); return die((err as Error).message); }
   server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
   await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));

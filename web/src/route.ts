@@ -7,7 +7,8 @@ export type Route =
   | { name: "session"; session: string }
   | { name: "tab"; session: string; tab: string; pane?: string } // a pane = zoomed
   | { name: "legacy"; session: string; pane: string } // the first version's #/s/<s>/p/<pane>
-  | { name: "ideas"; session: string }; // #/s/<s>/ideas: the session's idea list, no terminal
+  | { name: "ideas"; session: string } // #/s/<s>/ideas: the session's idea list, no terminal
+  | { name: "activity" }; // #/activity: the alert feed of all sessions (not a session route, not redirected)
 
 // The server stays the authority and re-validates every id; this only keeps garbage out of the UI and the wire.
 const HOME: Route = { name: "home" };
@@ -16,6 +17,7 @@ const SESSION_RE = new RegExp(`^#/s/${SEG}$`);
 const TAB_RE = new RegExp(`^#/s/${SEG}/t/${SEG}(?:/p/${SEG})?$`);
 const LEGACY_RE = new RegExp(`^#/s/${SEG}/p/${SEG}$`);
 const IDEAS_RE = new RegExp(`^#/s/${SEG}/ideas$`);
+const ACTIVITY_RE = /^#\/activity$/; // exactly: "#/activity/", "#/activity/x", "#/activity?x" and "#/Activity" are home
 
 const dec = (s: string | undefined): string | undefined => {
   if (s === undefined) return undefined;
@@ -23,6 +25,7 @@ const dec = (s: string | undefined): string | undefined => {
 };
 
 export function parseRoute(hash: string): Route {
+  if (ACTIVITY_RE.test(hash)) return { name: "activity" };
   let m = SESSION_RE.exec(hash);
   if (m) {
     const session = dec(m[1]);
@@ -51,6 +54,7 @@ export function parseRoute(hash: string): Route {
   return HOME; // "#/", "", "#/attention" (the page is gone) and everything else
 }
 
+export const activityHref = "#/activity";
 export const sessionHref = (session: string): string => `#/s/${encodeURIComponent(session)}`;
 export const tabHref = (session: string, tab: string, pane?: string): string =>
   `${sessionHref(session)}/t/${encodeURIComponent(tab)}${pane === undefined ? "" : `/p/${encodeURIComponent(pane)}`}`;

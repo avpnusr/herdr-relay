@@ -14,16 +14,25 @@ export function isLeadPane(p: { status?: AgentStatus; agentName?: string }): boo
 }
 
 // The push payload is a fixed vocabulary: version, kind and the three ids,
-// never terminal text, title or cwd (anti-goal). Kept under 512 bytes.
+// never terminal text, title or cwd (anti-goal). Kept under 512 bytes. The activity
+// `seq` (activity feed spec) rides as the OPTIONAL LAST key: an invalid seq is
+// omitted, and adding it may never cost the alert - over the cap, seq drops first.
+const isSeq = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0 && v < 2 ** 31;
+
 export function buildPayload(
   kind: PushKind,
   ids?: { session: string; tab: string; pane: string },
+  seq?: number,
 ): string | undefined {
   if (kind === "test") return JSON.stringify({ v: 1, kind: "test" });
   if (ids === undefined) return undefined;
   if (!isSessionName(ids.session) || !isTabId(ids.tab) || !isPaneId(ids.pane)) return undefined;
-  const payload = JSON.stringify({ v: 1, kind, session: ids.session, tab: ids.tab, pane: ids.pane });
-  return payload.length < 512 ? payload : undefined;
+  if (isSeq(seq)) {
+    const payload = JSON.stringify({ v: 1, kind, session: ids.session, tab: ids.tab, pane: ids.pane, seq });
+    if (payload.length < 512) return payload; // seq is the LAST key
+  }
+  const plain = JSON.stringify({ v: 1, kind, session: ids.session, tab: ids.tab, pane: ids.pane });
+  return plain.length < 512 ? plain : undefined; // the length rule applies AFTER seq
 }
 
 // Shape checks for subscription fields (the SSRF allowlist is applied in the
@@ -50,9 +59,10 @@ export function isAuth(s: unknown): s is string {
 export const USAGE_WINDOWS = ["claude5h", "claude7d", "ollamaSession", "ollamaWeek", "ollamaCredits"] as const;
 export type UsageWindow = (typeof USAGE_WINDOWS)[number];
 
-export function buildUsagePayload(window: unknown, pct: unknown): string | undefined {
+export function buildUsagePayload(window: unknown, pct: unknown, seq?: number): string | undefined {
   // membership in an ARRAY of strings: "__proto__", "constructor" and the like are just unequal strings
   if (typeof window !== "string" || !(USAGE_WINDOWS as readonly string[]).includes(window)) return undefined;
   if (typeof pct !== "number" || !Number.isInteger(pct) || pct < 0 || pct > 100) return undefined;
+  if (isSeq(seq)) return JSON.stringify({ v: 1, kind: "usage", window, pct, seq }); // seq is the LAST key
   return JSON.stringify({ v: 1, kind: "usage", window, pct });
 }

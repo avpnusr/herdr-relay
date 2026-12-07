@@ -347,6 +347,11 @@ switch, because the decision is made on the server.
 nothing else is sent: no terminal text, no prompt, no pane title, no directory. The payload holds the kind and three ids. Endpoints
 and keys never reach the journal.
 
+**Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never produce alerts or Activity rows
+(default `["webui-test-"]`, so the web UI's own throwaway test sessions never buzz your phone; `[]` watches everything).
+Each entry is a name prefix like `demo-` (at most 20). An ignored session is never subscribed: no push, no cooldown, no
+activity-feed row. Usage alerts are untouched.
+
 **Files and settings.** `push.json` (the device subscriptions) and `vapid.json` (the VAPID key pair) sit next to `config.json` in
 the config dir, both 0600. `pushSubject` in `config.json` is the VAPID `sub` claim; the default is the first `https:` entry of
 `allowedOrigins`, never your personal mail address (the `sub` goes to Apple and Google). Without an https origin and without a
@@ -415,10 +420,67 @@ the app.
 
 The switch that turns these alerts on sits in the same Notifications section as the snooze and the quiet hours (see the settings panel above).
 
+## Activity
+
+**Activity** is the memory of the alerts: `#/activity` (a row in the sidebar, always there) lists the last **200** decisions of the alert paths - a lead
+agent that **needs your input**, one that **finished**, and the **usage alerts** - newest first, grouped by day. Every row says what happened, in which
+session, and whether the alert **went out** or was **held back**:
+
+- **pushed** (nothing is written on the row): the alert was handed to the push service. It does not mean that a device received it.
+- **held back: snooze** / **held back: quiet hours**: the alert was decided but muted by your snooze or your quiet hours. It is in the feed anyway, so
+  you can see what you missed.
+
+A tap on a **blocked** or **finished** row opens that session and tab (a **usage** row is not a link: it only says which limit was reached). A **"New
+above"** divider marks what you had not seen in the feed on **this** device before this visit. A row of a session you deleted leads to the empty state
+("Session ... was not found"), never to a loop.
+
+- **The badge:** the Home Screen icon of the installed app shows how many events happened since you last had the app open. Opening the app clears it.
+  It counts the held-back events too (the next push carries them). The badge is **per device** and needs the notification permission: iOS 16.4+ (and the
+  per-app **Badges** switch in iOS Settings), Android and desktop browsers have no or only a partial Badging API - there the icon simply stays empty.
+- **Two cursors per device** (in the browser's IndexedDB, `hw-activity`): `badgeSeq` is what the app had seen when it was last open, `feedSeq` is what
+  you have seen **in the feed**. That is why opening the app clears the icon while the feed still shows what was new.
+- **Where the log lives:** `~/.local/share/herdr-webui/activity/events.jsonl` (the directory 0700, the file 0600), next to the ideas of the same home. The
+  server keeps the last **500** events in memory and the file holds them as one JSON line each (at most 512 bytes): the kind, the outcome, the `seq`, the time
+  and the ids of the session, tab and pane - **no terminal text, no paths, no tokens**. The file is rewritten when it grows past 1000 lines. The names of
+  sessions you deleted stay in it until the count trims them away.
+- **`seq`** is a strictly increasing number, one per event. It never restarts while the file exists. If the file is lost, the numbering starts again at 1
+  and a device whose cursor is above the new number **counts every event of the new log as new** (the restart rule). The other way round it is only cosmetic: if
+  the log is lost and the new `seq` passes a device's old cursor before that device reconnects, that device **under-counts**.
+- **The brakes:** a held-back row is logged at most once per pane and kind per **10 minutes** (a usage row: once per window), and there is a global budget of
+  30 held-back rows per minute
+  and 200 per hour. They exist because a program in a pane can fake a lead's status: a flapping pane must not flood the log. **They are not a security
+  record** - any program of the same user (any pane) can edit or delete the log file or fake a status. The brakes stop accidents, not a hostile local
+  program.
+- **One server per home.** A second instance next to the service would write its own `seq` numbers into the same file; there is no lock file yet.
+- **No feed without push.** The alert paths only exist when a push is configured; without one there is no log and no feed (the Activity view says so).
+- **Fake `view` frames can keep rows out.** A client that reports "the owner is looking at that tab" suppresses that alert - and with it its row. That is
+  the pre-existing behaviour of the push path; a stolen login can use it to keep rows out of the history.
+
+**What a stolen login can read:** the last **200** events of the history - the session names, when your agents finished, and **your snooze and quiet hours
+schedule** (the quiet rows say "held back"). There is **no time limit**: a stolen login reads the last 200 events of **any** age. The pushes themselves never
+reach a thief. The remedy is **Log out all browsers** (and then change the token).
+
+**Rollout:** after the service is restarted, **swipe the app away and open it once on each device** (an iOS app restored from memory keeps the old page).
+The badges start after that first open: the first head writes the cursors, until then the new worker leaves the badge alone and an old worker ignores the
+`seq`. No second reload is needed.
+
+**Manual checks for the owner** (they cannot be tested here):
+
+- the **real iPhone badge**: it appears on a push, it is cleared when the app is opened, and a push while the app is open leaves it at 0.
+- the **Badges** permission in iOS Settings > Notifications.
+- **quiet hours over a whole night**: the held-back rows of the night.
+- the **view and the drawer dot on a phone**.
+- **Android and desktop**: no or only a partial Badging API.
+
 ## Reply box
 
 Every agent pane has a **Reply** button. It opens a small dialog with a text field, **Send** and **Cancel**. You write your answer there and
 the agent gets it. This is the shortcut after a "Finished, waiting for you" push: no terminal, no typing on a phone keyboard.
+
+**Keyboard shortcut: `r`.** With a keyboard, a plain `r` opens the dialog for the **focused pane** (the one with the focus ring). It works anywhere in a
+read-only pane, also after a click into its terminal; in a pane under control (or while Take control is still pending) the `r` goes to the
+terminal. Not in a text field, with no Ctrl/Cmd/Alt, never while Settings, the History view or another dialog is open, and only for an agent pane
+on screen. (The `z` zoom shortcut does not yet work after a click into a terminal body.) Esc closes the dialog, Ctrl/Cmd+Enter sends, as before.
 
 **You do not need Take control.** A reply does not take the terminal's control lease. It works from the read-only view and also while another
 browser or the herdr screen holds the pane. The page stays read-only and no controller badge appears.

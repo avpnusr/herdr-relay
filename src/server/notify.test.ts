@@ -707,3 +707,94 @@ test("the quiet drop audit is rate-limited to one per minute per why", () => {
   e.clock.advance(3000);
   assert.equal(e.audits.filter((a) => a.fields.why === "snoozed").length, 2, "the window slid");
 });
+
+// --- watch() [lc30-fix]: throwaway test sessions are never subscribed ------------------------------
+
+test("watch: a session the dep ignores is never subscribed - no state, no timers, no deliver, no record; a watched one still alerts", () => {
+  const clock = makeClock();
+  const h = makeHub(["webui-test-abc", "real-session"]);
+  const alerts: Alert[] = [];
+  const records: unknown[] = [];
+  const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+  const budgets = { taken: 0 };
+  const notifier = createNotifier({
+    hub: h.hub,
+    deliver: (a) => void alerts.push(a),
+    views: { fresh: () => false },
+    budget: { take: () => { budgets.taken++; return true; } },
+    audit: (event, fields) => void audits.push({ event, fields }),
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    finishedDelayMs: () => 0,
+    quietReason: () => undefined,
+    watch: (n) => !n.startsWith("webui-test-"),
+    record: (d) => { records.push(d); return 1; },
+  });
+  // the ignored throwaway session: blocked and done, NOTHING happens
+  h.fire("webui-test-abc", tree("i1", [w("w1:p1", { status: "working" })]));
+  h.fire("webui-test-abc", tree("i1", [w("w1:p1", { status: "blocked" })]));
+  h.fire("webui-test-abc", tree("i1", [w("w1:p1", { status: "done" })]));
+  clock.advance(60_000);
+  assert.equal(alerts.length, 0, "no deliver");
+  assert.equal(records.length, 0, "no record, no activity row");
+  assert.equal(budgets.taken, 0, "no budget use");
+  assert.deepEqual(audits, [], "no audit line");
+  // a later list update that drops it stays a no-op; a watched session still alerts
+  h.fire("real-session", tree("i1", [w("w1:p1", { status: "working" })]));
+  h.fire("real-session", tree("i1", [w("w1:p1", { status: "blocked" })]));
+  clock.advance(3000);
+  assert.equal(alerts.length, 1, "the watched session alerts");
+  assert.equal(alerts[0]!.session, "real-session");
+  assert.equal(records.length, 1, "and records");
+  notifier.close();
+});
+
+test("watch: a session appearing LATER in the list is ignored too (the onList loop honours it)", () => {
+  const clock = makeClock();
+  const h = makeHub(["kept"]);
+  const alerts: Alert[] = [];
+  const notifier = createNotifier({
+    hub: h.hub,
+    deliver: (a) => void alerts.push(a),
+    views: { fresh: () => false },
+    budget: { take: () => true },
+    audit: () => {},
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    finishedDelayMs: () => 0,
+    quietReason: () => undefined,
+    watch: (n) => n !== "webui-test-late",
+  });
+  h.setList(["kept", "webui-test-late"]); // appears after startup: the loop must skip it
+  h.fire("webui-test-late", tree("i1", [w("w1:p1", { status: "working" })]));
+  h.fire("webui-test-late", tree("i1", [w("w1:p1", { status: "blocked" })]));
+  clock.advance(3000);
+  assert.equal(alerts.length, 0, "never subscribed, never a timer");
+  assert.equal(h.subCount("webui-test-late"), 0, "no tree subscription either");
+  notifier.close();
+});
+
+test("GUARD: without a watch dep every session is watched (today's behaviour)", () => {
+  const clock = makeClock();
+  const h = makeHub(["webui-test-abc"]);
+  const alerts: Alert[] = [];
+  const notifier = createNotifier({
+    hub: h.hub,
+    deliver: (a) => void alerts.push(a),
+    views: { fresh: () => false },
+    budget: { take: () => true },
+    audit: () => {},
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    finishedDelayMs: () => 0,
+    quietReason: () => undefined,
+  });
+  h.fire("webui-test-abc", tree("i1", [w("w1:p1", { status: "working" })]));
+  h.fire("webui-test-abc", tree("i1", [w("w1:p1", { status: "blocked" })]));
+  clock.advance(3000);
+  assert.equal(alerts.length, 1, "no watch dep: everything alerts");
+  notifier.close();
+});

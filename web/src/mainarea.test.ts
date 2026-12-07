@@ -1,8 +1,10 @@
 // Pure decisions of the main area (mainstate.ts): which panes render, as what, which stay live. The components only apply them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { swallowOpenRepeat } from "./composer.ts";
 import {
-  applyGoLive, controlledElsewhere, effectiveFocus, extraKeyTarget, nextPhonePane, planMain, repin, reduceControl, shouldRelease, touch, zoomKeyAllowed, type PlanItem,
+  applyGoLive, controlledElsewhere, effectiveFocus, extraKeyTarget, nextPhonePane, planMain, repin, reduceControl, replyKeyAllowed, replyTarget, shouldRelease, touch, zoomKeyAllowed, type PlanItem,
 } from "./mainstate.ts";
 import { paneKey } from "./panes.ts";
 import type { TabLayout, TabNode } from "../../src/shared/protocol.ts";
@@ -185,4 +187,99 @@ test("a pinned pane that closes is replaced by the next shown pane; a tab change
   assert.equal(repin("w1:p2", ["w1:p1", "w1:p3"], "w1:p1"), "w1:p1"); // desktop focus pin that vanished
   assert.equal(repin("w1:p2", ["w1:p1", "w1:p2"], "w1:p1"), "w1:p2");
   assert.equal(repin(undefined, [], undefined), undefined);
+});
+
+// --- the reply shortcut (`r`) ---
+/** A DOM-ish target: closest(sel) hits when ANY of the comma-separated selector parts is exactly one of `matches` (a real element matches each of its ancestors' selectors). */
+const rel = (over: Record<string, unknown> = {}, ...matches: string[]) => ({ tagName: "DIV", isContentEditable: false, closest: (sel: string) => (sel.split(",").map((x) => x.trim()).some((x) => matches.includes(x)) ? {} : null), ...over });
+const HELPER = "textarea.xterm-helper-textarea";
+const CONTROL = '[data-testid="pane"][data-mode="control"]';
+const PENDING = '[data-testid="pane"][data-pending="control"]';
+const rkey = (target: unknown, over: Record<string, unknown> = {}) => ({ key: "r", ctrlKey: false, metaKey: false, altKey: false, target: target as never, ...over });
+
+test("replyKeyAllowed: a plain r from outside a terminal or a text field; the same guard table as z", () => {
+  assert.equal(replyKeyAllowed(rkey(rel())), true);
+  assert.equal(replyKeyAllowed(rkey(null)), true);
+  for (const bad of [{ key: "R" }, { key: "z" }, { key: "x" }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) assert.equal(replyKeyAllowed(rkey(rel(), bad)), false, JSON.stringify(bad));
+  for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) assert.equal(replyKeyAllowed(rkey(rel({ tagName }))), false, tagName);
+  assert.equal(replyKeyAllowed(rkey(rel({ isContentEditable: true }))), false);
+  for (const hit of [".xterm", ".history-dialog", ".cell.hidden"]) assert.equal(replyKeyAllowed(rkey(rel({}, hit))), false, hit);
+  assert.equal(zoomKeyAllowed(rkey(rel(), { key: "r" })), false, "z and r do not overlap");
+  assert.equal(zoomKeyAllowed({ key: "z", ctrlKey: false, metaKey: false, altKey: false, target: rel() as never }), true, "zoomKeyAllowed is unchanged");
+});
+
+test("replyKeyAllowed: the terminal's helper textarea in a READ-ONLY (observe) pane is not a typing target (a click in the body focuses it); under control it still is", () => {
+  const helper = (...extra: string[]) => rel({ tagName: "TEXTAREA" }, HELPER, ".xterm", ...extra);
+  assert.equal(replyKeyAllowed(rkey(helper())), true, "observe pane: allowed");
+  assert.equal(replyKeyAllowed(rkey(helper(CONTROL))), false, "control pane: the keystroke belongs to the terminal");
+  assert.equal(replyKeyAllowed(rkey(helper(PENDING))), false, "a control request is pending (data-mode still observe): the first key after Take control belongs to the terminal");
+  assert.equal(replyKeyAllowed(rkey(helper(".cell.hidden"))), false, "a hidden cell");
+  assert.equal(replyKeyAllowed(rkey(helper(".history-dialog"))), false, "the History dialog's own terminal");
+  for (const bad of [{ key: "R" }, { key: "x" }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) assert.equal(replyKeyAllowed(rkey(helper(), bad)), false, JSON.stringify(bad));
+  assert.equal(replyKeyAllowed(rkey(rel({ tagName: "TEXTAREA" }))), false, "a real textarea elsewhere (the reply dialog's own)");
+  assert.equal(replyKeyAllowed(rkey(rel({ tagName: "INPUT" }, ".xterm"))), false, "an INPUT is never the helper");
+  assert.equal(replyKeyAllowed(rkey(rel({ tagName: "TEXTAREA" }, ".xterm"))), false, "a textarea inside .xterm that is not the helper");
+  assert.equal(zoomKeyAllowed(rkey(helper(), { key: "z" })), false, "z is unchanged: the helper textarea is still refused");
+});
+
+test("replyTarget: the focused agent pane that is a live cell on screen; undefined for everything else", () => {
+  const base = { focused: "w1:p2", statusOf: (p: string) => (p === "w1:p2" ? "idle" : undefined), live: ["w1:p1", "w1:p2"], composerOpen: false, dialogOpen: false };
+  assert.equal(replyTarget(base), "w1:p2");
+  assert.equal(replyTarget({ ...base, focused: undefined }), undefined, "no pane focused");
+  assert.equal(replyTarget({ ...base, focused: "w1:p1" }), undefined, "a plain shell pane (no status): no Reply button");
+  assert.equal(replyTarget({ ...base, live: ["w1:p1"] }), undefined, "not mounted as a live cell (hidden or a placeholder): the dialog would not mount");
+  assert.equal(replyTarget({ ...base, composerOpen: true }), undefined);
+  assert.equal(replyTarget({ ...base, dialogOpen: true }), undefined);
+  assert.equal(replyTarget({ ...base, statusOf: () => "blocked" }), "w1:p2", "any status: the dialog itself says why a working or blocked agent is refused");
+});
+
+test("source: the r handler runs in the CAPTURE phase, preventDefault + stopPropagation only on a match, uses the focused pane's live cells, the composer slot and any .backdrop / History overlay; z stays a bubble listener", () => {
+  const src = readFileSync(new URL("MainArea.tsx", import.meta.url), "utf8");
+  const at = src.indexOf("const onReply = (e: KeyboardEvent) => {");
+  assert.ok(at > 0);
+  const tail = src.slice(at, src.indexOf('document.addEventListener("keydown", onZoom);', at));
+  assert.ok(tail.indexOf("if (!replyKeyAllowed(keyOf(e))) return;") > 0, "a refused target returns before the event is touched");
+  assert.ok(tail.indexOf("if (target === undefined) return;") < tail.indexOf("e.preventDefault()"), "no preventDefault before the target is known");
+  assert.equal((tail.match(/preventDefault/g) ?? []).length, 1);
+  assert.equal((tail.match(/stopPropagation/g) ?? []).length, 1, "xterm never also sees the r");
+  assert.ok(tail.indexOf("e.preventDefault()") < tail.indexOf("e.stopPropagation()") && tail.indexOf("e.stopPropagation()") < tail.indexOf("openComposer("));
+  assert.match(tail, /composerSlot\.get\(\) !== undefined/);
+  assert.doesNotMatch(tail, /panelOpen: /, "no dead panelOpen argument: the open settings panel returned earlier");
+  assert.match(tail, /if \(panelOpen\.get\(\)\) return;/);
+  assert.ok(tail.indexOf("if (e.isComposing) return;") > 0 && tail.indexOf("if (e.isComposing) return;") < tail.indexOf("replyKeyAllowed("), "an IME composition is checked first");
+  assert.match(tail, /document\.querySelector\("\.backdrop, \.scroll-overlay"\) !== null/, "an open dialog or the History overlay suppresses r");
+  assert.match(tail, /openComposer\(z\.session, target\)/);
+  assert.match(src, /document\.addEventListener\("keydown", onReply, true\);/, "capture phase");
+  assert.match(src, /document\.addEventListener\("keydown", onZoom\);/, "z is still a plain bubble listener");
+  assert.match(src, /document\.removeEventListener\("keydown", onReply, true\)/, "removed with the same phase");
+  const zoomBody = src.slice(src.indexOf("const onZoom = (e: KeyboardEvent) => {"), at);
+  assert.doesNotMatch(zoomBody, /stopPropagation/, "z does not stop the event");
+  assert.match(src, /const liveShown = plan\.items\.filter\(\(i\) => i\.kind === "live" && !i\.hidden\)/);
+  assert.doesNotMatch(src, /\sstyle=/);
+});
+
+test("source: the Reply button advertises the shortcut", () => {
+  const src = readFileSync(new URL("PaneHeader.tsx", import.meta.url), "utf8");
+  assert.match(src, /class="reply-btn" data-testid="pane-reply" title="Reply \(r\)" aria-keyshortcuts="r"/);
+});
+
+test("swallowOpenRepeat: a held r (repeat) with an EMPTY draft is swallowed; a fresh press, other keys, modifiers and a non-empty draft type normally", () => {
+  const k = (over: Record<string, unknown> = {}) => ({ key: "r", repeat: true, ctrlKey: false, metaKey: false, altKey: false, ...over });
+  assert.equal(swallowOpenRepeat(k(), ""), true);
+  assert.equal(swallowOpenRepeat(k({ repeat: false }), ""), false, "a fresh press types");
+  assert.equal(swallowOpenRepeat(k(), "a"), false, "something is typed already");
+  for (const over of [{ key: "R" }, { key: "x" }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) assert.equal(swallowOpenRepeat(k(over), ""), false, JSON.stringify(over));
+});
+
+test("source: ReplyDialog swallows the open key's repeat through swallowOpenRepeat with the current draft", () => {
+  const src = readFileSync(new URL("ReplyDialog.tsx", import.meta.url), "utf8");
+  assert.match(src, /if \(swallowOpenRepeat\(e, d\.text\)\) \{ e\.preventDefault\(\); return; \}/);
+});
+
+test("source: PaneTerminal exposes a pending control request as data-pending and every place that clears pendingControl keeps the attribute in sync", () => {
+  const src = readFileSync(new URL("PaneTerminal.tsx", import.meta.url), "utf8");
+  assert.match(src, /data-mode=\{mode\} data-pending=\{pending \? "control" : undefined\}/);
+  assert.doesNotMatch(src.replace("const setPending = (v: boolean): void => { live.current.pendingControl = v; setPendingState(v); };", ""), /(?:L|live\.current)\.pendingControl = /, "writes go through setPending (ref + state together)");
+  assert.match(src, /setPendingState\(L\.pendingControl\); \/\/ controlError/, "a failed control request clears the attribute");
+  assert.ok((src.match(/setPendingState\(false\)/g) ?? []).length >= 3, "endControl sites (new stream, term.mode, reconnect) clear it");
 });

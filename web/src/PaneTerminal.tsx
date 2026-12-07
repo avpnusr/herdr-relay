@@ -115,6 +115,8 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const conn = useSignal(connection);
   const all = useSignal(trees);
   const [mode, setMode] = useState<"observe" | "control">("observe");
+  const [pending, setPendingState] = useState(false); // a control request is out (L.pendingControl): shown as data-pending so the `r` shortcut treats the pane as controlled from the first key
+  const setPending = (v: boolean): void => { live.current.pendingControl = v; setPendingState(v); };
   const [phase, setPhase] = useState<Phase>("connecting");
   const [reason, setReason] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -334,6 +336,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
     L.fillAsk = false; holdFill(false); L.fillSent = undefined; L.fillWant = undefined; clearTimeout(L.fillTimer);
     clearTimeout(L.fillRetry); L.fillBackoff = undefined; L.fillBlockedUntil = undefined;
     endControl(L, L.batch);
+    setPendingState(false);
     extraCtrl.set(false);
     setMode("observe");
     setHeld(false); // a "Take over" offer of the previous stream is stale
@@ -347,7 +350,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           setPhase("live");
         } else if (m.t === "term.mode") {
           if (m.mode === "control" && L.fillAsk) { // a lease taken for fill mode: held underneath, the UI stays observe (no focus, no input)
-            L.pendingControl = false;
+            setPending(false);
             if (!fillOn.current) { send({ t: "term.release", sid: L.sid ?? m.sid }); L.fillAsk = false; return; }
             L.lease = m.lease;
             setHeld(false); setNotice(undefined); // a retry that got the lease: the "controlled elsewhere" note is over
@@ -374,7 +377,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           if (m.mode === "observe" && was === "control") L.fillBackoff = undefined; // the user's own Release: a busy right after it waits the first step again
           L.mode = m.mode;
           L.lease = m.mode === "control" ? m.lease : undefined;
-          L.pendingControl = false;
+          setPending(false);
           L.batch?.cancel();
           setMode(m.mode);
           if (m.mode === "control") { setHeld(false); setNotice(undefined); if (!offscreenRef.current && terminalMayFocus()) L.made?.term.focus(); } // never while the reply dialog is open: the keyboard belongs to its textarea
@@ -383,6 +386,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           setPhase("connecting");
         } else if (m.t === "term.closed") {
           endControl(L, L.batch);
+          setPendingState(false);
           L.established = false;
           setMode("observe");
           setPhase("closed");
@@ -392,6 +396,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       onError(code) {
         const asked = L.fillAsk === true; // a fill request (not the user's click) is what failed
         const r = controlError(L, code, L.batch);
+        setPendingState(L.pendingControl); // controlError / endControl may have cleared it
         if (r.kind === "busy") { setMode("observe"); setHeld(true); setNotice("Another browser controls this pane."); if (asked) L.fillAsk = false; if (fillOn.current) fillRetry(); } // also after a lost Take over: fill keeps trying
         else if (r.kind === "control_failed") {
           const o = fillAskEnded(asked, fillOn.current); // a background fill ask fails silently and is retried while the view is fill-active
@@ -406,6 +411,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       // the socket went down or came back: the old sid and lease are dead, the UI must not claim control
       onConnection() {
         if (endControl(L, L.batch)) setNotice("Control ended. Take control again to type.");
+        setPendingState(false);
         setMode("observe");
         extraCtrl.set(false);
         setReopen((n) => n + 1); // the stream effect must re-run even if no render happened between down and up
@@ -446,18 +452,18 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
     if (mode === "control" && L.lease !== undefined && !L.fillHeld) { holdFill(true); L.fillSent = undefined; L.fillWant = undefined; refitNow.current(); return; } // back in the grid while controlling
     if (mode === "observe" && !L.fillAsk && !L.pendingControl && L.sid !== undefined && Date.now() >= (L.fillBlockedUntil ?? 0)) {
       L.fillAsk = true;
-      L.pendingControl = true; // so a `busy` answer takes the existing "controlled elsewhere" path
-      if (!send({ t: "term.control", sid: L.sid })) { L.fillAsk = false; L.pendingControl = false; }
+      setPending(true); // so a `busy` answer takes the existing "controlled elsewhere" path
+      if (!send({ t: "term.control", sid: L.sid })) { L.fillAsk = false; setPending(false); }
     }
   }, [fillActive, mode, held, reopen, fillTick]);
 
   const takeControl = (takeover: boolean) => {
     const sid = live.current.sid;
     if (sid === undefined) return;
-    live.current.pendingControl = true;
+    setPending(true);
     live.current.fillAsk = false; // an explicit Take control is the normal path
     setNotice(undefined);
-    if (!send({ t: takeover ? "term.takeover" : "term.control", sid })) { live.current.pendingControl = false; setNotice("Not connected."); }
+    if (!send({ t: takeover ? "term.takeover" : "term.control", sid })) { setPending(false); setNotice("Not connected."); }
   };
   // the History button toggles the scrollable coloured history overlay (the only way to open it)
   const scrollOpen = scroll !== undefined && scroll.session === session && scroll.pane === pane;
@@ -520,7 +526,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const controlling = mode === "control";
   return (
     <div
-      class={`pane pane-${variant}${focused ? " pane-focused" : ""}`} data-testid="pane" data-mode={mode} data-variant={variant}
+      class={`pane pane-${variant}${focused ? " pane-focused" : ""}`} data-testid="pane" data-mode={mode} data-pending={pending ? "control" : undefined} data-variant={variant}
       onPointerDown={() => cb.current.onFocus()} onFocusIn={() => cb.current.onFocus()}
     >
       {notice && <p class="banner-inline" role="status">{notice}</p>}

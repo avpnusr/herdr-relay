@@ -297,7 +297,7 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
     const port = await freePort();
     const cfgPath = join(cfgDir, "config.json");
     // `opts.config` (e.g. { pushSubject }) first: the harness's own keys always win (one exception: `sessionPath`, which the team e2e must point at a trusted copy of the stubs)
-    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, sessionNamePrefix: PREFIX, sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` }));
+    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, sessionNamePrefix: PREFIX, alertIgnoreSessions: opts.config?.alertIgnoreSessions ?? [], sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` })); // alertIgnoreSessions []: the push/activity e2e must still see its throwaway sessions (overridable)
     const env = cleanEnv({ HERDR_WEBUI_CONFIG: cfgPath });
     // the app (and so every session it starts) runs with the temp HOME and the real config dir as XDG_CONFIG_HOME
     const appEnv: Record<string, string> = { ...env, HOME: home, XDG_CONFIG_HOME: configRoot };

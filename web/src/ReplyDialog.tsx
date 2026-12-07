@@ -2,7 +2,7 @@
 // The draft text is a controlled <textarea> value and every message is a text node; it is deliberately not inside a form element (no form history, no accidental submit).
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
-import { composerState, draftOf, draftVersion, sendPrompt, sendQuick, setDraft } from "./composer.ts";
+import { composerState, draftOf, draftVersion, sendPrompt, sendQuick, setDraft, swallowOpenRepeat } from "./composer.ts";
 import { paneKey } from "./panes.ts";
 import { quickReplies } from "./quickreplies.ts";
 import { settingsLoaded } from "./sessionorder.ts";
@@ -34,6 +34,7 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
   const send = () => { if (!v.sendDisabled) sendPrompt(session, pane); };
   const onKey = (e: KeyboardEvent) => {
     e.stopPropagation(); // typing here must reach no shortcut of the page
+    if (swallowOpenRepeat(e, d.text)) { e.preventDefault(); return; } // a held `r` that opened the dialog must not type r's into it
     if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); send(); } // plain Enter stays a newline
   };

@@ -107,3 +107,7 @@ test("the picture-strength labels read in the order of how visible the picture i
   assert.deepEqual(BG_DIMS.map((d) => BG_DIM_LABELS[d]), ["Strong", "Medium", "Faint"]);
   assert.match(BG_DIM_HELP, /how visible the picture/i);
 });
+
+test("scopeSessionOf: the activity feed has no session (no session chip in Settings > Background)", () => {
+  assert.equal(scopeSessionOf(parseRoute("#/activity")), undefined);
+});

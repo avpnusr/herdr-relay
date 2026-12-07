@@ -401,3 +401,24 @@ test("ERROR_CODES gains full; ideas and a full error compile as ServerMsg", () =
   const kind: ClientMsg = { t: "ideas.add", session: "webui-test-1", kind: "later", text: "x" };
   assert.equal(kind.t, "ideas.add");
 });
+
+// --- activity (activity feed spec, T4): read-only, no write message exists -------------------------
+
+test("parseClientMsg: activity.sub and activity.list carry nothing but t; every other activity.* is refused", () => {
+  ok('{"t":"activity.sub"}', { t: "activity.sub" });
+  ok('{"t":"activity.list"}', { t: "activity.list" });
+  bad('{"t":"activity.sub","x":1}');
+  bad('{"t":"activity.list","x":1}');
+  bad('{"t":"activity.unsub"}');
+  bad('{"t":"activity.add"}');
+  bad('{"t":"activity.list2"}');
+  bad('{"t":"activity."}');
+  bad('{"t":"activity"}');
+});
+
+test("activity server messages compile as ServerMsg", () => {
+  const head: ServerMsg = { t: "activity.head", newest: 7 };
+  assert.equal(head.newest, 7);
+  const list: ServerMsg = { t: "activity", events: [], newest: 7 };
+  assert.equal(list.t, "activity");
+});

@@ -70,7 +70,7 @@ export function PaneHeader(p: PaneHeaderProps) {
             {p.variant === "zoom" ? "← Back to tab layout" : "Zoom"}
           </button>
         )}
-        {p.status !== undefined && <button type="button" class="reply-btn" data-testid="pane-reply" onPointerDown={keep} onClick={p.onReply} aria-label={`Reply to ${p.label}`}>Reply</button>}
+        {p.status !== undefined && <button type="button" class="reply-btn" data-testid="pane-reply" title="Reply (r)" aria-keyshortcuts="r" onPointerDown={keep} onClick={p.onReply} aria-label={`Reply to ${p.label}`}>Reply</button>}
       </span>
     </div>
   );

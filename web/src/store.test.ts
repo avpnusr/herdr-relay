@@ -30,7 +30,7 @@ test("store clears trees and terminals on logout", () => {
   assert.equal(liveStreams.get(), 0);
   assert.equal(disposed, 1);
   assert.equal(connection.get(), "down");
-  assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }]);
+  assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "activity.sub" }]);
 });
 
 test("a tree is kept only while wanted; a late tree after unsub is ignored", () => {
@@ -56,7 +56,7 @@ test("a session missing from the list drops its tree", () => {
 
 test("wantedSubs lists the list, the settings and every wanted tree (the reconnect replay)", () => {
   wantTree("a"); wantTree("b");
-  assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "tree.sub", session: "a" }, { t: "tree.sub", session: "b" }]);
+  assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "activity.sub" }, { t: "tree.sub", session: "a" }, { t: "tree.sub", session: "b" }]);
 });
 
 test("term messages reach only the registered sid; connection changes reach every terminal", () => {
@@ -273,7 +273,7 @@ test("wantedSubs appends what the replay hooks return, after the subscriptions",
   replayHooks.push(hook);
   try {
     wantTree("a");
-    assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "tree.sub", session: "a" }, { t: "view" }]);
+    assert.deepEqual(wantedSubs(), [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "activity.sub" }, { t: "tree.sub", session: "a" }, { t: "view" }]);
   } finally {
     replayHooks.splice(replayHooks.indexOf(hook), 1);
   }

@@ -1,4 +1,8 @@
 // App-shell service worker.
+//
+// THE BADGE CONTRACT (activity feed spec rev 2): the worker and the page share NO code, only this storage layout. IndexedDB database "hw-activity", version 1, object store "cursors"
+// (out-of-line keys, created in onupgradeneeded by whoever opens first), keys "badgeSeq" and "feedSeq" hold plain numbers. The worker only READS "badgeSeq"; the page (web/src/cursors.ts)
+// writes both. The push payload may carry an integer `seq`; the worker never puts it in the notification, it only turns it into an app icon badge (see badgeTask).
 // Navigations and index.html are NETWORK-FIRST (a deploy is live on the next load; the
 // cache is only the offline fallback), hashed /assets/* are cache-first. Never /api, /ws
 // or any non-GET request. The cache name comes from the ?v= build id of the registration
@@ -56,6 +60,9 @@ const KINDS = { blocked: "Needs your input", finished: "Finished, waiting for yo
 const WINDOW_LABELS = { claude5h: "Claude 5-hour limit", claude7d: "Claude 7-day limit", ollamaSession: "Ollama session limit", ollamaWeek: "Ollama weekly limit", ollamaCredits: "Ollama credits" };
 const okId = (s) => typeof s === "string" && s.length >= 1 && s.length <= 80;
 
+// A valid `seq` (integer 0 < seq < 2^31) or undefined. It is NEVER placed in the title, body, tag or data.
+const seqOf = (d) => (Number.isInteger(d.seq) && d.seq > 0 && d.seq < 2 ** 31 ? d.seq : undefined);
+
 function pushContent(event) {
   let d = null;
   try { d = event.data ? event.data.json() : null; } catch { /* generic */ }
@@ -64,20 +71,71 @@ function pushContent(event) {
   if (d.kind === "usage") {
     const ok = typeof d.window === "string" && Object.hasOwn(WINDOW_LABELS, d.window) && typeof d.pct === "number" && Number.isInteger(d.pct) && d.pct >= 0 && d.pct <= 100;
     if (!ok) return generic;
-    return { title: "herdr", options: { body: `${WINDOW_LABELS[d.window]}: ${d.pct} % used`, tag: `hw-usage-${d.window}`, renotify: true, icon: "./icon-192.png" } }; // no `data`: nothing from the payload becomes a target
+    return { title: "herdr", options: { body: `${WINDOW_LABELS[d.window]}: ${d.pct} % used`, tag: `hw-usage-${d.window}`, renotify: true, icon: "./icon-192.png" }, seq: seqOf(d) }; // no `data`: nothing from the payload becomes a target
   }
   if (typeof d.kind !== "string" || !Object.hasOwn(KINDS, d.kind)) return generic;
   const base = { body: KINDS[d.kind], renotify: true, icon: "./icon-192.png" };
   if (d.kind === "test") return { title: "herdr", options: { ...base, tag: "hw-test" } };
   if (!okId(d.session) || !okId(d.tab) || !okId(d.pane)) return generic;
-  return { title: d.session, options: { ...base, tag: `hw-${d.session}-${d.pane}`, data: { session: d.session, tab: d.tab } } };
+  return { title: d.session, options: { ...base, tag: `hw-${d.session}-${d.pane}`, data: { session: d.session, tab: d.tab } }, seq: seqOf(d) };
+}
+
+// --- App icon badge (activity feed spec rev 2) -------------------------------
+// The badge is a SECOND promise next to the notification: it can never delay or cancel it. Everything the badge touches is reached as self.<name> inside an async function, so a
+// missing or hostile global (no indexedDB, a throwing navigator getter, no setTimeout) is a rejected promise that the handler swallows, never a throw before waitUntil.
+const BADGE_TIMEOUT_MS = 3000;
+const BADGE_MAX = 500;
+
+// The same table as badgeFor in src/shared/activity.ts (a parity test pins them): a result under 1 means "nothing new": leave the badge alone.
+function badgeFor(seq, badgeSeq) {
+  if (!Number.isInteger(seq) || seq < 1 || seq >= 2 ** 31) return undefined;
+  if (!Number.isInteger(badgeSeq) || badgeSeq < 0) return undefined;
+  const n = seq < badgeSeq ? seq : seq - badgeSeq; // seq below the cursor: the log restarted, all of it is new
+  return n < 1 ? undefined : Math.min(n, BADGE_MAX);
+}
+
+function readBadgeSeq() {
+  return new Promise((resolve, reject) => {
+    const req = self.indexedDB.open("hw-activity", 1); // a synchronous throw rejects this promise
+    req.onupgradeneeded = () => { const db = req.result; if (!db.objectStoreNames.contains("cursors")) db.createObjectStore("cursors"); };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      try {
+        const get = db.transaction("cursors", "readonly").objectStore("cursors").get("badgeSeq");
+        get.onsuccess = () => { db.close(); resolve(get.result); };
+        get.onerror = () => { db.close(); reject(get.error); };
+      } catch (err) {
+        try { db.close(); } catch { /* already closed */ }
+        reject(err);
+      }
+    };
+  });
+}
+
+async function badgeTask(seq) {
+  if (seq === undefined) return; // no seq: no IndexedDB access at all
+  const nav = self.navigator;
+  if (!nav || typeof nav.setAppBadge !== "function" || !self.indexedDB || typeof self.setTimeout !== "function") return; // no timer = no way to bound the read: skip the badge
+  let timer;
+  let late = false; // after the timeout a slow open must not set the badge any more
+  const timeout = new Promise((resolve) => { timer = self.setTimeout(() => { late = true; resolve(); }, BADGE_TIMEOUT_MS); });
+  try {
+    await Promise.race([
+      readBadgeSeq().then((b) => { const n = late ? undefined : badgeFor(seq, b); return n === undefined ? undefined : nav.setAppBadge(n); }).catch(() => undefined), // a late rejection is not unhandled
+      timeout,
+    ]);
+  } finally { self.clearTimeout(timer); }
 }
 
 self.addEventListener("push", (event) => {
-  const { title, options } = pushContent(event);
+  const { title, options, seq } = pushContent(event);
   let shown;
   try { shown = Promise.resolve(self.registration.showNotification(title, options)); } catch (err) { shown = Promise.reject(err); }
-  event.waitUntil(shown.catch(() => {})); // a failing show must not be retried (a second call would break the one-notification rule)
+  let badge;
+  try { badge = badgeTask(seq); } catch { badge = Promise.resolve(); }
+  // ONE waitUntil, called synchronously after showNotification: a failing show must not be retried (a second call would break the one-notification rule), a failing badge is ignored
+  event.waitUntil(Promise.all([shown.catch(() => {}), badge.catch(() => {})]));
 });
 
 self.addEventListener("notificationclick", (event) => {

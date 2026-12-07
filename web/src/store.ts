@@ -3,6 +3,7 @@
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
+import { ACTIVITY_MAX, SEQ_MAX, validActivityEvent, type ActivityEvent } from "../../src/shared/activity.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
 import type { Usage } from "../../src/shared/usage.ts";
@@ -34,6 +35,7 @@ export function signal<T>(initial: T): Signal<T> {
 /** SPIKE (throwaway): the usage meters' readings, pushed by the server after `usage.sub`; "unconfigured" until the first answer. */
 export const UNKNOWN_USAGE: Usage = { ollama: { state: "unconfigured" }, claude: { state: "unconfigured" } };
 export const usage = signal<Usage>(UNKNOWN_USAGE);
+const isSeq = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= SEQ_MAX; // an activity head / list `newest`: 0 = an empty log
 const isUsage = (u: unknown): u is Usage => {
   const o = u as { ollama?: { state?: unknown }; claude?: { state?: unknown } } | null | undefined;
   return typeof o?.ollama?.state === "string" && typeof o?.claude?.state === "string";
@@ -147,7 +149,7 @@ export const wantedTrees = (): string[] => [...treeRefs.keys()];
 export const replayHooks: (() => ClientMsg[])[] = [];
 
 /** The read subscriptions to restore after a (re)connect: the list, the settings, every wanted tree, then whatever the replay hooks add. */
-export const wantedSubs = (): ClientMsg[] => [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, ...wantedTrees().map((session): ClientMsg => ({ t: "tree.sub", session })), ...replayHooks.flatMap((h) => h())];
+export const wantedSubs = (): ClientMsg[] => [{ t: "list.sub" }, { t: "settings.sub" }, { t: "usage.sub" }, { t: "activity.sub" }, ...wantedTrees().map((session): ClientMsg => ({ t: "tree.sub", session })), ...replayHooks.flatMap((h) => h())];
 
 // The live connection (set by main.tsx per login). Views send through here and never hold a socket themselves.
 let transport: Pick<Connection, "send"> | undefined;
@@ -204,6 +206,9 @@ export const settingsHooks: { push?(s: Settings): void; error?(code: ErrorCode, 
 export const tabHooks: { result?(m: { session: string; tab: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
 /** pushstore.ts registers its handlers here (same reason as settingsHooks). */
+/** activity.ts registers its handlers here (activity feed spec: a tiny head after every append, the list on request; same reason as settingsHooks). */
+export const activityHooks: { head?(newest: number): void; list?(events: ActivityEvent[], newest: number): void; error?(code: ErrorCode): void; reset?(): void; down?(): void } = {};
+
 /** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
 export const ideasHooks: { push?(m: { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }): void; error?(ref: string | undefined, code: ErrorCode): void; reset?(): void; down?(): void } = {};
 export const pushHooks: { state?(s: { available: boolean; publicKey?: string; subscribed: boolean }): void; error?(code: ErrorCode): void; reset?(): void } = {};
@@ -251,6 +256,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
+      if (m.ref === "activity") { activityHooks.error?.(m.code); return; } // belongs to the Activity view (a refused list): never the banner, never lastError
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
       if (m.ref?.startsWith("history:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
@@ -273,6 +279,12 @@ export function applyServerMsg(m: ServerMsg): void {
       return;
     case "usage":
       if (isUsage(m.usage)) usage.set(m.usage); // a malformed push (version skew) leaves the last reading
+      return;
+    case "activity.head":
+      if (isSeq(m.newest)) activityHooks.head?.(m.newest); // a malformed head (version skew, hostile) is dropped
+      return;
+    case "activity":
+      if (Array.isArray(m.events) && isSeq(m.newest)) activityHooks.list?.(m.events.map(validActivityEvent).filter((e): e is ActivityEvent => e !== undefined).slice(-ACTIVITY_MAX), m.newest); // a malformed event is dropped, never thrown
       return;
     case "ideas":
       ideasHooks.push?.({ session: m.session, items: m.items, doneTotal: m.doneTotal, skipped: m.skipped, state: m.state });
@@ -302,6 +314,7 @@ export function setConnection(c: "up" | "down"): void {
     const kept = new Map([...progress.get()].filter(([, p]) => p.step === "failed"));
     if (kept.size !== progress.get().size) progress.set(kept);
   }
+  if (c === "down") activityHooks.down?.(); // a list that was in flight will not be answered on the dead socket
   if (c === "down") ideasHooks.down?.(); // a write that was sent may or may not have been saved
   if (c === "down") catalogDone(); // a catalogue answer cannot arrive on the dead socket
   if (c === "down") scrollHooks.down?.();
@@ -334,6 +347,7 @@ export function resetOnLogout(): void {
   settingsHooks.reset?.(false);
   pushHooks.reset?.();
   ideasHooks.reset?.();
+  activityHooks.reset?.();
   promptHooks.reset?.();
   tabHooks.reset?.();
   scrollHooks.closeAll?.();

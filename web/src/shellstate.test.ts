@@ -166,3 +166,11 @@ test("Shell: the ideas resolution renders IdeasView instead of MainArea and reme
   assert.match(stub, /Ideas/);
   assert.doesNotMatch(stub, /\sstyle=|innerHTML|localStorage/);
 });
+
+test("activity: the selection highlights no session (only the activity flag) and the status bar text is empty", () => {
+  const t = tree("a");
+  const route = parseRoute("#/activity");
+  const resolved = resolveRoute(route, trees(t), [sum("a")], []);
+  assert.deepEqual(selectionOf(route, resolved, trees(t)), { activity: true });
+  assert.equal(statusBarText(undefined, selectionOf(route, resolved, trees(t))), "");
+});

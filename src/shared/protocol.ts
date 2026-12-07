@@ -9,6 +9,7 @@ import {
 } from "./ideas.ts";
 import { type Settings, MAX_SETTING_VALUE_CHARS, validPut, validSessionOrder, type PutKey, type PutValues } from "./settings.ts";
 import type { Usage } from "./usage.ts";
+import type { ActivityEvent } from "./activity.ts";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -92,6 +93,8 @@ export type ClientMsg =
   | { t: "settings.put"; key: PutKey; value: PutValues[PutKey] }
   | { t: "team.catalog" }
   | { t: "usage.sub" }
+  | { t: "activity.sub" } // activity feed spec: answered with a head at once, ONE listener per connection
+  | { t: "activity.list" } // the view's ask: answered from memory; there is NO write message
   | { t: "push.sub"; endpoint?: string }
   | { t: "push.add"; endpoint: string; p256dh: string; auth: string }
   | { t: "push.remove" | "push.test"; endpoint: string }
@@ -128,6 +131,8 @@ export type ServerMsg =
   | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy; team?: TeamResult }
   | { t: "team.catalog"; roles: TeamRole[] | null }
   | { t: "settings"; settings: Settings }
+  | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
+  | { t: "activity"; events: ActivityEvent[]; newest: number } // the last ACTIVITY_LIST events ascending, built from memory
   | { t: "usage"; usage: Usage }
   | { t: "push.state"; available: boolean; publicKey?: string; subscribed: boolean }
   | { t: "prompt.result"; session: string; pane: string }
@@ -259,6 +264,12 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
     case "usage.sub":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "usage.sub" };
+    case "activity.sub":
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "activity.sub" };
+    case "activity.list":
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "activity.list" };
     case "settings.set":
       if (!hasOnlyKeys(m, ["t", "key", "value"])) return undefined; // strict: no extra fields
       if (!isStr(m.key) || !isStr(m.value)) return undefined;

@@ -399,3 +399,23 @@ test("no usage audit line contains an endpoint, a path or a key", async () => {
   const text = JSON.stringify(e.audits);
   for (const bad of ["googleapis", "/fcm/send", P256, AUTH]) assert.equal(text.includes(bad), false, bad);
 });
+
+// --- activity seq (activity feed spec, T3): the alert's seq rides into the payload; without it, byte-identical ---
+
+test("deliver and deliverUsage carry the alert's seq; without one both are byte-identical to today's", async () => {
+  const e = makeEnv();
+  e.addDevices(2);
+  await e.service.deliver({ ...alert("blocked"), seq: 9 });
+  assert.equal(e.calls.length, 2);
+  assert.ok(e.calls.every((c) => c.payload.endsWith('"seq":9}')), e.calls[0]!.payload);
+  await e.service.deliverUsage("ollamaWeek", 95, 4);
+  assert.ok(e.calls.slice(2).every((c) => c.payload === '{"v":1,"kind":"usage","window":"ollamaWeek","pct":95,"seq":4}'));
+  const before = e.calls.length;
+  await e.service.deliver(alert("finished"));
+  await e.service.deliverUsage("claude5h", 90);
+  const tail = e.calls.slice(before);
+  assert.equal(tail.length, 4, "2 devices x 2 delivers");
+  assert.ok(tail.every((c) => !c.payload.includes("seq")), "no seq key without one");
+  assert.equal(tail[0]!.payload, '{"v":1,"kind":"finished","session":"webui-test-1","tab":"w1:t1","pane":"w1:p1"}');
+  assert.equal(tail[2]!.payload, '{"v":1,"kind":"usage","window":"claude5h","pct":90}');
+});

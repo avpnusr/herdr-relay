@@ -2,6 +2,7 @@
 // detector. Everything that can go wrong (a garbage reading, a throwing listener) stays inside: the usage service and the hub are never affected.
 // Memory is in-process: a restart can repeat at most one alert per window still above 90 % (documented).
 import type { UsageWindow } from "../shared/push.ts";
+import { quietOutcome, type ActivityDraft } from "../shared/activity.ts";
 import type { QuietReason } from "../shared/quiet.ts";
 import type { Settings } from "../shared/settings.ts";
 import type { Usage } from "../shared/usage.ts";
@@ -65,11 +66,13 @@ export function readingsOf(u: Usage, nowMs: number): Reading[] {
 export interface UsageAlertsDeps {
   usage: { get(): Usage; onChange(cb: (u: Usage) => void): () => void };
   settings: { get(): Settings; onChange(cb: (s: Settings) => void): () => void };
-  deliver(window: UsageWindow, pct: number): void;
+  deliver(window: UsageWindow, pct: number, seq?: number): void; // called with EXACTLY two args when seq is undefined
   quietReason(): QuietReason | undefined;
   budget: Budget; // the shared global alert budget
   now(): number;
   audit(event: string, fields: Record<string, string | number>): void;
+  /** The activity recorder (activity feed spec). OPTIONAL: absent = today's behaviour byte for byte. */
+  record?: (d: ActivityDraft) => number | undefined;
 }
 
 export function createUsageAlerts(d: UsageAlertsDeps): { close(): void } {
@@ -84,6 +87,10 @@ export function createUsageAlerts(d: UsageAlertsDeps): { close(): void } {
   };
   const dropped = (why: string): void => line(`dropped:${why}`, "push_dropped", { why });
   const failed = (): void => { try { line("failed", "usage_alert_failed", {}); } catch { /* the audit itself must never throw out of a timer */ } };
+  // the record dep never breaks an alert: a throwing record is swallowed, a missing one a no-op
+  const rec = (x: ActivityDraft): number | undefined => {
+    try { return d.record?.(x); } catch { return undefined; }
+  };
 
   const check = (): void => {
     try {
@@ -98,10 +105,15 @@ export function createUsageAlerts(d: UsageAlertsDeps): { close(): void } {
       for (const r of crossings) {
         try {
           const why = d.quietReason();
-          if (why !== undefined) { dropped(why); continue; }
+          if (why !== undefined) {
+            rec({ kind: "usage", window: r.window, pct: r.pct, outcome: quietOutcome(why) }); // held back: its own brakes live in the recorder
+            dropped(why);
+            continue;
+          }
           if (!cap.take()) { dropped("usage_cap"); continue; }
           if (!d.budget.take()) { dropped("budget"); continue; }
-          d.deliver(r.window, r.pct);
+          const seq = rec({ kind: "usage", window: r.window, pct: r.pct, outcome: "pushed" });
+          d.deliver(r.window, r.pct, ...(seq !== undefined ? [seq] : [])); // EXACTLY two args without a seq
         } catch { failed(); }
       }
     } catch { failed(); }

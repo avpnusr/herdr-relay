@@ -215,3 +215,10 @@ promptHooks.error = (ref, code) => {
 };
 promptHooks.down = () => { if (composerState.get().status === "sending") unconfirm(); }; // the answer can no longer arrive: it may or may not have been delivered
 promptHooks.reset = resetComposer;
+
+/**
+ * The key repeat of the `r` that opened the dialog: the dialog focuses its textarea at once, so holding `r` would type r's into it (the first keydown was prevented, the repeats target the
+ * textarea). While the draft is still empty a repeated plain `r` is swallowed; once something is typed, or for a fresh press, `r` types normally.
+ */
+export const swallowOpenRepeat = (e: { key: string; repeat: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }, draft: string): boolean =>
+  e.repeat && e.key === "r" && !e.ctrlKey && !e.metaKey && !e.altKey && draft === "";

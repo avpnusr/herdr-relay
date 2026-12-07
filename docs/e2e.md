@@ -225,6 +225,13 @@ therefore takes a few minutes.
 | f: two prompts within 1.5 s from one login: the second is `limit` | the rate limit holds per login, not per connection |
 | g: prompt_sent carries chars and result; the marker is in no log, no received frame, no console line | the journal has the `prompt_sent` lines, the marker appears only in the request frame |
 | h: on a 390 px phone the dialog is a bottom sheet and the textarea is at least 16 px | the dialog's bottom edge touches the viewport bottom, the computed font-size of the textarea is >= 16 px |
+| j: the `r` shortcut opens the reply dialog of the FOCUSED pane | in a **two-pane grid** the second pane is focused by a click on its header; the plain `r` opens the dialog **on that pane** (not on the other one), the textarea has the focus and the `r` was **not** typed into it; Esc closes the dialog |
+| k: typing `r` inside the textarea types it | the textarea holds the `r`, no second dialog opens and no `term.input` goes over the websocket (nothing is swallowed) |
+| l: the `r` is refused where it must be | the Reply button carries `aria-keyshortcuts="r"` and the title "Reply (r)"; **Shift+R** and **Ctrl+R** do nothing (Ctrl+R is dispatched to the page, because the browser would reload on it); a **plain shell pane** (no agent status) does nothing; with the **settings panel open** nothing behind it reacts; a terminal **under control** gets the `r` (a `term.input` frame) and no dialog opens |
+| m: holding `r` (the auto-repeats of a held key) opens the dialog and types nothing | the first keydown opens the dialog, the repeats (`repeat: true`) are swallowed while the draft is empty and the textarea stays empty |
+| n: with the History overlay open, `r` does not open the reply dialog | the overlay stays open and no reply dialog appears (the focus is on the body) |
+| o: the `r` works after the pane was selected by clicking its TERMINAL BODY (read-only) | in the **two-pane grid** the **body** of the second pane is clicked (the `.xterm` screen, not the header and not the Reply button) and then `r` is pressed: the dialog opens **on that pane**, the textarea has the focus and the `r` was not typed into it; `Esc` closes it and `r` opens it again. (The click focuses xterm's helper textarea inside `.xterm` - in a read-only pane nothing typed goes there, so the shortcut must still work) |
+| p: a controlled pane still gets the `r` | after **Take control** the body of the pane is clicked and `r` is pressed: the key reaches the terminal (a `term.input` frame) and no dialog opens |
 
 ## Scroll history view (no e2e file yet)
 
@@ -387,3 +394,30 @@ no session.
 | backgrounds (j): the server strips the metadata of a picture uploaded outside the browser and serves it only to a login | the crafted GPS JPEG is stored without "GPSLATITUDE"; the journal line is `background_upload { size, v }`; **without a cookie** the upload and the read are **401**; with a cookie the picture comes with `image/jpeg`, `nosniff`, `private, max-age=31536000, immutable` and **no** `accept-ranges`; `?v=../x` is **404** |
 | backgrounds (k): two devices that change different scopes at the same time converge | one page changes the session scope, the other the default (at the same time): both end up with the **same** background (the server is the authority) and no stale picture URL |
 | backgrounds (l): a placeholder cell keeps its own background while the picture shows around it | a 5-pane tab shows 4 live cells and one placeholder; the placeholder's background **is** `--surface` (the same colour, not transparent) |
+
+## Activity feed and badge (`tests/e2e/activity.test.ts`)
+
+**No model call.** The harness app runs with `config: { pushSubject }` and `alertDelay: "0"` (the notifier needs a push to exist at all; the default 2 min
+delay would outlast the test) and with `HOME=<h.home>`, so the log is `<h.home>/.local/share/herdr-webui/activity/events.jsonl` - the **real**
+`~/.local/share/herdr-webui/activity` of the owner is never touched. The harness writes **`alertIgnoreSessions: []`** into its config (the live default is
+`["webui-test-"]`, so the throwaway sessions of the e2e would be silent otherwise). The app watches **every** herdr session of the host, so the owner's real sessions can
+add rows to the same log: every row here is **filtered by the throwaway session name**, and every **count** is computed against the server's own list (the
+events above the cursor the page keeps in IndexedDB), never against a literal like "activity · 1". The snooze row copies **push.test.ts's fake device**, so
+the pushed rows really produce `push_sent` lines (without a subscriber `deliver` returns before any audit line and "no push_sent" would mean nothing).
+**No worker row**: T5's spike found the CDP push delivery inconclusive (`docs/spike-activity-badge.md`), so the service worker is covered by the node:vm tests.
+
+| Test | Checks |
+|---|---|
+| activity (a): the cursors and the divider | a context that connects **after** the events starts at the newest (the missing-cursor rule): no count; a context that connected **before** the first event keeps its own cursor and counts more; the phone shows the drawer dot and the count in its `aria-label` ("Sessions and agents, N new in activity"); the view is opened **cold** (a fresh document, so the first head comes after the mount) and shows exactly **one** divider with the new rows above it; leaving and coming back shows none and the count is gone. The count is checked against the server's own list **at check time** |
+| activity (b): a blocked lead appears live, and so does a finished one | the row says "Needs your input" with the session name, no outcome tag and the link `#/s/<session>/t/<tab>`; then "Finished, waiting for you"; the tap opens that tab |
+| activity (c): a reload restores the rows, and the log file holds only ids and the fixed vocabulary | the rows are the same after the reload; the log file is **0600** in a **0700** dir, every line is at most 512 bytes and holds exactly the fixed fields, and the file contains no terminal text and no token |
+| activity (d): a flapping lead under snooze logs exactly ONE held-back row | a **fresh** throwaway lead pane (the recorder's brake is 10 min per session+pane+kind) flips blocked -> working -> blocked three times, every "blocked" waiting out the 3 s debounce, so the alert really fires **three** times: the brake keeps it to **one** row with the tag "held back: snooze" (mutation-checked: without the brake the row fails) |
+| activity (e): under snooze the row is held back and no push goes out | with the fake device subscribed, a pushed row produces a `push_sent` line; under snooze the next alert is held back and **no** `push_sent` line appears. The whole sequence **retries once** with a fresh session (the audit carries no session and the harness watches every session of the host, so a real lead finishing in the window fails the attempt) |
+| activity (f): the cursors are stored per device and the logout wipes them | after the view was opened `feedSeq === badgeSeq === newest` in the page's IndexedDB (`hw-activity` / `cursors`); the logout button leaves neither key |
+| activity (g): `#/activity` is not redirected to a session | the URL loaded directly (fresh context) stays on `#/activity` |
+| activity (h): without push there is no feed, no crash and no count | a second harness without `pushSubject`: the empty text (and, once the Settings row has asked the server, the note "(Needs push to be set up.)"), no page error, the sidebar row shows no count |
+| activity (i): a row of a vanished session shows the empty state and the URL settles | the session of a row is deleted and the row is tapped: the app shows its empty state ("Session ... was not found"), the URL stays on the row's tab and does not move again (no redirect loop) |
+
+**Not checked here** (the owner's manual list): the real iPhone badge (it appears on a push, is cleared when the app is opened and counts the held-back events
+with the next push), the **Badges** permission in iOS Settings, quiet hours over a whole night, the view and the drawer dot on a phone, and Android/desktop
+(which have no or only a partial Badging API).

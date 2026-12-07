@@ -1,10 +1,12 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import { clearBadgeQuiet } from "./badge.ts";
 
 /** Token login: the token lives only in this form state, never in storage or the URL. */
 export function Login({ onLogin }: { onLogin(): void }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { void clearBadgeQuiet(); }, []); // the login screen shows no unread badge and keeps no cursor of an earlier login
 
   const submit = async (ev: Event) => {
     ev.preventDefault();

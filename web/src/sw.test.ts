@@ -4,6 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { ACTIVITY_KIND_TEXT, USAGE_LABELS, badgeFor as sharedBadgeFor } from "../../src/shared/activity.ts";
+import { idbCursorStore } from "./cursors.ts";
+import { fakeIdb, type FakeIdb } from "./fakeidb.ts";
 
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 
@@ -15,10 +18,23 @@ interface Fake {
   clientsList: { focus: () => Promise<void>; postMessage: (m: unknown) => void }[];
   focused: number;
   messages: unknown[];
+  /** the order of showNotification and indexedDB.open calls (the notification must come first) */
+  order: string[];
+  timers: { fn: () => void; ms: number; cleared: boolean }[];
 }
 
-function load(opts: { showRejects?: boolean; showThrows?: boolean; windows?: boolean } = {}): Fake {
-  const fake: Fake = { handlers: new Map(), shown: [], opened: [], clientsList: [], focused: 0, messages: [] };
+interface LoadOpts {
+  showRejects?: boolean; showThrows?: boolean; windows?: boolean;
+  /** the worker's indexedDB */
+  idb?: FakeIdb;
+  /** the worker's navigator: an object, or "throws" for a getter that throws */
+  navigator?: unknown;
+  /** a fake self.setTimeout / clearTimeout (recorded in fake.timers) */
+  timers?: boolean;
+}
+
+function load(opts: LoadOpts = {}): Fake {
+  const fake: Fake = { handlers: new Map(), shown: [], opened: [], clientsList: [], focused: 0, messages: [], order: [], timers: [] };
   if (opts.windows) {
     fake.clientsList.push({
       focus: () => { fake.focused++; return Promise.resolve(); },
@@ -30,6 +46,7 @@ function load(opts: { showRejects?: boolean; showThrows?: boolean; windows?: boo
     addEventListener: (type: string, h: Handler) => { fake.handlers.set(type, h); },
     registration: {
       showNotification: (title: string, options: Record<string, unknown>) => {
+        fake.order.push("show");
         fake.shown.push(JSON.parse(JSON.stringify({ title, options }))); // plain objects: the vm realm's prototypes differ
         if (opts.showThrows) throw new Error("sync boom");
         return opts.showRejects ? Promise.reject(new Error("boom")) : Promise.resolve();
@@ -42,8 +59,16 @@ function load(opts: { showRejects?: boolean; showThrows?: boolean; windows?: boo
     },
     skipWaiting: () => Promise.resolve(),
   };
+  if (opts.idb) { (self as Record<string, unknown>).indexedDB = opts.idb; opts.idb.onOpen = () => { fake.order.push("open"); }; }
+  if (opts.navigator === "throws") Object.defineProperty(self, "navigator", { get() { throw new Error("navigator boom"); } });
+  else if (opts.navigator !== undefined) (self as Record<string, unknown>).navigator = opts.navigator;
+  if (opts.timers) {
+    (self as Record<string, unknown>).setTimeout = (fn: () => void, ms: number) => { fake.timers.push({ fn, ms, cleared: false }); return fake.timers.length - 1; };
+    (self as Record<string, unknown>).clearTimeout = (id: number) => { if (fake.timers[id]) fake.timers[id].cleared = true; };
+  }
   const ctx = vm.createContext({ self, caches: {}, fetch: () => Promise.reject(new Error("no")), URL, URLSearchParams });
   vm.runInContext(source, ctx);
+  (fake as unknown as { ctx: vm.Context }).ctx = ctx;
   return fake;
 }
 
@@ -267,4 +292,213 @@ test("usage: the branch sits AFTER the v === 1 check and BEFORE the KINDS member
   assert.ok(i > 0 && u > i && k > u, "order of the checks");
   assert.match(source, /tag: `hw-usage-\$\{d\.window\}`/);
   assert.doesNotMatch(source.slice(u, k), /data:|d\.url|d\.title|d\.body|d\.icon/);
+});
+
+// ---- app icon badge (activity feed spec rev 2) ----
+const seeded = (badgeSeq?: number, mode: "ok" | "throw" | "error" | "hang" | "slow" = "ok"): FakeIdb => {
+  const idb = fakeIdb({ mode });
+  if (badgeSeq !== undefined) { idb.data.set("hw-activity", new Map([["cursors", new Map<string, unknown>([["badgeSeq", badgeSeq]])]])); idb.versions.set("hw-activity", 1); }
+  return idb;
+};
+interface BadgeRig { f: Fake; calls: number[]; idb: FakeIdb }
+const rig = (o: { badgeSeq?: number; mode?: "ok" | "throw" | "error" | "hang" | "slow"; setAppBadge?: (n: number) => unknown; noNav?: boolean; noIdb?: boolean; noTimers?: boolean } = {}): BadgeRig => {
+  const calls: number[] = [];
+  const idb = seeded(o.badgeSeq, o.mode);
+  const nav = o.noNav ? undefined : { setAppBadge: o.setAppBadge ?? ((n: number) => { calls.push(n); return Promise.resolve(); }) };
+  const wrapped = nav && o.setAppBadge ? { setAppBadge: (n: number) => { calls.push(n); return o.setAppBadge!(n); } } : nav;
+  return { f: load({ idb: o.noIdb ? undefined : idb, navigator: wrapped, timers: !o.noTimers }), calls, idb };
+};
+/** Like push(), but `during` runs right after the synchronous part (to fire a fake timer) and the resolved waitUntil is awaited. */
+async function pushWith(f: Fake, data: unknown, during?: () => Promise<void> | void): Promise<void> {
+  const waits: Promise<unknown>[] = [];
+  f.handlers.get("push")!({ data: { json: () => data }, waitUntil: (p: Promise<unknown>) => { waits.push(p); } });
+  assert.equal(waits.length, 1, "exactly one waitUntil, called synchronously");
+  assert.equal(f.shown.length, 1, "exactly one showNotification, called synchronously");
+  assert.equal(f.order[0], "show", "the notification comes first");
+  if (during) await during();
+  await waits[0]; // must resolve
+}
+const blocked = (seq?: unknown) => ({ ...ids, kind: "blocked", ...(seq === undefined ? {} : { seq }) });
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
+test("badge: the notification is shown BEFORE indexedDB is opened, one waitUntil, then setAppBadge(seq - badgeSeq) once", async () => {
+  const r = rig({ badgeSeq: 5 });
+  await pushWith(r.f, blocked(8));
+  assert.deepEqual(r.f.order, ["show", "open"]);
+  assert.deepEqual(r.calls, [3]);
+  assert.equal(r.idb.closes, 1, "the worker closes its connection");
+  assert.deepEqual(r.f.timers.map((t) => [t.ms, t.cleared]), [[3000, true]], "the 3 s timer is set and cleared");
+});
+
+test("badge: usage pushes with a seq badge too", async () => {
+  const r = rig({ badgeSeq: 1 });
+  await pushWith(r.f, { v: 1, kind: "usage", window: "claude5h", pct: 90, seq: 4 });
+  assert.deepEqual(r.calls, [3]);
+});
+
+test("badge: NOT called without a valid seq (no IndexedDB access at all), without a cursor, for seq == cursor, for other kinds, with no navigator / setAppBadge", async () => {
+  const noCall: [string, unknown, Parameters<typeof rig>[0]][] = [
+    ["no seq", blocked(), { badgeSeq: 5 }],
+    ["seq 0", blocked(0), { badgeSeq: 5 }], ["seq -1", blocked(-1), { badgeSeq: 5 }], ["seq 1.5", blocked(1.5), { badgeSeq: 5 }], ["seq 2**31", blocked(2 ** 31), { badgeSeq: 5 }],
+    ["seq string", blocked("5"), { badgeSeq: 5 }], ["seq NaN", blocked(NaN), { badgeSeq: 5 }], ["seq null", blocked(null), { badgeSeq: 5 }],
+    ["no cursor stored", blocked(8), {}],
+    ["seq equal to the cursor", blocked(5), { badgeSeq: 5 }],
+    ["test kind", { v: 1, kind: "test", seq: 8 }, { badgeSeq: 5 }],
+    ["unknown kind (generic)", { ...ids, kind: "exploded", seq: 8 }, { badgeSeq: 5 }],
+    ["bad usage payload (generic)", { v: 1, kind: "usage", window: "nope", pct: 5, seq: 8 }, { badgeSeq: 5 }],
+    ["no navigator", blocked(8), { badgeSeq: 5, noNav: true }],
+  ];
+  for (const [name, data, o] of noCall) {
+    const r = rig(o);
+    await pushWith(r.f, data);
+    assert.deepEqual(r.calls, [], name);
+    assert.equal(r.f.shown.length, 1, name);
+    if (name === "no seq" || (name.startsWith("seq ") && name !== "seq equal to the cursor") || name === "test kind" || name.includes("generic")) assert.equal(r.idb.opens, 0, `${name}: no IndexedDB access`);
+  }
+  const f = load({ idb: seeded(5), navigator: { setAppBadge: 5 }, timers: true }); // setAppBadge is not a function
+  await pushWith(f, blocked(8));
+  assert.equal(f.shown.length, 1);
+});
+
+test("badge: the restart rule (seq below the cursor -> seq) and the clamp (500)", async () => {
+  const a = rig({ badgeSeq: 500 });
+  await pushWith(a.f, blocked(3));
+  assert.deepEqual(a.calls, [3]);
+  const b = rig({ badgeSeq: 1 });
+  await pushWith(b.f, blocked(2000));
+  assert.deepEqual(b.calls, [500]);
+});
+
+test("badge: an EMPTY database is created by the worker's open and the badge is left alone", async () => {
+  const idb = fakeIdb();
+  const calls: number[] = [];
+  const f = load({ idb, navigator: { setAppBadge: (n: number) => { calls.push(n); return Promise.resolve(); } }, timers: true });
+  await pushWith(f, blocked(8));
+  assert.deepEqual(calls, []);
+  assert.ok(idb.data.get("hw-activity")?.has("cursors"), "onupgradeneeded created the store");
+});
+
+test("badge: NEVER late: every failure leaves exactly one showNotification, exactly one waitUntil and a promise that resolves", async () => {
+  const cases: [string, (() => BadgeRig) | (() => Fake), ((f: Fake) => Promise<void>)?][] = [
+    ["indexedDB absent", () => rig({ badgeSeq: 5, noIdb: true })],
+    ["open throws synchronously", () => rig({ badgeSeq: 5, mode: "throw" })],
+    ["open fires onerror", () => rig({ badgeSeq: 5, mode: "error" })],
+    ["setAppBadge throws synchronously", () => rig({ badgeSeq: 5, setAppBadge: () => { throw new Error("boom"); } })],
+    ["setAppBadge rejects", () => rig({ badgeSeq: 5, setAppBadge: () => Promise.reject(new Error("boom")) })],
+    ["no self.setTimeout (a ReferenceError-style gap)", () => rig({ badgeSeq: 5, noTimers: true })],
+    ["self.navigator is a getter that throws", () => load({ idb: seeded(5), navigator: "throws", timers: true })],
+  ];
+  for (const [name, make] of cases) {
+    const made = make();
+    const f = "f" in made ? made.f : made;
+    await pushWith(f, blocked(8));
+    assert.equal(f.shown.length, 1, name);
+  }
+});
+
+test("badge: a hanging open is cut by the 3 s timer (fake self.setTimeout): the waitUntil resolves, the timer is cleared, the badge is never set late", async () => {
+  const r = rig({ badgeSeq: 5, mode: "hang" });
+  await pushWith(r.f, blocked(8), async () => { await tick(); assert.equal(r.f.timers[0].ms, 3000); r.f.timers[0].fn(); });
+  assert.deepEqual(r.calls, []);
+  assert.equal(r.f.timers[0].cleared, true);
+});
+
+test("badge: `seq` never reaches the notification: title and options equal the call for the same payload without it", async () => {
+  for (const base of [{ ...ids, kind: "blocked" }, { ...ids, kind: "finished" }, { v: 1, kind: "usage", window: "ollamaWeek", pct: 95 }]) {
+    const a = load();
+    await push(a, base);
+    const b = rig({ badgeSeq: 1 });
+    await pushWith(b.f, { ...base, seq: 7 });
+    assert.deepEqual(b.f.shown[0], a.shown[0]);
+  }
+});
+
+test("contract: a cursor written through the page's cursors.ts is read by the worker (seq 8, badgeSeq 5 -> 3); the page still reads after the worker's open", async () => {
+  const idb = fakeIdb();
+  const store = idbCursorStore(idb as unknown as IDBFactory);
+  await store.set("badgeSeq", 5);
+  await store.set("feedSeq", 2);
+  const calls: number[] = [];
+  const f = load({ idb, navigator: { setAppBadge: (n: number) => { calls.push(n); return Promise.resolve(); } }, timers: true });
+  await pushWith(f, blocked(8));
+  assert.deepEqual(calls, [3]);
+  assert.equal(await store.get("badgeSeq"), 5);
+  assert.equal(await store.get("feedSeq"), 2);
+});
+
+test("parity: the worker's badgeFor equals src/shared/activity.ts on a table of pairs", () => {
+  const ctx = (load() as unknown as { ctx: vm.Context }).ctx;
+  const seqs = [undefined, null, "5", 0, -1, 1, 1.5, 2, 3, 8, 500, 501, 2000, 2 ** 31 - 1, 2 ** 31, NaN];
+  const cursors = [undefined, "5", -1, 1.5, 0, 1, 5, 8, 500];
+  let n = 0;
+  for (const seq of seqs) for (const c of cursors) {
+    const want = sharedBadgeFor(seq, c);
+    vm.runInContext("globalThis.__a = undefined", ctx);
+    (ctx as Record<string, unknown>).__a = [seq, c];
+    const got = vm.runInContext("badgeFor(__a[0], __a[1])", ctx);
+    assert.equal(got, want, `seq ${String(seq)} cursor ${String(c)}`);
+    n++;
+  }
+  assert.ok(n >= 100);
+});
+
+test("parity: WINDOW_LABELS equals USAGE_LABELS and the worker's blocked / finished texts equal ACTIVITY_KIND_TEXT", () => {
+  const ctx = (load() as unknown as { ctx: vm.Context }).ctx;
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(WINDOW_LABELS)", ctx)), USAGE_LABELS);
+  const kinds = JSON.parse(vm.runInContext("JSON.stringify(KINDS)", ctx));
+  assert.equal(kinds.blocked, ACTIVITY_KIND_TEXT.blocked);
+  assert.equal(kinds.finished, ACTIVITY_KIND_TEXT.finished);
+});
+
+test("source: no import, no top-level await, exactly one waitUntil in the push listener, the badge globals only inside the badge helpers, reached as self.<name>", () => {
+  assert.doesNotMatch(source, /^\s*import\s/m);
+  assert.doesNotMatch(source, /^await\s/m);
+  const start = source.indexOf('self.addEventListener("push"');
+  const end = source.indexOf('self.addEventListener("notificationclick"');
+  assert.equal((source.slice(start, end).match(/waitUntil\(/g) ?? []).length, 1);
+  const helpers = source.slice(source.indexOf("// --- App icon badge"), start);
+  const rest = source.replace(helpers, "").replace(/^\/\/.*$/gm, "");
+  for (const word of ["setAppBadge", "indexedDB"]) assert.ok(!rest.includes(word), `${word} appears only in the badge helpers`);
+  assert.doesNotMatch(helpers.replace(/^\s*\/\/.*$/gm, ""), /(?<![.\w])(?:indexedDB|navigator|setTimeout|clearTimeout)\b/, "only self.indexedDB / self.navigator / self.setTimeout / self.clearTimeout");
+  assert.match(source, /event\.waitUntil\(Promise\.all\(\[shown\.catch\(\(\) => \{\}\), badge\.catch\(\(\) => \{\}\)\]\)\)/);
+  assert.match(source, /try \{ badge = badgeTask\(seq\); \} catch \{ badge = Promise\.resolve\(\); \}/);
+});
+
+test("badge: a SLOW open that answers only after the 3 s timer fired never sets the badge (the `late` flag) and the database is still closed", async () => {
+  const r = rig({ badgeSeq: 5, mode: "slow" });
+  await pushWith(r.f, blocked(8), async () => { await tick(); r.f.timers[0].fn(); });
+  assert.deepEqual(r.calls, []);
+  assert.equal(r.idb.closes, 0, "nothing opened yet");
+  r.idb.release(); // the open answers now, too late
+  await tick();
+  await tick();
+  assert.deepEqual(r.calls, [], "no late badge");
+  assert.equal(r.idb.closes, 1, "the late connection is closed anyway");
+});
+
+test("badge: a slow open that answers BEFORE the timer still sets the badge", async () => {
+  const r = rig({ badgeSeq: 5, mode: "slow" });
+  await pushWith(r.f, blocked(8), async () => { await tick(); r.idb.release(); });
+  assert.deepEqual(r.calls, [3]);
+});
+
+test("contract (reverse): the worker opens an EMPTY database first and creates the store, THEN the page's set / get works on it", async () => {
+  const idb = fakeIdb();
+  const f = load({ idb, navigator: { setAppBadge: () => Promise.resolve() }, timers: true });
+  await pushWith(f, blocked(8));
+  assert.ok(idb.data.get("hw-activity")?.has("cursors"));
+  const store = idbCursorStore(idb as unknown as IDBFactory);
+  await store.set("badgeSeq", 7);
+  assert.equal(await store.get("badgeSeq"), 7);
+});
+
+test("contract: both sides ask for the SAME database version (a different one on either side fails here), and the page can never hit a VersionError after the worker", async () => {
+  const idb = fakeIdb();
+  const store = idbCursorStore(idb as unknown as IDBFactory);
+  await store.set("badgeSeq", 5);
+  const f = load({ idb, navigator: { setAppBadge: () => Promise.resolve() }, timers: true });
+  await pushWith(f, blocked(8));
+  await store.get("badgeSeq");
+  assert.deepEqual([...new Set(idb.requested)], [1], `versions requested: ${idb.requested.join(",")}`);
+  assert.equal(idb.versions.get("hw-activity"), 1);
 });

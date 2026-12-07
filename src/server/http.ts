@@ -27,6 +27,7 @@ import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
 import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore } from "./ideasstore.ts";
 import type { BackgroundStore } from "./backgroundstore.ts";
+import type { ActivityStore } from "./activitystore.ts";
 import { BG_V_RE } from "../shared/background.ts";
 import { JPEG_MAX_BYTES, stripJpeg } from "./jpegstrip.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
@@ -45,6 +46,7 @@ export interface ServerDeps {
   team: TeamService; // the team start feature (start team spec)
   ideas: IdeasStore; // the ideas store (ideas view spec): one per server
   backgrounds: BackgroundStore; // the background picture store (terminal backgrounds spec): one per server
+  activity: ActivityStore; // the activity log store (activity feed spec): one per server
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -365,6 +367,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         team: deps.team,
         ideas: deps.ideas,
         ideasLimiter,
+        activity: deps.activity,
         prompts,
         settingsLimiter,
         tabRenames,

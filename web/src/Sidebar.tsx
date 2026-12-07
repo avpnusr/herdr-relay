@@ -5,7 +5,8 @@ import type { SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import type { AttentionItem } from "./attention.ts";
 import { Dot } from "./Dot.tsx";
 import { agentRows, groupAgentRows } from "./nav.ts";
-import { sessionHref, tabHref } from "./route.ts";
+import { activityLabel } from "./activityview.ts";
+import { activityHref, sessionHref, tabHref } from "./route.ts";
 import { canDelete, canStart, pendingRows, sortSessions } from "./sessions.ts";
 import { stepText } from "./lifecycle.ts";
 import type { Progress } from "./store.ts";
@@ -33,6 +34,8 @@ export interface SidebarProps {
   onNew(): void;
   onLogout(all: boolean): void;
   onSettings(): void;
+  /** the unread count of the activity feed on this device (0 = nothing new) */
+  activityCount: number;
 }
 
 interface RowProps { s: SessionSummary; selected: boolean; starting: boolean; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
@@ -210,6 +213,7 @@ export function Sidebar(p: SidebarProps) {
         </section>
       )}
       <div class="sidebar-foot">
+        <a class="link activity-entry" data-testid="activity-open" href={activityHref} aria-label={activityLabel(p.activityCount)} aria-current={p.sel.activity ? "page" : undefined} onClick={p.onNavigate}>activity{p.activityCount > 0 ? ` · ${p.activityCount}` : ""}</a>
         <button type="button" class="link settings-entry" data-testid="settings-open" onClick={p.onSettings}>settings</button>
         <button type="button" class="link" onClick={() => p.onLogout(false)}>log out</button>
         <button type="button" class="link" onClick={() => p.onLogout(true)}>log out all browsers{p.browsers > 0 ? ` (${p.browsers})` : ""}</button>

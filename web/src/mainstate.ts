@@ -91,17 +91,50 @@ export const shouldRelease = (mode: "observe" | "control", elsewhere: boolean): 
 export const extraKeyTarget = (plan: Plan, controlled: string | undefined): string | undefined =>
   controlled !== undefined && plan.items.some((i) => i.paneId === controlled && !i.hidden) ? controlled : undefined;
 
-/** `z` toggles zoom only from outside a terminal or a text field: a controlled xterm receives the key, and modifiers belong to the browser. */
-export function zoomKeyAllowed(e: {
+export interface KeyEvent {
   key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean;
   target: { tagName?: string; isContentEditable?: boolean; closest?(sel: string): unknown } | null;
-}): boolean {
-  if (e.key !== "z" || e.ctrlKey || e.metaKey || e.altKey) return false;
+}
+
+/** A plain key (exactly `key`, no Ctrl/Meta/Alt) from outside a terminal or a text field: a controlled xterm receives the key, and modifiers belong to the browser. Shared by `z` and `r`. */
+export function plainKeyAllowed(e: KeyEvent, key: string): boolean {
+  if (e.key !== key || e.ctrlKey || e.metaKey || e.altKey) return false;
   const t = e.target;
   if (t === null) return true;
   if (t.isContentEditable === true) return false;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName ?? "")) return false;
   return !t.closest?.(".xterm, .history-dialog, .cell.hidden");
+}
+
+/** `z` toggles zoom (the guard above). */
+export const zoomKeyAllowed = (e: KeyEvent): boolean => plainKeyAllowed(e, "z");
+/** The pane's terminal is under control (data-mode="control") or a control request is out (data-pending="control": the mode only flips when the server answers): its keystrokes belong to the terminal. Read-only (observe) panes type nothing anywhere. */
+const inControlledTerminal = (t: NonNullable<KeyEvent["target"]>): boolean => t.closest?.('[data-testid="pane"][data-mode="control"], [data-testid="pane"][data-pending="control"]') != null;
+
+/**
+ * `r` opens the reply dialog: the same guard as `z`, with ONE difference. Clicking a terminal body focuses xterm's helper <textarea>; in a read-only (observe) pane that textarea
+ * receives nothing the owner types, so it is NOT a typing target and `r` works there. Under control it stays refused (the keystroke belongs to the terminal); a real input,
+ * the History dialog, a hidden cell and every other refusal are unchanged.
+ */
+export function replyKeyAllowed(e: KeyEvent): boolean {
+  const t = e.target;
+  if (t !== null && t.closest?.("textarea.xterm-helper-textarea") != null && !t.closest?.(".history-dialog, .cell.hidden") && !inControlledTerminal(t)) {
+    return plainKeyAllowed({ ...e, target: null }, "r"); // only the key and the modifiers are left to check
+  }
+  return plainKeyAllowed(e, "r");
+}
+
+/**
+ * The pane an `r` opens the reply dialog for: the focused pane, but only when it is an agent pane (it has a status: the Reply button exists), is mounted as a live cell on screen
+ * (the dialog mounts inside its PaneTerminal) and nothing else is open (the composer slot, any dialog backdrop or History overlay; the open settings panel is filtered by the caller before
+ * any shortcut runs). Otherwise undefined: the key does nothing.
+ */
+export function replyTarget(o: {
+  focused: string | undefined; statusOf(pane: string): unknown; live: readonly string[]; composerOpen: boolean; dialogOpen: boolean;
+}): string | undefined {
+  if (o.focused === undefined || o.composerOpen || o.dialogOpen) return undefined;
+  if (!o.live.includes(o.focused)) return undefined;
+  return o.statusOf(o.focused) === undefined ? undefined : o.focused;
 }
 
 /** The first choice seeds from herdr's focus and is then pinned; it is replaced only when the pinned pane is no longer one of `valid` (closed, other tab). */

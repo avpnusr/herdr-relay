@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import type { BrowserContext, Page } from "playwright-core";
 import { PROMPT_PASTE } from "../../src/shared/prompt.ts";
 import {
-  openPage, openPane, rawClient, screenText, sleep, startHarness, tabUrl, trackWs, waitMode, waitScreen, waitTabKnown, waitUntil,
+  openPage, openPane, rawClient, screenText, sleep, startHarness, tabUrl, takeControl, trackWs, waitMode, waitScreen, waitTabKnown, waitUntil,
   type Harness, type RawClient, type Throwaway, type WsLog,
 } from "./harness.ts";
 
@@ -137,6 +137,14 @@ const noInput = (log: WsLog) => assert.deepEqual([...sent(log, "term.input"), ..
 const audit = (event: string): Record<string, unknown>[] =>
   h.serverLog().split("\n").flatMap((l) => { try { const o = JSON.parse(l) as Record<string, unknown>; return o.event === event ? [o] : []; } catch { return []; } });
 const paneText = (pane: string): string => h.session.read(pane, 30);
+const openSettings = async (page: Page): Promise<void> => {
+  await page.getByTestId("settings-open").click();
+  await page.getByTestId("settings-panel").waitFor({ state: "visible" });
+};
+const closeSettings = async (page: Page): Promise<void> => {
+  await page.getByTestId("settings-close").click();
+  await page.getByTestId("settings-panel").waitFor({ state: "detached" });
+};
 
 // ---- a: the happy path ------------------------------------------------------------------------------------------------------
 
@@ -378,4 +386,162 @@ test("reply (i): a leading ! is refused (bad_request), types nothing and uses no
   await waitUntil("the valid prompt delivered", () => c.msgs.some((m) => m.t === "prompt.result"), 15_000);
   assert.ok(paneText(fx.pane).includes("REPLY-E2E-I4"));
   assert.ok(!paneText(fx.pane).includes("REPLY-E2E-I2") && !paneText(fx.pane).includes("REPLY-E2E-I3"));
+});
+
+// ---- j: the `r` shortcut (the reply shortcut design) --------------------------------------------------------------------------------
+
+/** A second agent pane in the SAME tab (the focus can move between the two). */
+async function siblingAgentPane(fx: Fx, label: string, state: State): Promise<Fx> {
+  const t = h.session;
+  const created = JSON.parse(t.herdr("pane", "split", fx.pane, "--direction", "right", "--no-focus")) as { result: { pane: { pane_id: string } } };
+  const out = { pane: created.result.pane.pane_id, tab: fx.tab };
+  t.run(`${PI} -v`, out.pane);
+  await waitUntil(`a process named pi in the foreground of ${out.pane}`, () => foregroundIsPi(t, out.pane), 15_000);
+  mark(t, out.pane, state);
+  await treeOf(out.pane, state);
+  return out;
+}
+
+test("reply (j): the `r` shortcut opens the reply dialog of the FOCUSED pane, the textarea focused and no `r` typed into it; Esc closes it", async () => {
+  const fx = await agentPane("reply-j", "idle");
+  const second = await siblingAgentPane(fx, "reply-j-2", "idle");
+  const { page } = await open();
+  await page.goto(tabUrl(h, h.session, fx.tab)); // the grid of the tab: two panes, the focus can move between them
+  await page.locator(`.cell[data-pane="${second.pane}"]`).waitFor({ timeout: 20_000 });
+  await page.locator(`.cell[data-pane="${second.pane}"] .cell-title`).click(); // the header: the pointerdown focuses that pane
+  await waitUntil("the second pane to be focused", async () => (await page.locator(`.cell[data-pane="${second.pane}"].focused`).count()) === 1, 10_000);
+  await page.keyboard.press("r");
+  await dialog(page).waitFor({ state: "visible" });
+  assert.equal(await page.locator(`.cell[data-pane="${second.pane}"] [data-testid="reply-dialog"]`).count(), 1, "the dialog did not open on the focused pane");
+  assert.equal(await page.locator(`.cell[data-pane="${fx.pane}"] [data-testid="reply-dialog"]`).count(), 0, "the dialog opened on the other pane");
+  await waitUntil("the focus to be in the textarea", () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "reply-text"), 3000);
+  assert.equal(await textarea(page).inputValue(), "", "the r was typed into the textarea");
+  await page.keyboard.press("Escape");
+  await dialog(page).waitFor({ state: "detached" });
+});
+
+test("reply (k): typing `r` inside the textarea types it: no second dialog, nothing swallowed", async () => {
+  const fx = await agentPane("reply-k", "idle");
+  const { page, log } = await open();
+  await openPane(h, page, { pane: fx.pane, fill: "off" });
+  await replyBtn(page).click();
+  await dialog(page).waitFor({ state: "visible" });
+  await textarea(page).waitFor({ state: "visible" });
+  await page.keyboard.type("r");
+  assert.equal(await textarea(page).inputValue(), "r", "the r was not typed into the textarea");
+  assert.equal(await dialog(page).count(), 1, "a second dialog opened");
+  noInput(log); // nothing reached the terminal
+});
+
+test("reply (l): the `r` is refused where it must be: a controlled terminal, a shell pane, the settings panel, Shift+R and Ctrl+R", async () => {
+  const fx = await agentPane("reply-l", "idle");
+  const { page, log } = await open();
+  await openPane(h, page, { pane: fx.pane, fill: "off" });
+  // the button carries the shortcut
+  assert.equal(await replyBtn(page).getAttribute("aria-keyshortcuts"), "r", "the Reply button does not carry the shortcut");
+  assert.match((await replyBtn(page).getAttribute("title")) ?? "", /Reply \(r\)/, "the Reply button has no title with the shortcut");
+
+  // Shift+R is not the key `r`
+  await page.keyboard.press("Shift+R");
+  await sleep(400);
+  assert.equal(await dialog(page).count(), 0, "Shift+R opened the dialog");
+  // Ctrl+R: the BROWSER would reload the page on it, so the key is dispatched to the page (the app's guard is what is under test)
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true })));
+  await sleep(400);
+  assert.equal(await dialog(page).count(), 0, "Ctrl+R opened the dialog");
+
+  // a plain shell pane: no status, no Reply button, no dialog
+  const shell = h.session.pane;
+  const s = await open();
+  await openPane(h, s.page, { pane: shell, fill: "off" });
+  await s.page.keyboard.press("r");
+  await sleep(600);
+  assert.equal(await s.page.getByTestId("reply-dialog").count(), 0, "the r opened the dialog on a shell pane");
+
+  // the settings panel is open: nothing behind it reacts
+  await openSettings(s.page);
+  await s.page.keyboard.press("r");
+  await sleep(600);
+  assert.equal(await s.page.getByTestId("reply-dialog").count(), 0, "the r opened the dialog while the settings panel was open");
+  await closeSettings(s.page);
+
+  // the terminal under control: the `r` reaches the terminal, no dialog
+  await takeControl(page);
+  await page.locator(".main .term-wrap").first().click(); // the terminal has the focus: the key belongs to it
+  await waitMode(page, "control");
+  const inputs = sent(log, "term.input").length;
+  await page.keyboard.press("r");
+  await waitUntil("the r to reach the terminal", () => sent(log, "term.input").length > inputs, 10_000);
+  assert.equal(await dialog(page).count(), 0, "the r opened the dialog while the terminal was under control");
+});
+
+// The repeats of a held key are consumed: in Chromium the browser itself refuses them (they arrive with a prevented default action), in an engine that would
+// insert them the app swallows them while the draft is empty. The row proves the user-visible part: the dialog opens and the textarea stays empty.
+test("reply (m): holding `r` (the auto-repeats of a held key) opens the dialog and types nothing", async () => {
+  const fx = await agentPane("reply-m", "idle");
+  const { page } = await open();
+  await openPane(h, page, { pane: fx.pane, fill: "off" });
+  await page.keyboard.down("r"); // the first keydown: it opens the dialog and focuses its textarea
+  await dialog(page).waitFor({ state: "visible" });
+  await waitUntil("the focus to be in the textarea", () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "reply-text"), 3000);
+
+  for (let i = 0; i < 5; i++) await page.keyboard.down("r"); // the auto-repeats of the held key (repeat: true)
+  await page.keyboard.up("r");
+  assert.equal(await textarea(page).inputValue(), "", "the held r was typed into the textarea");
+
+});
+
+test("reply (n): with the History overlay open, `r` does not open the reply dialog", async () => {
+  const fx = await agentPane("reply-n", "idle");
+  const { page } = await open();
+  await openPane(h, page, { pane: fx.pane, fill: "off" });
+  await page.locator('.main [data-testid="pane-history"]').first().click();
+  await page.locator(".scroll-overlay").waitFor({ timeout: 20_000 });
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); // the focus on the body
+  await page.keyboard.press("r");
+  await sleep(600);
+  assert.equal(await page.getByTestId("reply-dialog").count(), 0, "the r opened the dialog while the History overlay was open");
+  assert.equal(await page.locator(".scroll-overlay").count(), 1, "the History overlay closed");
+});
+
+// ---- o: the pane is selected by clicking its TERMINAL BODY (the owner's defect) ------------------------------------------------
+
+test("reply (o): the `r` works after the pane was selected by clicking its TERMINAL BODY (read-only): the dialog opens on that pane", async () => {
+  const fx = await agentPane("reply-o", "idle");
+  const second = await siblingAgentPane(fx, "reply-o-2", "idle");
+  const { page } = await open();
+  await page.goto(tabUrl(h, h.session, fx.tab)); // the grid of the tab: two panes
+  await page.locator(`.cell[data-pane="${second.pane}"]`).waitFor({ timeout: 20_000 });
+  await waitUntil("the second pane to be read-only", async () => (await page.locator(`.cell[data-pane="${second.pane}"] [data-testid="pane"][data-mode="observe"]`).count()) === 1, 20_000);
+  // the click is INSIDE the terminal body (the xterm screen), not the header and not the Reply button
+  await page.locator(`.cell[data-pane="${second.pane}"] .xterm-screen`).click();
+  const active = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    return { tag: el?.tagName ?? "", cls: typeof el?.className === "string" ? el.className : "", testid: el?.getAttribute("data-testid") ?? "", inXterm: el?.closest(".xterm") !== null };
+  });
+  console.log("the active element after the body click:", JSON.stringify(active));
+  await page.keyboard.press("r");
+  await dialog(page).waitFor({ state: "visible" });
+  assert.equal(await page.locator(`.cell[data-pane="${second.pane}"] [data-testid="reply-dialog"]`).count(), 1, "the dialog did not open on the pane whose body was clicked");
+  assert.equal(await page.locator(`.cell[data-pane="${fx.pane}"] [data-testid="reply-dialog"]`).count(), 0, "the dialog opened on the other pane");
+  await waitUntil("the focus to be in the textarea", () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "reply-text"), 3000);
+  assert.equal(await textarea(page).inputValue(), "", "the r was typed into the textarea");
+  await page.keyboard.press("Escape");
+  await dialog(page).waitFor({ state: "detached" });
+  // and the shortcut still works after the Esc
+  await page.keyboard.press("r");
+  await dialog(page).waitFor({ state: "visible" });
+});
+
+test("reply (p): a controlled pane still gets the `r`: the body click and the key reach the terminal, no dialog opens", async () => {
+  const fx = await agentPane("reply-p", "idle");
+  const { page, log } = await open();
+  await openPane(h, page, { pane: fx.pane, fill: "off" });
+  await takeControl(page);
+  await page.locator(".main .term-wrap .xterm-screen").first().click(); // the body of the controlled pane
+  await waitMode(page, "control");
+  const inputs = sent(log, "term.input").length;
+  await page.keyboard.press("r");
+  await waitUntil("the r to reach the terminal", () => sent(log, "term.input").length > inputs, 10_000);
+  assert.equal(await dialog(page).count(), 0, "the r opened the dialog while the terminal was under control");
 });

@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { accessLists, configWarnings, defaultSessionPath, loadConfig, resolvePushSubject, validateConfig } from "./config.ts";
@@ -19,7 +19,7 @@ test("config: defaults", () => {
   assert.deepEqual(validateConfig({}, "/home/u"), {
     port: 8787, host: "127.0.0.1", allowExternalBind: false, allowedOrigins: [], allowedHosts: [],
     herdrBin: "/home/u/.local/bin/herdr", cookieSecure: true,
-    sessionNamePrefix: "", sessionPath: pathDefault(),
+    sessionNamePrefix: "", alertIgnoreSessions: ["webui-test-"], sessionPath: pathDefault(),
     systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     ollamaKeyFile: undefined, claudeUsageFile: "/home/u/.cache/herdr-webui/claude-usage.json",
     pushSubject: undefined,
@@ -29,7 +29,7 @@ test("config: defaults", () => {
 
 test("config: every field", () => {
   const raw = { port: 9000, host: "::1", allowedOrigins: ["https://hw.example.org"], allowedHosts: ["hw.example.org", "[::1]:9000"], herdrBin: "/opt/herdr", cookieSecure: false, allowExternalBind: false,
-    sessionNamePrefix: "webui-test-", sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
+    sessionNamePrefix: "webui-test-", alertIgnoreSessions: ["demo-"], sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
   assert.deepEqual(validateConfig(raw, "/home/u"), raw);
 });
@@ -256,4 +256,38 @@ test("teamSetupDir: absolute and normalised, or absent; teamAgentCap 0..200 (def
     assert.throws(() => validateConfig({ teamAgentCap: bad }, "/home/u"), /teamAgentCap must be an integer from 0 to 200/, JSON.stringify(bad));
   }
   assert.throws(() => validateConfig({ extra: 1 }, "/home/u"), /unknown.*extra/i, "unknown keys still throw");
+});
+
+// --- alertIgnoreSessions [lc30-fix]: alert prefixes for throwaway test sessions --------------------
+
+test("alertIgnoreSessions: defaults to webui-test-, [] watches everything, prefixes are validated", () => {
+  assert.deepEqual(validateConfig({}, "/home/u").alertIgnoreSessions, ["webui-test-"], "the default ignores the e2e throwaway sessions");
+  assert.deepEqual(validateConfig({ alertIgnoreSessions: [] }, "/home/u").alertIgnoreSessions, [], "[] = watch everything");
+  assert.deepEqual(validateConfig({ alertIgnoreSessions: ["webui-test-", "demo-"] }, "/home/u").alertIgnoreSessions, ["webui-test-", "demo-"]);
+  assert.deepEqual(validateConfig({ alertIgnoreSessions: ["a"] }, "/home/u").alertIgnoreSessions, ["a"], "a 1-char prefix is fine");
+  assert.equal(validateConfig({ alertIgnoreSessions: Array.from({ length: 20 }, (_, i) => `p${i}-`) }, "/home/u").alertIgnoreSessions!.length, 20, "20 entries ok");
+  for (const bad of [
+    ["../x"], // not a name prefix
+    [""], // empty
+    ["webui test-"], // a space
+    ["-lead"], // must start alphanumeric
+    ["a".repeat(42)], // over the 41-char prefix bound
+    [5],
+    "webui-test-", // not an array
+    Array.from({ length: 21 }, (_, i) => `p${i}-`), // 21 entries
+  ]) {
+    assert.throws(() => validateConfig({ alertIgnoreSessions: bad }, "/home/u"), /alertIgnoreSessions/, JSON.stringify(bad).slice(0, 60));
+  }
+});
+
+test("the e2e harness writes alertIgnoreSessions: [] so its throwaway sessions still alert (source pin)", () => {
+  const src = readFileSync(new URL("../../tests/e2e/harness.ts", import.meta.url), "utf8");
+  assert.ok(/alertIgnoreSessions:\s*opts\.config\?\.alertIgnoreSessions\s*\?\?\s*\[\]/.test(src), "the harness default is [] with an override kept");
+});
+
+test("main.ts hands the notifier the ignore list (source pin): an ignored session is never watched", () => {
+  const src = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  // the notifier's `watch` decides which sessions it subscribes to: without it the ignore list would only be a config value
+  const line = src.split("\n").find((l) => l.includes("watch:") && l.includes("cfg.alertIgnoreSessions"));
+  assert.ok(line !== undefined, "main.ts does not build the notifier's watch from cfg.alertIgnoreSessions");
 });

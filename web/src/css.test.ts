@@ -539,3 +539,51 @@ test("background settings: the pressed swatch is an inset ring (the outline stay
 test("background settings: the picture label is positioned, so its absolutely placed 1px input stays inside it (no panel scroll on focus)", () => {
   assert.match(swatchBlock, /(?:^|\n)\.bg-pick\s*{[^}]*position:\s*relative/);
 });
+
+// --- activity view (T7) ---
+const actStart = rawCss.indexOf("/* activity view");
+const actBlock = stripComments(rawCss.slice(actStart, rawCss.indexOf("/* end activity view */")));
+test("activity view CSS: its own block, only .activity-* / a.activity-row selectors, tokens only, rows tap-size, no existing selector changed", () => {
+  assert.ok(actStart > rawCss.indexOf("/* end background settings */"));
+  const rules = rulesOf(actBlock);
+  assert.ok(rules.length >= 10);
+  for (const { sel, body } of rules) {
+    for (const part of topLevel(sel)) assert.match(part, /^(?:\.activity-|a\.activity-row)/, part);
+    assert.deepEqual(colorLiterals(body), [], sel);
+  }
+  assert.match(actBlock, /\.activity-row\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.doesNotMatch(actBlock, /backdrop-filter|background-attachment/);
+});
+
+// --- activity entries (T8) ---
+const entStart = rawCss.indexOf("/* activity entries");
+const entBlock = stripComments(rawCss.slice(entStart, rawCss.indexOf("/* end activity entries */")));
+test("activity entries: the sidebar row is ALWAYS present (only the count hides at 0), before settings, labelled by activityLabel; the drawer toggle keeps its test id and its dot is aria-hidden", () => {
+  const side = readFileSync(new URL("Sidebar.tsx", dir), "utf8");
+  const a = side.indexOf('data-testid="activity-open"');
+  const s = side.indexOf('data-testid="settings-open"');
+  assert.ok(a > 0 && s > a, "activity-open sits before settings-open in the footer");
+  assert.match(side, /<a class="link activity-entry" data-testid="activity-open" href=\{activityHref\} aria-label=\{activityLabel\(p\.activityCount\)\} aria-current=\{p\.sel\.activity \? "page" : undefined\} onClick=\{p\.onNavigate\}>activity\{p\.activityCount > 0 \? ` · \$\{p\.activityCount\}` : ""\}<\/a>/);
+  const strip = readFileSync(new URL("TabStrip.tsx", dir), "utf8");
+  assert.match(strip, /data-testid="drawer-toggle" aria-label=\{drawerLabel\(activityCount\)\} aria-expanded=\{drawerOpen\}/);
+  assert.match(strip, /<span class="drawer-dot" data-testid="drawer-dot" aria-hidden="true" \/>/);
+  assert.match(strip, /activityCount > 0 && <span class="drawer-dot"/, "the dot only exists while something is new");
+  const shell = readFileSync(new URL("Shell.tsx", dir), "utf8");
+  assert.match(shell, /const activityCount = useSignal\(feedUnread\)/);
+  assert.equal((shell.match(/activityCount=\{activityCount\}/g) ?? []).length, 2, "both the Sidebar and the TabStrip get it");
+  for (const f of [side, strip]) assert.doesNotMatch(f, /\sstyle=/);
+  assert.match(css, /data-testid="settings-open"|settings-entry/, "GUARD: the settings entry is still there");
+});
+
+test("activity entries CSS: its own block, tap-size row, the dot positioned with tokens and no colour literal; the only existing selector touched is `.drawer-toggle`, which gains `position: relative`", () => {
+  assert.ok(entStart > rawCss.indexOf("/* end activity view */"));
+  const rules = rulesOf(entBlock);
+  assert.ok(rules.length >= 3);
+  for (const { sel, body } of rules) {
+    assert.match(sel, /^\.(?:activity-entry|drawer-toggle|drawer-dot)$/, sel);
+    assert.deepEqual(colorLiterals(body), [], sel);
+  }
+  assert.match(entBlock, /\.activity-entry\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(entBlock, /\.drawer-dot\s*{[^}]*position:\s*absolute[^}]*background:\s*var\(--accent\)/);
+  assert.match(entBlock, /\.drawer-toggle\s*{\s*position:\s*relative;\s*}/);
+});

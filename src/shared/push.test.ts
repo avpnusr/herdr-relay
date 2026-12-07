@@ -102,3 +102,30 @@ test("buildUsagePayload: anything outside the vocabulary is undefined (prototype
     assert.equal(buildUsagePayload("claude5h", pct), undefined, String(pct));
   }
 });
+
+// --- activity seq (activity feed spec, T3): an OPTIONAL last key; invalid seq omitted; a payload without seq is byte-identical ---
+
+test("buildPayload: a valid seq is the LAST key; an invalid seq is omitted; the cap drops seq, never the alert", () => {
+  const ids = { session: "webui-test-1", tab: "w1:t1", pane: "w1:p1" };
+  assert.equal(buildPayload("blocked", ids, 7), '{"v":1,"kind":"blocked","session":"webui-test-1","tab":"w1:t1","pane":"w1:p1","seq":7}');
+  for (const bad of [0, -1, 1.5, 2 ** 31, "5", NaN, null, undefined]) {
+    assert.equal(buildPayload("blocked", ids, bad as number), buildPayload("blocked", ids), `seq ${String(bad)} is omitted`);
+  }
+  assert.equal(buildPayload("test", undefined, 7), '{"v":1,"kind":"test"}', "the test payload never carries ids or seq");
+  assert.equal(buildPayload("blocked", undefined, 7), undefined);
+  // the 512 B rule applies AFTER seq: the longest VALID id set still fits with the seq (the
+  // cap is unreachable through valid ids - max ~130 B - so the seq-first drop is defense)
+  const longIds = { session: "s".repeat(64), tab: "w1:t1", pane: "w1:p1" };
+  const plain = buildPayload("finished", longIds);
+  assert.ok(plain !== undefined && plain.length < 512);
+  const withSeq = buildPayload("finished", longIds, 123456);
+  assert.equal(withSeq, `${plain!.slice(0, -1)},"seq":123456}`, "the longest valid ids keep the seq");
+});
+
+test("buildUsagePayload: a valid seq is the LAST key; anything else is omitted; the base stays byte-identical", () => {
+  assert.equal(buildUsagePayload("claude5h", 90, 12), '{"v":1,"kind":"usage","window":"claude5h","pct":90,"seq":12}');
+  for (const bad of [0, -1, 1.5, 2 ** 31, "5", NaN, null, undefined]) {
+    assert.equal(buildUsagePayload("ollamaWeek", 95, bad as number), '{"v":1,"kind":"usage","window":"ollamaWeek","pct":95}', `seq ${String(bad)} is omitted`);
+  }
+  assert.equal(buildUsagePayload("claude5h", 90), '{"v":1,"kind":"usage","window":"claude5h","pct":90}', "unchanged without seq");
+});

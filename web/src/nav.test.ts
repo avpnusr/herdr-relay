@@ -192,3 +192,17 @@ test("home with the settings not loaded (order undefined) waits; every other rou
   assert.deepEqual(go("#/s/a", trees(tree("a")), [sum("a")], undefined), { kind: "redirect", hash: tabHref("a", "w1:t1") });
   assert.deepEqual(go("#/s/a/t/w1:t1", trees(tree("a")), [sum("a")], undefined), { kind: "view", session: "a", tab: "w1:t1" });
 });
+
+test("activity: #/activity is its own view, NEVER a redirect to the first session and never a wait (running session present, none, order unknown, no trees)", () => {
+  const t1 = tree("a");
+  for (const [name, t, s, order] of [
+    ["a running session", trees(t1), [sum("a")], [] as readonly string[] | undefined],
+    ["no sessions", trees(), [] as SessionSummary[], [] as readonly string[] | undefined],
+    ["order not loaded", trees(t1), [sum("a")], undefined],
+    ["empty tree map with a session", trees(), [sum("a")], [] as readonly string[] | undefined],
+    ["only a stopped session", trees(), [sum("a", "stopped")], [] as readonly string[] | undefined],
+  ] as const) {
+    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "activity" }, name);
+  }
+  assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects to the first running session");
+});

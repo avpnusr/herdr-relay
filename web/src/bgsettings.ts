@@ -12,8 +12,8 @@ export type BgKind = "inherit" | "none" | "preset" | "image";
 export const BG_KIND_LABELS: Record<BgKind, string> = { inherit: "Use default", none: "None", preset: "Preset", image: "My picture" };
 export const BG_NOTE = "Graphite and High contrast keep coloured text most readable over a picture.";
 
-/** The session the panel is about: the one in the route (a session view, a tab, the legacy pane route, its ideas), none on the home screen. */
-export function scopeSessionOf(r: Route): string | undefined { return r.name === "home" ? undefined : r.session; }
+/** The session the panel is about: the one in the route (a session view, a tab, the legacy pane route, its ideas), none on the home screen or the activity feed. */
+export function scopeSessionOf(r: Route): string | undefined { return r.name === "home" || r.name === "activity" ? undefined : r.session; }
 
 /** What the scope holds itself: a session's OWN entry (undefined = it inherits the default; Object.hasOwn, so `constructor` is no entry), or the default. */
 export function currentChoice(b: Backgrounds, scope: BgScope): BgChoice | undefined {

@@ -22,6 +22,7 @@ import type { TeamService } from "./team.ts";
 import type { PromptLimiter } from "./promptlimits.ts";
 import type { SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore, IdeaInput } from "./ideasstore.ts";
+import type { ActivityStore } from "./activitystore.ts";
 import { normalizePrompt, promptRef } from "../shared/prompt.ts";
 import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
 import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
@@ -106,6 +107,7 @@ const ansiReads = new WeakMap<object, number>();
 const HISTORY_IN_FLIGHT_MAX = 2; // concurrent pane.read replies per connection (each can be ~2 MB raw)
 const IDEA_MAX_SUBS = 4; // ideas subscriptions per connection (ideas view spec)
 const IDEA_SUB_PER_SEC = 4; // ideas.sub per connection per second: a sub FOLDS a list, so a flood must not (M2b)
+const ACTIVITY_LIST_PER_SEC = 4; // activity.list per connection per second: a list is a ~100 KB worst-case memory snapshot (200 x 512 B)
 /** A wire note: '' or whitespace-only clears with '', anything else must normalise under 200. */
 const ideaNote = (raw: string): string | "bad" => (raw.trim() === "" ? "" : normalizeIdeaText(raw, IDEA_NOTE_MAX)) ?? "bad";
 const SETTING_SET_PER_SEC = 5; // settings.set per connection per second: a flood must not spam the journal or the disk
@@ -153,6 +155,7 @@ export function runConnection(ws: WebSocket, ctx: {
   settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
   ideas: IdeasStore; // the ideas store (ideas view spec)
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
+  activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
   now: () => number;
   stillValid: () => boolean;
@@ -180,6 +183,11 @@ export function runConnection(ws: WebSocket, ctx: {
   let listUnsub: (() => void) | undefined;
   let settingsUnsub: (() => void) | undefined;
   let usageUnsub: (() => void) | undefined; // SPIKE usage meters
+  let headUnsub: (() => void) | undefined; // activity feed spec: ONE head listener per connection
+  // per-connection activity.list budget (fixed window, like the message budget)
+  let activityListWindowStart = 0;
+  let activityListCount = 0;
+  let activityListLimitSent = false;
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -233,6 +241,7 @@ export function runConnection(ws: WebSocket, ctx: {
     listUnsub?.();
     settingsUnsub?.();
     usageUnsub?.();
+    headUnsub?.();
     ctx.views.clear(viewId);
     for (const u of treeUnsubs.values()) u();
     treeUnsubs.clear();
@@ -381,6 +390,31 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (r === "bad") send({ t: "error", code: "bad_request", ref });
         else if (r === "failed") send({ t: "error", code: "failed", ref });
         return; // "unchanged": nothing
+      }
+      case "activity.sub":
+        // like settings.sub: answered at once, ONE subscription, a re-sub replaces it, no unsub message
+        headUnsub?.();
+        headUnsub = ctx.activity.onEvent((n) => send({ t: "activity.head", newest: n }));
+        send({ t: "activity.head", newest: ctx.activity.snapshot().newest });
+        return;
+      case "activity.list": {
+        // read-only, from memory; a fixed 4/s window per connection (a list is a ~100 KB worst-case snapshot)
+        const t = ctx.now();
+        if (t - activityListWindowStart >= 1000) {
+          activityListWindowStart = t;
+          activityListCount = 0;
+          activityListLimitSent = false;
+        }
+        if (++activityListCount > ACTIVITY_LIST_PER_SEC) {
+          if (!activityListLimitSent) {
+            activityListLimitSent = true;
+            send({ t: "error", code: "limit", ref: "activity" });
+          }
+          return;
+        }
+        const snap = ctx.activity.snapshot();
+        send({ t: "activity", events: [...snap.events], newest: snap.newest });
+        return;
       }
       case "team.catalog": {
         // the catalogue ask: any failure answers roles null (the client shows nothing hostile)
@@ -718,6 +752,7 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && r.t === "pane.prompt") ref = promptRef(r.session, r.pane); // the pane when the ids are valid, else the bare prompt ref; the text is never read
         else if (raw && typeof raw === "object" && r.t === "tab.rename") ref = tabRef(r.session, r.tab); // the tab when the ids are valid, else the bare tab ref; the label is never read
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("ideas.")) ref = isSessionName(r.session) ? `ideas:${r.session}` : "ideas"; // the session when valid; the text is never read
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("activity.")) ref = "activity"; // no write message exists: every other activity.* is malformed
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */

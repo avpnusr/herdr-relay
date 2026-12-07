@@ -1,9 +1,10 @@
 import { isLeadPane, type AlertKind } from "../shared/push.ts";
+import { quietOutcome, type ActivityDraft } from "../shared/activity.ts";
 import type { QuietReason } from "../shared/quiet.ts";
 import type { AgentStatus, SessionSummary, SessionTree } from "../shared/protocol.ts";
 import type { Hub } from "./hub.ts";
 
-export interface Alert { kind: AlertKind; session: string; tab: string; pane: string }
+export interface Alert { kind: AlertKind; session: string; tab: string; pane: string; seq?: number }
 
 export interface Budget { take(): boolean }
 
@@ -42,6 +43,10 @@ export interface NotifierDeps {
   finishedDelayMs(): number;
   /** Why alerts are quiet right now (snooze spec), or undefined. Read at fire time; must never throw. */
   quietReason(): QuietReason | undefined;
+  /** The activity recorder (activity feed spec). OPTIONAL: absent = today's behaviour byte for byte. */
+  record?: (d: ActivityDraft) => number | undefined;
+  /** [lc30-fix] Which sessions to watch for alerts. OPTIONAL: default true = everything (today's behaviour). A session with watch(name) === false is never subscribed: no state, no timers, no deliver, no record, no cooldown or budget use. */
+  watch?(session: string): boolean;
 }
 
 interface PaneState { status: AgentStatus; tab: string; awaiting: boolean }
@@ -63,6 +68,10 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
   let lastBudgetAudit = -Infinity;
   // the quiet drop audit rate limit (per NotifierDeps instance), one per why per minute
   const quietDroppedAt = new Map<string, number>();
+  // the record dep never breaks an alert: a throwing record is swallowed, a missing one a no-op
+  const rec = (x: ActivityDraft): number | undefined => {
+    try { return d.record?.(x); } catch { return undefined; }
+  };
 
   const cancelTimers = (s: SessionState, paneId: string, cls?: AlertKind): void => {
     for (const c of cls !== undefined ? [cls] : (["blocked", "finished"] as const)) {
@@ -92,7 +101,10 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
     const q = d.quietReason();
     if (q !== undefined) {
       // a snooze or a quiet window drops the alert: awaiting is already cleared above, so
-      // nothing stays armed, and neither cooldown nor budget is consumed
+      // nothing stays armed, and neither cooldown nor budget is consumed. The decision is
+      // logged as a held-back activity row (its own brakes live in the recorder); the push
+      // path itself is untouched.
+      rec({ kind: cls, session: name, tab: st.tab, pane: paneId, outcome: quietOutcome(q) });
       const nowQ = d.now();
       if (nowQ - (quietDroppedAt.get(q) ?? -Infinity) >= 60_000) {
         quietDroppedAt.set(q, nowQ);
@@ -108,7 +120,8 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
       return;
     }
     s.cooldown.set(cd, now + COOLDOWN_MS);
-    d.deliver({ kind: cls, session: name, tab: st.tab, pane: paneId });
+    const seq = rec({ kind: cls, session: name, tab: st.tab, pane: paneId, outcome: "pushed" });
+    d.deliver({ kind: cls, session: name, tab: st.tab, pane: paneId, ...(seq !== undefined ? { seq } : {}) });
   };
 
   const schedule = (name: string, s: SessionState, paneId: string, cls: AlertKind): void => {
@@ -177,7 +190,9 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
     }
   };
 
+  const watch = d.watch ?? ((): boolean => true);
   const subscribe = (name: string): void => {
+    if (!watch(name)) return; // [lc30-fix] an ignored session (a throwaway test session): never subscribed, never a timer
     if (subs.has(name)) return;
     subs.set(name, d.hub.onTree(name, (t) => handle(name, t)));
     const t0 = d.hub.tree(name);
@@ -186,7 +201,7 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
 
   const unsubList = d.hub.onList((list: SessionSummary[]) => {
     const names = new Set(list.map((x) => x.name));
-    for (const n of names) if (!subs.has(n)) subscribe(n);
+    for (const n of names) if (!subs.has(n) && watch(n)) subscribe(n); // the loop honours watch too
     for (const [n, unsub] of subs) if (!names.has(n)) { unsub(); subs.delete(n); forget(n); }
   });
   for (const sum of d.hub.sessions()) subscribe(sum.name);

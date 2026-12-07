@@ -6,7 +6,7 @@ import { rollup, type Resolved } from "./nav.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; activity?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -27,6 +27,7 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     const ws = real(tree) ? tree.workspaces.find((w) => w.tabs.some((t) => t.tabId === resolved.tab)) : undefined;
     return { session: resolved.session, ...(ws ? { workspaceId: ws.workspaceId } : {}), tab: resolved.tab, ...(resolved.pane !== undefined ? { pane: resolved.pane } : {}) };
   }
+  if (route.name === "activity") return { activity: true }; // no session is highlighted; the sidebar's activity row is the current page
   return route.name === "home" ? {} : { session: route.session };
 }
 

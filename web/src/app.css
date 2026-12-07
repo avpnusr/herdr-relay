@@ -616,3 +616,25 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .bg-status[data-kind="error"] { color: var(--danger); }
 .bg-status[data-kind="saved"] { color: var(--st-done); }
 /* end background settings */
+
+/* activity view (activity feed spec rev 2): the alert feed. Text nodes only; every colour is a palette token. */
+.activity-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
+.activity-head h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
+.activity-status, .activity-empty { margin: 0; color: var(--muted); }
+.activity-day h3 { margin: 0 0 var(--space-1); font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.activity-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.activity-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--tap); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--fg); text-decoration: none; }
+a.activity-row:hover { background: var(--hover); }
+.activity-time { color: var(--muted); font-size: var(--fs-sm); }
+.activity-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.activity-session { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.activity-tag { padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); font-size: var(--fs-xs); color: var(--muted); }
+.activity-divider { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); color: var(--accent); }
+.activity-divider::before, .activity-divider::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
+/* end activity view */
+
+/* activity entries (activity feed spec rev 2): the sidebar footer row and the dot on the phone drawer toggle. The count lives in the aria-labels; the dot is colour-only decoration. */
+.activity-entry { display: inline-flex; align-items: center; min-height: var(--tap); text-decoration: none; }
+.drawer-toggle { position: relative; }
+.drawer-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--accent); }
+/* end activity entries */

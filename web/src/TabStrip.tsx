@@ -2,6 +2,7 @@
 // The ACTIVE tab can be renamed inline (tab rename spec): a pencil button or a double click replaces its link by a small form. An <input> is not allowed inside an <a>,
 // so the link is swapped for the form. The typed text is a controlled value of the draft in tabrename.ts (never the tree's label); every message is a text node.
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { drawerLabel } from "./activityview.ts";
 import { ideasHref, tabHref } from "./route.ts";
 import type { Selection, TabRow } from "./shellstate.ts";
 import { Dot } from "./Dot.tsx";
@@ -37,7 +38,7 @@ function RenameForm({ field }: { field: RenameField }) {
 }
 
 /** `ideas` = the Ideas chip at the right end of the strip, a plain flex item OUTSIDE the scrolling tab list (it overlays nothing): `count` is `chipCount(...)`, `active` while the Ideas view is shown. */
-export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas }: { session: string | undefined; tabs: TabRow[]; sel: Selection; drawerOpen: boolean; onDrawer(): void; ideas?: { session: string; count: string | undefined; active: boolean } }) {
+export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas, activityCount = 0 }: { session: string | undefined; tabs: TabRow[]; sel: Selection; drawerOpen: boolean; onDrawer(): void; activityCount?: number; ideas?: { session: string; count: string | undefined; active: boolean } }) {
   const field = useSignal(renameField);
   const notice = useSignal(renameNotice);
   const open = session !== undefined && field !== undefined && field.session === session ? field : undefined;
@@ -57,7 +58,7 @@ export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas }: { 
   return (
     <>
       <div class={`tabstrip${open !== undefined ? " renaming" : ""}`}>
-        <button type="button" class="drawer-toggle" data-testid="drawer-toggle" aria-label="Sessions and agents" aria-expanded={drawerOpen} onClick={onDrawer}>☰</button>
+        <button type="button" class="drawer-toggle" data-testid="drawer-toggle" aria-label={drawerLabel(activityCount)} aria-expanded={drawerOpen} onClick={onDrawer}>☰{activityCount > 0 && <span class="drawer-dot" data-testid="drawer-dot" aria-hidden="true" />}</button>
         <nav class="tablist" ref={list} aria-label="Tabs">
           {session !== undefined && tabs.map((t) => (
             open !== undefined && open.tab === t.tabId

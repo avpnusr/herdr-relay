@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ideasHref, parseRoute, sessionHref, tabHref } from "./route.ts";
+import { activityHref, ideasHref, parseRoute, sessionHref, tabHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -46,4 +46,16 @@ test("ideasHref round-trips through parseRoute", () => {
   assert.equal(ideasHref("a"), "#/s/a/ideas");
   assert.deepEqual(parseRoute(ideasHref("default")), { name: "ideas", session: "default" });
   assert.deepEqual(parseRoute(ideasHref("webui-test-1")), { name: "ideas", session: "webui-test-1" });
+});
+
+test("the activity route: #/activity parses; a trailing slash, extra segments, a query, another case go home; a session called `activity` is a session route; every other route is unchanged", () => {
+  assert.deepEqual(parseRoute("#/activity"), { name: "activity" });
+  for (const h of ["#/activity/", "#/activity/x", "#/activity?a=1", "#/Activity", "#/activity#x", "#/activityx", "#/ activity"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+  assert.deepEqual(parseRoute("#/s/activity"), { name: "session", session: "activity" });
+  assert.deepEqual(parseRoute("#/s/activity/ideas"), { name: "ideas", session: "activity" });
+  assert.deepEqual(parseRoute("#/"), { name: "home" });
+});
+
+test("activityHref round-trips through parseRoute", () => {
+  assert.deepEqual(parseRoute(activityHref), { name: "activity" });
 });
