@@ -1,0 +1,60 @@
+# First login and the phone app
+
+> Sign in for the first time, put the app on your phone's Home Screen and learn what is different on a touch screen.
+
+## What it is
+
+herdr-webui asks for one login token. You create it once on the host with `init`; the app shows it to you **once**. After you sign in, the browser keeps a cookie for 24 hours (details: [Security model](Security-model.md)).
+
+On a phone you can install the app: it then opens full screen, without the browser bars, and it is the only way to receive push alerts on an iPhone.
+
+## How to use it
+
+**Sign in**
+
+1. Open the address of your herdr-webui (for example `https://webui.example.lan`).
+2. Type the login token into the **Token** field and tap **Sign in**.
+3. If the token is wrong you see only "Login failed." The message never says which part was wrong.
+4. After 10 tries from one address within 10 minutes (50 from all addresses together), every try fails with "Login failed." for the rest of those 10 minutes, even with the right token. Wait and try again. The limits are in [Security model](Security-model.md).
+
+**Install it on an iPhone**
+
+1. Open the address in **Safari** (not inside another app).
+2. Tap **Share**, then **Add to Home Screen**.
+3. Open the app from the new icon. Push alerts only work from that icon, not from a Safari tab. See [Notifications and activity](Notifications-and-activity.md).
+
+**Install it on Android**
+
+1. Open the address in Chrome.
+2. Use the browser menu and choose to install or add the app to the Home Screen.
+
+![A single pane on a phone with the Claude and Ollama meters in the status bar](../screenshots/phone-terminal.png)
+
+**Find your way around on a phone**
+
+1. The sidebar is a drawer: tap the **☰** button in the tab strip to open it and pick a [session](Home.md#session), a [space](Home.md#space) or an agent.
+2. A tab with several [panes](Home.md#pane) shows **one pane per screen**. Chips above the terminal switch between the panes of the tab.
+3. A touch keyboard row (**Esc**, **Tab**, **Ctrl**, the arrow keys) appears under a terminal. It works only while you control that pane (see [Terminals: reading, control and history](Terminals-fill-and-control.md)).
+4. To answer an agent without a terminal keyboard, tap **Reply** on its pane (see [Replying to agents](Replying-to-agents.md)).
+5. The **Paste** button of a controlled pane sends the clipboard text to the terminal.
+
+## Good to know
+
+- **HTTPS is needed on a phone.** Installing the app and push alerts do not work over plain `http://`. Put a reverse proxy with HTTPS in front of the service. See [Install](Install.md).
+- **Touch targets are at least 44 px.** A bigger interface text makes them larger, never smaller. See [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md).
+- **Touch devices never resize a real pane.** [Fill mode](Home.md#fill-mode) (panes sized to the screen) is off on touch devices and on narrow screens. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
+- **The connection can drop.** iOS closes the connection whenever the app goes to the background. The status bar then says "disconnected", terminals reopen [read-only](Home.md#read-only-and-control) when the connection is back, and a request you made while disconnected is not sent ("Not connected: the request was not sent.").
+- **Offline is only a fallback.** A service worker keeps a copy of the app page so it can open without a network. Sessions, terminals and alerts need the server; nothing from `/api` or the live connection is cached.
+- **"Log out"** ends this browser's login. **"Log out all browsers"** ends every login at once, also the ones on other devices, and removes the stored push subscriptions. Use it if a phone is lost. After that, change the token with `rotate` and restart the service.
+- **Text size.** If the text is small on your phone, make the interface text **Large** or **Extra large**, per device, in Settings.
+- **A restart of the service signs every browser out.** Logins live in memory, so sign in again. Running sessions keep running.
+- **After an update**, pull, build and restart as described in [Install](Install.md), then swipe the app away and open it once. An iOS app restored from memory keeps the old page.
+- **Where is the journal (the service log)?** `journalctl --user -u herdr-webui`. See [Troubleshooting](Troubleshooting.md).
+
+## See also
+
+- Next: [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
+- [Install](Install.md)
+- [Notifications and activity](Notifications-and-activity.md)
+- [Security model](Security-model.md)
+- [Troubleshooting](Troubleshooting.md)

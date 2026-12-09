@@ -1,4 +1,4 @@
-# Live check: the quota guard waits 6 minutes in `turn_start` with claude-bridge [lc28]
+# Live check: the quota guard waits 6 minutes in `turn_start` with claude-bridge
 
 Run 2026-12-06 with `scripts/live-quota-guard.sh` (+ `scripts/live-quota-guard.probe.ts`). This is the pre-merge gate named in the design: the spike's open point was whether a long wait at `turn_start` breaks a claude-bridge tool loop while Claude Code's query is parked between two turns.
 

@@ -1,4 +1,4 @@
-# Spike: terminal backgrounds (T0, [lc29])
+# Spike: terminal backgrounds (T0)
 
 Result: **the spec's veil design works in the real DOM renderer.** Items 1-6 (the T5 gate) all pass. Items 7-8 are informational.
 Measured with `tests/e2e/spike-bg.test.ts` (throwaway, deleted in T8; harness throwaway session, own browser context with `serviceWorkers: "block"`, real `dist/web` app, Playwright chromium 159, xterm 6.0.0, default Teal palette). The CSS is injected with `addStyleTag`, the attributes set with `page.evaluate`; no product file was touched. The picture is a uniform WHITE JPEG (worst case), made by the page's `canvas.toBlob`, served by `page.route("**/bg-test.jpg")` as `url("/bg-test.jpg")` in `--bg-image`.

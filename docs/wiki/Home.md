@@ -1,0 +1,117 @@
+# herdr-relay
+
+> Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when an agent needs you.
+
+![The pane grid: four panes of one tab, each with its agent state](../screenshots/grid-desktop.png)
+
+> **Naming:** the project is called **herdr-relay**; the app, its systemd unit, its directories (`~/.config/herdr-webui`, `~/.local/share/herdr-webui`) and its
+> browser storage keys still carry the historical name **herdr-webui**. They are not renamed so existing installs keep working.
+
+## What it is
+
+herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user. It is built for working from machines that have no terminal, above all a phone.
+
+You see every session, every tab and every pane with the state of the agent in it (`working`, `blocked`, `done` or `idle`). You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
+
+## The three promises
+
+1. **It works from a phone.** Big buttons, a touch keyboard row, push alerts, and an app you add to the Home Screen. See [First login and the phone app](First-login-and-phone.md).
+2. **It is safe by default.** The service listens on loopback only, asks for a login token, checks where every request comes from, and opens terminals read-only. Typing needs an explicit **Take control**. See [Security model](Security-model.md).
+3. **Extras are opt-in.** Push alerts, usage meters, teams and container sessions do nothing until you switch them on. Without them the app works as before.
+
+## Quick start
+
+1. Get the code and build it: `git clone <your clone URL> herdr-webui && cd herdr-webui`, then `npm ci --ignore-scripts && npm run build`.
+2. Create your login token: `node src/server/main.ts init` prints it **once**. Put it into a password manager.
+3. Create `~/.config/herdr-webui/config.json` containing `{ "cookieSecure": false }` (plain `http://`, for a first look only), run `node src/server/main.ts`, open `http://127.0.0.1:8787` and sign in with the token. The service refuses to start without a config file.
+4. For a phone: put HTTPS in front of the service, open the address on the phone and add the app to the Home Screen.
+5. Optional: in **Settings > Notifications** switch on the alerts.
+
+The full steps (systemd unit, HTTPS, updating) are on [Install](Install.md).
+
+## Where to find what
+
+**Start here**
+
+- [Install](Install.md): requirements, quick start, the service, HTTPS, updating.
+- [First login and the phone app](First-login-and-phone.md): the token, the Home Screen app, phone tips.
+- [FAQ](FAQ.md): short answers to the first questions.
+
+**Everyday use**
+
+- [Sessions and the pane grid](Sessions-and-the-pane-grid.md): the session list, status dots, the grid, tabs, your own order, renaming a tab.
+- [Terminals: reading, control and history](Terminals-fill-and-control.md): reading versus typing, Take control, fill mode, the History view.
+- [Replying to agents](Replying-to-agents.md): the Reply box, the `r` shortcut, quick replies, attaching a picture.
+- [New sessions and teams](New-sessions-and-teams.md): start, stop and delete a session, start a team.
+- [Ideas](Ideas.md): a shared list of ideas and tasks for each session.
+
+**Stay informed**
+
+- [Usage and quota](Usage-and-quota.md): the Claude and Ollama meters, the quota guard, usage alerts.
+- [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the Activity feed and the icon badge.
+
+**Personalize**
+
+- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): colors, text size, pictures behind the terminals.
+
+**Container sessions**
+
+- [Container sessions](Container-sessions.md) · [Setup](Container-sessions-setup.md) · [Daily use](Container-sessions-daily-use.md) · [Network and security](Container-sessions-network-and-security.md)
+
+**Reference**
+
+- [Configuration reference](Configuration-reference.md) · [Security model](Security-model.md) · [Troubleshooting](Troubleshooting.md) · [Known limits and untested cases](Known-limits-and-untested-cases.md) · [Development and testing](Development-and-testing.md)
+
+## Words used in this guide
+
+### Session
+
+One herdr server with all its spaces, tabs and panes. You start, stop and delete sessions in the sidebar.
+
+### Space
+
+A group of tabs inside a session. herdr calls it a **workspace**: the sidebar says "spaces" and the progress steps of a new session say "opening workspace". They are the same thing.
+
+### Tab
+
+A page of a space. A tab shows one or more panes.
+
+### Pane
+
+One terminal. If an agent runs in it, the pane has an agent state.
+
+### Agent, lead and worker
+
+An **agent** is a program such as pi or Claude Code that does work in a pane. In a session the **lead** is the agent you talk to (its herdr name is empty or `lead`); the **workers** are the other agents of a team. Agent alerts are only about the lead.
+
+### Agent states
+
+`working` (busy), `blocked` (waits for an approval in the terminal), `done` (finished, waits for you) and `idle` (waits at its own input line).
+
+### Read-only and control
+
+A pane opens **read-only**: you watch, nothing you type reaches it. **Take control** gives your browser the **control lease**, the one right to type; only one browser holds it at a time. **Release** gives it back.
+
+### Fill mode
+
+On a desktop the real pane is resized to exactly the size of its cell, so every browser sees the same size. It is the default.
+
+### Journal
+
+The service log, read with `journalctl --user -u herdr-webui`. It also holds one audit line for each sensitive action, and never terminal text.
+
+### Container session
+
+A session that runs inside a rootless Podman container with no network of its own. It is opt-in.
+
+## Good to know
+
+- herdr-webui does **not** protect you from a process that already runs as your user: such a process can drive herdr directly. The web UI is a remote shell as your user, so treat the login token like a password.
+- Not built yet: layout actions (splitting and moving panes) and worktrees.
+- You need herdr **0.9.5** installed on the same host. The app reads and drives herdr; it does not replace it.
+
+## See also
+
+- [Install](Install.md)
+- [First login and the phone app](First-login-and-phone.md)
+- [FAQ](FAQ.md)

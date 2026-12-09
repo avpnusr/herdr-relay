@@ -1,6 +1,6 @@
-# Spike S1 (isolation): reaching and hardening a container session ([lc35] task 0)
+# Spike S1 (isolation): reaching and hardening a container session
 
-Scope: spike S1.1 to S1.6 of the container sessions plan (+ Amendments A1) for the design `docs/superpowers/specs/2026-12-08-container-sessions-design.md` (rev 2). Builds on `docs/spike-container-sessions.md` ([lc34]). The network half (S2) is in `docs/spike-container-network.md`.
+Scope: spike S1.1 to S1.6 of the plan (+ Amendments A1) for the design `docs/superpowers/specs/2026-12-08-container-sessions-design.md` (rev 2). Builds on `docs/spike-container-sessions.md` (). The network half (S2) is in `docs/spike-container-network.md`.
 Everything was measured on this host (Debian 13, Podman 5.4.2 + runc, pasta, cgroup v2, rootless, Linger=yes, herdr 0.9.5, node 22.23.5, pi 1.8.0) with throwaway state only: temp dirs, containers/units `hspike-*`, a second host herdr session `tgt` with its OWN config root as the "host target", fake tokens, throwaway keys. No real session, key or credential was touched; `herdr session list` was identical before and after. Paths below use `$HOME`; the owner's Gitea host is written `git.example.internal`; no real network address appears.
 Reproduce the central experiment with `scripts/spike-container-reach.sh` (about 30 s, cleans up after itself).
 
@@ -36,7 +36,7 @@ Reach used: a synthetic config root `<synth>/herdr/sessions/<name>/{herdr.sock,h
 | Call | Result |
 |---|---|
 | `workspace create --cwd D --label L --no-focus`, `workspace list`, `pane list` | OK |
-| `pane process-info --pane P` | OK (container pids, as in [lc34]) |
+| `pane process-info --pane P` | OK (container pids, as in) |
 | `pane read P --lines N`, `pane run P <cmd>` | OK |
 | `api snapshot` | OK |
 | `agent start pi --kind pi --pane P --timeout 40000` | OK in 3 s, pi idle, extensions listed (note: `--timeout` is in ms, min 3001; `40` is refused as `invalid_agent_timeout`) |
@@ -79,7 +79,7 @@ for `herdr.sock` and `herdr-client.sock`. The link count becomes 2, the synth na
 
 **(5) global CLI calls against the REAL dir (container-controlled contents).**
 - `herdr session list --json`: a session dir whose `herdr.sock` is an absolute symlink to a RUNNING host socket is reported `running: true` (the CLI connected through the symlink).
-- `herdr session stop <name>`: with `herdr.sock` -> the host target's socket, **the host session `tgt` went from running to stopped.** A hostile container could stop any host herdr session (any session of the owner included) whenever the app calls `session stop` for it by name against the real root. Never do that for container sessions: use the unit stop, `server.stop` over the pinned socket, or the synthetic root.
+- `herdr session stop <name>`: with `herdr.sock` -> the host target's socket, **the host session `tgt` went from running to stopped.** A hostile container could stop any host herdr session (the owner's `myproject` included) whenever the app calls `session stop` for it by name against the real root. Never do that for container sessions: use the unit stop, `server.stop` over the pinned socket, or the synthetic root.
 - `herdr session delete <name>`: refuses while "running" (`session c2 is running; stop it before deleting`, nothing stopped); a symlinked decoy DIR inside the session dir (`session-snapshots -> <outside dir>`) is removed as a link, the outside dir and its files stay intact (also for a nested decoy). So T7 may let herdr delete a stopped container session's dir, or do its own no-follow removal; both leave the decoy intact.
 
 ## S1.3 hardening: `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--init`, `--tmpfs /tmp`, `--stop-timeout=10`
@@ -89,7 +89,7 @@ Evidence from a battery run in a pane of the container (uid 1000, `CapEff: 00000
 - No extra writable path was needed for: herdr server, interactive `pi` (agent dir under `/home/agent`), `pi -p`, `git commit` signed through the agent socket, `npm view`, `claude -p` (writes `~/.claude`, `~/.claude.json`, `~/.claude/{backups,plugins,projects,sessions,telemetry}`: needs a writable, per-session HOME; fresh `.claude` per session as the spec says).
 - The pi launcher resolves symlinks of itself: `/home/agent/.pi/agent/bin/pi -> /opt/pi/bin/pi` with `~/.pi/agent/install` mounted at `/opt/pi/install` (`PI_MANAGED_INSTALL_ROOT=/opt/pi/install`), node at `/opt/node` on `PATH`: works; pi lists `[Extensions] herdr-agent-state.ts, quota-guard, usage-export`. `agent start pi` took 3 s.
 - Stop times: `systemctl --user stop <unit>` 216 ms; `herdr session stop` through the synth root 237 ms; `server.stop` over the pinned socket 515 ms; a pane process that ignores SIGTERM (`trap "" TERM; sleep 600 &`) did not delay the stop (220 ms).
-- Signed commit: `commit.gpgsign=true`, `gpg.format=ssh`, public key file in the agent home, `SSH_AUTH_SOCK=/run/hw/agent/agent.sock` (the agent's socket DIR bind-mounted `ro` at `/run/hw/agent`; connect works on a ro mount): `git log` shows a `BEGIN SSH SIGNATURE` object. (`%G?` is `N` inside because no `allowedSignersFile` is configured there; verification happens on the host as in [lc34].)
+- Signed commit: `commit.gpgsign=true`, `gpg.format=ssh`, public key file in the agent home, `SSH_AUTH_SOCK=/run/hw/agent/agent.sock` (the agent's socket DIR bind-mounted `ro` at `/run/hw/agent`; connect works on a ro mount): `git log` shows a `BEGIN SSH SIGNATURE` object. (`%G?` is `N` inside because no `allowedSignersFile` is configured there; verification happens on the host as in.)
 - **The `.git` read-only mounts and the rename bypass.** With `.git/hooks` and `.git/config` bind-mounted `ro` over the rw project: writing into them fails (`Read-only file system`, `Device or resource busy`). But `mv .git .git.old` **succeeds** (the mounts move along with the directory), after which the container runs `git init`, writes `.git/hooks/post-commit` and `git config core.fsmonitor '<cmd>'` in the NEW `.git`. On the host, `git commit` in that project executed the planted `post-commit` hook and `git status` executed the planted `core.fsmonitor` (both wrote marker files in a throwaway dir: real host code execution as the owner). The `gitIntegrity` scan of A1 catches both (`.git/hooks` holding a non-`*.sample` file; `core.fsmonitor` in `.git/config`), and the leftover `.git.old` shows that `.git` itself was replaced: also record `.git`'s dev/ino at start and refuse a changed one. The ro sub-mounts stay as a casual-case defence only.
 
 ## S1.4 the Claude client and its token
@@ -105,8 +105,8 @@ Evidence from a battery run in a pane of the container (uid 1000, `CapEff: 00000
 - `/proc/<init>/cgroup`: `0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-<64 hex id>.scope`; that scope's `cgroup.procs` lists the init, herdr, shells, pi (all in the container pid namespace `pid:[...]`).
 - The UNIT's cgroup (`.../user@1000.service/app.slice/<unit>.service`) holds only `podman` and `conmon` (no `pasta` with `--network none`): the container processes are NOT in the unit's cgroup. So `MainPID` of the unit is `podman`, and the proof must go through `podman inspect` + the libpod scope, never the unit's `cgroup.procs`.
 - `podman inspect --format '{{.State.Pid}}|{{.Id}}|{{json .Config.Labels}}|{{range .Mounts}}{{.Source}}>{{.Destination}},{{end}}'` returns exactly what the proof needs (a narrow format: nothing else is read, so env values never leave podman).
-- `/proc/<init>/net/unix` (readable by the host user) lists the listening sockets as `00010000 0001 01 <socket inode> /cfg/herdr/sessions/c1/herdr.sock` (and `herdr-client.sock`): the IN-container path; the host's own `/proc/net/unix` has no such row ([lc34] showed the same).
-- Pane size mapping (as in [lc34]): scope `cgroup.procs` + `NSpid` last field = the container pid, then `stty -F /proc/<hostpid>/fd/0 size`.
+- `/proc/<init>/net/unix` (readable by the host user) lists the listening sockets as `00010000 0001 01 <socket inode> /cfg/herdr/sessions/c1/herdr.sock` (and `herdr-client.sock`): the IN-container path; the host's own `/proc/net/unix` has no such row (showed the same).
+- Pane size mapping (as in): scope `cgroup.procs` + `NSpid` last field = the container pid, then `stty -F /proc/<hostpid>/fd/0 size`.
 
 ## What the plan must change (concrete)
 

@@ -34,7 +34,7 @@ export const WHY_TEXT: Record<ContainerWhy, string> = {
   uidmap: "The server is missing newuidmap, which rootless containers need.",
   root: "This folder is not allowed for container sessions.",
   git: "The project's .git/config changed since the last container run: review it, then remove and recreate the container session.",
-  cap: "The container session limit is reached. Stop or delete one first.",
+  cap: "The container session limit is reached. Delete one first.",
   mode: "The container mode file is unreadable. Check the server log.",
   team: "Teams do not run in containers yet.",
   team_container: "Teams do not run in containers yet.",

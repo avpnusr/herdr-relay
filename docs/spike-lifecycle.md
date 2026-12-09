@@ -1,6 +1,6 @@
 # Lifecycle spike results (Task 0, herdr 0.9.5, Linux, 2026-11-28)
 
-Run against throwaway sessions `webui-test-spk*` only (started as the spec's transient service unless noted); the user's sessions (`default`, `myproject`, `release-bot`)
+Run against throwaway sessions `webui-test-spk*` only (started as the spec's transient service unless noted); the user's sessions (`default`, `myproject`, `release-action`)
 were only read with `session list --json`, `status --json` and `pane list`. Every throwaway session, unit and temp dir was removed afterwards.
 Each item: `observed:` what happened, `decision:` what the tasks do with it. Never printed: secret values (only whether the launcher's warning line appears).
 
@@ -8,17 +8,19 @@ Common recipe: `systemd-run --user --collect --quiet --unit=herdr-webui-<name>-<
 --property=TimeoutStopSec=15s --property=StandardOutput=null --property=UnsetEnvironment="HERDR_SESSION ..." --setenv=PATH=<p> --setenv=HOME --setenv=LANG -- herdr --session <name> server`,
 called with the caller's `HERDR_*` removed. After it the unit is `active` with a MainPID within about 0.3 s.
 
-## (a) A launcher that needs a tool from `~/.linuxbrew/bin`
+## (a) The real launcher and the secrets
 
-observed (generic: the launcher of an agent that loads its secrets through a tool that lives only in `~/.linuxbrew/bin`):
-- The launcher is a shell script that needs that tool; when the tool is missing from `PATH` it prints a "secrets not loaded" warning to stderr and starts the agent anyway.
-- Launcher run with `env -i HOME=$HOME PATH=<launcher dir>:<node dir>:/usr/local/bin:/usr/bin:/bin` (the unit's default path, no linuxbrew): **the warning appears**.
-  The same with `~/.linuxbrew/bin` in that PATH: **the warning is absent**.
+observed:
+- `~/.local/bin/pi` is a shell script: `sops -d ... | jq ...` then `exec ~/.pi/agent/bin/pi`; on failure it prints `pi: secrets not loaded (...)` to stderr and starts pi anyway.
+  `sops` lives only in `~/.linuxbrew/bin`, `jq` in `/usr/bin`.
+- Launcher run with `env -i HOME=$HOME PATH=~/.local/bin:<node dir>:/usr/local/bin:/usr/bin:/bin` (the unit's default path, no linuxbrew): **`pi: secrets not loaded` appears**, `pi --version` still prints `1.7.0`.
+  The same with `~/.linuxbrew/bin` in that PATH: **the line is absent**.
 - The server (and so every pane) gets exactly `PATH` as set by `--setenv`, `HOME`, `LANG`, and the manager's own `SSH_AUTH_SOCK` (pointing at herdr's own `herdr.sock.agent`), `INVOCATION_ID`; no `HERDR_*`.
-- **The pane is the user's interactive bash**: its startup files prepend the launcher directory and restore the linuxbrew PATH themselves, so the launcher finds its tool even without linuxbrew in `sessionPath`.
+- **The pane is the user's interactive bash** (`~/.bashrc`: `alias pi=~/.local/bin/pi`, prepends `~/.local/bin`, runs `brew shellenv`). Typing `pi` in a web-started pane (`pi --version` with
+  `sessionPath` = unit default) printed no warning line: the shell restores the linuxbrew PATH itself, so the secrets load even without linuxbrew in `sessionPath`.
 
 decision: keep `~/.linuxbrew/bin` in the default `sessionPath` when it exists (spec default): it is what makes a pane with a bare shell (no brew in its rc files) work, and costs nothing.
-A default-value test (Task 1) should pin that the default contains that directory. Task 3 does not need to check the warning line at runtime. Document that the pane's own shell startup files decide the PATH of the agent launcher.
+A default-value test (Task 1) should pin that the default contains the `sops` directory. Task 3 does not need to check the warning line at runtime. Document that the pane's own shell startup files decide the PATH of `pi`.
 
 ## (b) `--setenv=LANG` with LANG unset, and `UnsetEnvironment=`
 
@@ -47,7 +49,7 @@ observed:
 - Success needs the pane's **foreground process name** to be `pi` (`herdr pane process-info --pane P`): a stub `#!/bin/sh` script named `pi` that prints a marker and then **runs** `sleep 600` (no `exec`) was
   ready after **3.6 s** (`agent_started`, `interactive_ready:true`, `agent_status:"idle"`). The same stub with `exec sleep 600` (foreground name `sleep`) was **never** ready: it ran to the full `--timeout` and failed with the `timeout` error.
 - The shell resolves `pi` through its own startup files: with the user's `~/.bashrc` the alias `pi=~/.local/bin/pi` wins over any stub directory in `sessionPath` (`type -a pi` shows the alias first, then `~/.local/bin/pi`, `~/.pi/agent/bin/pi`).
-- With `--setenv=HOME=<tmp home> --setenv=XDG_CONFIG_HOME=/home/user/.config`: herdr honours `XDG_CONFIG_HOME` (the session dir stays `~/.config/herdr/sessions/<name>`, `session list` shows it), the pane shell reads the tmp home's `.bashrc`
+- With `--setenv=HOME=<tmp home> --setenv=XDG_CONFIG_HOME=/home/<user>/.config`: herdr honours `XDG_CONFIG_HOME` (the session dir stays `~/.config/herdr/sessions/<name>`, `session list` shows it), the pane shell reads the tmp home's `.bashrc`
   (`export PATH=<stubdir>:$PATH`, no alias) and `type -a pi` is the stub only. `herdr agent start pi --kind pi` then returned `agent_started` in 3.6 s and the marker file was written.
 - Not run: the real pi through `agent start` (it would load the user's extensions and secrets); the spec's note "pi starts in about 3 s" stands.
 
@@ -58,7 +60,7 @@ server, the app and the harness agree on the session dir. `sessionPath` alone ca
 ## (e) Default session addressing
 
 observed: `herdr --session default pane list` and `herdr --session default status --json` return exactly what the same commands return without `--session` (socket `~/.config/herdr/herdr.sock`, `pane list` shows the same pane `wD:p1`).
-`herdr session list --json` returns `{"sessions":[{"default":true,"name":"default","running":true,"session_dir":"/home/user/.config/herdr","socket_path":".../herdr.sock"}, {"default":false,"name":"myproject",...}, ...]}`; only `default` carries `true`.
+`herdr session list --json` returns `{"sessions":[{"default":true,"name":"default","running":true,"session_dir":"/home/<user>/.config/herdr","socket_path":".../herdr.sock"}, {"default":false,"name":"myproject",...}, ...]}`; only `default` carries `true`.
 `status --json` reports `"session": null` for both forms.
 
 decision: `--session default` is fine for every command (start of the default session too: `herdr --session default server` was not run, it would touch the user's running default; the spec's fallback "start without `--session`" is not needed for addressing).
@@ -90,7 +92,7 @@ decision:
 
 ## Cleanup
 
-All `webui-test-spk*` sessions and `herdr-webui-webui-test-spk*` units were stopped and deleted (`systemctl --user list-units 'herdr-webui-*'` empty, `~/.config/herdr/sessions` holds only `myproject`, `release-bot`); scratch dir `/tmp/spk` removed.
+All `webui-test-spk*` sessions and `herdr-webui-webui-test-spk*` units were stopped and deleted (`systemctl --user list-units 'herdr-webui-*'` empty, `~/.config/herdr/sessions` holds only `myproject`, `release-action`); scratch dir `/tmp/spk` removed.
 
 ## Appendix: the scratch patches of the clipping probe
 

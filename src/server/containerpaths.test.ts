@@ -15,8 +15,9 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** [Opus m4] ONE probe of the SAME binary the runner spawns (GIT_BIN, default /usr/bin/git): every real-git test skips with a reason, never a silent return. */
-const gitOk = spawnSync(process.env.GIT_BIN ?? "/usr/bin/git", ["--version"]).status === 0;
+/** [Opus m4 + lc37] ONE probe of the SAME binary the runner spawns (the absolute
+ *  /usr/bin/git): every real-git test skips with a reason, never a silent return. */
+const gitOk = spawnSync("/usr/bin/git", ["--version"]).status === 0;
 import { realpathSync } from "node:fs";
 
 const homes: string[] = [];
@@ -413,6 +414,22 @@ test("T17-fix2 fix3 BUG #4: the PRODUCTION-DEFAULT derived paths ALL pass contai
 });
 
 // --- the T3-fix rows: the git-parse scanner (real git), the m5 overlaps, M2/M3 ---
+
+test("lc37: the GIT_BIN env knob is IGNORED (an undocumented env var on a security check is gone): the runner uses the absolute /usr/bin/git", { skip: !gitOk && "no git" }, async () => {
+  // [the fresh-module import] the OLD code read the env at module load: the ?query
+  // forces a fresh instance evaluated WITH the knob set, so this row was RED before
+  const h = mkHome();
+  const cfg = join(h, "cfg.git");
+  writeFileSync(cfg, "[core]\n\trepositoryformatversion = 0\n");
+  process.env.GIT_BIN = "/tmp/nonexistent-git-hw";
+  try {
+    const fresh = (await import(/* @vite-ignore */ new URL(`./containerpaths.ts?gitbin-ignored`, import.meta.url).href)) as typeof import("./containerpaths.ts");
+    const out = await fresh.defaultGitConfigRunner(cfg);
+    assert.ok(out.includes("repositoryformatversion"), "the REAL /usr/bin/git parsed the config: the env knob changed nothing");
+  } finally {
+    delete process.env.GIT_BIN;
+  }
+});
 
 test("gitIntegrity closes the parser bypasses (real git parses: same-line keys, continuations)", { skip: !gitOk && "no git" }, async () => {
   const h = mkHome();

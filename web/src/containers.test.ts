@@ -35,6 +35,7 @@ test("WHY_TEXT: a non-empty fixed text for EVERY token of CONTAINER_WHY and no o
     assert.doesNotMatch(WHY_TEXT[why], /\/home|\/etc|\/proc|\/run|\.sock|\\|[\r\n]/, why);
   }
   assert.equal(WHY_TEXT.git, "The project's .git/config changed since the last container run: review it, then remove and recreate the container session.");
+  assert.equal(WHY_TEXT.cap, "The container session limit is reached. Delete one first.", "a stopped container session still counts against the cap");
   assert.equal(WHY_TEXT.git.replace(/^T/, "t").replace(/\.$/, ""), GIT_TAMPER_TEXT, "the dialog and the server say the same");
   assert.match(WHY_TEXT.mode, /Check the server log\.$/, "an unreadable mode file names the next step");
   assert.equal(WHY_TEXT.root, "This folder is not allowed for container sessions.");

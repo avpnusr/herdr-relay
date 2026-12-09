@@ -1,0 +1,204 @@
+# Install
+
+> Get herdr-webui running on your Linux machine: build it, create your login token, run it as a service and (for a phone) put HTTPS in front of it.
+
+## What it is
+
+herdr-webui is one small Node service that runs as **your user** on the machine where your [herdr](https://herdr.dev) sessions run. It shows
+those sessions in a browser. There is one service, one user and no multi-user mode. It talks to herdr through its sockets and the `herdr` command,
+and it starts new sessions as small systemd units of your user manager.
+
+## How to use it
+
+### 1. Check the requirements
+
+| You need | Version | Why |
+|---|---|---|
+| Linux with a systemd **user** instance and cgroup v2 (`/sys/fs/cgroup/cgroup.controllers` exists) | any recent distribution | the service, and starting sessions from the browser |
+| [Node.js](https://nodejs.org) | **22.18 or newer** (it runs the `.ts` files directly) | the server and the build |
+| npm | comes with Node | installing packages and building the client |
+| [herdr](https://herdr.dev) | **0.9.5** (protocol 22), usually `~/.local/bin/herdr` | the sessions themselves |
+| A modern browser | iOS 16.4+ or Android Chrome for push | the UI |
+
+Without cgroup v2 or a running user manager the app still shows your sessions, but it refuses to **start** one from the browser (the answer is `failed`
+and nothing is left behind). Check with `systemctl --user is-system-running`: it must not say `offline`.
+
+The runtime npm packages are only `ws`, `@xterm/xterm` and `web-push`. Everything else (Vite, Preact, TypeScript, Playwright) is a build or test tool.
+
+### 2. Get it, build it, create your login token
+
+```bash
+git clone <your clone URL> herdr-webui && cd herdr-webui
+npm ci --ignore-scripts && npm run build   # installs the packages, builds the client into dist/web
+node src/server/main.ts init               # prints your login token ONCE
+```
+
+`init` prints the token **exactly once**. Put it into a password manager. Only a hash is stored (`~/.config/herdr-webui/token.hash`, mode 0600).
+A second `init` prints no token, only a note that one exists. `node src/server/main.ts rotate` makes a new token; it takes effect when the service restarts (until then the old
+token still works). More in [Security model](Security-model.md).
+
+### 3. Try it locally (two minutes)
+
+The service will not start without a config file, so create a minimal one. `cookieSecure: false` allows plain `http://` and is for a first look on
+your own machine only:
+
+```bash
+mkdir -p ~/.config/herdr-webui
+echo '{ "cookieSecure": false }' > ~/.config/herdr-webui/config.json
+node src/server/main.ts      # then open http://127.0.0.1:8787 and sign in with the token. Stop it with Ctrl-C.
+```
+
+Every key has a default (port 8787, loopback only, `herdr` in `~/.local/bin`). Unknown keys are an error, so a typo is caught at start. All keys:
+[Configuration reference](Configuration-reference.md).
+
+### 4. Run it as a service
+
+```bash
+deploy/install.sh                           # writes the systemd user unit; starts nothing
+systemctl --user enable --now herdr-webui
+loginctl enable-linger $USER                # otherwise the service stops when you log out
+journalctl --user -u herdr-webui -f         # the log and the audit trail
+```
+
+`deploy/install.sh` stops with a message when `dist/web` or `token.hash` is missing, when Node is older than 22.18, when `node` does not resolve to
+an absolute path, or when the checkout or the node path contains anything but letters, digits and `._/+-`. A missing `config.json` is only a note.
+
+What the unit does:
+
+- It runs `node src/server/main.ts` from your checkout, reads the config from `~/.config/herdr-webui/config.json` and restarts on failure after 3 s.
+  After 5 failed starts within 60 s it gives up (a broken config must not loop). Then fix the cause and run
+  `systemctl --user reset-failed herdr-webui` before you start it again.
+- It is limited to 200 tasks and 1 GB of memory, and it sets `NoNewPrivileges` **on the app itself**. There is deliberately no file system sandbox: a
+  terminal pane can run anything you can run, so a sandbox would only get in the way.
+- Sessions you start from the browser are **separate units** (`herdr-webui-<name>-<8 hex>.service`). They survive a restart of the web UI and they
+  do **not** get `NoNewPrivileges`, so `sudo` works in their panes.
+
+### 5. Use it from a phone (HTTPS)
+
+A phone needs HTTPS (to install the app on the Home Screen and for push). Put a reverse proxy **on your own network** in front of the service. The
+service stays on its LAN address, the proxy terminates TLS, and the proxy's address goes into `allowedOrigins`.
+
+Config on the machine that runs herdr-webui:
+
+```json
+{
+  "host": "192.168.1.10",
+  "allowExternalBind": true,
+  "allowedOrigins": ["https://webui.example.lan"],
+  "cookieSecure": true
+}
+```
+
+- `host` is the LAN address of this machine (`0.0.0.0` also works). Any address that is not loopback needs `allowExternalBind: true`.
+- `allowedOrigins` is what the browser types, with `https://` and no path. Its host name goes into the Host allowlist automatically.
+- Restart the service after every config change: `systemctl --user restart herdr-webui`.
+
+**Caddy** (on the other machine, `deploy/Caddyfile.example`):
+
+```caddyfile
+webui.example.lan {
+    tls internal
+    reverse_proxy 192.168.1.10:8787
+}
+```
+
+WebSockets and the original `Host` header pass through by default. **Do not add `header_up Host`**: the app checks `Host` and `Origin`, and a
+rewritten `Host` is rejected. `tls internal` uses Caddy's own certificate authority, so install its root certificate on your phone and computers.
+
+**nginx** needs the WebSocket headers, the original `Host` and no buffering:
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name webui.example.lan;
+    # ssl_certificate / ssl_certificate_key here
+    location / {
+        proxy_pass http://192.168.1.10:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+**Tailscale** works the same way: keep `host` at `127.0.0.1` (no `allowExternalBind`), let Tailscale serve HTTPS in front of the loopback port, for
+example `tailscale serve --bg 8787` (it needs HTTPS certificates enabled for your tailnet; check `tailscale serve --help` for your version), and put
+the address it gives you (for example `https://<machine>.<tailnet>.ts.net`) into `allowedOrigins`.
+
+**Only the proxy may reach the app port.** The proxy talks plain HTTP to the app on your LAN, so close the port to everyone else. With ufw:
+
+```bash
+sudo ufw allow from 192.168.1.20 to any port 8787 proto tcp   # the proxy's address
+sudo ufw deny 8787/tcp
+sudo ufw enable
+```
+
+With nftables: `sudo nft add rule inet filter input tcp dport 8787 ip saddr 192.168.1.20 accept`, then the same rule with `drop` for everyone else.
+
+Then open the address on the phone, sign in and add it to the Home Screen: [First login and phone](First-login-and-phone.md).
+
+### 6. Check that starting sessions works
+
+Do this once with the **installed** service, because only there does the app run in its own cgroup, which is how it proves that a unit is its own.
+
+1. Open the app and sign in. Click **new** in the sessions list, enter a directory and a name, and wait for the steps to finish.
+2. Stop the session and delete it again.
+3. The journal must show the create: `journalctl --user -u herdr-webui -o cat | grep '"event":"session_new"'` prints a line with `"code":"ok"`.
+
+A `"code":"exists"`, `"failed"` or `"timeout"` instead means the lifecycle does not work on this machine: check cgroup v2, the user manager,
+`sessionPath`, and look for leftover units (see [Troubleshooting](Troubleshooting.md)).
+
+### 7. Update
+
+Your herdr sessions keep running while the web UI restarts.
+
+1. In the checkout: `git pull`, then `npm ci --ignore-scripts && npm run build`.
+2. `deploy/install.sh`. The unit file is **generated** from the template `deploy/herdr-webui.service` and the script reloads systemd; it is harmless
+   when nothing changed.
+3. `systemctl --user restart herdr-webui`.
+4. Look at the `token_fingerprint` line of the journal (`journalctl --user -u herdr-webui | grep token_fingerprint`). It is the first 8 characters of a
+   hash of your token hash. If it changed and you did not run `rotate`, someone replaced the token: see [Security model](Security-model.md).
+5. If you installed the extras, run their installers again, because they install **copies**: `bash deploy/quota-guard/install.sh` and
+   `deploy/ideas/install.sh`. Restart running pi sessions afterwards.
+6. If you use container sessions and something in `deploy/containers/` changed, run `deploy/containers/build.sh` (and `deploy/containers/bridge.sh`
+   for the Claude bridge) again, then stop and start the container sessions so they use the new image (the app does not compare image ids; see
+   [updating the image](Container-sessions-setup.md#updating-the-image)).
+7. A phone app that looks stale: close it and open it again.
+
+## Good to know
+
+- **The token is the only login.** There is no user name. Never publish the service to the internet; a public proxy would need its own login in
+  front (single sign-on or client certificates).
+- Behind a proxy every request seems to come from the proxy, so the login rate limit is global: see [Security model](Security-model.md#login).
+- With `cookieSecure: false` and an external bind or a plain `http://` origin the app prints a warning at start: the login cookie then travels
+  without TLS.
+- **Uninstall:** stop the sessions you started from the browser, run `systemctl --user disable --now herdr-webui`, delete
+  `~/.config/systemd/user/herdr-webui.service` and run `systemctl --user daemon-reload`. Then delete the checkout, `~/.config/herdr-webui`,
+  `~/.local/share/herdr-webui` and `~/.cache/herdr-webui`. If you installed the extras, remove `~/.pi/agent/extensions/quota-guard`,
+  `~/.pi/agent/extensions/usage-export` and the `herdr-ideas` command. For container sessions see
+  [the container uninstall](Container-sessions-setup.md#uninstall-container-sessions). Your herdr sessions are not touched.
+
+## Settings
+
+The keys you need for an install (all keys: [Configuration reference](Configuration-reference.md)):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `port` | `8787` | the port |
+| `host` | `127.0.0.1` | the bind address; a non-loopback address needs `allowExternalBind: true` |
+| `allowedOrigins` | `[]` | the `https://` addresses a proxy serves the app under |
+| `cookieSecure` | `true` | `false` only for plain `http://` development |
+| `herdrBin` | `~/.local/bin/herdr` | absolute path of the `herdr` binary |
+
+## See also
+
+- [First login and phone](First-login-and-phone.md)
+- [Configuration reference](Configuration-reference.md)
+- [Security model](Security-model.md)
+- [Troubleshooting](Troubleshooting.md)
+- Deployment details and the residual risks: [deploy/README.md](../../deploy/README.md)

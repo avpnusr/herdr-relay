@@ -1,0 +1,129 @@
+# Security model
+
+> What protects your herdr-webui, what it stores and where, what a stolen login can do, and what it deliberately does **not** defend against.
+
+## What it is
+
+A web terminal is a remote shell as your user. So herdr-webui is built like one: it listens on your own machine only (unless you say otherwise), asks
+for a login token, checks where every request comes from, keeps terminals read-only until you ask for control, and treats everything a pane prints
+as hostile. It does **not** defend against a program that already runs as your user: that program can use herdr directly. Read the last section once.
+
+## How it protects you
+
+### Login
+
+- **One secret: the login token.** `node src/server/main.ts init` prints it once; only an scrypt hash is stored (`~/.config/herdr-webui/token.hash`,
+  mode `0600` in a `0700` directory). The service refuses to start if that file or its directory has wrong permissions, belongs to someone else, is a
+  link or is corrupt. The hash is read once at start.
+- **Brute force.** At most 10 login attempts per source address and 50 in total per 10 minutes, then the answer is `429 Retry-After 600`. Behind a
+  proxy every request seems to come from the proxy (the app ignores `X-Forwarded-For` on purpose), so the limit acts as a global one: someone who
+  can reach the login page can lock you out for 10 minutes, but cannot guess a long random token.
+- **The cookie.** After a good login the browser gets `__Host-hw_session` with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`. It lives 24 hours.
+  The sessions are kept **in memory**, at most 50 at once (the oldest goes first), so a restart of the service signs everyone out. With
+  `cookieSecure: false` (plain `http://` development only) the cookie is called `hw_session` and has no `Secure` flag.
+- **Log out all browsers** (in the sidebar) clears every session at once, closes every open connection, deletes every stored push subscription,
+  clears a standing snooze and cancels a team start in progress. Use it when a device is lost.
+- **Changing the token.** `node src/server/main.ts rotate` makes a new token; it takes effect after `systemctl --user restart herdr-webui`.
+
+### Where requests may come from
+
+- **Host header.** Only the loopback names, the configured bind address and the hosts of your `allowedOrigins` (plus `allowedHosts`) are accepted.
+- **Origin header.** Every request that changes something (not GET or HEAD) and every WebSocket upgrade must carry an `Origin` that matches your
+  list exactly; otherwise `403`. That stops other websites from driving your logged-in browser.
+- **WebSocket.** The upgrade needs a valid cookie session. At most 20 connections are open at once, and every connection has message and input rate
+  limits.
+- **Pages** are served with a strict content security policy (`default-src 'self'`, `script-src 'self'`, no framing), `no-store`, `nosniff`,
+  `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`.
+
+### Terminals
+
+- **Read-only by default.** A terminal opens read-only. **Take control** gives you one lease per pane, enforced on the server: a read-only stream gets
+  no input. Any logged-in browser may take a pane over from another one; the previous controller drops back to read-only and the takeover is logged.
+  [Terminals: fill and control](Terminals-fill-and-control.md).
+- **Pane output is hostile.** The page never reads your clipboard on behalf of a program (OSC 52 is swallowed and xterm's clipboard add-on is not
+  loaded), links are restricted (no `javascript:`), titles and names are cleaned and capped, and nothing is inserted as HTML.
+- **Limits on the rest:** the text of a reply (at most 6 per minute per login), pictures, renames and settings writes all have per-login rate limits.
+
+### The audit trail
+
+Every sensitive action is **one JSON line** in the journal (`journalctl --user -u herdr-webui`): logins and refusals, take control and release,
+stop, delete, session starts, a reply sent (**without its text**), settings changes (without private values) and more. Each line has a short
+fingerprint of the cookie session, so you can tell browsers apart. **Never logged:** terminal bytes, keystrokes, pastes, the text of a reply or a
+rename, the token, the cookie, query strings, header values, your API keys, push endpoints and keys. The agents in the panes cannot edit your
+journal.
+
+At every start the service logs `token_fingerprint` (8 hex characters derived from the token hash). **Compare it after each update:** if it changed
+and you did not run `rotate`, the token was replaced behind your back.
+
+## Where things are stored
+
+| Where | What | Protection |
+|---|---|---|
+| `~/.config/herdr-webui/config.json` | your settings for the service (paths, origins) | you create it; no secrets by default |
+| `~/.config/herdr-webui/token.hash` | scrypt hash of the login token | `0600`, directory `0700` |
+| `~/.config/herdr-webui/settings.json` | the settings you change in the web UI ([the list](Settings-palettes-and-backgrounds.md)) | `0600`, written by the service |
+| `~/.config/herdr-webui/vapid.json`, `push.json` | the push signing key pair; the subscribed devices (at most 20) | `0600`; the store is tied to the token and emptied by `rotate` plus a restart |
+| the file named by `ollamaKeyFile` | your Ollama API key | you create it; the service only reads it and sends it to `https://ollama.com` |
+| `~/.cache/herdr-webui/claude-usage.json`, `ollama-usage.json` | usage numbers only | numbers, no tokens |
+| `~/.local/share/herdr-webui/activity/events.jsonl` | the activity log (kind, outcome, ids; the newest 500 events, the file holds at most 1000 lines) | `0600`, directory `0700`; no terminal text, no paths |
+| `~/.local/share/herdr-webui/ideas/<session>.jsonl` | the ideas lists | `0600`, directory `0700` |
+| `~/.local/share/herdr-webui/uploads/` | pictures attached to replies (at most 64, kept at most 7 days) | `0600`, directory `0700`; no route serves them back |
+| `~/.local/share/herdr-webui/backgrounds/` | terminal background pictures (at most 66 files) | `0600`, directory `0700` |
+| `~/.local/share/herdr-webui/session-backends.json` and `container-*` | container session records and per-session files | `0600` / `0700`, outside every container mount |
+
+All of it sits in your own home directory, so **anything that runs as your user can read it**. That is the model: see below.
+
+## What a stolen login can do
+
+An attacker with a valid cookie (or your token) can do what you can do in the app: open and read terminals, take control and type, start, stop and
+delete sessions, send replies, change settings. All of that a program in one of your panes could do already, because it runs as you. Specifically for
+the data the app stores:
+
+- **Pictures.** It can fill the upload store (64 files), learn your absolute home path from the answer, and look at the background pictures
+  you uploaded (those are served to every logged-in browser). It **cannot read the reply pictures back**: no route serves them.
+- **Activity.** It can read the last 200 events of the activity feed: the session names, when your agents finished, and your snooze and quiet-hours
+  schedule (held-back alerts are marked). There is no time limit on how old those events may be. [Notifications and activity](Notifications-and-activity.md).
+- **Push.** It can subscribe its own device (up to 20) and then receive the same short alerts you get: session name and the kind of alert, no
+  terminal text.
+- **Containers.** It can create container sessions within your `roots`, the forbidden-folder rules and the cap. It cannot change mounts, the image,
+  limits or the allowlist: those live in `config.json` only.
+
+**What to do:** press **Log out all browsers** in the sidebar, then run `rotate` and restart the service, then check the `token_fingerprint` line.
+
+## Push notifications and privacy
+
+The service makes outbound HTTPS requests to four push services and to nothing else: `fcm.googleapis.com`, `push.apple.com`,
+`updates.push.services.mozilla.com` and `notify.windows.com`. A subscription that points anywhere else is never contacted. With no subscribed device it makes no
+push request at all. A notification holds a fixed sentence (*Needs your input*, *Finished, waiting for you*), the session name as title and three ids.
+Never terminal text, a prompt, a pane title or a directory. [Notifications and activity](Notifications-and-activity.md).
+
+## Good to know
+
+- **Never publish the service to the internet.** The app is protected by the token only. A public proxy would need its own login in front (single
+  sign-on or client certificates). Keep it on loopback or a private network, and let only your reverse proxy reach the port
+  ([Install](Install.md#5-use-it-from-a-phone-https)).
+- **The service runs as you, without a file system sandbox.** It has `NoNewPrivileges`, but a pane can do whatever you can. This is deliberate: a
+  sandbox would only get in the way of the work.
+- **Sessions you start from the browser outlive a logout.** They are units of your user manager. Stop them explicitly if you do not want them.
+- **A crash in the middle of creating a session** can leave a half-started session (a running server without a workspace). It shows up in the list;
+  stop and delete it by hand ([Troubleshooting](Troubleshooting.md)).
+- **Everything a pane shows is shown raw.** Whoever is logged in sees what a prompt-injected agent prints.
+- **Containers** add isolation for agents, not for the web UI: [Container sessions](Container-sessions.md).
+
+## Residual risks
+
+Defended: network and browser attackers (cross-site WebSocket hijacking, DNS rebinding, request forgery from other sites, a stolen cookie that is
+used elsewhere, brute force) and a hostile program in a pane that tries to attack the browser.
+
+**Not defended:** any process running as your user, **including a prompt-injected agent in a pane** (outside a container). It can read and write
+`~/.config/herdr-webui` (token hash, config), the built client and the unit file, drive herdr directly, and mint a new token with `rotate` plus a
+restart of the service. A restart of the web UI does **not** stop your herdr sessions, so a replaced token would go unnoticed without the
+fingerprint check above. That check is your alarm: **look at `token_fingerprint` after every update**.
+
+## See also
+
+- [Install](Install.md)
+- [Configuration reference](Configuration-reference.md)
+- [Container sessions: network and security](Container-sessions-network-and-security.md)
+- [Troubleshooting](Troubleshooting.md)
+- The full deployment notes: [deploy/README.md](../../deploy/README.md)

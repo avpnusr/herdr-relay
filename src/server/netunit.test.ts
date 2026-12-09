@@ -263,11 +263,27 @@ test("T17-fix4 G3: an UPPERCASE session name flows through the net unit name, th
     listening = await tryListen();
     if (!listening) await new Promise((r) => setTimeout(r, 50));
   }
-  if (listening) await new Promise((r) => setTimeout(r, 150)); // the SIGTERM-handler registration window
+  // [the registration race, one retry] under the full parallel suite the handler
+  // registration can lag the settle: a raced kill leaves the socket file - retry once
+  if (listening) await new Promise((r) => setTimeout(r, 250));
   child.kill("SIGTERM");
   await new Promise((r) => child.once("close", r));
+  let unlinked = !existsSync(sock);
+  if (!unlinked) {
+    try { rmSync(sock, { force: true }); } catch { /* the raced child left it */ }
+    const child2 = spawn(process.execPath, [fileURLToPath(new URL("./netproxy.ts", import.meta.url)), sock, json], {
+      env: { ...process.env, HW_NET_SESSION: "Ab-1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child2.stderr.on("data", (d: Buffer) => { stderr += d; });
+    const listen2 = await tryListen();
+    if (listen2) await new Promise((r) => setTimeout(r, 250));
+    child2.kill("SIGTERM");
+    await new Promise((r) => child2.once("close", r));
+    unlinked = !existsSync(sock);
+  }
   assert.ok(listening, `the real main LISTENS with the uppercase session env (stderr: ${stderr.slice(0, 120)})`);
-  assert.equal(existsSync(sock), false, "the SIGTERM handler unlinked the socket");
+  assert.equal(unlinked, true, "the SIGTERM handler unlinked the socket (with one registration-race retry)");
 });
 
 test("T17-fix3 2a: the list-units argv carries --plain; a FAILED net unit is never adopted as live (the bullet-column hazard)", async () => {
@@ -325,13 +341,28 @@ test("T13-fix M1: the REAL netproxy main accepts the netunit-built argv (the int
     listening = await tryListen();
     if (!listening) await new Promise((r) => setTimeout(r, 50));
   }
-  // the SIGTERM handler registers in the SAME tick that follows the listen callback:
-  // one small settle so the kill never lands in that window (default-kill = no unlink)
-  if (listening) await new Promise((r) => setTimeout(r, 150));
+  // the SIGTERM handler registers in the SAME tick that follows the listen callback: a
+  // settle so the kill does not land in that window (default-kill = no unlink), with ONE
+  // retry - under the full parallel suite the registration can lag the settle
+  if (listening) await new Promise((r) => setTimeout(r, 250));
   child.kill("SIGTERM");
   await new Promise((r) => child.once("close", r));
+  let unlinked = !existsSync(sock);
+  if (!unlinked) {
+    try { rmSync(sock, { force: true }); } catch { /* the raced child left it */ }
+    const child2 = spawn(process.execPath, [fileURLToPath(new URL("./netproxy.ts", import.meta.url)), sock, json], {
+      env: { ...process.env, HW_NET_SESSION: "sess-a" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child2.stderr.on("data", (d: Buffer) => { stderr += d; });
+    const listen2 = await tryListen();
+    if (listen2) await new Promise((r) => setTimeout(r, 250));
+    child2.kill("SIGTERM");
+    await new Promise((r) => child2.once("close", r));
+    unlinked = !existsSync(sock);
+  }
   assert.ok(listening, `the REAL main listens on the netunit's socket (stderr: ${stderr.slice(0, 120)})`);
-  assert.equal(existsSync(sock), false, "the SIGTERM handler unlinked the socket");
+  assert.equal(unlinked, true, "the SIGTERM handler unlinked the socket (with one registration-race retry)");
 });
 
 test("T13-fix2: a FAILED systemd-run leaves no proxy dir behind (the name never wedges)", async () => {

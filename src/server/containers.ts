@@ -194,7 +194,7 @@ export function containersFor(o: {
     cfgc.credentials.nodeDir,
     ...(cfgc.credentials.claudeCli !== undefined ? [cfgc.credentials.claudeCli] : []),
     process.execPath,
-    process.env.GIT_BIN !== undefined && process.env.GIT_BIN.startsWith("/") ? process.env.GIT_BIN : "/usr/bin/git",
+    "/usr/bin/git", // [lc37] the absolute git of the tamper scan (the env knob is gone)
   ].filter((d): d is string => typeof d === "string" && d !== "");
   const dirCtx = (name: string): RuntimeDeps["dirCtx"] extends (n: string) => infer R ? R : never => {
     const forbidden = [

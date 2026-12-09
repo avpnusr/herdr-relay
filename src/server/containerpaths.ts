@@ -290,8 +290,10 @@ export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: 
 
 import { tmpdir } from "node:os";
 
-/** [T4-fix m5] an absolute git binary, no PATH lookup (a hostile project cannot shadow git). */
-const GIT_BIN = (() => { const g = process.env.GIT_BIN ?? "/usr/bin/git"; return g.startsWith("/") && !g.includes("..") ? g : "/usr/bin/git"; })();
+/** [T4-fix m5 + lc37] the ABSOLUTE git binary, no PATH lookup (a hostile project
+ *  cannot shadow git). [lc37] the former env knob is GONE: an undocumented env var on
+ *  a security check; the tests inject through the runGitConfig seam. */
+const GIT_BIN = "/usr/bin/git";
 
 /** Runs `git config --file <f> --no-includes --null --list`; resolves the raw output, rejects on any error. */
 export type GitConfigRunner = (file: string) => Promise<string>;

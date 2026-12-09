@@ -1,6 +1,6 @@
 # Spike: the service worker's badge path in headless Chromium (lc30, T5; informational, never a gate)
 
-Run from a throwaway build copy of the working tree (never build into the `dist/web` that a live service serves). Playwright chromium, harness-owned state, `context.grantPermissions(["notifications"])`, a CDP session with `ServiceWorker.enable`.
+Run from a throwaway build copy (a build-copy script (copies the checkout and builds it there)), never from the main checkout. Playwright chromium, harness-owned state, `context.grantPermissions(["notifications"])`, a CDP session with `ServiceWorker.enable`.
 
 - **Registration:** the production build registers `sw.js` in the harness page (`navigator.serviceWorker.ready` resolves, active worker, scope = the harness origin); CDP reports one registration id.
 - **(1) `ServiceWorker.deliverPushMessage`:** the call is accepted (no error), but `registration.getNotifications()` stayed EMPTY 1.5 s later for a valid blocked payload with `seq: 3`. INCONCLUSIVE: either headless Chromium does not surface the notification to `getNotifications()` or the push event did not reach the handler. The e2e therefore keeps no worker row; the worker is covered by the `node:vm` tests (`web/src/sw.test.ts`: order, count, contract with the page module, parity, every failure mode).

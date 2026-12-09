@@ -9,8 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-/** [batch-3 m1] ONE probe of the SAME binary the runner spawns (GIT_BIN, absolute): the git rows skip with a reason, never a silent return. */
-const gitOk = spawnSync(process.env.GIT_BIN && process.env.GIT_BIN.startsWith("/") ? process.env.GIT_BIN : "/usr/bin/git", ["--version"]).status === 0;
+/** [batch-3 m1 + lc37] ONE probe of the SAME binary the runner spawns (the absolute
+ *  /usr/bin/git): the git rows skip with a reason, never a silent return. */
+const gitOk = spawnSync("/usr/bin/git", ["--version"]).status === 0;
 import { GIT_SUBMODULE_TEXT, GIT_TAMPER_TEXT, gitInoOf, guardStart, guardStop } from "./gitguard.ts";
 import { lstatSync, realpathSync } from "node:fs";
 import { gitConfigSha } from "./containerpaths.ts";
@@ -143,7 +144,7 @@ test("A3/secrev: gitIno catches the mv+git-init bypass; a created-during-run rep
     assert.ok(start.entry.gitIno !== undefined && /\|[0-9]+$/.test(start.entry.gitIno), "the realpath|ino baseline");
     assert.equal(start.entry.hadGit, true, "hadGit true for a repo");
     // the mv .git .git.old; git init bypass: a fresh .git with the SAME config content but a different dir inode
-    const GIT = process.env.GIT_BIN && process.env.GIT_BIN.startsWith("/") ? process.env.GIT_BIN : "/usr/bin/git";
+    const GIT = "/usr/bin/git"; // [lc37] the same absolute binary the runner spawns
     // [batch-3 M2] the REAL bypass: mv .git .git.old; mkdir .git; copy config + hooks byte-identical
     // (git init re-inits IN PLACE with the same inode, which the SHA already catches)
     const { renameSync, mkdirSync, cpSync } = await import("node:fs");
@@ -162,7 +163,7 @@ test("A3/secrev: gitIno catches the mv+git-init bypass; a created-during-run rep
     assert.ok(start2.ok && start2.entry.hadGit === false, "hadGit false for a non-repo");
     const stop2 = await guardStop(fresh, start2.entry, fs);
     assert.ok(stop2.ok, "still no .git at STOP: ok");
-    spawnSync(process.env.GIT_BIN && process.env.GIT_BIN.startsWith("/") ? process.env.GIT_BIN : "/usr/bin/git", ["init"], { cwd: fresh, encoding: "utf8" });
+    spawnSync("/usr/bin/git", ["init"], { cwd: fresh, encoding: "utf8" });
     // a container-authored config with an allowlist key (remote.<n>.url): passes
     writeFileSync(join(fresh, ".git", "config"), '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://example.com/x.git\n');
     const stop3 = await guardStop(fresh, start2.entry, fs);
@@ -206,7 +207,7 @@ test("A3-fix2 M1: a hadGit:false entry is never re-baselined at the next START; 
     assert.equal(start.entry.gitSha, undefined);
     assert.equal(start.entry.gitIno, undefined);
     // the container ran `git init` + a hostile config between runs (no STOP happened)
-    const g = spawnSync(process.env.GIT_BIN && process.env.GIT_BIN.startsWith("/") ? process.env.GIT_BIN : "/usr/bin/git", ["init"], { cwd: d, encoding: "utf8" });
+    const g = spawnSync("/usr/bin/git", ["init"], { cwd: d, encoding: "utf8" });
     writeFileSync(join(d, ".git", "config"), '[core]\n\trepositoryformatversion = 0\n[credential "https://x"]\n\thelper = !/tmp/evil\n');
     const next = await guardStart(d, start.entry, fs);
     assert.ok(!next.ok, "the container-created hostile repo is refused at the next START");

@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - `npm run build` (the app serves `dist/web`), herdr 0.9.5 at `~/.local/bin/herdr` (or on `PATH`).
-- Chromium: the playwright browser cache, plus optional user-space libs in `~/.local/lib/pi-cc-deps` and `~/.local/share/pi-cc-fonts/fonts.conf` for machines without the system libraries (the harness adds them to `LD_LIBRARY_PATH` / `FONTCONFIG_FILE` when they exist).
+- Chromium as for pi-command-center: the playwright browser cache plus the user-space libs in `~/.local/lib/pi-cc-deps` and `~/.local/share/pi-cc-fonts/fonts.conf` (the harness adds them to `LD_LIBRARY_PATH` / `FONTCONFIG_FILE` when they exist).
 - Run it from any shell, also from inside a herdr pane: the harness strips every `HERDR_*` variable (a pane exports `HERDR_SESSION`, `HERDR_SOCKET_PATH`, ... and would redirect the CLI to the outer session).
 
 ## What the harness does (`tests/e2e/harness.ts`)
@@ -404,7 +404,7 @@ delay would outlast the test) and with `HOME=<h.home>`, so the log is `<h.home>/
 add rows to the same log: every row here is **filtered by the throwaway session name**, and every **count** is computed against the server's own list (the
 events above the cursor the page keeps in IndexedDB), never against a literal like "activity · 1". The snooze row copies **push.test.ts's fake device**, so
 the pushed rows really produce `push_sent` lines (without a subscriber `deliver` returns before any audit line and "no push_sent" would mean nothing).
-**No worker row**: T5's spike found the CDP push delivery inconclusive (`docs/spike-activity-badge.md`), so the service worker is covered by the node:vm tests.
+**No worker row**: a spike found the CDP push delivery inconclusive (`docs/spike-activity-badge.md`), so the service worker is covered by the node:vm tests.
 
 | Test | Checks |
 |---|---|
@@ -429,9 +429,12 @@ literally named `pi` (a symlink `pi` -> `cat` in a temp dir, started as `<dir>/p
 `herdr pane report-agent <pane> --source e2e-attach --agent pi --state idle`. The status flips push nothing: the harness app has **no
 `pushSubject`** (no notifier at all) and the **live** service ignores the `webui-test-*` sessions.
 
-**Run it from a build copy** (the `dist/web` of the main checkout is what the owner's live service serves, so it is never built there):
+**Run it from a build copy** (the `dist/web` of the main checkout is what a live service serves, so it is never built there). A build copy is a copy of the
+checkout under your home: extract the committed tree (`git archive HEAD | tar -x -C "$D"`), symlink the checkout's `node_modules` into it, run
+`npm run build` in the copy, run the test there, delete the copy:
 ```
-D=<a build copy of the checkout, see below> && cd "$D" && timeout 300 node --test --test-concurrency=1 --test-timeout=240000 tests/e2e/attach.test.ts; cd -; rm -rf "$D"
+D="$HOME/.cache/hw-run-attach"; rm -rf "$D"; mkdir -p "$D" && git archive HEAD | tar -x -C "$D" && ln -s "$PWD/node_modules" "$D/node_modules" \
+  && (cd "$D" && npm run build && timeout 300 node --test --test-concurrency=1 --test-timeout=240000 tests/e2e/attach.test.ts); rm -rf "$D"
 ```
 
 The uploads live in the **harness HOME** (`<h.home>/.local/share/herdr-webui/uploads`), never in the real home. The upload limiter is per **login**
@@ -515,7 +518,7 @@ The file starts one harness in the production shape (`unit: true`: the app runs 
 
 1. **Forbidden directories and roots** (first, before any container session exists: the cap answers before the directory rules): a directory outside `roots`, a symlink escaping `roots` (refused as a bare `bad_request` by the lifecycle's own path check), `$HOME`, a directory containing the checkout: the fixed `root` text, no unit, no container.
 2. **Create from the dialog:** tick "Run in a container", name + the temp project: progress reaches done, the session row carries the container tag, `podman ps` shows exactly one container `herdr-webui-<name>-<hex>` with both labels (read with `{{index .Labels "..."}}`) and its unit active, the mode file holds the entry.
-3. **Works like a session:** the pane streams; Take control + typing (`echo E2E-$((6*7))` gives `E2E-42`, run through pi's `!` escape); the pty size read inside the container equals the size the page applied (a single read, no retry, taken after the page's fill resizes have all been applied and been quiet for 1.5 s: the server logs one `fit_resize` per resize; a control spawn uses the applied size, then the pty read, then the estimate); the audit line of the first Take control says `size_source:"pty"`; Reply reaches the agent. On a mismatch the row prints the resizes sent and the control starts of the audit log. This row was flaky before BUG #10 (the page's fill lease and the explicit Take control raced); run it five times in a row after touching `streams.ts`.
+3. **Works like a session:** the pane streams; Take control + typing (`echo E2E-$((6*7))` gives `E2E-42`, run through pi's `!` escape); the pty size read inside the container equals the size the page applied (a single read, no retry, taken after the page's fill resizes have all been applied and been quiet for 1.5 s: the server logs one `fit_resize` per resize; a control spawn uses the applied size, then the pty read, then the estimate); the audit line of the first Take control says `size_source:"pty"`; Reply reaches the agent. On a mismatch the row prints the resizes sent and the control starts of the audit log. This row was flaky before a fix in `streams.ts` (the page's fill lease and the explicit Take control raced: a second control spawned at the stale pty size); run it five times in a row after touching `streams.ts`.
 4. **Isolation seen from inside the pane:** `ls /home` shows only `agent`; no `~/.ssh`; the project is writable but `.git/hooks` and `.git/config` are read-only; the usage cache is read-only; no uploads directory; `id -u` is the host uid; the root file system is read-only; no token in the audit log or in the web UI process's environment.
 5. **Network:** a non-allowlisted host fails from inside (curl prints `000`, the row accepts `000fail`/`fail`) and the proxy's journal has the refusal line; the allowlisted placeholder answers through the fake upstream; the web UI's address and the host's other addresses are unreachable; raw TCP and DNS fail.
 6. **The planted symlink (the reach proof):** from the pane replace `herdr.sock` with an absolute symlink to a decoy host socket: the web UI never connects to the decoy.

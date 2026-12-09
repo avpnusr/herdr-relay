@@ -52,7 +52,7 @@ shows the agent count first. After the team is up nothing is sent to the lead.
 - The script is run from the owner's working copy of `herdr-team-setup` (config `teamSetupDir`). Agents running as the same user can edit that copy; the ownership checks only defend against OTHER users. Accepted and documented.
 - `.herdr-team/` in the project: the scripts write it and add it to `.git/info/exclude` (git status stays clean); nothing tracked is touched. A project that already has a `.herdr-team/state.json` (the owner's CLI team) or that tracks `.herdr-team` is refused up front with a clear text.
 - Resource guard (constants, not config): at most 3 team starts per hour PER LOGIN and 6 per hour overall (a stolen cookie cannot use up the owner's quota), counted only once a request has passed the pre-flight (a typo does not use one up); and no team start when the agents already running in the hub tree plus the new ones (roles + lead) would exceed the config key `teamAgentCap` (default 30, 0 = no cap). The count is approximate: the hub sums all listed sessions, terminal-started ones too, and misses sessions that are not running.
-- Second repo: `herdr-team-setup` changes are signed commits on its `main`, subject tag `[lc25]`, never pushed without the owner's word, with the same reviews as this repo; the script tasks come first, the web tasks build on them.
+- Second repo: `herdr-team-setup` changes are signed commits on its `main`, subject tag ``, never pushed without the owner's word, with the same reviews as this repo; the script tasks come first, the web tasks build on them.
 
 ## The dialog (sketch)
 ```
