@@ -30,6 +30,8 @@ import type { BackgroundStore } from "./backgroundstore.ts";
 import type { ActivityStore } from "./activitystore.ts";
 import { BG_V_RE } from "../shared/background.ts";
 import { JPEG_MAX_BYTES, stripJpeg } from "./jpegstrip.ts";
+import { stripPng } from "./pngstrip.ts";
+import { UPLOAD_MAX_BYTES, type UploadStore } from "./uploadstore.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
 
 export type { Limits } from "./ws-handler.ts";
@@ -46,7 +48,11 @@ export interface ServerDeps {
   team: TeamService; // the team start feature (start team spec)
   ideas: IdeasStore; // the ideas store (ideas view spec): one per server
   backgrounds: BackgroundStore; // the background picture store (terminal backgrounds spec): one per server
+  uploads: UploadStore; // the reply-picture store (attach picture spec): one per server
   activity: ActivityStore; // the activity log store (activity feed spec): one per server
+  /** [lc35 T17] the container feature: OPTIONAL (the host-only app passes nothing).
+   *  T18 USES it (the containers.* ws surface); here it is only carried. */
+  containers?: import("./containers.ts").Containers;
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -102,7 +108,7 @@ function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefin
 }
 
 /** Throws (a plain message) when the token hash is missing, loose or corrupt: the service must not start with a login nobody can use or anybody could replace. */
-export function createServer(deps: ServerDeps): Server & { closeWebSockets(): void } {
+export function createServer(deps: ServerDeps): Server & { closeWebSockets(): void; uploadsInFlight(): number } {
   const tokenHash = loadTokenHash(deps.authDir); // read once: swapping the file on disk later changes nothing until a restart
   const limits: Limits = { ...DEFAULT_LIMITS, ...deps.limits };
   const now = deps.now ?? Date.now;
@@ -114,6 +120,9 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const ideasLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.ideasPerSec, perMin: limits.ideasPerMin }); // the SECOND instance: idea writes have their own budget
   const backgroundLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.backgroundPerSec, perMin: limits.backgroundPerMin }); // the THIRD instance: picture uploads have their own budget
   const bgRefusedAudit = createCodeAuditLimiter(audit, now); // background refusals: one line per second per code, so a thief's probing shows up without flooding the journal
+  const uploadRefusedAudit = createCodeAuditLimiter(audit, now); // upload refusals: the same shape
+  const uploadLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.uploadPerSec, perMin: limits.uploadPerMin }); // the FOURTH instance: reply-picture uploads have their own budget
+  let uploadsInFlight = 0; // the server-wide memory bound: at most limits.uploadInflight bodies in flight
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
   const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
   const origins = new Set(deps.allowedOrigins);
@@ -127,6 +136,30 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   let open = 0;
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes, perMessageDeflate: false });
+  // [T17-fix4 G2] the containers status PUSH: after every mode change (a session added,
+  // removed, adopted or reconciled) every OPEN AUTHENTICATED connection gets the SAME
+  // {t:"containers", status} (the ask keeps its own 4/s budget; the push has NO
+  // per-connection limiter). Bursts COALESCE to at most one push per second (trailing).
+  const pushSenders = new Set<(m: ServerMsg) => void>();
+  let lastPushAt = 0;
+  let pushArmed = false;
+  if (deps.containers !== undefined) {
+    const firePush = (): void => {
+      pushArmed = false;
+      lastPushAt = Date.now();
+      void deps.containers!.status().then(
+        (status) => { for (const s of [...pushSenders]) s({ t: "containers", status }); },
+        () => { /* a status error: the next change retries; the ask stays the source */ },
+      );
+    };
+    deps.containers.onChange(() => {
+      if (pushArmed) return; // a burst coalesces into the armed push
+      const since = Date.now() - lastPushAt;
+      pushArmed = true;
+      if (since >= 1000) firePush();
+      else setTimeout(firePush, 1000 - since);
+    });
+  }
   wss.on("headers", (headers) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.push(`${k}: ${v}`);
   });
@@ -286,6 +319,62 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     res.end(data); // a Range header is ignored: always the full file
   }
 
+  /** POST /api/upload (attach picture spec): a SIBLING of backgroundUpload (not refactored; a parity
+   *  matrix runs the same refusal battery against both routes). Check order, pinned by the tests:
+   *  preflight -> Origin (generic, non-GET: 403) -> cookie (401) -> Content-Type png|jpeg (415) ->
+   *  Content-Length /^\d{1,8}$/ (411; chunked without a length is 411) -> <= UPLOAD_MAX_BYTES (413) ->
+   *  the limiter (429, Retry-After 60) -> the server-wide in-flight cap (503, Retry-After 5) -> try {
+   *  the body as a Buffer; the stripper OF THE DECLARED TYPE - no sniff step: stripPng refuses a
+   *  non-PNG, stripJpeg a non-JPEG - (400); the store (full -> 429 Retry-After 900, failed -> 500);
+   *  the audit; 200 { path } } finally { the slot is released on EVERY path, abort included }.
+   *  Every pre-body refusal closes the connection; an aborted body is a silent non-event. */
+  async function uploadFile(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const id = sessionIdOf(req, COOKIE);
+    const authed = store.valid(id);
+    const refuse = (status: number, code: string, auditCode: string, extra: Record<string, string | number> = {}): void => {
+      uploadRefusedAudit("upload_refused", { code: auditCode }, authed ? fpOf(id!) : "anonymous"); // fixed words, never a path or a name
+      json(res, status, code, { Connection: "close", ...extra });
+    };
+    if (!authed) return refuse(401, "unauthorized", "unauthorized");
+    const contentType = String(req.headers["content-type"] ?? "");
+    const typeMatch = /^image\/(png|jpeg)\s*(;.*)?$/i.exec(contentType);
+    if (typeMatch === null) return refuse(415, "unsupported_media_type", "type");
+    const type = typeMatch[1]!.toLowerCase() === "png" ? "png" : "jpg"; // the MATCHED token, never a parameter: image/jpeg; x=png is a JPEG
+    const declared = req.headers["content-length"];
+    if (typeof declared !== "string" || !/^\d{1,8}$/.test(declared)) return refuse(411, "length_required", "length");
+    if (Number(declared) > UPLOAD_MAX_BYTES) return refuse(413, "payload_too_large", "too_large");
+    const fp = fpOf(id!);
+    if (!uploadLimiter.take(fp)) return refuse(429, "too_many_requests", "rate", { "Retry-After": 60 });
+    if (uploadsInFlight >= limits.uploadInflight) return refuse(503, "unavailable", "busy", { "Retry-After": 5 });
+    uploadsInFlight++;
+    try {
+      let body: Buffer;
+      try {
+        body = await readBody(req, UPLOAD_MAX_BYTES);
+      } catch (err) {
+        if (err instanceof BodyTooLarge) return refuse(413, "payload_too_large", "too_large");
+        if (err instanceof Error && (err.message === "closed" || req.destroyed)) return; // the client aborted mid-body: a non-event, never a refusal audit
+        return refuse(400, "bad_request", "invalid");
+      }
+      const stripped = type === "png" ? stripPng(body, { maxBytes: UPLOAD_MAX_BYTES }) : stripJpeg(body, { maxBytes: UPLOAD_MAX_BYTES });
+      if (!stripped.ok) return refuse(400, "bad_request", "invalid");
+      let stored: ReturnType<UploadStore["put"]>;
+      try {
+        stored = deps.uploads.put(stripped.bytes, stripped.v, type);
+      } catch {
+        return refuse(500, "internal", "failed"); // a throwing store never escapes the handler
+      }
+      if (!stored.ok) {
+        if (stored.why === "full") return refuse(429, "too_many_requests", "full", { "Retry-After": 900 }); // the store holds only young files: the keep window
+        return refuse(500, "internal", "failed");
+      }
+      audit.log("upload_stored", { size: stripped.bytes.length, w: stripped.width, h: stripped.height }, fp);
+      json(res, 200, { path: stored.path });
+    } finally {
+      uploadsInFlight--; // released on every path: abort, refusal, throw, success
+    }
+  }
+
   const apiRoutes: Record<string, [method: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown] | undefined> = {
     "/api/login": ["POST", login],
     "/api/logout": ["POST", logout],
@@ -293,6 +382,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     "/api/me": ["GET", me],
     "/api/background": ["PUT", backgroundUpload],
     "/api/bg": ["GET", backgroundGet],
+    "/api/upload": ["POST", uploadFile],
   };
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -368,6 +458,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ideas: deps.ideas,
         ideasLimiter,
         activity: deps.activity,
+        ...(deps.containers !== undefined ? { containers: deps.containers } : {}), // [T18] the containers.* surface
         prompts,
         settingsLimiter,
         tabRenames,
@@ -377,9 +468,11 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
       killConn = conn;
       if (!connections.has(id)) connections.set(id, new Set());
       connections.get(id)!.add(conn);
+      pushSenders.add(send); // [G2] the containers push rides the SAME single send path
       ws.on("close", () => {
         open--;
         connections.get(id)?.delete(conn);
+        pushSenders.delete(send);
         if (connections.get(id)?.size === 0) connections.delete(id);
       });
     });
@@ -388,6 +481,9 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   return Object.assign(server, {
     closeWebSockets() {
       for (const ws of wss.clients) ws.terminate();
+    },
+    uploadsInFlight(): number {
+      return uploadsInFlight; // read-only, for the fixture and the tests
     },
   });
 }

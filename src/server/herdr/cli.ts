@@ -4,9 +4,62 @@
 // message ("failed" | "not_found").
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { childEnv } from "./env.ts";
+import { assertSafePodmanArgv, type ContainerSpec } from "../podmanargv.ts";
+import { MOUNT_PATH_RE } from "../sessionmodes.ts";
 import { isPaneId, isSessionName, isUnitName } from "../ids.ts";
+/**
+ * [A2 + the reviews] NOTHING under /proc is ever a reach path (the absolute-symlink escape
+ * is real: /proc/<pid>/root, /proc/self/root, /proc/<pid>/task/<tid>/root, /proc/<pid>/cwd,
+ * doubled slashes, /./ components). The check runs against the RESOLVED path.
+ */
+export const PROC_ROOT_RE = /^\/proc(?:\/|$)/;
+
+/** What a session-scoped call carries: the reach root plus the data dir it must live under. */
+export interface Reach {
+  root: string;
+  dataDir: string;
+}
+
+/**
+ * [T6-fix m1] The ONE trusted data dir: set once at startup by containersFor (realpath'd);
+ * a second call with a DIFFERENT value throws. The CLI/socket/stream modules validate reach
+ * roots against THIS value, never a per-call one - a forged Reach with an attacker-chosen
+ * root+dataDir pair cannot pass.
+ */
+let trustedDataDir: string | undefined;
+export function setReachDataDir(dataDir: string): void {
+  const real = resolve(dataDir); // [r4] the CALLER realpaths: T17 passes the realpath'd data dir (noted in its row)
+  if (trustedDataDir !== undefined && trustedDataDir !== real) throw new Error("failed"); // set once
+  trustedDataDir = real;
+}
+/** The trusted data dir once set (undefined before the T17 startup wiring). */
+export function trustedReachDataDir(): string | undefined {
+  return trustedDataDir;
+}
+
+/**
+ * [A2 + secrev m1/Opus M1 + T6-fix m1] The reach root is EXACTLY
+ * `<dataDir>/r/<8 hex>` ([BUG #6] the short form) - a lookalike under a project dir or any /proc
+ * shape refuses. The dataDir is the TRUSTED one when set; a per-call value is only
+ * consulted before the startup wiring (tests that never set it).
+ */
+export function validReachRoot(cfgRoot: string): boolean {
+  const trusted: string | undefined = trustedDataDir;
+  if (trusted === undefined || trusted === "" || !trusted.startsWith("/") || trusted.includes("..")) return false; // [T6-fix2 O5] fail CLOSED until setReachDataDir ran (T17 calls it once at startup)
+  if (!MOUNT_PATH_RE.test(cfgRoot) || resolve(cfgRoot) !== cfgRoot) return false;
+  if (PROC_ROOT_RE.test(cfgRoot)) return false; // the wide /proc refusal, on the resolved path above
+  // [BUG #6 + BUG #7] the reach root is SHORT: <dataDir>/r/<8 hex> - the budget is the
+  // LONGEST socket (herdr-client.sock: <dataDir>/r/<hex>/herdr/sessions/<name>/
+  // herdr-client.sock <= 107, see reachSocketPathLen); the old 'container-reach' spelled
+  // the reach out of budget.
+  const suffix = /\/r\/([0-9a-f]{8})$/.exec(cfgRoot);
+  if (suffix === null) return false;
+  const prefix = resolve(trusted, "r");
+  return cfgRoot === join(prefix, suffix[1]!);
+}
+
 export const TIMEOUT_MS = 10_000; // the shared CLI wrapper cap (list, unitState, stop)
 export const SPAWN_TIMEOUT_MS = 10_000; // systemd-run itself must return at once
 const UNIT_TIMEOUT_MS = 20_000; // systemctl stop / workspace create
@@ -22,11 +75,14 @@ export interface CliSession {
 }
 
 // herdr session list --json -> {sessions:[{default,name,running,session_dir,socket_path}]} (M0 FACT)
-function run(bin: string, args: string[], timeoutMs: number = TIMEOUT_MS): Promise<{ stdout: string; stderr: string; code: number }> {
+function run(bin: string, args: string[], timeoutMs: number = TIMEOUT_MS, cfgRoot?: string, reachDataDir?: string): Promise<{ stdout: string; stderr: string; code: number }> {
+  if (cfgRoot !== undefined && !validReachRoot(cfgRoot)) return Promise.reject(new Error("failed")); // validated BEFORE any spawn, against the TRUSTED dataDir only
+  const env = childEnv(process.env);
+  if (cfgRoot !== undefined) env.XDG_CONFIG_HOME = cfgRoot;
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(bin, args, { env: childEnv(process.env), stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     } catch {
       reject(new Error("failed"));
       return;
@@ -110,9 +166,9 @@ export async function listSessions(bin: string): Promise<CliSession[]> {
   return out;
 }
 
-export async function stopSession(bin: string, name: string): Promise<void> {
+export async function stopSession(bin: string, name: string, reach?: Reach): Promise<void> {
   if (!isSessionName(name)) throw new Error("not_found"); // last checkpoint before argv
-  const { stdout, stderr, code } = await run(bin, ["session", "stop", name, "--json"]);
+  const { stdout, stderr, code } = await run(bin, ["session", "stop", name, "--json"], TIMEOUT_MS, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
 }
 
@@ -141,6 +197,10 @@ export async function spawnServer(o: {
   unit: string;
   path: string;
   env: NodeJS.ProcessEnv;
+  /** [lc35] present = a container session: the podman argv replaces the herdr server argv. */
+  container?: ContainerSpec;
+  /** [T4-fix m2] the app data dir: the expected env-file path is DERIVED here, never trusted from the spec. */
+  containerDataDir?: string;
 }): Promise<void> { // async so validation throws become rejections for await/assert.rejects callers
   if (!isSessionName(o.name)) throw new Error("failed");
   if (!isUnitName(o.unit) || !o.unit.startsWith(`herdr-webui-${o.name}-`)) throw new Error("failed");
@@ -149,22 +209,37 @@ export async function spawnServer(o: {
     throw new Error("failed");
   }
   const xdg = o.env.XDG_CONFIG_HOME;
+  let containerArgv: readonly string[] | undefined;
+  const unitProps: string[] = [];
+  if (o.container !== undefined) {
+    // [T4-fix m2] the env-file path is DERIVED here (<dataDir>/container-env/<name>.env),
+    // never taken from the spec: a forged spec cannot point --env-file anywhere else; and
+    // unitProps must EQUAL the constant pair (a forged --property=ExecStartPre is impossible)
+    if (typeof o.containerDataDir !== "string" || !o.containerDataDir.startsWith("/") || o.containerDataDir.includes("..")) throw new Error("failed");
+    const expectedEnvFile = `${o.containerDataDir}/container-env/${o.name}.env`;
+    if (!o.container.podmanBin.startsWith("/") || o.container.podmanBin.includes("..")) throw new Error("failed"); // [m6c] the absolute-binary check (the tautology is gone)
+    if (o.container.unitProps.length !== 2 || o.container.unitProps[0] !== "--property=StandardError=journal" || o.container.unitProps[1] !== "--property=TimeoutStopSec=20") throw new Error("failed");
+    assertSafePodmanArgv(o.container.argv, expectedEnvFile, o.unit); // the structural scan: the DERIVED env file + THE expected unit
+    containerArgv = o.container.argv;
+    unitProps.push(...o.container.unitProps); // [A1] the constant pair ONLY: the container unit carries no net dependency
+  }
   const argv = [
     "--user", "--collect", "--quiet",
     `--unit=${o.unit}`,
     "--property=Type=simple",
     "--property=KillMode=control-group",
-    "--property=TimeoutStopSec=15s",
+    ...(o.container !== undefined ? [] : ["--property=TimeoutStopSec=15s"]),
+    ...unitProps,
     "--property=StandardOutput=null",
     "--property=UnsetEnvironment=HERDR_SESSION HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_ENV",
     `--setenv=PATH=${o.path}`,
-    "--setenv=HOME",
+    ...(o.container?.podmanHome !== undefined ? [`--setenv=HOME=${o.container.podmanHome}`] : ["--setenv=HOME"]),
     // name-only --setenv resolves from systemd-run's own env; an empty value there would
     // override the manager's locale with "" — so only set what the app actually has (Task 0 fact b)
     ...(o.env.LANG ? ["--setenv=LANG"] : []),
     // XDG_CONFIG_HOME carries its VALUE (the session dir must land in the app's config home)
-    ...(typeof xdg === "string" && xdg !== "" && isAbsolute(xdg) ? [`--setenv=XDG_CONFIG_HOME=${xdg}`] : []),
-    "--", o.herdrBin, "--session", o.name, "server",
+    ...(o.container === undefined && typeof xdg === "string" && xdg !== "" && isAbsolute(xdg) ? [`--setenv=XDG_CONFIG_HOME=${xdg}`] : []),
+    "--", ...(o.container !== undefined ? [o.container.podmanBin, ...containerArgv!] : [o.herdrBin, "--session", o.name, "server"]),
   ];
   return new Promise((resolve, reject) => {
     let child;
@@ -217,10 +292,10 @@ export async function stopUnit(systemctlBin: string, unit: string): Promise<void
 
 // herdr workspace create answers {result:{workspace:{workspace_id},tab,root_pane:{pane_id}}}
 // (REAL shape, verified against the binary 0.9.5: the IDs are OBJECTS, not strings)
-export async function workspaceCreate(bin: string, session: string, cwd: string, label: string): Promise<{ workspaceId: string; rootPane: string }> {
+export async function workspaceCreate(bin: string, session: string, cwd: string, label: string, reach?: Reach): Promise<{ workspaceId: string; rootPane: string }> {
   // the label is a POSITIONAL argument: anything option-shaped would be read as an option
   if (!isSessionName(session) || !isSessionName(label) || !isAbsolute(cwd)) throw new Error("failed");
-  const { stdout, stderr, code } = await run(bin, ["--session", session, "workspace", "create", "--cwd", cwd, "--label", label], UNIT_TIMEOUT_MS);
+  const { stdout, stderr, code } = await run(bin, ["--session", session, "workspace", "create", "--cwd", cwd, "--label", label], UNIT_TIMEOUT_MS, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
   let raw: any;
   try {
@@ -239,7 +314,7 @@ export async function workspaceCreate(bin: string, session: string, cwd: string,
  * readiness. The wrapper limit is herdr's --timeout plus 5 s, so herdr's own timeout
  * error (mapped to "timeout") normally wins and the SIGKILL is only the backstop.
  */
-export async function agentStart(bin: string, session: string, pane: string, name: string = "pi", timeoutMs: number = AGENT_START_TIMEOUT_MS, leadName?: string): Promise<void> {
+export async function agentStart(bin: string, session: string, pane: string, name: string = "pi", timeoutMs: number = AGENT_START_TIMEOUT_MS, leadName?: string, reach?: Reach): Promise<void> {
   // the name is a POSITIONAL argument: anything option-shaped would be read as an option
   if (!isSessionName(session) || !isPaneId(pane) || !isSessionName(name)) throw new Error("failed");
   // the team lead's herdr name (start team spec): <session>.lead, checked BEFORE any spawn
@@ -247,7 +322,7 @@ export async function agentStart(bin: string, session: string, pane: string, nam
   const herdrTimeout = timeoutMs - 5_000;
   if (!(herdrTimeout > 3_000) || herdrTimeout > 300_000) throw new Error("failed"); // herdr's own floor and cap
   const tail = leadName === undefined ? [] : ["--", "--name", leadName];
-  const { stdout, stderr, code } = await run(bin, ["--session", session, "agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", String(herdrTimeout), ...tail], timeoutMs);
+  const { stdout, stderr, code } = await run(bin, ["--session", session, "agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", String(herdrTimeout), ...tail], timeoutMs, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
 }
 
@@ -265,9 +340,9 @@ export const MAX_PROCESS_PIDS = 4;
 // verified against the binary; errors land on stderr with rc 1 like the other CLI
 // answers). Returns the foreground pids in order, then the shell pid, deduped; the
 // collection stops at MAX_PROCESS_PIDS so a huge answer cannot cost an O(n^2) dedupe.
-export async function paneProcessInfo(bin: string, session: string, pane: string): Promise<number[]> {
+export async function paneProcessInfo(bin: string, session: string, pane: string, reach?: Reach): Promise<number[]> {
   if (!isSessionName(session) || !isPaneId(pane)) throw new Error("failed");
-  const { stdout, stderr, code } = await run(bin, ["--session", session, "pane", "process-info", "--pane", pane]);
+  const { stdout, stderr, code } = await run(bin, ["--session", session, "pane", "process-info", "--pane", pane], TIMEOUT_MS, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
   let raw: any;
   try {

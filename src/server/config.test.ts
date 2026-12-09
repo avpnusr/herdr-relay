@@ -291,3 +291,15 @@ test("main.ts hands the notifier the ignore list (source pin): an ignored sessio
   const line = src.split("\n").find((l) => l.includes("watch:") && l.includes("cfg.alertIgnoreSessions"));
   assert.ok(line !== undefined, "main.ts does not build the notifier's watch from cfg.alertIgnoreSessions");
 });
+
+// --- [lc35] containers (GUARD: the key is absent in every existing row; nothing changes for them) ---
+
+test("GUARD: absent containers leaves Config.containers undefined and the rest unchanged", () => {
+  const cfg = validateConfig({}, "/home/u");
+  assert.equal(cfg.containers, undefined, "no own key: the existing literal rows stay byte-identical");
+  assert.equal(cfg.port, 8787);
+  assert.equal(cfg.sessionNamePrefix, "");
+  const withKey = validateConfig({ containers: { enabled: true } }, "/home/u");
+  assert.ok(withKey.containers?.enabled, "the nested validator runs through validateConfig");
+  assert.equal(withKey.port, 8787, "the other keys are untouched");
+});

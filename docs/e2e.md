@@ -421,3 +421,114 @@ the pushed rows really produce `push_sent` lines (without a subscriber `deliver`
 **Not checked here** (the owner's manual list): the real iPhone badge (it appears on a push, is cleared when the app is opened and counts the held-back events
 with the next push), the **Badges** permission in iOS Settings, quiet hours over a whole night, the view and the drawer dot on a phone, and Android/desktop
 (which have no or only a partial Badging API).
+
+## Attach a picture (`tests/e2e/attach.test.ts`)
+
+**No network, no model call.** The fixture is the one of `tests/e2e/reply.test.ts` (copied, that file is not edited): a pane running a process
+literally named `pi` (a symlink `pi` -> `cat` in a temp dir, started as `<dir>/pi -v`), marked with
+`herdr pane report-agent <pane> --source e2e-attach --agent pi --state idle`. The status flips push nothing: the harness app has **no
+`pushSubject`** (no notifier at all) and the **live** service ignores the `webui-test-*` sessions.
+
+**Run it from a build copy** (the `dist/web` of the main checkout is what the owner's live service serves, so it is never built there):
+```
+D=<a build copy of the checkout, see below> && cd "$D" && timeout 300 node --test --test-concurrency=1 --test-timeout=240000 tests/e2e/attach.test.ts; cd -; rm -rf "$D"
+```
+
+The uploads live in the **harness HOME** (`<h.home>/.local/share/herdr-webui/uploads`), never in the real home. The upload limiter is per **login**
+(2/s, 6/min), so every row that uploads runs in its **own context** (its own login) and uploads at most 3 times there; the store itself is shared
+by the whole file, so the rows count the **delta** (the files that are new).
+
+| Test | Checks |
+|---|---|
+| attach (a): a picked PNG is appended to the draft, the caret stays and Send delivers it | the draft starts with the typed text and ends with ` picture: <path>`; **the caret is still at 3** (a controlled textarea without the restore jumps to the end); the stored file is `<16 hex>.png`, mode 0600, and its chunk walk is `IHDR, IDAT, IEND` only; **the same picture again** appends the same path a second time and the store still holds one file; Send delivers it and the pane shows the 16 hex name (the path wraps, so the hex is looked for without the whitespace) |
+| attach (b): a JPEG made in the page is stored as a .jpg without an APPn marker | the stored file is `<16 hex>.jpg`, its SOF side is <= 2000 and the segment walk holds no APPn |
+| attach (c): the raw endpoint strips the metadata of a JPEG and of a PNG | `page.request.post` with a valid `Origin`: a JPEG with an APP1 (GPS) **and a second complete JPEG after the EOI** -> 200, stored without APP1/Exif and with exactly one EOI; a PNG with a `tEXt`, an `eXIf` and 100 bytes after the IEND -> 200, stored with only IHDR/IDAT/IEND |
+| attach (d): a too big and an unreadable file are refused in the browser | a 30 MB `image/png` and an `image/heic` "not an image" give the fixed texts, **no** `POST /api/upload` is sent and the store does not change |
+| attach (e): an anonymous upload is 401; the wrong verbs are 405/404 | an anonymous POST (a context without the cookie) is 401; `GET /api/upload` is 405, `GET /api/uploads/x` is 404 (that an anonymous probe burns no budget is proved by the **unit** parity matrix: the e2e row runs in a fresh login with its own budget and cannot prove it) |
+| attach (f): an upload that finishes after the dialog was closed still lands in the pane's draft | the `/api/upload` answer is delayed 1.5 s, `Esc` closes the dialog, and reopening it shows `picture: <path>` for the pane the upload was started for |
+| attach (g): while the upload is out the picker is disabled and Send stays enabled | the file input is disabled while the status says "Uploading", and Send is still enabled (with a non-empty draft) |
+| attach (h): the limits note beside "Attach picture" | the note is visible in the open dialog **before any pick**, names the limits ("25 MB", "2000 px") and the file input's `aria-describedby` points at it; it is still visible **while an upload is out** and **after an error** (a refused 30 MB file); on a **390 px phone** the note is fully inside the dialog (its right edge is inside the dialog's, nothing scrolls sideways) |
+
+**Not checked here** (the owner's manual list): an upload over a **weak connection** (the 30 s `requestTimeout` needs about 100 KB/s for 3 MiB), the
+**iPhone picker** (the Photos library and Files) and a **HEIC** photo, a **big photo**, the agent (pi, and Claude Code) really **reading**
+`picture: <path>`, and how pi shows a 2000 px PNG.
+
+## Container sessions (`tests/integration/container.test.ts`, `tests/e2e/container.test.ts`, `deploy/containers/*.test.ts`)
+
+Three layers, with different needs:
+
+| Layer | Needs podman? | Where it runs |
+|---|---|---|
+| **Unit rows** (`src/server/container*.test.ts`, `deploy/containers/*.test.ts`) | **No.** A fake podman (`src/server/fakepodman.mjs`: a state file and an argv log) and injected file-system seams over temp `/proc` and cgroup trees stand in; nothing in `npm test` ever starts a container | `npm test` (about 5 minutes for the whole suite now: give the gate more than 300 s) |
+| **Real-podman integration** (`tests/integration/container.test.ts`) | **Yes**, a built image | on demand, from a build copy; **outside** the `npm test` and e2e globs on purpose |
+| **Browser e2e** (`tests/e2e/container.test.ts`) | **Yes**, a built image, plus chromium | **part of the default `npm run e2e` gate** (the glob is `tests/e2e/*.test.ts`): it **skips with one clear line** without podman, the image, cgroup delegation of `cpu memory pids` or a writable `/dev/shm`, and otherwise adds ten rows with 240-600 s timeouts (several minutes) to the run |
+
+The e2e file `tests/e2e/container.test.ts` and the integration file `tests/integration/container.test.ts` exist (rows below).
+
+**What the unit rows in `deploy/containers/` cover:** `entry.test.ts` runs `entry.sh` with recorder stubs for `socat` and `herdr` (the name rule, the forwarder
+argv, the readiness window, the supervisor restart) **inside a private network namespace** (`unshare -Urn`, loopback up), so it never collides with a listener on
+the host's `127.0.0.1:3128` or with another run of the same file; where unprivileged user namespaces or `ip` are missing it falls back to the host namespace and
+**skips** the rows that need port 3128 when it is busy. It also pins the `Containerfile` and `build.sh` source rules and runs `bridge.sh` against a stub `npm`
+(argv, working directory, the empty npm config files, the locked and unlocked modes, refusals). `install-keys.test.ts` runs the key helper and the agent-unit installer
+with `HOME`, every directory and `PATH` inside a temp dir and a stub `systemctl` (the real one and `~/.ssh` are unreachable). Real-podman checks of the image itself:
+`deploy/containers/build.sh --tag localhost/hspike-agent && deploy/containers/smoke.sh localhost/hspike-agent` (throwaway container `hspike-smoke-*`; remove the image afterwards).
+
+### The skip conditions (integration and e2e)
+
+Each file **skips with one clear line** (never fails) when any of these is missing, probed in `before`/at the start of each row:
+
+- `podman` is not installed or `podman info` fails (override the binary with `TEST_PODMAN_BIN`);
+- the image `localhost/herdr-webui-agent` does not exist (`podman image exists`; override with `TEST_CONTAINER_IMAGE`): build it first with `deploy/containers/build.sh`;
+- rootless podman or the cgroup v2 delegation of `cpu memory pids` to the user manager (`user@<uid>.service/cgroup.controllers`) is absent (the e2e needs the real pre-flight to pass);
+- `/dev/shm` is not writable (the e2e's short harness layout; the integration file falls back to the OS temp dir).
+
+A skip is **not** a pass: at the release gate the container e2e and the integration file must actually run (no skip line, N tests executed).
+
+### Running them from a build copy
+
+The `dist/web` of the main checkout is what the live service serves, so never build there for a test. Make a throwaway copy of the committed tree, build **in the copy**, run, delete.
+Two environment rules come from the per-session proxy unit (it runs with `PrivateTmp=yes` and loads the proxy script from the checkout):
+
+- the **copy must lie under `$HOME`, not under `/tmp`** (a script under `/tmp` is invisible to the unit: `Cannot find module`), and
+- the **e2e harness directory must not be under `/tmp`** and must be SHORT: the container e2e starts the harness with `shortBase: true` (HOME = `/dev/shm/hXXXXXX`: the unit's `ReadWritePaths` dir would not exist in its private `/tmp`, status 226/NAMESPACE, and the reach sockets live under `<HOME>/.local/share/herdr-webui/r/<8hex>/herdr/sessions/<name>/herdr-client.sock`, which must stay under the 108-character `sun_path` limit: HOME 16 + 25 + 11 + 16 + name + 18 <= 107, so the session names are `webui-test-<8hex>-<one letter>`, 21 characters, never longer than 24: the `name` refusal of a real dataDir is `len(dataDir) + 45 + len(name) <= 107`), and the app runs as the harness's unit (`unit: true`: NoNewPrivileges, the production shape, `restartApp()` for the restart/adopt row).
+
+```bash
+D="$HOME/.cache/hw-run-container"; rm -rf "$D"; mkdir -p "$D"
+git archive HEAD | tar -x -C "$D"          # the committed tree; copy your uncommitted test files over it if needed
+ln -s "$PWD/node_modules" "$D/node_modules"
+(cd "$D" && npm run build)
+# the image must exist once (built from the checkout): deploy/containers/build.sh   (TEST_CONTAINER_IMAGE selects another tag)
+(cd "$D" && timeout 1100 node --test --test-concurrency=1 --test-timeout=600000 tests/integration/container.test.ts tests/e2e/container.test.ts)
+rm -rf "$D"
+```
+
+The e2e harness configuration: `containers: { enabled: true, podmanHome: <the real home>, roots: [<a temp dir>], maxSessions: 1, limits: 512m/1 cpu/512 pids, allow: [example.com:443], credentials: { piAgentFrom: <a temp copy of the pi extensions and launcher with a FAKE auth.json>, claudeTokenFile: <a temp file holding fake-claude-token-0000>, keyDir/bridgeDir/signingAgentDir: temp fixtures } }` (the pi install and the pi-managed node are mounted read-only from the real home: they are code), a throwaway git repository as the project, sessions named by the harness (`webui-test-*`). **Every credentials path of a test is a temp fixture with FAKE values**; the file refuses a credentials path under the real home. The credential fixtures and the roots live in SEPARATE temp dirs (the forbidden table refuses a project below the grandparent of the bridge dir or the token file's parent). Nothing writes the owner's `~/.local/share/herdr-webui` or `~/.config/herdr-webui` (the harness app has its own HOME). The `after` hook stops the container sessions through the product path and sweeps leftovers (containers `herdr-webui-webui-test-*`, units, temp dirs).
+
+### What the integration file checks today
+
+- **The real `podman inspect` shape** (the runtime's exact narrow `--format`): the 64-hex id (`{{json .ID}}`; `{{json .Id}}` does **not** evaluate), the numeric init pid, the labels object **including podman's extra `io.buildah.version` label**, and the capitalised mounts array (`Source`, `Destination`). The container is a throwaway `hspike-*` one and is always removed.
+- Also real-kernel rows: `resolveInit` accepts the real inspect shape (the scope ends in `libpod-<id>.scope`) and refuses a wrong instance, session, mount source or id; `containerOwns` is true for the socket the container binds and false for another path or the HOST path; `containerPaneSize` equals the container's own `stty size`; a container-planted absolute symlink named `herdr.sock` is refused by the pin while a naive path connect reaches the decoy host socket (the G1 proof); the real systemd `is-active` strings and exit codes (`active`/0, `inactive`/4 for a collected or never-existing unit, `failed`/3); the net unit started through `createNetUnits` binds `p.sock` 0600 in a 0700 dir under `$HOME`, answers a CONNECT with a real reason (`host`, `addr`, never `resolve`/`own`: the `AF_NETLINK` sandbox bug), restarts after `kill -9` and follows the container unit down; the net unit started BEFORE its container unit fails (BindsTo) and leaves no unit. The plan's remaining rows: `containerPaneSize` equals the container's own `stty size`; `containerOwns` true for a socket the container binds and false for another path; `resolveInit` rejects a wrong instance label; a planted absolute symlink named `herdr.sock` is refused by the pin and a decoy host socket gets **zero** connections.
+
+### The e2e rows (`tests/e2e/container.test.ts`; they run in order and share one container session)
+
+The file starts one harness in the production shape (`unit: true`: the app runs as a transient user unit with `NoNewPrivileges`, so `restartApp()` is a real restart; `shortBase: true`: the harness HOME is `/dev/shm/hXXXXXX`).
+
+1. **Forbidden directories and roots** (first, before any container session exists: the cap answers before the directory rules): a directory outside `roots`, a symlink escaping `roots` (refused as a bare `bad_request` by the lifecycle's own path check), `$HOME`, a directory containing the checkout: the fixed `root` text, no unit, no container.
+2. **Create from the dialog:** tick "Run in a container", name + the temp project: progress reaches done, the session row carries the container tag, `podman ps` shows exactly one container `herdr-webui-<name>-<hex>` with both labels (read with `{{index .Labels "..."}}`) and its unit active, the mode file holds the entry.
+3. **Works like a session:** the pane streams; Take control + typing (`echo E2E-$((6*7))` gives `E2E-42`, run through pi's `!` escape); the pty size read inside the container equals the size the page applied (a single read, no retry, taken after the page's fill resizes have all been applied and been quiet for 1.5 s: the server logs one `fit_resize` per resize; a control spawn uses the applied size, then the pty read, then the estimate); the audit line of the first Take control says `size_source:"pty"`; Reply reaches the agent. On a mismatch the row prints the resizes sent and the control starts of the audit log. This row was flaky before BUG #10 (the page's fill lease and the explicit Take control raced); run it five times in a row after touching `streams.ts`.
+4. **Isolation seen from inside the pane:** `ls /home` shows only `agent`; no `~/.ssh`; the project is writable but `.git/hooks` and `.git/config` are read-only; the usage cache is read-only; no uploads directory; `id -u` is the host uid; the root file system is read-only; no token in the audit log or in the web UI process's environment.
+5. **Network:** a non-allowlisted host fails from inside (curl prints `000`, the row accepts `000fail`/`fail`) and the proxy's journal has the refusal line; the allowlisted placeholder answers through the fake upstream; the web UI's address and the host's other addresses are unreachable; raw TCP and DNS fail.
+6. **The planted symlink (the reach proof):** from the pane replace `herdr.sock` with an absolute symlink to a decoy host socket: the web UI never connects to the decoy.
+7. **The web UI restarts:** `restartApp()`; the container and its **net unit keep running** (same unit name, same `MainPID`, checked before and after), the session is re-adopted and listed `running` with the tag, a **second Start answers `exists`**, the pane streams again.
+8. **Stop, Start, refusals:** Stop removes the container; Start creates a **new** container on the same session dir (the state survives); with the container stopped and the mode file **corrupt at app start**, Start fails and nothing starts, not even a host server (host processes are told apart from the container's by their one-field `NSpid`); with the file restored Start works again.
+9. **Cap and limits:** with `maxSessions: 1` a second container session answers `cap`; `podman inspect` shows the configured memory, CPUs, pids and the read-only root file system.
+10. **Delete:** the session dir, the mode entry (last), the agent home, the env file, the proxy dir and units are gone; `podman ps -a` and `systemctl --user list-units 'herdr-webui-*'` are clean (asserted in `after`).
+
+### Cleanliness after any run
+
+`podman ps -a` (no `hspike-*` / `herdr-webui-*` containers), `podman images` (only `debian:13-slim`, and `localhost/herdr-webui-agent` if you built it on purpose),
+`systemctl --user list-units 'herdr-webui-*' 'hspike*'`, `ls /tmp/hspike* /tmp/hw-run-*`, and the real `~/.local/share/herdr-webui/container-*` untouched.
+
+### Not checked here (the owner's manual list)
+
+A real `pi` turn with the real Claude token and Ollama key; the quota guard (it does not wait in containers); a signed commit and a push with the dedicated key to the real Git server; real allowlisted traffic (Claude, Ollama, a Git server over ssh, GitHub); memory and CPU feel; a reboot; other hosts (SELinux, cgroup v1, other Podman versions, a uid other than 1000, other architectures); the `Host:`-header fronting residual; an `activating` or loaded-but-inactive unit state; a killed `conmon`.

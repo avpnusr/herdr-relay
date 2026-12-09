@@ -321,3 +321,47 @@ test("a deterministic mutation fuzz: accepted outputs keep every invariant, refu
   }
   assert.ok(accepted > 100 && refused > 100, `the fuzz exercised both paths (accepted ${accepted}, refused ${refused})`);
 });
+
+// --- [lc32] the maxBytes option: the upload route's 3 MiB cap; the backgrounds keep the default ---
+
+test("GUARD: without opts the background cap stays exactly JPEG_MAX_BYTES", () => {
+  const overhead = 115; // SOI + DQT + DHT + SOF + SOS + EOI of the fixture
+  const atCap = jpeg({ entropy: Buffer.alloc(JPEG_MAX_BYTES - overhead, 0x12) });
+  assert.equal(stripJpeg(atCap).ok, true, "exactly at the cap is ok");
+  const overCap = jpeg({ entropy: Buffer.alloc(JPEG_MAX_BYTES - overhead + 1, 0x12) });
+  const over = stripJpeg(overCap);
+  assert.ok(!over.ok, "one byte over the cap");
+  if (!over.ok) assert.equal(over.reason, "too_large");
+  assert.equal(stripJpeg(jpeg({ sof: { w: 2049 } })).ok, false, "the side cap is not an option");
+});
+
+test("maxBytes: raises the cap for the upload route, lowers it, and falls back on bad values", () => {
+  const overhead = 115;
+  // 600 KiB: too_large under the 512 KiB default, ok under the 3 MiB upload cap (fails on the old code)
+  const sixHundred = jpeg({ entropy: Buffer.alloc(600 * 1024 - overhead, 0x12) });
+  assert.equal(stripJpeg(sixHundred).ok, false, "the default still refuses it");
+  const raised = stripJpeg(sixHundred, { maxBytes: 3 * 1024 * 1024 });
+  assert.ok(raised.ok, "ok under the 3 MiB option");
+  // 3 MiB + 1 is too_large under the upload cap too
+  const over3MiB = jpeg({ entropy: Buffer.alloc(3 * 1024 * 1024 + 1 - overhead, 0x12) });
+  const over = stripJpeg(over3MiB, { maxBytes: 3 * 1024 * 1024 });
+  assert.ok(!over.ok && over.reason === "too_large", "3 MiB + 1 refused");
+  // the side cap is NOT an option
+  const side = stripJpeg(jpeg({ sof: { w: 2049 } }), { maxBytes: 3 * 1024 * 1024 });
+  assert.ok(!side.ok && side.reason === "bad_size", "bad_size stays with the option");
+  // lower the cap: a 2 KB file is too_large under 1000
+  const twoK = jpeg({ entropy: Buffer.alloc(2048, 0x12) });
+  assert.ok(!stripJpeg(twoK, { maxBytes: 1000 }).ok, "the lowered cap refuses");
+  // bad option values behave as no option
+  for (const bad of [NaN, 0, -5, Infinity, "5", null]) {
+    const r = stripJpeg(sixHundred, { maxBytes: bad as number });
+    assert.ok(!r.ok && r.reason === "too_large", `maxBytes ${String(bad)} falls back to the default`);
+  }
+  // the 2000 px client long edge is inside the side cap
+  assert.ok(stripJpeg(jpeg({ sof: { w: 2000, h: 1000 } }), { maxBytes: 3 * 1024 * 1024 }).ok, "a 2000 px file");
+  // v is the sha of the stripped bytes: unchanged by the option
+  const noOpts = stripJpeg(jpeg({ sof: { w: 2000, h: 1000 } }));
+  const withOpts = stripJpeg(jpeg({ sof: { w: 2000, h: 1000 } }), { maxBytes: 3 * 1024 * 1024 });
+  assert.ok(noOpts.ok && withOpts.ok);
+  assert.equal((noOpts as { v: string }).v, (withOpts as { v: string }).v, "v is the content hash, not the cap");
+});

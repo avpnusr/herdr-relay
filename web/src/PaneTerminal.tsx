@@ -11,7 +11,7 @@ import type { ServerMsg } from "../../src/shared/protocol.ts";
 import { connection, markStreamClosed, nextSid, registerTerminal, send, trees, unregisterTerminal } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
 import {
-  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, deskAtBottom, dimsAtFont, fillFontFor, terminalFont, termTitleKey, controlError, endControl, fitStep, CELL_STAGE_MARGIN, growUsed, hintVisible, holdTitle, keySeq, MAX_PASTE, maxFontFor, MIN_FONT,
+  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, deskAtBottom, dimsAtFont, fillFontFor, terminalFont, termTitleKey, refitOnNewLease, controlError, endControl, fitStep, CELL_STAGE_MARGIN, growUsed, hintVisible, holdTitle, keySeq, MAX_PASTE, maxFontFor, MIN_FONT,
   PASTE_CHUNK, canType, fillAskEnded, fillEligible, fillFont, fillRetryDelay, parseFill, cursorHidden, cursorViewRow, nextFont, preparePaste, stageOf, STAGE_MARGIN, shouldStream, tailRows, termTheme, visibleRows, type BatchedSend, type ControlState, type FitCap, type ExtraKey, type PaneVariant,
 } from "./term.ts";
 import { attachIme, parseInputDiag } from "./ime.ts";
@@ -116,7 +116,9 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const all = useSignal(trees);
   const [mode, setMode] = useState<"observe" | "control">("observe");
   const [pending, setPendingState] = useState(false); // a control request is out (L.pendingControl): shown as data-pending so the `r` shortcut treats the pane as controlled from the first key
-  const setPending = (v: boolean): void => { live.current.pendingControl = v; setPendingState(v); };
+  // data-pending shows only the USER's request (Take control): the automatic fill lease is held underneath, the UI stays observe, nothing the owner types goes anywhere (so `r` still works)
+  const exposedPending = (): boolean => live.current.pendingControl && !live.current.fillAsk;
+  const setPending = (v: boolean): void => { live.current.pendingControl = v; setPendingState(exposedPending()); };
   const [phase, setPhase] = useState<Phase>("connecting");
   const [reason, setReason] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -362,6 +364,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
             return;
           }
           const was = L.mode;
+          const refitNew = m.mode === "control" && refitOnNewLease({ prev: L.lease, next: m.lease, fillHeld: L.fillHeld === true && fillOn.current, fillSent: L.fillSent }); // read BEFORE the resets below: a new lease while the fill lease is held and NO fit was ever sent
           if (m.mode === "control") { // the user's own control in a fill cell: the lease keeps the cell size (fill goes on, nothing is resized on take)
             if (fillOn.current && !L.fillHeld) { holdFill(true); L.fillSent = undefined; L.fillWant = undefined; }
           } else if (L.fillHeld) { // the lease is gone
@@ -377,6 +380,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           if (m.mode === "observe" && was === "control") L.fillBackoff = undefined; // the user's own Release: a busy right after it waits the first step again
           L.mode = m.mode;
           L.lease = m.mode === "control" ? m.lease : undefined;
+          if (refitNew) { L.fillWant = undefined; refitNow.current(); } // no fit was sent yet: send it now, under the new lease. A fit that was already sent stays applied: a take sends NOTHING
           setPending(false);
           L.batch?.cancel();
           setMode(m.mode);
@@ -396,7 +400,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       onError(code) {
         const asked = L.fillAsk === true; // a fill request (not the user's click) is what failed
         const r = controlError(L, code, L.batch);
-        setPendingState(L.pendingControl); // controlError / endControl may have cleared it
+        setPendingState(exposedPending()); // controlError / endControl may have cleared it
         if (r.kind === "busy") { setMode("observe"); setHeld(true); setNotice("Another browser controls this pane."); if (asked) L.fillAsk = false; if (fillOn.current) fillRetry(); } // also after a lost Take over: fill keeps trying
         else if (r.kind === "control_failed") {
           const o = fillAskEnded(asked, fillOn.current); // a background fill ask fails silently and is retried while the view is fill-active
@@ -460,8 +464,8 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const takeControl = (takeover: boolean) => {
     const sid = live.current.sid;
     if (sid === undefined) return;
+    live.current.fillAsk = false; // an explicit Take control is the normal path (BEFORE the pending flag: a user request is exposed, a fill ask is not)
     setPending(true);
-    live.current.fillAsk = false; // an explicit Take control is the normal path
     setNotice(undefined);
     if (!send({ t: takeover ? "term.takeover" : "term.control", sid })) { setPending(false); setNotice("Not connected."); }
   };

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ClaudeUsage, OllamaUsage } from "../../src/shared/usage.ts";
 import {
-  claudeChip, claudeRows, formatAsOf, formatResetIn, levelOf, LEVEL_TOKEN, ollamaChip, ollamaRows, pace, paceSentence, ollamaStatusText, usd, claudeStatusText,
+  claudeChip, claudeRows, localTime, RESET_NOTE, windowAt, paceTick, formatAsOf, formatResetIn, levelOf, LEVEL_TOKEN, ollamaChip, ollamaRows, pace, paceSentence, ollamaStatusText, usd, claudeStatusText,
 } from "./usageformat.ts";
 
 const NOW = 1_800_000_000_000; // ms
@@ -239,4 +239,99 @@ test("state texts for the panel: what is wrong and what to do", () => {
   assert.match(claudeStatusText({ state: "unconfigured" }) ?? "", /usage-export/);
   assert.equal(claudeStatusText(claude(0.1)), undefined);
   assert.match(claudeStatusText(claude(0.1, undefined, { state: "stale", updatedAt: sec(7 * 3_600_000) }), NOW) ?? "", /as of 7h/);
+});
+
+// --- a window past its resetsAt is KNOWN to have reset (lc36): the old reading no longer counts ---
+const R = NOW / 1000; // resetsAt in seconds
+const two = (w5: { utilization: number; resetsAt?: number } | undefined, w7?: { utilization: number; resetsAt?: number }, state: "ok" | "stale" = "ok"): ClaudeUsage =>
+  ({ state, updatedAt: NOW / 1000 - 3600, windows: { ...(w5 ? { "5h": w5 } : {}), ...(w7 ? { "7d": w7 } : {}) } });
+
+test("windowAt: before resetsAt unchanged; at and after resetsAt it is 0 and flagged reset; no resetsAt or a NaN reading are unchanged / no reading", () => {
+  assert.deepEqual(windowAt({ utilization: 0.9, resetsAt: R + 1 }, NOW), { utilization: 0.9, resetsAt: R + 1, reset: false });
+  assert.equal(windowAt({ utilization: 0.9, resetsAt: R }, NOW - 1)?.reset, false, "one millisecond BEFORE resetsAt: still the old reading");
+  assert.deepEqual(windowAt({ utilization: 0.9, resetsAt: R }, NOW), { utilization: 0, resetsAt: R, reset: true }, "exactly at resetsAt");
+  assert.deepEqual(windowAt({ utilization: 0.9, resetsAt: R - 600 }, NOW), { utilization: 0, resetsAt: R - 600, reset: true });
+  assert.deepEqual(windowAt({ utilization: 0.9 }, NOW), { utilization: 0.9, reset: false }, "no resetsAt: unchanged");
+  assert.deepEqual(windowAt({ utilization: 0.9, resetsAt: Number.NaN }, NOW), { utilization: 0.9, reset: false });
+  assert.equal(windowAt({ utilization: Number.NaN, resetsAt: R - 1 }, NOW), undefined, "a NaN reading is still no reading");
+  assert.equal(windowAt(undefined, NOW), undefined);
+});
+
+test("the claude chip: one second BEFORE the reset the old 90 % is kept; AT the reset and well after it reads `0% · reset` (level ok, no ▲, no tick, the reset time in aria)", () => {
+  const before = claudeChip(two({ utilization: 0.9, resetsAt: R + 1 }), NOW);
+  assert.equal(before?.value.startsWith("90%"), true);
+  assert.equal(before?.level, "warn");
+  for (const resetsAt of [R, R - 1, R - 3600, R - 86_400]) {
+    const c = claudeChip(two({ utilization: 0.9, resetsAt }), NOW);
+    assert.equal(c?.value, "0% · reset", String(resetsAt));
+    assert.equal(c?.percent, 0);
+    assert.equal(c?.level, "ok");
+    assert.equal(c?.dim, false);
+    assert.equal(c?.tick, undefined);
+    assert.ok(!c?.value.includes("▲") && !c?.aria.includes("90"), c?.aria);
+    assert.equal(c?.aria, `Claude 5-hour limit reset at ${localTime(resetsAt * 1000)}, new reading with the next request`);
+  }
+});
+
+test("the 5h window reset but the 7d did not: the chip stays the 5h chip at `0% · reset` (the 7d figure stays in the panel); only a missing 5h falls back to 7d", () => {
+  const c = two({ utilization: 0.9, resetsAt: R - 60 }, { utilization: 0.6, resetsAt: R + 86_400 });
+  assert.equal(claudeChip(c, NOW)?.label, "claude 5h");
+  assert.equal(claudeChip(c, NOW)?.value, "0% · reset");
+  const rows = claudeRows(c, NOW);
+  assert.deepEqual(rows.map((r) => [r.label, r.percent, r.text]), [["5-hour window", 0, "Reset"], ["7-day window", 60, "60% used"]]);
+  assert.equal(claudeChip(two(undefined, { utilization: 0.6, resetsAt: R + 86_400 }), NOW)?.label, "claude 7d", "no 5h reading at all: the 7d fallback as before");
+  assert.equal(claudeChip(two({ utilization: Number.NaN, resetsAt: R - 60 }, { utilization: 0.6, resetsAt: R + 86_400 }), NOW)?.label, "claude 7d", "a NaN 5h is still no reading");
+});
+
+test("GUARD: a window without resetsAt is unchanged (no reset can be known; passes on the old code)", () => {
+  const c = claudeChip(two({ utilization: 0.9 }), NOW);
+  assert.equal(c?.value, "90%");
+  assert.equal(c?.level, "warn");
+  assert.deepEqual(claudeRows(two({ utilization: 0.9 }), NOW).map((r) => [r.text, r.percent]), [["90% used", 90]]);
+});
+
+test("the mirror case: the 7d window reset but the 5h did not -> the chip is the normal 5h chip, the rows are [5h real percent, 7d Reset]", () => {
+  const c = two({ utilization: 0.5, resetsAt: R + 3600 }, { utilization: 0.8, resetsAt: R - 60 });
+  const chip = claudeChip(c, NOW);
+  assert.equal(chip?.label, "claude 5h");
+  assert.equal(chip?.value.startsWith("50%"), true);
+  assert.deepEqual(claudeRows(c, NOW).map((r) => [r.label, r.percent, r.text]), [["5-hour window", 50, "50% used"], ["7-day window", 0, "Reset"]]);
+});
+
+test("both windows reset: the chip is the 5h `0% · reset` and both rows are Reset rows", () => {
+  const c = two({ utilization: 0.9, resetsAt: R - 60 }, { utilization: 0.8, resetsAt: R - 30 });
+  assert.equal(claudeChip(c, NOW)?.value, "0% · reset");
+  assert.deepEqual(claudeRows(c, NOW).map((r) => [r.label, r.percent, r.text, r.pace]), [["5-hour window", 0, "Reset", RESET_NOTE], ["7-day window", 0, "Reset", RESET_NOTE]]);
+});
+
+test("the chip aria and the panel row show the reset time in ONE format (localTime)", () => {
+  const c = two({ utilization: 0.9, resetsAt: R - 600 });
+  assert.ok(claudeChip(c, NOW)?.aria.includes(localTime((R - 600) * 1000)));
+  assert.equal(claudeRows(c, NOW)[0].resetAtMs, (R - 600) * 1000);
+});
+
+test("a stale reading still dims and keeps its own behaviour; a stale reading with a passed reset also reads reset (dimmed)", () => {
+  const stale = claudeChip(two({ utilization: 0.9, resetsAt: R + 3600 }, undefined, "stale"), NOW);
+  assert.equal(stale?.dim, true);
+  assert.equal(stale?.value, "90% · 1h");
+  const staleReset = claudeChip(two({ utilization: 0.9, resetsAt: R - 3600 }, undefined, "stale"), NOW);
+  assert.equal(staleReset?.value, "0% · reset");
+  assert.equal(staleReset?.dim, true);
+});
+
+test("the panel: a reset window is a Reset row (0, ok, the note, the reset time, NO raw value of the old window); pace and tick are gone; a future window is unchanged", () => {
+  const rows = claudeRows(two({ utilization: 0.9, resetsAt: R - 600 }, { utilization: 0.3, resetsAt: R + 4 * 86_400 }), NOW);
+  const r = rows[0];
+  assert.deepEqual(r, { label: "5-hour window", percent: 0, level: "ok", text: "Reset", pace: RESET_NOTE, reset: "reset", resetAtMs: (R - 600) * 1000 });
+  assert.equal(RESET_NOTE, "Reset; the next reading arrives with the next Claude request.");
+  assert.equal(rows[1].text, "30% used");
+  assert.equal(rows[1].raw, "0.3");
+  assert.equal(paceTick({ utilization: 0.9, resetsAt: R - 1 }, "5h", NOW).tick, undefined);
+  assert.equal(paceSentence({ utilization: 1, resetsAt: R - 1 }, "5h", NOW), RESET_NOTE, "a full window that has reset is no longer `Limit reached`");
+});
+
+test("the chip changes with the clock alone: the same reading flips from 90 % to `0% · reset` as nowMs crosses resetsAt (the 30 s status-bar tick re-renders it)", () => {
+  const c = two({ utilization: 0.9, resetsAt: R + 20 });
+  assert.equal(claudeChip(c, NOW)?.value.startsWith("90%"), true);
+  assert.equal(claudeChip(c, NOW + 30_000)?.value, "0% · reset");
 });

@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setReachDataDir } from "./herdr/cli.ts";
+import type { SessionTree } from "../shared/protocol.ts";
 import { createHub, paneGen, type Hub } from "./hub.ts";
 import { normalizeTabLabel } from "../shared/tablabel.ts";
 import type { CliSession } from "./herdr/cli.ts";
@@ -138,6 +141,7 @@ const snap = (o: Record<string, unknown> = {}) => ({
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "herdr-hub-"));
+  setReachDataDir(join(dir, "appdata")); // the trusted data dir for the container reach rows
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   mkdirSync(join(dir, "cfg", "herdr", "sessions", "webui-test-1"), { recursive: true });
   mkdirSync(join(dir, "cfg", "herdr", "sessions", "webui-test-2"), { recursive: true });
@@ -1250,4 +1254,243 @@ test("review fix: a hidden-character variant of another tab's label is a duplica
   const label = norm.label;
   assert.equal(label, "lead");
   assert.deepEqual(hub.tabGate("webui-test-1", "w1:t1", inst, label), { ok: false, code: "exists", why: "duplicate" }, "the duplicate rule catches it");
+});
+
+// --- [lc35] T6: the container-session reach env + hostile-tree hardening ---
+
+// the c1 list entry below is a TEST-ONLY STAND-IN for the mode-file discovery that lands
+// with T17 (deps.list): the hub still lists host sessions via `herdr session list`.
+test("a container session is read through its reach env; a hostile snapshot is capped; the host path is not", async () => {
+  // the container session's socket lives under a REACH-shaped root (<dataDir>/r/<hex>)
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "abcd1234");
+  const cSock = join(reachRoot, "herdr", "sessions", "c1", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  const hostile = snap({
+    panes: [P("w1:p1", { agent_status: "idle" }), P("w1:p1;rm", { agent_status: "idle" }), ...Array.from({ length: 400 }, (_, i) => P(`w1:p${i + 100}`, { agent_status: "idle" }))],
+    tabs: [{ tab_id: "w1:t1", workspace_id: "w1", number: 1, label: "tab 1", focused: true, pane_count: 402, agent_status: "idle" }],
+    layouts: [{ workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 80, height: 24 }, panes: [], splits: [] }],
+    agents: [],
+  });
+  await startServer({ snapshot: hostile }, cSock);
+  // WITHOUT reachOf: the socket is not under the default config root -> the connect refuses
+  // (checkSocketPath). The state carries c1 AT THE REACH PATH so the refusal is the root
+  // rule, not a missing socket.
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  const hubNoEnv = newHub([listed("c1", true)]);
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  await sleep(150);
+  assert.ok(!["running"].includes(hubNoEnv.sessions().find((s) => s.name === "c1")?.state ?? ""), "without the reach env the connect is refused by the root rule");
+  hubNoEnv.close();
+  // WITH reachOf: the hub reads through w.env (XDG_CONFIG_HOME = the reach root) and caps the hostile tree
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  setReachDataDir(dataDir); // the TRUSTED data dir: socket.ts's reach check and envOf read it (set-once)
+  const hub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c1" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(hub);
+  await sleep(500);
+  await until(() => hub.sessions().some((s) => s.name === "c1" && s.state === "running"), 3000, "the container session connects through the reach env");
+  await until(() => hub.tree("c1") !== undefined, 3000, "its tree arrives");
+  const tree = hub.tree("c1")!;
+  assert.ok(Object.keys(tree.panes).length <= 256, `the hostile 5000-pane snapshot is capped: ${Object.keys(tree.panes).length}`);
+  hub.close();
+});
+
+test("a host session's tree is NEVER capped (the hardening is container-only, GUARD)", async () => {
+  const many = snap({
+    panes: Array.from({ length: 300 }, (_, i) => P(`w1:p${i}`, { agent_status: "idle" })),
+    tabs: [{ tab_id: "w1:t1", workspace_id: "w1", number: 1, label: "tab 1", focused: true, pane_count: 300, agent_status: "idle" }],
+    layouts: [{ workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 80, height: 24 }, panes: [], splits: [] }],
+    agents: [],
+  });
+  await startServer({ snapshot: many });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "the tree arrives");
+  assert.equal(Object.keys(hub.tree("webui-test-1")!.panes).length, 300, "a host session keeps all 300 panes (no capping)");
+});
+
+// --- the T6-fix2 rows: the hardened notifications, the read bounds, the invalid-tree disconnect ---
+// (the c1 list entry below is a TEST-ONLY STAND-IN for the mode-file discovery that lands
+//  with T17's deps.list: the hub still lists host sessions via `herdr session list`)
+
+test("onTree notifications for a container session carry the hardened tree (<= 256 panes, no hostile ids)", async () => {
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "abcd1234");
+  const cSock = join(reachRoot, "herdr", "sessions", "c1", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  const hostile = snap({
+    panes: [P("w1:p1", { agent_status: "idle" }), P("w1:p1;rm", { agent_status: "idle" }), ...Array.from({ length: 400 }, (_, i) => P(`w1:p${i + 100}`, { agent_status: "idle" }))],
+    tabs: [{ tab_id: "w1:t1", workspace_id: "w1", number: 1, label: "tab 1", focused: true, pane_count: 402, agent_status: "idle" }],
+    layouts: [{ workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 80, height: 24 }, panes: [], splits: [] }],
+    agents: [],
+  });
+  await startServer({ snapshot: hostile }, cSock);
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  const hub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c1" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(hub);
+  const trees: unknown[] = [];
+  hub.onTree("c1", (t) => trees.push(t));
+  await until(() => hub.tree("c1") !== undefined && trees.length > 0, 3000, "the hardened tree arrives");
+  for (const t of trees) {
+    const panes = Object.keys((t as SessionTree).panes ?? {});
+    assert.ok(panes.length <= 256, `every notification <= 256 panes: ${panes.length}`);
+    assert.ok(!panes.includes("w1:p1;rm"), "no hostile pane id in any notification");
+  }
+  // the snapshot REQUESTS are bounded: <= 2 session.snapshot connects per 500 ms window
+  const before = countReq("session.snapshot");
+  await sleep(500);
+  const after = countReq("session.snapshot");
+  assert.ok(after - before <= 2, `<= 2 snapshot connects per 500 ms: ${after - before}`);
+  hub.close();
+});
+
+test("an invalid read from a container is a full disconnect: no stale tree, no loop", async () => {
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "abcd1234");
+  const cSock = join(reachRoot, "herdr", "sessions", "c1", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  // a GOOD snapshot first (the tree arrives), then the state switches to garbage: every
+  // later read fails and the stale tree must never be served as running
+  await startServer({ snapshot: snap(), liveSnapshot: true }, cSock);
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath() });
+  const hub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c1" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(hub);
+  let disconnectedSeen = false;
+  hub.onTree("c1", (t) => { if ((t as { disconnected?: boolean }).disconnected) disconnectedSeen = true; });
+  await until(() => hub.tree("c1") !== undefined, 3000, "the good tree arrives");
+  // switch the fake's answer to raw garbage (the fake writes it verbatim)
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath(), snapshotRaw: "garbage not json" }); // the fake answers session.snapshot with this verbatim
+  hub.refresh();
+  await until(() => hub.sessions().find((s) => s.name === "c1")?.state === "disconnected", 5000, "the garbage answer disconnects");
+  assert.equal(hub.tree("c1"), undefined, "the stale tree is GONE");
+  assert.equal(hub.paneExists("c1", "w1:p1", "any"), false, "paneExists refuses with no tree");
+  assert.ok(disconnectedSeen, "the disconnected notification fired");
+  // and it does NOT loop: the snapshot attempts back off (<= 5 per second with the x2 cap)
+  const before = countReq("session.snapshot");
+  await sleep(1000);
+  assert.ok(countReq("session.snapshot") - before <= 5, `no tight re-read loop: ${countReq("session.snapshot") - before}`);
+  hub.close();
+  // restore a sane raw answer for the NEXT test's fake (the fake's reloadState MERGES, so a
+  // lingering snapshotRaw would poison every later snapshot in this process)
+  writeState({ snapshotRaw: JSON.stringify({ id: 0, result: { type: "session_snapshot", snapshot: snap() } }) });
+});
+
+test("a container whose reach vanishes mid-run disconnects (never silently a host watcher)", async () => {
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "abcd1234");
+  const cSock = join(reachRoot, "herdr", "sessions", "c1", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  await startServer({ snapshot: snap(), liveSnapshot: true }, cSock);
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath() });
+  let reachOn = true;
+  const hub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c1" && reachOn ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(hub);
+  await until(() => hub.sessions().find((s) => s.name === "c1")?.state === "running", 3000, "running through the reach");
+  await until(() => hub.tree("c1") !== undefined, 3000, "the tree arrived");
+  reachOn = false; // the reach vanishes (T9b's runtime would do this on a stop)
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath() }); // a list poll picks it up
+  await until(() => hub.sessions().find((s) => s.name === "c1")?.state === "disconnected", 5000, "the vanished reach disconnects");
+  assert.equal(hub.tree("c1"), undefined, "no stale tree is served");
+  hub.close();
+});
+
+test("O2: a 2 MiB line from a container socket disconnects; a host socket keeps the 8 MiB cap", async () => {
+  // phase 1: a GOOD snapshot through the reach env (the tree arrives)
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "abcd1234");
+  const cSock = join(reachRoot, "herdr", "sessions", "c1", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  await startServer({ snapshot: snap(), liveSnapshot: true }, cSock);
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath() });
+  const hub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c1" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(hub);
+  await until(() => hub.tree("c1") !== undefined, 3000, "the good tree arrives through the reach env");
+  // phase 2: the fake switches to the 9 MiB junk line for session.snapshot: the 1 MiB
+  // container cap kills the connection, the stale tree is cleared and the session DISCONNECTS
+  writeState({ sessions: [{ ...listed("c1", true), socket_path: cSock }], snapshot: snap(), reqLog: reqLogPath(), bigLineMethod: "session.snapshot" });
+  hub.refresh();
+  await until(() => hub.sessions().find((s) => s.name === "c1")?.state === "disconnected", 8000, "the over-long line disconnects the container session");
+  assert.equal(hub.tree("c1"), undefined, "the stale tree is GONE after the cap hit");
+  hub.close();
+  // the HOST cap is unchanged (8 MiB): the same junk line disconnects a host session too
+  // (the fake's junk is ~9 MiB > 8 MiB) - the existing big-line rows pin the host behaviour;
+  // the GUARD here is that the host request carries NO maxBuf (the 8 MiB default applies)
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: snap(), reqLog: reqLogPath() });
+  await startServer({ snapshot: snap(), liveSnapshot: true });
+  const hub2 = newHub([listed("webui-test-1", true)]);
+  await until(() => hub2.tree("webui-test-1") !== undefined, 3000, "a host tree still arrives with the default cap");
+  hub2.close();
+});
+
+// --- [lc35] T17-fix4 G1: the hub's MERGED list (the container-session discovery) ---
+
+test("T17-fix4 G1: the merged hub list shows a running container session (read through its REACH env), a stopped one (listed as stopped, startable) and the host one", { timeout: 15000 }, async () => {
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "a1b2c3d4");
+  const cSock = join(reachRoot, "herdr", "sessions", "c-run", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  // the RUNNING container session's socket under the reach root + the HOST session's
+  // socket under the config root: one server each (keepPrev: two live at once)
+  await startServer({ snapshot: snap(), reqLog: reqLogPath() }, cSock);
+  await startServer({ snapshot: snap(), reqLog: reqLogPath() }, sockPath("h1"), { keepPrev: true });
+  const ctr = (name: string, running: boolean): { name: string; running: boolean; directory: string; socket: string; default: boolean } => ({
+    name, running,
+    directory: join(dataDir, "container-sessions", name, "cfg", "herdr", "sessions", name),
+    socket: running ? cSock : "", // [T9-fix m5] a stopped session's socket is "" (the reach is gone)
+    default: false,
+  });
+  const hub = createHub({
+    bin: fakeBin, pollMs: 25,
+    reachOf: (n) => (n === "c-run" || n === "c-stopped" ? { root: reachRoot, dataDir } : undefined),
+    // [G1] the merged list: the container half (the runtime's list shape) + the host one
+    list: async () => [ctr("c-run", true), ctr("c-stopped", false), { name: "h1", running: true, directory: "/home/u/dev", socket: sockPath("h1"), default: false }],
+  });
+  hubs.push(hub);
+  // the RUNNING container session connects THROUGH THE REACH SOCKET (its tree arrives -
+  // the root rule would refuse any other root), the host one through the config root
+  await until(() => hub.sessions().find((s) => s.name === "c-run")?.state === "running", 8000, "the container session runs through the reach env");
+  await until(() => hub.tree("c-run") !== undefined, 8000, "its tree arrives through the reach socket");
+  await until(() => hub.sessions().find((s) => s.name === "h1")?.state === "running", 8000, "the host session runs beside it");
+  // the STOPPED container session is listed as stopped (mirroring a stopped host one):
+  // the UI can Start it
+  const st = hub.sessions().find((s) => s.name === "c-stopped");
+  assert.ok(st !== undefined, "the stopped container session is LISTED");
+  assert.equal(st.state, "stopped", "listed as stopped, not hidden");
+  assert.equal(hub.sessions().filter((s) => s.name === "c-run").length, 1, "ONE watcher per name");
+  hub.close();
+});
+
+test("T17-fix4 G1: a name in BOTH lists resolves to ONE watcher - the container one (the mode file wins), the collision reported", { timeout: 15000 }, async () => {
+  const { mergeSessionLists } = await import("./containers.ts");
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "e5f6a7b8");
+  const cSock = join(reachRoot, "herdr", "sessions", "dup", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  await startServer({ snapshot: snap(), reqLog: reqLogPath() }, cSock);
+  const collisions: string[] = [];
+  const merged = mergeSessionLists(
+    [{ name: "dup", running: true, directory: "/home/u/dev", socket: sockPath("dup"), default: false }], // the host leftover
+    [{ name: "dup", running: true, directory: join(dataDir, "container-sessions", "dup"), socket: cSock, default: false }],
+    (n) => collisions.push(n),
+  );
+  assert.equal(merged.length, 1, "the merge keeps ONE entry");
+  assert.equal(merged[0]!.socket, cSock, "the CONTAINER entry wins (the mode file, the reach socket)");
+  assert.deepEqual(collisions, ["dup"], "the collision is reported for the audit line");
+  const hub = createHub({
+    bin: fakeBin, pollMs: 25,
+    reachOf: (n) => (n === "dup" ? { root: reachRoot, dataDir } : undefined),
+    list: async () => merged,
+  });
+  hubs.push(hub);
+  await until(() => hub.sessions().find((s) => s.name === "dup")?.state === "running", 8000, "ONE watcher, the container one, through the reach");
+  assert.equal(hub.sessions().filter((s) => s.name === "dup").length, 1, "exactly ONE watcher for the collided name");
+  assert.ok(hub.tree("dup") !== undefined || hub.sessions().find((s) => s.name === "dup")?.state === "running", "the reach read works");
+  hub.close();
+});
+
+test("T17-fix4 G1 GUARD: without containers deps.list stays undefined and the hub lists via the host `herdr session list` (byte for byte today)", { timeout: 15000 }, async () => {
+  await startServer({ snapshot: snap(), reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: snap(), reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.sessions().find((s) => s.name === "webui-test-1")?.state === "running", 8000, "the host session is listed and read the host way");
+  hub.close();
 });

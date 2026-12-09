@@ -224,6 +224,46 @@ MCP server are bounded only by `options.timeout`, effectively unbounded by defau
 carries the run's token. Claude Code itself can leave more: a project entry for the throwaway cwd in `~/.claude.json` and possibly files under
 `~/.claude/todos` and `~/.claude/shell-snapshots`. They are harmless (a temp path and a shell snapshot of a throwaway shell) and can be deleted by hand.
 
+## Container sessions (optional): install order
+
+Container sessions run a session's herdr, agents and `pi` inside a **rootless Podman container** with mounts only, **no network** of its own and an
+**allowlist** proxy. Everything is opt-in: the unit and the install above are unchanged, and without a `containers` block in `config.json` there is
+no option in the UI. The user-facing description, the config keys, the allowlist grammar and the residual risks are in the
+[README, "Container sessions"](../README.md#container-sessions); the scripts and the asset layout are in [`containers/README.md`](containers/README.md).
+The order matters (every step is run by you, as your user, no `sudo`):
+
+1. **Prerequisites:** Podman 5 rootless, `newuidmap` (package `uidmap`), a rootless network helper (`passt`/`pasta` or `slirp4netns`), and cgroup v2 with
+   `cpu memory pids` delegated to your user manager:
+   `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`.
+2. **The image:** `deploy/containers/build.sh` (needs the network once; prints the digest and the installed package list). Containers always run with `--pull=never`.
+3. **The Claude token** (optional): `claude setup-token`, stored one line, mode `0600`, at `~/.config/herdr-webui/container-claude-token`. It expires: run
+   `claude setup-token` again and overwrite the file.
+4. **The key and the signing agent:** `deploy/containers/install-keys.sh` (creates the dedicated key pair, installs and starts
+   `herdr-webui-signing-agent.service`, a sandboxed user unit), then register the printed **public** key at your Git host (`git.example.internal`) as a signing key and as a
+   deploy key. **The key and the agent are shared by every container session**: register it only where you accept that, read-only deploy keys where no push is needed.
+5. **The bridge tree** (optional, Claude through pi): `deploy/containers/bridge.sh` (about 360 MiB under `~/.local/share/herdr-webui/container-assets/bridge`;
+   supply-chain note in the README).
+6. **The config:** the `containers` block of `config.json` (the README has a worked example with `roots`, limits, the allowlist and a Git server on
+   `git.example.internal:2222` with `allowPrivate`), then `systemctl --user restart herdr-webui`.
+7. **Check:** `podman info --format '{{.Host.Security.Rootless}}'` (`true`), `podman image exists localhost/herdr-webui-agent && echo ok`, then the new session
+   dialog offers **Run in a container**. `deploy/containers/smoke.sh` is an optional check of the image in a throwaway container.
+
+What you will see in `systemctl --user list-units 'herdr-webui-*'`: per container session the **container unit** `herdr-webui-<name>-<8 hex>.service`
+(a transient unit that runs `podman run --rm ...` in the foreground, so stopping the unit stops and removes the container) and the **proxy unit**
+`herdr-webui-<name>-<8 hex>-net.service` (bound to the container unit: it stops whenever the container unit stops, and is restarted if it crashes).
+The proxy unit is `PartOf`/`BindsTo`/`After` the container unit, `Restart=on-failure` (about 1 s), `MemoryMax=128M`, `TasksMax=64`, sandboxed (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`); its hex is derived from the session, the container unit's suffix is random. Leftover units are handled like the host sessions' (see "Leftover units" below); a container that outlives its unit
+is removed by the app's startup reconcile. The proxy's refusal lines are in `journalctl --user -u 'herdr-webui-*-net.service'`.
+
+Data the feature keeps under `~/.local/share/herdr-webui/` (all 0700 parents, host-owned): `session-backends.json` (which sessions are container sessions;
+outside every mount), `container-sessions/<name>/` (the session dir the container writes), `container-agents/<name>/` (the agent home), `container-env/<name>.env`
+(the token, 0600), `container-assets/bridge/`, `signing-agent/` (the agent socket). **Uninstall:** delete the sessions in the UI, remove the `containers`
+block and restart the service, `systemctl --user disable --now herdr-webui-signing-agent.service`, delete the unit file and the directories above,
+`podman rmi localhost/herdr-webui-agent`, remove the public key at your Git host.
+
+**If the mode file is corrupt** the app refuses to start container sessions; a running container is stopped with
+`systemctl --user stop herdr-webui-<name>-<hex>.service` (fix or remove `session-backends.json` first). **Never attach a host terminal TUI** to a container session
+(`herdr --session <name>`): it could start a server for that session on the host.
+
 ## Creating and starting sessions from the browser
 
 The browser can create a new session (name + directory), start a stopped one, stop one and delete one. The server does not run a

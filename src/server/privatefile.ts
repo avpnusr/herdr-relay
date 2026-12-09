@@ -1,12 +1,12 @@
-// Private files in the config dir (push.json, vapid.json): fd-based bounded reads and atomic
+// Private files in the config dir (settings, the mode file, the container token/env): fd-based bounded reads and atomic
 // 0600 writes, the same rules as settingsstore.ts. Reasons are fixed strings, never content.
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-export type ReadResult = { ok: true; text: string } | { ok: false; reason: "missing" | "not a regular file" | "too large" | "unreadable" };
+export type ReadResult = { ok: true; text: string } | { ok: false; reason: "missing" | "not a regular file" | "too large" | "unreadable" | "foreign owner" | "wrong mode" };
 
-export function readPrivateFile(file: string, maxBytes: number): ReadResult {
+export function readPrivateFile(file: string, maxBytes: number, o?: { requireUid?: number; requireMode?: number }): ReadResult {
   // open ONCE with O_NOFOLLOW|O_NONBLOCK and read from THAT fd: what was checked is what is read
   let fd: number;
   try {
@@ -19,6 +19,8 @@ export function readPrivateFile(file: string, maxBytes: number): ReadResult {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return { ok: false, reason: "not a regular file" }; // FIFO, device, directory
+    if (o?.requireUid !== undefined && st.uid !== o.requireUid) return { ok: false, reason: "foreign owner" }; // [T8-fix m2]
+    if (o?.requireMode !== undefined && (st.mode & 0o777) !== o.requireMode) return { ok: false, reason: "wrong mode" }; // [T8-fix m2]
     if (st.size > maxBytes) return { ok: false, reason: "too large" };
     const buf = Buffer.alloc(st.size);
     let off = 0;

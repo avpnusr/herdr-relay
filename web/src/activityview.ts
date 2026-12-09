@@ -20,7 +20,7 @@ export function activityModel(eventsAsc: readonly ActivityEvent[], seenUpTo: num
       const row: ActivityRow = { seq: e.seq, time: `${pad(l.hh)}:${pad(l.mm)}`, text: eventText(e), outcome: e.outcome };
       if (e.kind !== "usage") {
         row.session = e.session;
-        if (isSessionName(e.session) && isTabId(e.tab)) row.href = tabHref(e.session, e.tab);
+        if ((e.kind === "blocked" || e.kind === "finished") && isSessionName(e.session) && isTabId(e.tab)) row.href = tabHref(e.session, e.tab); // [T9-fix2 M1e] the git kinds carry no tab
       }
       if (tag !== undefined) row.tag = tag;
       return row;

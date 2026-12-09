@@ -1,5 +1,6 @@
 // The config file (~/.config/herdr-webui/config.json): strictly validated, unknown keys are errors.
 import { existsSync, readFileSync } from "node:fs";
+import { validateContainers, type ContainersConfig } from "./containersconfig.ts";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -14,6 +15,8 @@ export interface Config {
   sessionNamePrefix: string;
   /** [lc30-fix] Session-name PREFIXES that never produce alerts (the e2e throwaway sessions). [] watches everything. */
   alertIgnoreSessions: string[];
+  /** [lc35] The container-sessions config; absent = the feature is off (everything else unchanged). */
+  containers?: ContainersConfig;
   sessionPath: string;
   systemdRunBin: string;
   systemctlBin: string;
@@ -25,7 +28,7 @@ export interface Config {
 }
 
 const KEYS = ["port", "host", "allowExternalBind", "allowedOrigins", "allowedHosts", "herdrBin", "cookieSecure",
-  "sessionNamePrefix", "alertIgnoreSessions", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "pushSubject",
+  "sessionNamePrefix", "alertIgnoreSessions", "containers", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "pushSubject",
   "teamSetupDir", "teamAgentCap"];
 const SESSION_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const HOST_RE = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?$/;
@@ -105,6 +108,7 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
     || !alertIgnoreSessions.every((x) => typeof x === "string" && SESSION_PREFIX_RE.test(x) && x.length > 0)) {
     fail("alertIgnoreSessions", "must be a list of session-name prefixes (each matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$), at most 20 entries; [] watches everything");
   }
+  const containers = validateContainers(r.containers, home); // absent -> undefined; throws like the other keys; no disk access
   const sessionPath = get("sessionPath", defaultSessionPath(home, exists));
   if (typeof sessionPath !== "string" || sessionPath.length === 0 || sessionPath.length > 2048
     || sessionPath.split(":").some((d) => !isAbsolute(d))) {
@@ -138,7 +142,7 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
     port, host: host as string, allowExternalBind,
     allowedOrigins: stringList(r, "allowedOrigins", validOrigin, "must be a list of origins like https://hw.example.org (no path, no trailing slash)") ?? [],
     allowedHosts: stringList(r, "allowedHosts", validHost, "must be a list of host[:port] values") ?? [],
-    herdrBin, cookieSecure, sessionNamePrefix, alertIgnoreSessions, sessionPath, systemdRunBin, systemctlBin,
+    herdrBin, cookieSecure, sessionNamePrefix, alertIgnoreSessions, ...(containers !== undefined ? { containers } : {}), sessionPath, systemdRunBin, systemctlBin,
     ollamaKeyFile: ollamaKeyFile as string | undefined, claudeUsageFile: claudeUsageFile as string,
     pushSubject: pushSubject as string | undefined,
     teamSetupDir: teamSetupDir as string | undefined, teamAgentCap,

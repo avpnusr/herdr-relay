@@ -6,6 +6,7 @@
 import * as cliModule from "./herdr/cli.ts";
 import { SPAWN_TIMEOUT_MS, TIMEOUT_MS as CLI_TIMEOUT_MS } from "./herdr/cli.ts";
 import { herdrConfigRoot, requestOnce } from "./herdr/socket.ts";
+import { childEnv } from "./herdr/env.ts";
 import { isSessionName } from "./ids.ts";
 import type { Audit } from "./audit.ts";
 import type { Config } from "./config.ts";
@@ -17,6 +18,8 @@ import {
 import type { TeamService } from "./team.ts";
 import { teamPreflight } from "./teampreflight.ts";
 import { teamEnv } from "./team.ts";
+import type { ContainerWhy } from "../shared/containers.ts";
+import type { ContainerRuntime, ContainerStart } from "./containerruntime.types.ts";
 import { isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 import { readFile, readdir, readlink } from "node:fs/promises";
@@ -25,7 +28,10 @@ export interface SessionProgress {
   step: "server" | "workspace" | "agent" | "team" | "done" | "failed";
   code?: ErrorCode;
   path?: string;
-  why?: TeamWhy; // the fixed refusal token (start team spec)
+  why?: TeamWhy | ContainerWhy; // the fixed refusal token (start team spec + the container refusals)
+  /** [T7-fix m1] set for CONTAINER refusals: 'off'/'cap' exist in both why sets, the
+   *  client must not read a team text for a container refusal (T19 writes the texts). */
+  container?: true;
   team?: TeamResult; // the team step's outcome on done
 }
 
@@ -53,7 +59,7 @@ type Cli = Pick<typeof cliModule,
   | "agentStart" | "deleteSession" | "stopSession" | "unitNameFor">;
 
 export interface Lifecycle {
-  newSession(req: { name: string; cwd: string; team?: TeamRequest }, onProgress: ProgressFn, browserFp: string): Promise<void>;
+  newSession(req: { name: string; cwd: string; team?: TeamRequest; container?: true }, onProgress: ProgressFn, browserFp: string): Promise<void>;
   startSession(name: string, onProgress: ProgressFn, browserFp: string): Promise<void>;
   deleteSession(name: string, typedName: string, browserFp: string): Promise<void>;
   stopSession(name: string, typedName: string, browserFp: string): Promise<void>;
@@ -92,6 +98,8 @@ const UNIT_POLL_DEADLINE_MS = 5_000; // the unit must be active within 5 s
 const POLL_ATTEMPT_MS = 2_000; // one unitState attempt may straddle the deadline
 const PING_POLL_MS = 250; // Type=simple lies: active long before herdr listens
 const PING_DEADLINE_MS = 10_000; // the session socket must answer ping within 10 s
+const CTR_PROOF_POLL_MS = 200; // [BUG #5] the container post-spawn poll step (the debugger measured ~275 ms to the bind)
+const CTR_PROOF_DEADLINE_MS = 20_000; // the container init + herdr bind bound (the unit's own start timeout dominates)
 const LIST_ATTEMPT_MS = 2_000; // one list lookup inside the ping loop
 const PING_ATTEMPT_MS = 3_000; // one ping attempt inside the loop
 const CONFIRM_UNITSTATE_MS = 2_000; // the post-ping unit re-check
@@ -132,17 +140,8 @@ const REFUSAL_COOLDOWN_MS = 250; // in-mutex refusals before the spawn: one cook
  * hub's events.subscribe, a slow ping) adds a row with the same path and its own
  * inode - only __SO_ACCEPTCON (Flags 0x10000) rows in listening state (St 01) count.
  * A header line never matches; spaces are legal in paths. More than one = ambiguous. */
-export function unixInodesFor(unix: string, socket: string): string[] {
-  const out: string[] = [];
-  for (const line of unix.split("\n")) {
-    // Num RefCount Protocol Flags Type St Inode Path - the path is everything after the 7th field
-    const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!m || m[8] !== socket || !/^\d+$/.test(m[7])) continue;
-    if ((parseInt(m[4], 16) & 0x10000) === 0 || m[6] !== "01") continue; // not a listening row
-    out.push(m[7]);
-  }
-  return out;
-}
+export { unixInodesFor } from "./procunix.ts"; // [T9-fix nit] the parser moved; re-exported for the existing importers
+import { unixInodesFor } from "./procunix.ts";
 
 /** The 0::<path> cgroup line of a process, only when it ends EXACTLY with /<unit>
  * (a unit name that is a substring of another unit must never match). */
@@ -167,7 +166,9 @@ export function createLifecycle(deps: {
   clearTimer?: (handle: unknown) => void;
   rand?: () => string;
   /** Answers the session socket's ping with herdr's pong; the protocol is gated after the ownership proof. */
-  ping?: (socket: string) => Promise<unknown>;
+  /** [BUG #6] the optional env: a REACH socket needs XDG_CONFIG_HOME = its reach root
+   *  (checkSocketPath validates against the env's config root, never the host's). */
+  ping?: (socket: string, env?: NodeJS.ProcessEnv) => Promise<unknown>;
   /** PROVES the socket is served by our unit's processes; the default reads /proc. */
   owns?: (socket: string, mainPid: number, unit: string) => Promise<boolean>;
   /** Unified cgroup v2 present? The ownership proof needs it; without it no spawn happens. */
@@ -175,8 +176,10 @@ export function createLifecycle(deps: {
   audit: Audit;
   /** The team start feature (start team spec); absent = a team request is refused 'off'. */
   team?: TeamService;
+  /** [lc35] The container runtime (T7's seam): absent = the host behaviour, byte for byte. */
+  containers?: ContainerRuntime;
 }): Lifecycle {
-  const { cfg, hub, audit } = deps;
+  const { cfg, hub, audit, containers } = deps; // containers: the T7 seam, undefined = host-only
   const teamSvc = deps.team;
   const cli = { ...cliModule, ...deps.cli } as Cli;
   const fs: FsLike = deps.fs ?? {
@@ -194,7 +197,7 @@ export function createLifecycle(deps: {
   // the default ping returns herdr's pong; the PROTOCOL gate runs only after the
   // ownership proof (fix round 4: a pre-proof gate could have deleted a terminal
   // user's session that merely speaks another herdr version)
-  const ping = deps.ping ?? ((socket: string) => requestOnce<unknown>(socket, "ping", undefined, env));
+  const ping = deps.ping ?? ((socket: string, pingEnv?: NodeJS.ProcessEnv) => requestOnce<unknown>(socket, "ping", undefined, pingEnv ?? env));
   // who LISTENS on the socket? The inode(s) /proc/net/unix lists for the exact path
   // must be held by a process of OUR unit. herdr serves the api socket from a forked
   // child, so the candidates are the pids of the unit's own cgroup (read from the
@@ -339,8 +342,9 @@ export function createLifecycle(deps: {
       audit.log(event, { name, code: "ok", step: "done", ...(ctx.unit ? { unit: ctx.unit } : {}) }, fp);
     } catch (err) {
       const code = codeOf(err);
-      const why = (err as { why?: TeamWhy }).why;
-      h.finish({ step: "failed", code, ...(why !== undefined ? { why } : {}) });
+      const why = (err as { why?: TeamWhy | ContainerWhy }).why;
+      const container = (err as { container?: true }).container;
+      h.finish({ step: "failed", code, ...(why !== undefined ? { why } : {}), ...(container !== undefined ? { container } : {}) });
       audit.log(event, { name, code, step: ctx.step, ...(ctx.unit ? { unit: ctx.unit } : {}) }, fp);
       throw err;
     } finally {
@@ -400,7 +404,40 @@ export function createLifecycle(deps: {
   // after the ping we require the socket's inode to be held by a process of OUR
   // unit. Our own random-suffix unit only ever kills our cgroup, so stopping it is
   // always safe; their session is never stopped or deleted on this path.
-  const confirmOurs = async (unit: string, name: string, pid0: number): Promise<void> => {
+  const confirmOurs = async (unit: string, name: string, pid0: number, c?: ContainerStart): Promise<void> => {
+    if (c !== undefined) {
+      // [lc35] the container proof: the socket and the owns check come from the RUNTIME
+      // (the pinned reach, never listSessions' entry), and every failure is OURS - a
+      // broken container rolls back, it is never 'someone else's win'.
+      // [BUG #5] a REAL container needs ~0.3-1.5 s from the unit start to herdr's bind
+      // (entry.sh's forwarder wait): the runtime's post-spawn returns undefined while
+      // herdr is not listening yet - POLL with a bounded deadline like the host path's
+      // waitListedPing, never the one-shot ask that failed every real session start.
+      // The proof stays strict: a returned undefined keeps polling; a THROWN refusal
+      // (a poisoned mount, a malformed inspect) ends it at once.
+      const deadline = now() + CTR_PROOF_DEADLINE_MS;
+      for (;;) {
+        let sock: string | undefined;
+        try {
+          sock = await c.socket();
+        } catch {
+          throw new Error("failed"); // a thrown refusal: never retried
+        }
+        if (sock !== undefined) {
+          if (!(await c.owns(sock, pid0, unit))) throw new Error("failed"); // not our container: roll back
+          // [BUG #6] the reach socket lives OUTSIDE the host config root: checkSocketPath
+          // validates against the ENV's root, so the ping carries the reach env
+          // (XDG_CONFIG_HOME = the reach root) - the host XDG root would refuse the
+          // very socket the runtime just proved ours
+          const reach = await c.reach().catch(() => undefined);
+          const pong = await ping(sock, reach !== undefined ? { ...childEnv(process.env), XDG_CONFIG_HOME: reach.root } : undefined).catch(() => undefined) as { protocol?: unknown } | undefined;
+          if (Number(pong?.protocol) !== PROTOCOL) throw new Error("failed"); // our container, wrong herdr: roll back
+          return;
+        }
+        if (now() >= deadline) throw new Error("failed"); // the init never came up
+        await sleep(CTR_PROOF_POLL_MS);
+      }
+    }
     const pinged = await waitListedPing(name);
     const st = await withTimeout(cli.unitState(cfg.systemctlBin, unit), CONFIRM_UNITSTATE_MS).catch(() => ({ active: false, mainPid: 0 }));
     if (!(st.active && st.mainPid === pid0)) {
@@ -503,7 +540,7 @@ export function createLifecycle(deps: {
         throw err;
       }
       // a fixed-token refusal: the code reaches the ws layer, the why reaches the client (B5)
-      const refuse = (code: ErrorCode, why: TeamWhy): never => { throw Object.assign(new Error(code), { why }); };
+      const refuse = (code: ErrorCode, why: TeamWhy | ContainerWhy, container?: true): never => { throw Object.assign(new Error(code), { why, ...(container !== undefined ? { container } : {}) }); }; // [lc35] the container refusals share the fixed-token why channel
       const teamSvcRef = teamSvc;
       return track(runLocked("session_new", req.name, fp, onProgress, async (h) => {
       const guard = () => { if (h.aborted()) throw new Error("timeout"); }; // the ceiling fired: stop
@@ -512,6 +549,18 @@ export function createLifecycle(deps: {
         guard();
         if (list.some((s) => s.name === req.name)) throw new Error("exists");
         if (list.filter((s) => s.running).length >= MAX_RUNNING || list.length >= MAX_TOTAL) throw new Error("limit");
+        // [T7-fix M1] a container session is NOT in the host list and has NO dir under the
+        // real root (A2): the list/dir checks below cannot see it - the mode file is the
+        // only witness, and it is checked for BOTH a host and a container new. A podman
+        // entry means a container session owns the name (running or stopped): exists.
+        // [T7-fix2 m3] a refused (corrupt/unreadable) file fails closed for NEW too - and
+        // VISIBLY: the audit row + why 'mode' + the container discriminator (T19 shows it).
+        const m = containers?.mode(req.name);
+        if (m === "podman") throw new Error("exists");
+        if (m === "refused") {
+          audit.log("session_new_refused", { name: req.name, reason: "mode" }, fp);
+          refuse("failed", "mode", true);
+        }
         const dir = sessionDir(req.name);
         if (!isAbsolute(dir)) throw new Error("failed"); // neither XDG_CONFIG_HOME nor HOME: fail closed
         try {
@@ -532,6 +581,15 @@ export function createLifecycle(deps: {
         if (!st.isDirectory()) throw new Error("bad_request");
         await fs.access(resolved, X_OK).catch(() => { throw new Error("bad_request"); });
         guard();
+
+        // [lc35] the container refusals BEFORE anything spawns: off, team_container. The
+        // mode/refused verdicts live in the start path too (a new session may hit a
+        // RECYCLED name with a stale/corrupt entry). team_container fires BEFORE the
+        // team pre-flight: it outranks even 'off'.
+        if (req.container === true) {
+          if (containers === undefined) refuse("bad_request", "off", true);
+          if (req.team !== undefined) refuse("bad_request", "team_container", true); // begin is never called
+        }
 
         // --- the team pre-flight (start team spec): every foreseeable refusal happens HERE,
         // BEFORE the server exists, so a refusal leaves no unit, no session, no budget spent.
@@ -560,11 +618,27 @@ export function createLifecycle(deps: {
         h.emit({ step: "server" });
         const unit = cli.unitNameFor(req.name, rand);
         h.unit(unit);
+        // [T7-fix m2] begin runs BEFORE h.armed(): a begin refusal (cap/root/mode/net)
+        // spends no cooldown, arms no short guard penalty and stops no unit - nothing was started.
+        // [lc35] begin (mode entry + session dir + net unit) still runs BEFORE spawnServer.
+        let c: ContainerStart | undefined;
+        if (req.container === true) {
+          try {
+            c = await containers!.begin({ kind: "new", name: req.name, unit, cwd: resolved, fp });
+          } catch (err) {
+            throw Object.assign(err as Error, { container: true }); // [T7-fix m1] the discriminator rides the why channel
+          }
+        }
         h.armed(); // from here on the op started something: the cooldown applies
         try {
-          await cli.spawnServer(spawnOpts(req.name, unit));
+          await cli.spawnServer(c !== undefined ? { ...spawnOpts(req.name, unit), container: c.spec, containerDataDir: c.dataDir } : spawnOpts(req.name, unit));
+          // [A1-confirmed] the NET unit starts AFTER the container unit exists (BindsTo
+          // needs it): a failure throws why:'net' and this catch stops the running
+          // container + rolls everything back - no container unit, no net unit, no dir
+          if (c !== undefined) await c.afterSpawn();
         } catch (err) {
           await stopUnitQuiet(unit); // always: a queued start job is cancelled by stop
+          if (c !== undefined) await c.failed().catch(() => {}); // the best-effort rollback AFTER the unit stop
           throw err;
         }
         let agentOk = false; // once the agent step resolved, there is NEVER a cleanup
@@ -574,31 +648,48 @@ export function createLifecycle(deps: {
           // (Type=simple lies about readiness), and the socket must be PROVEN ours
           const pid0 = await pollUnitPid(unit); // handles its own exists + stop of our dead unit
           guard();
-          await confirmOurs(unit, req.name, pid0);
+          // [lc35] a container session: confirmOurs uses the runtime's socket + owns
+          await confirmOurs(unit, req.name, pid0, c);
+          guard();
+          const reach = c !== undefined ? await c.reach() : undefined;
           guard();
           h.step("workspace");
           h.emit({ step: "workspace", path: resolved });
-          const ws = await withTimeout(cli.workspaceCreate(cfg.herdrBin, req.name, resolved, req.name), WORKSPACE_MS);
+          const ws = await withTimeout(cli.workspaceCreate(cfg.herdrBin, req.name, resolved, req.name, reach), WORKSPACE_MS);
           guard();
           h.step("agent");
           h.emit({ step: "agent" });
           try {
-            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined), AGENT_MS);
+            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach), AGENT_MS);
           } catch (err) {
             throw codeOf(err) === "timeout" ? err : new Error("agent_unavailable");
           }
           agentOk = true;
           // no guard here: the ceiling may have fired mid-agent; the session is fully
           // created with pi running, and it must survive even a failed: timeout request
-        } catch (err) {
+        } catch (err0) {
+          let err = err0 as Error;
+          // [T7-fix m1a] for a container, pollUnitPid's 'exists' means OUR unit died
+          // quickly - confirmOurs never says exists for containers - so it is a failed
+          // start that must roll back, never 'someone else's win'
+          if (codeOf(err) === "exists" && c !== undefined) err = new Error("failed");
           if (codeOf(err) === "exists") throw err; // someone else's win: nothing of theirs touched
           if (h.aborted() && !agentOk) {
             // after an abort only OUR unit may be stopped, never a session delete
             await stopUnitQuiet(unit);
+            if (c !== undefined) await c.failed().catch(() => {}); // [T7-fix m1b] the abort leaks no entry, dir or net unit
             audit.log("session_new_cleanup", { name: req.name, unit, cleanup: "aborted" }, fp);
             throw err;
           }
           if (agentOk) throw err; // the healthy session stays, whatever happens now
+          // [T7-fix2 m1] the container's UNIT stops BEFORE the runtime rollback: failed()
+          // removes the dir/reach/net unit, and a still-RUNNING container would rewrite
+          // through them (subuid files fail to remove, the container still writes). The
+          // host path is untouched: cleanupNew stops the unit as it always did.
+          if (c !== undefined) {
+            await stopUnitQuiet(unit);
+            await c.failed().catch(() => {}); // the runtime rollback, THEN the dir cleanup
+          }
           const outcome = await cleanupNew(req.name, unit, dir);
           audit.log("session_new_cleanup", { name: req.name, unit, cleanup: outcome }, fp);
           throw err;
@@ -708,12 +799,25 @@ export function createLifecycle(deps: {
       }
       return track(runLocked("session_start", name, fp, onProgress, async (h) => {
         const guard = () => { if (h.aborted()) throw new Error("timeout"); };
-        const list = await cli.listSessions(cfg.herdrBin);
+        // [T7-fix M1b] the mode verdict FIRST: a 'refused' (corrupt/unreadable) file fails
+        // closed and is audited before ANY list work; a 'podman' name never falls into
+        // the host branch. [lc35] 'podman' goes through the runtime; 'host' is today's code.
+        const mode = containers?.mode(name) ?? "host";
+        if (mode === "refused") {
+          audit.log("session_start_refused", { name, reason: "mode" }, fp);
+          throw new Error("failed");
+        }
+        const hostList = await cli.listSessions(cfg.herdrBin);
         guard();
+        // [T7-fix M1b] the MERGED lookup: a container session is NOT in the host list
+        // (A2) - without the merge a podman start would answer not_found in production.
+        // [T7-fix2 nit] the runtime's list goes FIRST: a container entry wins the lookup.
+        // The LIMITS stay host-only (the container cap lives in begin).
+        const list = mode === "podman" && containers !== undefined ? [...containers.list(), ...hostList] : hostList;
         const entry = list.find((s) => s.name === name);
         if (!entry) throw new Error("not_found");
         if (entry.running) throw new Error("exists");
-        if (list.filter((s) => s.running).length >= MAX_RUNNING) throw new Error("limit");
+        if (hostList.filter((s) => s.running).length >= MAX_RUNNING) throw new Error("limit");
         if (!cgroupV2()) throw new Error("failed");
         h.step("server");
         h.emit({ step: "server" });
@@ -721,20 +825,33 @@ export function createLifecycle(deps: {
         h.unit(unit);
         h.armed();
         let spawned = false;
+        let c: ContainerStart | undefined;
         try {
-          await cli.spawnServer(spawnOpts(name, unit));
+          if (mode === "podman" && containers !== undefined) {
+            try {
+              c = await containers.begin({ kind: "start", name, unit, fp });
+            } catch (err) {
+              throw Object.assign(err as Error, { container: true }); // [T7-fix2 m4] the discriminator rides the why channel
+            }
+          }
+          await cli.spawnServer(c !== undefined ? { ...spawnOpts(name, unit), container: c.spec, containerDataDir: c.dataDir } : spawnOpts(name, unit));
+          if (c !== undefined) await c.afterSpawn(); // [A1-confirmed] BindsTo needs the container unit up
           spawned = true;
           guard();
           const pid0 = await pollUnitPid(unit);
           guard();
-          await confirmOurs(unit, name, pid0);
+          await confirmOurs(unit, name, pid0, c);
           guard();
-        } catch (err) {
+        } catch (err0) {
+          // [T7-fix2 m4] for a container, pollUnitPid's 'exists' means OUR unit died
+          // quickly (confirmOurs never says exists for containers): a failed start that
+          // must roll back, exactly like the new path - never 'someone else's win'
+          let err = err0 as Error;
+          if (codeOf(err) === "exists" && c !== undefined) err = new Error("failed");
           // a spawn failure may still have queued the job: a live unit of ours is stopped;
           // the session dir existed before, so it is never deleted either way
-          // exists verdicts handled their own (or no) cleanup; everything else stops
-          // our unit - a queued start job is cancelled by stop, a broken server dies
           if (codeOf(err) !== "exists") await stopUnitQuiet(unit);
+          if (c !== undefined) await c.failed().catch(() => {}); // net unit + reach; the runtime keeps a 'start' entry
           throw err;
         }
         h.step("done");
@@ -751,12 +868,23 @@ export function createLifecycle(deps: {
         throw err;
       }
       return track(runLocked("session_delete", name, fp, () => Promise.resolve(), async () => {
-        const list = await cli.listSessions(cfg.herdrBin); // the fresh list is the truth
+        // [T7-fix M1c] the mode decides the delete: a podman name is removed by the RUNTIME
+        // (no-follow dir removal + agent home + env file, the mode entry LAST) - never
+        // cli.deleteSession, which would run against the real root. The lookup merges the
+        // runtime's list (a container session is not in the host list, A2).
+        const mode = containers?.mode(name) ?? "host";
+        const hostList = await cli.listSessions(cfg.herdrBin); // the fresh list is the truth
+        const list = mode === "podman" && containers !== undefined ? [...containers.list(), ...hostList] : hostList; // the runtime's list FIRST
         const entry = list.find((s) => s.name === name);
         if (!entry) throw new Error("not_found");
         if (entry.running) throw new Error("forbidden"); // stop first: never delete a running session
         if (entry.default) throw new Error("forbidden"); // herdr's default flag, never the literal name
-        await cli.deleteSession(cfg.herdrBin, name);
+        if (mode === "podman" && containers !== undefined) {
+          await containers.remove(name); // the dirs first, the mode entry LAST (remove's contract)
+        } else {
+          await cli.deleteSession(cfg.herdrBin, name);
+          if (containers !== undefined) await containers.forget(name).catch(() => {}); // a stale entry of a host name, LAST
+        }
         hub.refresh(); // the list must show the deletion at once
       }));
     },
@@ -789,7 +917,33 @@ export function createLifecycle(deps: {
       stopInFlight.add(name);
       const op = (async () => {
         try {
-          await cli.stopSession(cfg.herdrBin, name); // herdr refuses a missing session: not_found
+          // [T7-fix m2] the mode decides the path: a podman session stops herdr through
+          // the reach; stopped() (net unit, proxy dir, reach dir, guardStop) runs in a
+          // finally so a failed herdr stop leaks nothing. A BROKEN reach (reachOf
+          // undefined for a podman name) falls back to stopping the container UNIT
+          // directly - never the host path, which would run against the real root.
+          const m = containers?.mode(name);
+          if (m === "podman") {
+            const r = containers!.reachOf(name);
+            try {
+              if (r !== undefined) {
+                await cli.stopSession(cfg.herdrBin, name, { root: r.root, dataDir: r.dataDir }).catch(async (err) => {
+                  // [T7-fix2 m2] a FAILED herdr stop leaves the container running: stop
+                  // its unit directly as the fallback, then let the error surface
+                  await containers!.stopUnit(name).catch(() => {});
+                  throw err;
+                }); // through the reach
+              } else {
+                // [T7-fix M1e] the reach is gone: stop the container unit directly - the
+                // runtime's fallback; never the host stop path (it would hit the real root)
+                await containers!.stopUnit(name);
+              }
+            } finally {
+              await containers!.stopped(name).catch(() => {}); // ALWAYS: no net-unit/reach leak
+            }
+          } else {
+            await cli.stopSession(cfg.herdrBin, name); // the host path, byte for byte
+          }
           hub.refresh(); // the list must show the stopped session at once
         } finally {
           stopInFlight.delete(name);

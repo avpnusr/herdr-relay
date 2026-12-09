@@ -638,3 +638,23 @@ a.activity-row:hover { background: var(--hover); }
 .drawer-toggle { position: relative; }
 .drawer-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--accent); }
 /* end activity entries */
+
+/* attach picture (attach picture spec rev 2): the row under the reply textarea. The file input is visually hidden but focusable (the label is the control); every colour is a token. */
+.attach-pick { position: relative; display: inline-flex; align-items: center; align-self: flex-start; min-height: var(--tap); margin: 0; padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--fg); font-size: var(--fs-md); cursor: pointer; }
+.attach-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.attach-note { margin: 0; flex: 1 1 12em; min-width: 0; } /* small muted text from .hint; wraps below the button on a narrow phone */
+.attach-pick[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.attach-pick:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.attach-input { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; opacity: 0; overflow: hidden; }
+.reply-dialog .attach-status { margin: 0; overflow-wrap: anywhere; }
+.reply-dialog .attach-status[data-kind="error"] { color: var(--danger); }
+.reply-dialog .attach-status[data-kind="ok"] { color: var(--st-done); }
+/* end attach picture */
+
+/* container sessions (container sessions spec rev 2): the sidebar tag and the New session row. Tokens only. */
+.container-tag { flex: none; padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
+.row.selected .container-tag { color: var(--on-sel); border-color: var(--on-sel); background: transparent; }
+.container-choice { display: flex; align-items: center; gap: var(--space-2); min-height: var(--tap); margin: 0; font-size: var(--fs-md); color: var(--fg); }
+.container-choice input { width: auto; min-height: 0; flex: none; }
+.container-hint { margin: 0; overflow-wrap: anywhere; }
+/* end container sessions */

@@ -6,7 +6,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentStart, deleteSession, listSessions, spawnServer, stopSession, stopUnit, unitNameFor, unitState, workspaceCreate } from "./cli.ts";
+import { agentStart, deleteSession, listSessions, paneProcessInfo, spawnServer, stopSession, stopUnit, unitNameFor, unitState, workspaceCreate } from "./cli.ts";
+import { podmanRunArgv } from "../podmanargv.ts";
+import { setReachDataDir } from "./cli.ts";
 import { childEnv } from "./env.ts";
 import { isPaneId, isSessionName, isUnitName } from "../ids.ts";
 
@@ -39,6 +41,7 @@ const sessions = [
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "herdr-cli-"));
+  setReachDataDir(join(dir, "appdata")); // the trusted data dir: the reach rows build roots under <it>/r/<hex>
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");
   chmodSync(fakeBin, 0o755);
@@ -321,4 +324,109 @@ test("agentStart leadName: valid, the argv ends -- --name <session>.lead; invali
     await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, bad), /failed/, JSON.stringify(bad));
     assert.equal(argvLog().length, n, `nothing spawned for ${JSON.stringify(bad)}`);
   }
+});
+
+// --- [lc35] T4: the container shape (GUARD: the rows above are the byte-for-byte host argv) ---
+
+test("spawnServer with a container spec builds the hardened unit argv", async () => {
+  writeSd({ argvLog: join(dir, "sdargv.jsonl") });
+  const envFile = join(dir, "appdata", "container-env", "webui-test-1.env");
+  const spec = podmanRunArgv({
+    podmanBin: "/usr/bin/podman",
+    name: "webui-test-1",
+    unit: "herdr-webui-webui-test-1-0123abcd.service",
+    uid: 1000,
+    gid: 1000,
+    instance: "abcd1234",
+    image: "localhost/herdr-webui-agent",
+    limits: { memory: "2g", cpus: 2, pids: 4096 },
+    mounts: [{ src: "/proj", dst: "/proj", ro: false }],
+    envFile,
+  });
+  await spawnServer({ ...spawnOpts(), container: spec, containerDataDir: join(dir, "appdata") });
+  let rec = sdLog().at(-1)!;
+  assert.equal(rec.mode, "systemd-run");
+  assert.ok(rec.argv.includes("--property=StandardError=journal"), "the container unit props");
+  assert.ok(rec.argv.includes("--property=TimeoutStopSec=20"));
+  assert.ok(!rec.argv.includes("--property=TimeoutStopSec=15s"), "the host timeout does not ride along");
+  assert.ok(!rec.argv.includes("--setenv=XDG_CONFIG_HOME"), "the container sets its env inside");
+  const dash = rec.argv.indexOf("--");
+  assert.equal(rec.argv[dash + 1], "/usr/bin/podman");
+  assert.equal(rec.argv[dash + 2], "run");
+  assert.equal(rec.argv.at(-1), "webui-test-1");
+  assert.ok(rec.argv.includes("--setenv=HOME"), "the name-only HOME without podmanHome");
+  // with podmanHome the value rides along
+  await spawnServer({ ...spawnOpts(), container: { ...spec, podmanHome: "/home/u" }, containerDataDir: join(dir, "appdata") });
+  rec = sdLog().at(-1)!;
+  assert.ok(rec.argv.includes("--setenv=HOME=/home/u"), "HOME carries the podman home");
+  // a spec whose argv fails the scan rejects WITHOUT spawning (the fake's log stays empty)
+  const n = sdLog().length;
+  writeSd({ argvLog: join(dir, "sdargv.jsonl") });
+  await assert.rejects(spawnServer({ ...spawnOpts(), container: { ...spec, argv: [...spec.argv, "--privileged"] }, containerDataDir: join(dir, "appdata") }), /failed/);
+  assert.equal(sdLog().length, n, "nothing was spawned");
+  // m2: a forged env-file path (the spec's own path differs from the DERIVED one) rejects
+  await assert.rejects(spawnServer({ ...spawnOpts(), container: spec }), /failed/, "no containerDataDir: no derived path can match");
+  const forgedArgv = spec.argv.map((a) => (a === envFile ? "/other/path.env" : a));
+  await assert.rejects(spawnServer({ ...spawnOpts(), container: { ...spec, argv: forgedArgv }, containerDataDir: join(dir, "appdata") }), /failed/, "a forged env file in the argv");
+  // a dataDir that derives a DIFFERENT expected path also rejects
+  await assert.rejects(spawnServer({ ...spawnOpts(), container: spec, containerDataDir: join(dir, "otherdata") }), /failed/, "a dataDir mismatch");
+  // m2: forged unitProps (an ExecStartPre injection) reject
+  const badProps = { ...spec, unitProps: ["--property=StandardError=journal", "--property=ExecStartPre=/bin/evil"] };
+  await assert.rejects(spawnServer({ ...spawnOpts(), container: badProps, containerDataDir: join(dir, "appdata") }), /failed/, "forged unitProps");
+  assert.equal(sdLog().length, n, "still nothing was spawned");
+});
+
+test("GUARD: the host argv without a container is unchanged by the option's existence", async () => {
+  writeSd({ argvLog: join(dir, "sdargv.jsonl") });
+  await spawnServer(spawnOpts());
+  const rec = sdLog().at(-1)!;
+  assert.deepEqual(rec.argv, specArgv({ unit, path: "/usr/bin:/bin", lang: true, xdg: process.env.XDG_CONFIG_HOME }), "byte for byte");
+  assert.ok(rec.argv.includes("--property=TimeoutStopSec=15s"), "the host timeout stays");
+});
+
+// --- [lc35] T5: the per-session reach root threading (A2: /proc/<pid>/root is NEVER accepted) ---
+
+test("a cfgRoot points the child's XDG_CONFIG_HOME at the session's own state; the host default without one", async () => {
+  // a SECOND fake state under a temp reach root: its argvLog proves the child read THAT state
+  const dataDirApp = join(dir, "appdata");
+  const reach = { root: join(dataDirApp, "r", "abcd1234"), dataDir: dataDirApp }; // the trusted dir: matches setReachDataDir(dir/appdata)
+  mkdirSync(join(reach.root, "herdr-webui"), { recursive: true });
+  const argv2 = join(dir, "argv2.jsonl");
+  writeFileSync(join(reach.root, "herdr-webui", "fakeherdr-state.json"), JSON.stringify({ pidFile: join(dir, "pids.txt"), argvLog: argv2, sessions }));
+  const before = argvLog().length;
+  await stopSession(fakeBin, "webui-test-1", reach);
+  assert.ok(existsSync(argv2), "the child found the state under the reach root");
+  assert.deepEqual(JSON.parse(readFileSync(argv2, "utf8").trim()), ["session", "stop", "webui-test-1", "--json"]);
+  assert.equal(argvLog().length, before, "the DEFAULT state was not touched");
+  // workspaceCreate and agentStart and paneProcessInfo carry it too
+  await workspaceCreate(fakeBin, "webui-test-1", "/tmp", "w", reach);
+  assert.ok(JSON.parse(String(readFileSync(argv2, "utf8").trim().split("\n").at(-1))).includes("workspace"), "workspaceCreate through the reach root");
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 20_000, undefined, reach);
+  await paneProcessInfo(fakeBin, "webui-test-1", "w1:p1", reach);
+  // without a cfgRoot: the default state (byte for byte today)
+  await stopSession(fakeBin, "webui-test-1");
+  assert.equal(argvLog().length, before + 1, "the default root still works (only the last call used it)");
+});
+
+test("a /proc/<pid>/root shape, a relative path and /etc are refused before any spawn", async () => {
+  const n = argvLog().length;
+  const dataDirApp = join(dir, "appdata");
+  const reachWith = (root: string) => ({ root, dataDir: dataDirApp });
+  for (const bad of [
+    "/proc/4242/root/cfg", "/proc/1/root", "/proc/0/root/cfg", "/proc/4242/root/cfg/../x", "relative", "", "/etc",
+    "/proc/self/root/cfg", "/proc/42/task/42/root/d/r/abcd1234", "/proc/42/cwd/r/abcd1234",
+    "//proc/1/root/cfg", "/proc/1/./root/cfg",
+    join(dir, "proj", "r", "abcd1234"), // a lookalike under a project dir: not the dataDir's prefix
+    join(dataDirApp, "r", "xyz"), // not 8 hex
+    join(dataDirApp, "r", "abcd1234") + "/", // a trailing slash: not normalised
+  ]) {
+    await assert.rejects(stopSession(fakeBin, "webui-test-1", reachWith(bad)), /failed/, `reach root ${JSON.stringify(bad)}`);
+  }
+  await assert.rejects(workspaceCreate(fakeBin, "webui-test-1", "/tmp", "w", reachWith("/proc/42/root/cfg")), /failed/);
+  await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 20_000, undefined, reachWith("/proc/42/root/cfg")), /failed/);
+  await assert.rejects(paneProcessInfo(fakeBin, "webui-test-1", "w1:p1", reachWith("/proc/42/root/cfg")), /failed/);
+  assert.equal(argvLog().length, n, "nothing was spawned");
+  // an empty string is not a root
+  await assert.rejects(stopSession(fakeBin, "webui-test-1", reachWith("")), /failed/);
+  // a reach whose dataDir does not exist still refuses (the root must be exactly under it)
 });

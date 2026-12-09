@@ -1,10 +1,11 @@
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStreamManager, type StreamManager } from "./streams.ts";
+import { setReachDataDir } from "./herdr/cli.ts";
 import { createAudit, type Audit } from "./audit.ts";
 import type { Hub } from "./hub.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
@@ -88,6 +89,7 @@ function newManager(
   audit?: Audit,
   limits?: Record<string, number>,
   sizeFn?: (session: string, pane: string) => Promise<{ cols: number; rows: number } | undefined>,
+  containerSize?: (session: string, pane: string) => Promise<{ cols: number; rows: number } | undefined> | undefined,
 ): StreamManager {
   const mgr = createStreamManager({
     bin: fakeBin,
@@ -95,6 +97,7 @@ function newManager(
     audit: audit ?? createAudit(() => {}),
     limits: limits as any,
     livePtySize: sizeFn, // undefined -> the real lookup against the fake binary
+    ...(containerSize !== undefined ? { containerSize } : {}),
   });
   managers.push(mgr);
   return mgr;
@@ -111,6 +114,7 @@ const framesOf = (msgs: ServerMsg[], sid: number) =>
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "herdr-streams-"));
+  setReachDataDir(join(dir, "appdata")); // node --test runs each FILE in its own process: this is the only trusted dir here
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");
   chmodSync(fakeBin, 0o755);
@@ -561,6 +565,25 @@ test("applied sizes are pruned when the session's instance changes", async () =>
   assert.deepEqual(spawnsOf("control").at(-1), ["--session", "webui-test-1", "terminal", "session", "control", "w1:p1", "--cols", "100", "--rows", "30"], "the old instance's applied size was pruned, not reused");
 });
 
+test("T10-fix m3: a container session NEVER falls back to the host sizer - containerSize resolving undefined means NO size, not the host lookup", async () => {
+  // the T17 contract: containerSize returns a PROMISE (resolving undefined) for every
+  // podman-mode session, keyed on containers.mode(name), never on runtime state
+  let hostCalled = 0;
+  const mgr = newManager(fakeHub(), createAudit(() => {}), undefined, async () => {
+    hostCalled += 1;
+    return { cols: 111, rows: 11 };
+  }, async () => Promise.resolve(undefined)); // containerSize: present, resolves undefined
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control confirmed");
+  await until(() => spawnsOf("control").length >= 1, 3000, "control child booted");
+  assert.equal(hostCalled, 0, "the HOST sizer is never consulted for a container session");
+  const spawn = spawnsOf("control").at(-1)!;
+  assert.ok(!spawn.includes("111"), "the host sizer's value never leaked into the spawn");
+});
+
 test("take control keeps the pane's real pty size; size_source pty is audited", async () => {
   const lines: string[] = [];
   let calls = 0;
@@ -579,6 +602,46 @@ test("take control keeps the pane's real pty size; size_source pty is audited", 
   await until(() => lines.some((l) => l.includes('"take_control"')), 3000, "audited on confirmation");
   const entry = lines.map((l) => JSON.parse(l)).find((r) => r.event === "take_control");
   assert.equal(entry.size_source, "pty");
+});
+
+test("BUG #10: a re-take spawns at the APPLIED fit size, never a lagging pty read (the host livePtySize decoy)", async () => {
+  // [the debugger's e2e shape] take_control (the pty read) -> fit_resize 146x46 (the
+  // page's fill) -> take_control again from the SAME connection: the second control
+  // child must start at 146x46 - the pty read here is a STALE decoy (119x40) exactly as
+  // the container read lagged the fit its child was killed before applying
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 119, rows: 40 }));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control confirmed");
+  await until(() => spawnsOf("control").length >= 1, 3000, "the first control child booted");
+  assert.deepEqual(spawnsOf("control").at(-1), ["--session", "webui-test-1", "terminal", "session", "control", "w1:p1", "--cols", "119", "--rows", "40"], "the FIRST take uses the pty read");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  a.conn.resize(1, lease, 146, 46);
+  await until(() => a.msgs.some((m) => m.t === "term.frame" && m.bytes === b64("resize 146x46")), 3000, "fit applied");
+  a.conn.control(1, false); // the re-take (the user's click after the fill's own take)
+  await until(() => spawnsOf("control").length >= 2, 3000, "the second control child booted");
+  assert.deepEqual(spawnsOf("control").at(-1), ["--session", "webui-test-1", "terminal", "session", "control", "w1:p1", "--cols", "146", "--rows", "46", "--takeover"], "[BUG #10] the re-take spawns at the APPLIED fit size, not the stale pty decoy");
+});
+
+test("BUG #10: a CONTAINER re-take spawns at the APPLIED fit size, never the stale container pty read (the 119x40 decoy)", async () => {
+  // the same flow through the CONTAINER sizer: containerSize resolves the stale decoy
+  // (the containerPaneSize read lagging the fit), the re-take must still spawn at the fit
+  const mgr = newManager(fakeHub(), undefined, undefined, undefined, async () => ({ cols: 119, rows: 40 }));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control confirmed");
+  await until(() => spawnsOf("control").length >= 1, 3000, "the first control child booted");
+  assert.deepEqual(spawnsOf("control").at(-1), ["--session", "webui-test-1", "terminal", "session", "control", "w1:p1", "--cols", "119", "--rows", "40"], "the FIRST take uses the container pty read");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  a.conn.resize(1, lease, 146, 46);
+  await until(() => a.msgs.some((m) => m.t === "term.frame" && m.bytes === b64("resize 146x46")), 3000, "fit applied");
+  a.conn.control(1, false);
+  await until(() => spawnsOf("control").length >= 2, 3000, "the second control child booted");
+  assert.deepEqual(spawnsOf("control").at(-1), ["--session", "webui-test-1", "terminal", "session", "control", "w1:p1", "--cols", "146", "--rows", "46", "--takeover"], "[BUG #10] the container re-take spawns at the APPLIED fit size, not the stale container pty read");
 });
 
 test("without a live pty size control falls back applied then estimate, each audited", async () => {
@@ -739,4 +802,41 @@ test("the attach-refusal path is rate-limited too: rapid repeated external-attac
   }
   await sleep(200);
   assert.equal(lines.filter((l) => l.includes("take_control_refused")).length, 1, "rate-limited to one line per pane per 30 s");
+});
+
+// --- [lc35] T6: a container session's stream child gets the reach root (reachOf read once) ---
+
+test("a stream for a session with reachOf spawns the child with the reach env (XDG_CONFIG_HOME read once)", async () => {
+  // a SECOND fake state under the reach root: its own argvLog proves the child read THAT state
+  const reachRoot = join(dir, "appdata", "r", "abcd1234");
+  mkdirSync(join(reachRoot, "herdr-webui"), { recursive: true });
+  const argv2 = join(dir, "argv2.jsonl");
+  writeFileSync(join(reachRoot, "herdr-webui", "fakeherdr-state.json"), JSON.stringify({ pidFile: join(dir, "pids.txt"), argvLog: argv2, frames: [] }));
+  let calls = 0;
+  const mgr = createStreamManager({
+    bin: fakeBin,
+    hub: fakeHub() as unknown as Hub,
+    audit: createAudit(() => {}),
+    reachOf: (session: string) => {
+      calls++;
+      if (session === "webui-test-1") return { root: reachRoot, dataDir: join(dir, "appdata") };
+      return undefined;
+    },
+  });
+  managers.push(mgr);
+  const { conn } = connect(mgr);
+  const ok = conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  assert.equal(ok, true);
+  await until(() => existsSync(argv2), 3000, "the stream child logged under the reach root");
+  const logged = JSON.parse(readFileSync(argv2, "utf8").trim());
+  assert.ok(logged[0] === "--session" && logged[1] === "webui-test-1" && logged[2] === "terminal", "the child runs under the reach root");
+  // a second stream of the SAME session: reachOf is read once per spawn (calls grows)
+  const ok2 = conn.open(2, "webui-test-1", "w1:p1", "inst-1");
+  assert.equal(ok2, true);
+  conn.close(1);
+  conn.close(2);
+  mgr.closeAll();
+  assert.equal(calls, 2, "reachOf is read exactly once per spawn (two spawns -> two calls)");
+  // clean the reach state so later tests are not confused
+  rmSync(join(reachRoot, "herdr-webui"), { recursive: true, force: true });
 });

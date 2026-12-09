@@ -46,6 +46,23 @@ const WINDOWS = ["5h", "7d"] as const;
 const WINDOW_SEC = { "5h": 18_000, "7d": 604_800 } as const;
 const MIN_ELAPSED = 0.05;
 
+/**
+ * A Claude window as it is NOW. The numbers come from response headers, so no new request means no new reading: after `resetsAt` has passed the file still holds the old
+ * utilization, but the window is KNOWN to have reset (a new one starts empty; the server treats a past resetsAt the same way). Such a window counts as 0 used and is flagged `reset`.
+ * undefined = no usable reading (a missing or NaN utilization), as before. A window without a reset time is unchanged. Every consumer goes through this one function.
+ */
+export interface WindowNow { utilization: number; resetsAt?: number; reset: boolean }
+export function windowAt(w: ClaudeWindow | undefined, nowMs: number): WindowNow | undefined {
+  if (!w || !Number.isFinite(w.utilization)) return undefined;
+  const hasReset = w.resetsAt !== undefined && Number.isFinite(w.resetsAt);
+  if (hasReset && (w.resetsAt as number) * 1000 <= nowMs) return { utilization: 0, resetsAt: w.resetsAt as number, reset: true };
+  return { utilization: w.utilization, ...(hasReset ? { resetsAt: w.resetsAt as number } : {}), reset: false };
+}
+
+export const RESET_NOTE = "Reset; the next reading arrives with the next Claude request.";
+/** A reset time as the device shows times (weekday, its 12/24 h): the chip's aria and the panel rows use this one format. */
+export const localTime = (ms: number): string => new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+
 export interface Pace { used: number; elapsed: number; projected: number; fast: boolean; reached: boolean; toLimitSec?: number; beforeResetSec?: number }
 
 /**
@@ -76,15 +93,18 @@ function formatSpan(sec: number): string {
 
 /** The elapsed share of the window for the bar's tick, as `{ tick }`; empty while there is no pace verdict. */
 export function paceTick(w: ClaudeWindow | undefined, k: typeof WINDOWS[number], nowMs: number): { tick?: number } {
-  const p = w && pace(w.utilization, w.resetsAt, WINDOW_SEC[k], nowMs / 1000);
-  return p ? { tick: p.elapsed } : {};
+  const x = windowAt(w, nowMs);
+  const p = x && !x.reset && pace(x.utilization, x.resetsAt, WINDOW_SEC[k], nowMs / 1000);
+  return p ? { tick: p.elapsed } : {}; // a reset window has no pace
 }
 
 /** The plain sentence about the pace of one Claude window (panel and aria); undefined without a reset time or reading. */
 export function paceSentence(w: ClaudeWindow | undefined, k: typeof WINDOWS[number], nowMs: number): string | undefined {
-  if (!w || !Number.isFinite(w.utilization) || w.resetsAt === undefined || !Number.isFinite(w.resetsAt)) return undefined;
-  if (w.utilization >= 1) return `Limit reached, resets ${formatResetIn(nowMs, w.resetsAt * 1000)}.`;
-  const p = pace(w.utilization, w.resetsAt, WINDOW_SEC[k], nowMs / 1000);
+  const x = windowAt(w, nowMs);
+  if (!x || x.resetsAt === undefined) return undefined;
+  if (x.reset) return RESET_NOTE;
+  if (x.utilization >= 1) return `Limit reached, resets ${formatResetIn(nowMs, x.resetsAt * 1000)}.`;
+  const p = pace(x.utilization, x.resetsAt, WINDOW_SEC[k], nowMs / 1000);
   if (!p) return "Too early to judge the pace.";
   const used = Math.round(p.used * 100);
   const gone = Math.round(p.elapsed * 100);
@@ -92,25 +112,30 @@ export function paceSentence(w: ClaudeWindow | undefined, k: typeof WINDOWS[numb
   return `${used}% used, ${gone}% of the window gone, projected ${Math.round(p.projected * 100)}% at the reset: on pace.`;
 }
 const WINDOW_LABEL = { "5h": "5-hour window", "7d": "7-day window" } as const;
-/** The percent (0..100, unrounded) a window has used; a NaN reading counts as no reading. */
-const usedOf = (w: ClaudeWindow | undefined): number | undefined => (w && Number.isFinite(w.utilization) ? clampPct(w.utilization * 100) : undefined);
+/** The percent (0..100, unrounded) a window has used NOW: a window past its reset counts as 0 (not as missing); a NaN reading counts as no reading. */
+const usedOf = (w: ClaudeWindow | undefined, nowMs: number): number | undefined => { const x = windowAt(w, nowMs); return x ? clampPct(x.utilization * 100) : undefined; };
 
 /** The 5-hour window as a bar (the 7-day one only when there is no 5h reading); the 7-day figure stays in the panel. */
 export function claudeChip(c: ClaudeUsage, nowMs: number): Chip | undefined {
   if (c.state === "unconfigured") return undefined;
-  const k = WINDOWS.find((w) => usedOf(c.windows[w]) !== undefined);
+  const k = WINDOWS.find((w) => usedOf(c.windows[w], nowMs) !== undefined); // a window that has reset counts (as 0): the 5h chip stays the 5h chip
   if (!k) return undefined;
-  const p = usedOf(c.windows[k]) as number;
+  const win = windowAt(c.windows[k], nowMs) as WindowNow;
+  const p = clampPct(win.utilization * 100);
   const pct = Math.round(p);
   const stale = c.state === "stale";
+  const kLabel = k === "5h" ? "5-hour" : "7-day";
+  if (win.reset) { // known to have reset: no stale percent, no pace, no arrow; stale still dims
+    return { label: `claude ${k}`, value: "0% · reset", percent: 0, level: "ok", dim: stale, aria: `Claude ${kLabel} limit reset at ${localTime((win.resetsAt as number) * 1000)}, new reading with the next request` };
+  }
   const asOf = formatAsOf(nowMs, c.updatedAt * 1000);
-  const resetsAt = c.windows[k]?.resetsAt;
-  const reset = resetsAt !== undefined && Number.isFinite(resetsAt) ? `, resets ${formatResetIn(nowMs, resetsAt * 1000)}` : "";
-  const pc = stale ? undefined : pace(c.windows[k]?.utilization ?? Number.NaN, resetsAt, WINDOW_SEC[k], nowMs / 1000); // a stale reading says nothing about the pace now
+  const resetsAt = win.resetsAt;
+  const reset = resetsAt !== undefined ? `, resets ${formatResetIn(nowMs, resetsAt * 1000)}` : "";
+  const pc = stale ? undefined : pace(win.utilization, resetsAt, WINDOW_SEC[k], nowMs / 1000); // a stale reading says nothing about the pace now
   const sentence = stale ? undefined : paceSentence(c.windows[k], k, nowMs);
   return {
     label: `claude ${k}`, value: stale ? `${pct}% · ${asOf}` : `${pct}%${pc?.fast ? " ▲" : ""}`, percent: p, ...(pc ? { tick: pc.elapsed } : {}), level: levelOf(p), dim: stale,
-    aria: `Claude ${k === "5h" ? "5-hour" : "7-day"} limit ${pct} % used${reset}${stale ? `, as of ${asOf}` : sentence ? `. ${sentence}` : ""}`,
+    aria: `Claude ${kLabel} limit ${pct} % used${reset}${stale ? `, as of ${asOf}` : sentence ? `. ${sentence}` : ""}`,
   };
 }
 
@@ -148,9 +173,14 @@ export function claudeRows(c: ClaudeUsage, nowMs: number): Row[] {
   const rows: Row[] = [];
   for (const k of WINDOWS) {
     const w = c.windows[k];
-    const p = usedOf(w);
-    if (!w || p === undefined) continue;
-    const reset = w.resetsAt === undefined ? undefined : resetFrom(nowMs, w.resetsAt * 1000);
+    const x = windowAt(w, nowMs);
+    if (!w || !x) continue;
+    const p = clampPct(x.utilization * 100);
+    if (x.reset) { // known to have reset: no stale bar, no raw value of the old window, the note says what happens next (shown also for a stale reading: it is true either way)
+      rows.push({ label: WINDOW_LABEL[k], percent: 0, level: "ok", text: "Reset", pace: RESET_NOTE, reset: "reset", resetAtMs: (x.resetsAt as number) * 1000 });
+      continue;
+    }
+    const reset = x.resetsAt === undefined ? undefined : resetFrom(nowMs, x.resetsAt * 1000);
     rows.push({ label: WINDOW_LABEL[k], percent: Math.round(p), level: levelOf(p), text: `${Math.round(p)}% used`, raw: String(w.utilization), ...(c.state === "ok" ? { pace: paceSentence(w, k, nowMs), ...paceTick(w, k, nowMs) } : {}), ...reset });
   }
   return rows;

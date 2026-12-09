@@ -4,6 +4,8 @@
 import { connect, type Socket } from "node:net";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
+import { PROC_ROOT_RE, validReachRoot } from "./cli.ts";
+import { resolve as pathResolve } from "node:path";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BUF = 8 * 1024 * 1024; // an unterminated line must not grow memory without limit
@@ -19,7 +21,11 @@ interface Pending {
  * XDG_CONFIG_HOME when set and absolute, else HOME/.config; "" when neither derives. */
 export function herdrConfigRoot(env: NodeJS.ProcessEnv = process.env): string {
   const xdg = env.XDG_CONFIG_HOME;
-  if (typeof xdg === "string" && isAbsolute(xdg)) return xdg;
+  if (typeof xdg === "string" && isAbsolute(xdg)) {
+    if (PROC_ROOT_RE.test(pathResolve(xdg))) throw new Error("failed"); // [A2+reviews] nothing under /proc, on the RESOLVED path (self/root/task/cwd, //, /./)
+    if (/\/r\/[0-9a-f]{8}$/.test(xdg) && !validReachRoot(xdg)) throw new Error("failed"); // [T6-fix m2 + BUG #6] a reach-shaped root (the SHORT <dataDir>/r/<hex> shape) is checked against the TRUSTED dataDir
+    return xdg;
+  }
   if (!env.HOME) return "";
   return resolve(env.HOME, ".config");
 }
@@ -54,9 +60,10 @@ export async function checkSocketPath(path: string, env: NodeJS.ProcessEnv = pro
  * behaviour is byte-for-byte unchanged. A herdr error reply keeps its code in both
  * modes. No Error ever carries the request's params.
  */
-export function requestOnce<T = unknown>(path: string, method: string, params?: object, env?: NodeJS.ProcessEnv, opts?: { ack?: boolean; timeoutMs?: number }): Promise<T> {
+export function requestOnce<T = unknown>(path: string, method: string, params?: object, env?: NodeJS.ProcessEnv, opts?: { ack?: boolean; timeoutMs?: number; maxBuf?: number }): Promise<T> {
   const ack = opts?.ack === true;
   const timeoutMs = opts?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxBuf = opts?.maxBuf ?? MAX_BUF; // [T6-fix2 O2] a reach env caps a container's line at 1 MiB (the hub passes it); hosts keep 8 MiB
   return (async () => {
     await checkSocketPath(path, env);
     return await new Promise<T>((resolveReq, rejectReq) => {
@@ -86,7 +93,7 @@ export function requestOnce<T = unknown>(path: string, method: string, params?: 
       }));
       s.on("data", (d) => {
         buf += d;
-        if (buf.length > MAX_BUF) return finish(() => rejectReq(lost()));
+        if (buf.length > maxBuf) return finish(() => rejectReq(lost()));
         const i = buf.indexOf("\n");
         if (i < 0) return;
         let m: any;
@@ -120,12 +127,17 @@ export class HerdrSocket {
   private dead = false;
   private lost = false; // single-shot: after a connection was up and dropped, never reconnect; the caller (hub) rebuilds
 
-  constructor(path: string) {
+  constructor(path: string, env?: NodeJS.ProcessEnv, maxBuf?: number) {
     this.path = path;
+    this.env = env;
+    this.maxBuf = maxBuf ?? MAX_BUF; // [T6-fix2 O2] a container's events socket: 1 MiB (the hub passes it)
   }
 
+  private env?: NodeJS.ProcessEnv;
+  private maxBuf: number;
+
   private checkPath(): Promise<void> {
-    return checkSocketPath(this.path);
+    return checkSocketPath(this.path, this.env);
   }
 
   private ensureConnected(): Promise<Socket> {
@@ -162,7 +174,7 @@ export class HerdrSocket {
 
   private onData(d: string): void {
     this.buf += d;
-    if (this.buf.length > MAX_BUF) {
+    if (this.buf.length > this.maxBuf) {
       try {
         this.sock?.destroy();
       } catch {

@@ -18,6 +18,7 @@ export type ActivityEvent = { readonly v: 1; readonly seq: number; readonly ts: 
   (
     | { readonly kind: "blocked" | "finished"; readonly session: string; readonly tab: string; readonly pane: string }
     | { readonly kind: "usage"; readonly window: UsageWindow; readonly pct: number }
+    | { readonly kind: "git_unverified" | "git_tamper"; readonly session: string } // [T9-fix2 M1e] the container git lines: fixed text, the session name only, never a path
   );
 
 /** What a producer passes: the kind, the outcome and the ids (or window + pct) - no v/seq/ts. */
@@ -52,6 +53,11 @@ export function validActivityEvent(raw: unknown): ActivityEvent | undefined {
     if (typeof r.tab !== "string" || !isTabId(r.tab)) return undefined;
     if (typeof r.pane !== "string" || !isPaneId(r.pane)) return undefined;
     return Object.freeze({ v: 1, seq: r.seq, ts: r.ts, kind: r.kind, outcome, session: r.session, tab: r.tab, pane: r.pane });
+  }
+  if (r.kind === "git_unverified" || r.kind === "git_tamper") {
+    if (Object.keys(r).length !== 6) return undefined;
+    if (typeof r.session !== "string" || !isSessionName(r.session)) return undefined;
+    return Object.freeze({ v: 1, seq: r.seq, ts: r.ts, kind: r.kind, outcome, session: r.session });
   }
   if (r.kind === "usage") {
     if (Object.keys(r).length !== 7) return undefined;
@@ -115,9 +121,11 @@ export function badgeFor(seq: unknown, badgeSeq: unknown): number | undefined {
 }
 
 // The fixed vocabulary, shared with the notification texts (never free text).
-export const ACTIVITY_KIND_TEXT: Record<"blocked" | "finished", string> = Object.freeze({
+export const ACTIVITY_KIND_TEXT: Record<"blocked" | "finished" | "git_unverified" | "git_tamper", string> = Object.freeze({
   blocked: "Needs your input",
   finished: "Finished, waiting for you",
+  git_unverified: "Container session stopped without the .git review completing: review the project before the next start", // [T9-fix2 M1e] fixed text, no paths
+  git_tamper: "Container session flagged a .git change: review the project before the next start",
 });
 export const USAGE_LABELS: Record<UsageWindow, string> = Object.freeze({
   claude5h: "Claude 5-hour limit",

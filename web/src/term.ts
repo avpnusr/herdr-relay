@@ -294,6 +294,12 @@ export const fillRetryDelay = (prev: number | undefined, heldMs: number | undefi
 /** What follows a control request that failed or whose child died: a background fill ask is always forgotten (and never shown as an error); it is retried only while the view is still fill-active. */
 export const fillAskEnded = (asked: boolean, active: boolean): { clearAsk: boolean; retry: boolean; notice: boolean } =>
   ({ clearAsk: asked, retry: asked && active, notice: !asked });
+/**
+ * A control confirmation with a lease the pane was not fitted under, while the fill lease is held: re-fit ONLY when NO fit was ever sent (`fillSent` undefined). A fit that was already sent
+ * stays applied on the server (a re-take spawns at the applied size), so a take must stay resize-free: no term.resize at all. The same lease confirmed twice is not a change.
+ */
+export const leaseChanged = (prev: number | undefined, next: number | undefined): boolean => next !== undefined && next !== prev;
+export const refitOnNewLease = (o: { prev: number | undefined; next: number | undefined; fillHeld: boolean; fillSent: string | undefined }): boolean => leaseChanged(o.prev, o.next) && o.fillHeld && o.fillSent === undefined;
 export const fillFont = (variant: PaneVariant, f: { font: number; singleFont: number }): number => (variant === "single" ? f.singleFont : f.font);
 
 /**

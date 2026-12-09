@@ -1,7 +1,7 @@
 // Entrypoint. `main.ts init` / `rotate` create the login token (run by the user in a terminal: the plaintext is shown once);
 // `main.ts serve` runs the web app. The service never creates a token itself, and no token is ever read from an env var or a CLI flag.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,11 @@ import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
 import { createLifecycle } from "./lifecycle.ts";
+import { collisionEpisodeAudit, containersFor, mergeSessionLists } from "./containers.ts";
+import { listSessions, paneProcessInfo } from "./herdr/cli.ts";
+import { sttyOnFd } from "./ptysize.ts";
+import { realOpenPty } from "./containerseams.ts";
+import { isPtyMajorDefault } from "./containerproc.ts";
 import { createStreamManager } from "./streams.ts";
 import { createSettingsStore } from "./settingsstore.ts";
 import { createUsageService } from "./usage.ts"; // SPIKE usage meters
@@ -27,6 +32,7 @@ import { createServer } from "./http.ts";
 import { createTeamService } from "./team.ts";
 import { createIdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor } from "./backgroundstore.ts";
+import { uploadStoreFor } from "./uploadstore.ts";
 import { activityFor } from "./activityrecorder.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
@@ -64,12 +70,57 @@ async function serve(): Promise<void> {
   let fingerprint = ""; // reused for the push store: a rotated token empties it at the next start
   try { fingerprint = tokenFingerprint(authDir); } catch { /* unreadable hash file: createServer reports it below */ }
   audit.log("token_fingerprint", { fingerprint });
-  const hub = createHub({ bin: cfg.herdrBin });
+  // [lc35 T17] the circularity: containersFor needs the hub (running check) and the hub
+  // needs containers.reachOf - a late-bound holder breaks the cycle
+  const hubRef: { sessions(): ReturnType<typeof createHub> extends { sessions(): infer S } ? S : never } = { sessions: () => hub.sessions() } as never;
+  const containers = containersFor({ cfg, hub: hubRef as never, audit, env: process.env });
+  // [T17-fix4 G1] the HUB DISCOVERY: with containers configured the hub's list is the
+  // HOST list MERGED with the container half (the mode-file entries + the unit state,
+  // the reach socket) - a container session lives OUTSIDE the real config root, so the
+  // host `herdr session list` alone never sees it. A name in BOTH resolves to the
+  // container session (the T7 rule: the mode file wins, ONE watcher with the reach env),
+  // audited. A STOPPED container session stays listed (as stopped) like a host one, so
+  // the UI can Start it. WITHOUT containers: deps.list stays undefined and the hub uses
+  // the host listSessions byte for byte (the GUARD).
+  const auditCollisions = collisionEpisodeAudit((name) => audit.log("container_list_collision", { name }));
+  const hub = createHub({
+    bin: cfg.herdrBin,
+    ...(containers !== undefined ? {
+      reachOf: (name: string) => { const r = containers.reachOf(name); return r !== undefined ? { root: r.root, dataDir: r.dataDir } : undefined; },
+      // [secrev final m1] ONE audit line per collision EPISODE, never per 5 s tick
+      list: async (_bin: string) => {
+        const collided: string[] = [];
+        const merged = mergeSessionLists(await listSessions(cfg.herdrBin), containers.runtime.list(), (name) => { collided.push(name); });
+        auditCollisions(collided);
+        return merged;
+      },
+    } : {}),
+  });
   // the team start feature: off unless teamSetupDir is configured (start team spec);
   // the lifecycle pre-flights with it, the ws catalogue asks it, the startup ask warms the cache
   const team = createTeamService({ cfg, env: process.env, now: Date.now, audit });
-  const lifecycle = createLifecycle({ cfg, hub, audit, team });
-  const streams = createStreamManager({ bin: cfg.herdrBin, hub, audit });
+  const lifecycle = createLifecycle({ cfg, hub, audit, team, ...(containers !== undefined ? { containers: containers.runtime } : {}) });
+  const streams = createStreamManager({
+    bin: cfg.herdrBin, hub, audit,
+    // [T17-fix M4] the container sizer + reach: keyed on containers.mode(name) === 'podman'
+    // (NEVER the in-memory state: a podman session without an init still gets a PROMISE
+    // resolving undefined - the host livePtySize must never run on container pids)
+    ...(containers !== undefined ? {
+      // [T17-fix2] the REAL container sizer: a podman session WITH a proven init goes
+      // through the runtime's paneSize (containerPaneSize: the init's NSpid chain, the
+      // scope's cgroup.procs, ONE stty attempt through the opened fd, close in the
+      // finally); without an init (a stopped/adopted session) the PROMISE resolves
+      // undefined - the host livePtySize must never run on container pids
+      containerSize: (session: string, pane: string) => containers.runtime.mode(session) === "podman" ? containers.runtime.paneSize(session, pane, {
+        processInfo: (s, p, reach) => paneProcessInfo(cfg.herdrBin, s, p, reach), // [BUG #9] the runtime passes the session's reach
+        stty: sttyOnFd,
+        openPty: realOpenPty,
+        close: (fd: number) => { try { closeSync(fd); } catch { /* never fatal */ } },
+        isPtyMajor: isPtyMajorDefault,
+      }) : undefined,
+      reachOf: (session: string) => { const r = containers.reachOf(session); return r !== undefined ? { root: r.root, dataDir: r.dataDir } : undefined; },
+    } : {}),
+  });
   const settings = createSettingsStore({ dir: authDir, log: (event, fields) => audit.log(event, fields) });
   const usage = createUsageService({
     keyFile: cfg.ollamaKeyFile,
@@ -96,6 +147,8 @@ async function serve(): Promise<void> {
   const ideas = createIdeasStore({ home: homedir(), log: (event, fields) => audit.log(event, fields) });
   // the background picture store: the same home derivation; the GC reads the live settings value
   const backgrounds = backgroundStoreFor(settings, homedir());
+  // the reply-picture store (attach picture spec): the same home derivation, one wiring
+  const uploads = uploadStoreFor(homedir());
   // the activity log (activity feed spec): created OUTSIDE the push block - the store exists
   // with or without push (T4 wires it into createServer); only `record` feeds the alert paths,
   // and those only exist when push is configured (no feed without push: documented)
@@ -128,10 +181,15 @@ async function serve(): Promise<void> {
   const { allowedHosts, allowedOrigins } = accessLists(cfg);
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, ...(containers !== undefined ? { containers } : {}) });
+  // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
+  // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }
   server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
   await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));
+  // [T17-fix m5] the startup reconcile runs AFTER listen, IN THE BACKGROUND: the 10 s
+  // unit-state runners must not delay the listen; the status says why 'net' until adopt ran
+  if (containers !== undefined) void containers.reconcile().catch(() => { /* the app still serves; the status says why */ });
 
   let stopping = false;
   const stop = async () => {
@@ -154,6 +212,7 @@ async function serve(): Promise<void> {
     try { usageAlerts?.close(); } catch { /* already closed */ } // before the hub, like the notifier
     try { notifier?.close(); } catch { /* already closed */ } // pending debounced alerts never fire after the hub is gone
     try { hub.close(); } catch { /* already closed */ }
+    try { void containers?.close(); } catch { /* already closed */ }
     process.exit(0);
   };
   process.on("SIGINT", () => { void stop(); });

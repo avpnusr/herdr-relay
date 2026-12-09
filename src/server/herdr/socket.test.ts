@@ -292,3 +292,33 @@ test("without ack the same losses stay failed (byte-for-byte unchanged behaviour
   await startRaw((conn) => conn.write("garbage\n"));
   await assert.rejects(requestOnce(rawPath(), "ping"), /failed/);
 });
+
+// --- [lc35] T5: a /proc/<pid>/root is never a config root (A2) ---
+
+test("a /proc/<pid>/root XDG root is refused outright, everywhere the root is derived", async () => {
+  const { checkSocketPath, herdrConfigRoot } = await import("./socket.ts");
+  const { setReachDataDir } = await import("./cli.ts");
+  setReachDataDir(join(dir, "appdata")); // the trusted data dir for the reach-root check
+  // herdrConfigRoot is the ONE place where the wide PROC check is the only defence: every
+  // /proc shape must refuse, including the resolved-path forms (self, task/tid, cwd, //, /./)
+  for (const bad of [
+    "/proc/4242/root/cfg", "/proc/1/root", "/proc/4242/root/cfg/herdr/sessions/x/herdr.sock",
+    "/proc/self/root/cfg", "//proc/1/root/cfg", "/proc/1/./root/cfg",
+    "/proc/42/task/42/root/cfg", "/proc/42/cwd/cfg", "/proc/42/root/cfg/../x",
+  ]) {
+    assert.throws(() => herdrConfigRoot({ HOME: "/h", XDG_CONFIG_HOME: bad }), /failed/, `root ${bad}`);
+    await assert.rejects(checkSocketPath(`/proc/4242/root/cfg/herdr/sessions/x/herdr.sock`, { HOME: "/h", XDG_CONFIG_HOME: bad }), /failed/, `socket check ${bad}`);
+  }
+  await assert.rejects(checkSocketPath("/proc/4242/root/cfg/herdr/sessions/x/herdr.sock", { HOME: "/h", XDG_CONFIG_HOME: "/proc/4242/root/cfg" }), /failed/);
+  // a synthetic reach root still works like any other absolute root (the GUARD behaviour for normal roots)
+  const mk = (base: string) => {
+    const p = join(base, "herdr", "sessions", "x", "herdr.sock");
+    mkdirSync(join(p, ".."), { recursive: true });
+    writeFileSync(p, "x");
+    chmodSync(p, 0o755);
+    return p;
+  };
+  const reach = join(dir, "appdata", "r", "abcd1234");
+  await assert.rejects(checkSocketPath(mk(reach), { HOME: "/h", XDG_CONFIG_HOME: reach }), /failed/, "not a socket, but the PATH is accepted");
+  assert.equal(herdrConfigRoot({ HOME: "/h", XDG_CONFIG_HOME: reach }), reach);
+});

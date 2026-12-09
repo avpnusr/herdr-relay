@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openStream, type TermFrame, type TermStream } from "./stream.ts";
+import { setReachDataDir } from "./cli.ts";
 
 const fakeBin = fileURLToPath(new URL("../fakeherdr.mjs", import.meta.url));
 let dir: string;
@@ -42,6 +43,7 @@ const nextFrameWhere = (st: TermStream, pred: (f: TermFrame) => boolean) =>
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "herdr-stream-"));
+  setReachDataDir(join(dir, "appdata")); // the trusted data dir for the reach rows
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");
   chmodSync(fakeBin, 0o755);
@@ -230,4 +232,52 @@ test("the default session is addressed explicitly in the terminal argv (I5 regre
   await closed;
   const argv = argvLog().filter((e: any) => Array.isArray(e) && e[0] === "--session").at(-1);
   assert.deepEqual(argv!.slice(0, 2), ["--session", "default"]);
+});
+
+// --- [lc35] T5: the reach root on the stream child (A2: /proc/<pid>/root never accepted) ---
+
+test("a cfgRoot points the stream child's XDG_CONFIG_HOME at the session's own state", async () => {
+  const dataDirApp = join(dir, "appdata");
+  const reachRoot = join(dataDirApp, "r", "abcd1234");
+  const reach = { root: reachRoot, dataDir: dataDirApp };
+  mkdirSync(join(reachRoot, "herdr-webui"), { recursive: true });
+  const argv2 = join(dir, "argv2.jsonl");
+  writeFileSync(join(reachRoot, "herdr-webui", "fakeherdr-state.json"), JSON.stringify({ pidFile: join(dir, "pids.txt"), argvLog: argv2, frames: [] }));
+  const st = open({ reach });
+  await waitFor(() => existsSync(argv2));
+  assert.deepEqual(JSON.parse(readFileSync(argv2, "utf8").trim()), ["--session", "webui-test-1", "terminal", "session", "observe", "w1:p1", "--cols", "80", "--rows", "24"]);
+  st.kill();
+  // without a cfgRoot: today's env (the default state file answers)
+  const before = argvLog().length;
+  const st2 = open({});
+  await nextFrameWhere(st2, () => true).catch(() => undefined); // observe without frames: fine
+  st2.kill();
+  assert.ok(argvLog().length > before, "the default root still works");
+});
+
+test("a bad cfgRoot refuses before any child (bad_request)", () => {
+  const dataDirApp = join(dir, "appdata");
+  const reachWith = (root: string) => ({ root, dataDir: dataDirApp });
+  for (const bad of ["/proc/4242/root/cfg", "relative", "", "/etc", join(dir, "not-reach"), "/proc/self/root/r/abcd1234", "/proc/42/cwd/r/abcd1234", join(dataDirApp, "r", "abcd1234", "x")]) {
+    assert.throws(() => open({ reach: reachWith(bad) }), /bad_request/, `reach root ${JSON.stringify(bad)}`);
+  }
+});
+
+test("r1: a container stream caps lines at 1 MiB; a host stream keeps 8 MiB", async () => {
+  const dataDirApp = join(dir, "appdata");
+  const reachRoot = join(dataDirApp, "r", "abcd1234");
+  mkdirSync(join(reachRoot, "herdr-webui"), { recursive: true });
+  // the fake writes one huge frame line: > 1 MiB (a container stream dies), < 8 MiB (a host stream survives)
+  const bigFrame = JSON.stringify({ type: "terminal.frame", bytes: "y".repeat(2 * 1024 * 1024) }) + "\n"; // the fake writes raw frames VERBATIM: the newline is ours
+  writeFileSync(join(reachRoot, "herdr-webui", "fakeherdr-state.json"), JSON.stringify({ pidFile: join(dir, "pids.txt"), frames: [bigFrame] }));
+  const st = open({ reach: { root: reachRoot, dataDir: dataDirApp } });
+  const why = await nextClose(st);
+  assert.equal(why, "line_too_long", "the 2 MiB frame kills the container stream at the 1 MiB cap");
+  // a HOST stream with the same frame: the 8 MiB cap lets it through
+  writeState({ frames: [bigFrame] });
+  const host = open({});
+  await nextFrameWhere(host, (x) => x.bytes.length > 1024 * 1024); // skip the fake's initial "hello" frame
+
+  host.kill();
+  st.kill();
 });

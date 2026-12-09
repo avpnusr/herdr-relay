@@ -4,6 +4,7 @@
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
 import { ACTIVITY_MAX, SEQ_MAX, validActivityEvent, type ActivityEvent } from "../../src/shared/activity.ts";
+import { CONTAINER_WHY, type ContainerWhy } from "../../src/shared/containers.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
 import type { Usage } from "../../src/shared/usage.ts";
@@ -48,7 +49,7 @@ export const sessionsLoaded = signal(false);
 export const trees = signal<ReadonlyMap<string, SessionTree>>(new Map());
 export const connection = signal<"up" | "down">("down");
 /** Lifecycle operations of THIS connection (new/start): a step while in flight, `failed` until dismissed. `done` clears the entry (see `finished`). */
-export interface Progress { step: "server" | "workspace" | "agent" | "team" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy }
+export interface Progress { step: "server" | "workspace" | "agent" | "team" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true }
 export const progress = signal<ReadonlyMap<string, Progress>>(new Map());
 /** The name of the last operation that reached `done`; the new-session dialog opens that session's tab and closes. */
 export const finished = signal<string | undefined>(undefined);
@@ -64,7 +65,7 @@ let catalogPending = false;
 let catalogTimer: ReturnType<typeof setTimeout> | undefined;
 const CATALOG_WAIT_MS = 5_000; // a request can be dropped by the server's message budget: do not wait for an answer forever
 const catalogDone = (): void => { catalogPending = false; clearTimeout(catalogTimer); catalogTimer = undefined; };
-const KNOWN_WHY: ReadonlySet<string> = new Set(TEAM_WHY);
+const KNOWN_WHY: ReadonlySet<string> = new Set([...TEAM_WHY, ...CONTAINER_WHY]); // [lc35] the container refusals share the channel; the UI text mapping is T19
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const stopTimer = (name: string): void => { clearTimeout(pendingTimers.get(name)); pendingTimers.delete(name); };
 const watch = (name: string, ms: number = PENDING_MAX_MS): void => {
@@ -91,9 +92,11 @@ export const dismissProgress = (name: string): void => {
  * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
  * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one.
  */
-export const sendNewSession = (name: string, cwd: string, roles?: readonly string[]): boolean => {
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true): boolean => {
   const team = roles !== undefined && roles.length > 0;
-  if (!send(team ? { t: "session.new", name, cwd, team: { roles: [...roles] } } : { t: "session.new", name, cwd })) return false;
+  // a request without the container flag is byte-identical to before: the literal has NO `container` key
+  const msg: ClientMsg = team ? { t: "session.new", name, cwd, team: { roles: [...roles] } } : container === true ? { t: "session.new", name, cwd, container: true } : { t: "session.new", name, cwd };
+  if (!send(msg)) return false;
   finished.set(undefined);
   teamResult.set(undefined);
   setProgress(name, { step: "server" });
@@ -206,6 +209,9 @@ export const settingsHooks: { push?(s: Settings): void; error?(code: ErrorCode, 
 export const tabHooks: { result?(m: { session: string; tab: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
 /** pushstore.ts registers its handlers here (same reason as settingsHooks). */
+/** containers.ts registers its handlers here (container sessions spec: the pre-flight status; same reason as settingsHooks). `status` gets the raw wire value and validates it itself. */
+export const containersHooks: { status?(raw: unknown): void; error?(code: ErrorCode): void; reset?(): void } = {};
+
 /** activity.ts registers its handlers here (activity feed spec: a tiny head after every append, the list on request; same reason as settingsHooks). */
 export const activityHooks: { head?(newest: number): void; list?(events: ActivityEvent[], newest: number): void; error?(code: ErrorCode): void; reset?(): void; down?(): void } = {};
 
@@ -247,7 +253,7 @@ export function applyServerMsg(m: ServerMsg): void {
         finished.set(m.name);
         return;
       }
-      setProgress(m.name, { step: m.step, ...(m.code !== undefined ? { code: m.code } : {}), ...(m.path !== undefined ? { path: m.path } : {}), ...(m.why !== undefined && KNOWN_WHY.has(m.why) ? { why: m.why } : {}) });
+      setProgress(m.name, { step: m.step, ...(m.code !== undefined ? { code: m.code } : {}), ...(m.path !== undefined ? { path: m.path } : {}), ...(m.why !== undefined && KNOWN_WHY.has(m.why) ? { why: m.why } : {}), ...(m.container !== undefined ? { container: m.container } : {}) });
       return;
     }
     case "error": {
@@ -256,6 +262,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
+      if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
       if (m.ref === "activity") { activityHooks.error?.(m.code); return; } // belongs to the Activity view (a refused list): never the banner, never lastError
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
@@ -280,6 +287,9 @@ export function applyServerMsg(m: ServerMsg): void {
     case "usage":
       if (isUsage(m.usage)) usage.set(m.usage); // a malformed push (version skew) leaves the last reading
       return;
+    case "containers":
+      containersHooks.status?.(m.status); // validated by containers.ts: a malformed push keeps the last good status
+      return;
     case "activity.head":
       if (isSeq(m.newest)) activityHooks.head?.(m.newest); // a malformed head (version skew, hostile) is dropped
       return;
@@ -289,9 +299,15 @@ export function applyServerMsg(m: ServerMsg): void {
     case "ideas":
       ideasHooks.push?.({ session: m.session, items: m.items, doneTotal: m.doneTotal, skipped: m.skipped, state: m.state });
       return;
-    default:
-      if (m.t === "term.closed") markStreamClosed(m.sid);
-      terminals.get(m.sid)?.onMsg(m); // unknown sid: a stream we already closed, drop
+    default: {
+      // [lc35 T18] the sid-less messages (containers, errors, ...) must never touch the
+      // stream map: only the term.* messages carry a sid
+      const term = m as { t: string; sid?: number };
+      if (term.sid !== undefined) {
+        if (term.t === "term.closed") markStreamClosed(term.sid);
+        terminals.get(term.sid)?.onMsg(m as never); // unknown sid: a stream we already closed, drop
+      }
+    }
   }
 }
 
@@ -348,6 +364,7 @@ export function resetOnLogout(): void {
   pushHooks.reset?.();
   ideasHooks.reset?.();
   activityHooks.reset?.();
+  containersHooks.reset?.();
   promptHooks.reset?.();
   tabHooks.reset?.();
   scrollHooks.closeAll?.();

@@ -3,6 +3,8 @@ import { isAuth, isEndpointShape, isP256dh } from "./push.ts";
 import { GEN_RE, PROMPT_RAW_MAX } from "./prompt.ts";
 import { RENAME_NEEDS_FROM, TAB_LABEL_RAW_MAX } from "./tablabel.ts";
 import { teamRequestProblem, validRoleKeys, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import type { ContainersStatus } from "./containers.ts";
+import type { ContainerWhy } from "./containers.ts";
 import {
   IDEA_ID_RE, IDEA_KINDS, IDEA_RAW_NOTE_MAX, IDEA_RAW_TEXT_MAX, IDEA_STATUSES,
   type Idea, type IdeaKind, type IdeaStatus,
@@ -83,7 +85,7 @@ export type ClientMsg =
   | { t: "term.resize"; sid: number; lease: number; cols: number; rows: number }
   | { t: "term.release" | "term.close"; sid: number }
   | { t: "session.stop"; name: string; typedName: string }
-  | { t: "session.new"; name: string; cwd: string; team?: TeamRequest }
+  | { t: "session.new"; name: string; cwd: string; team?: TeamRequest; container?: true }
   | { t: "session.start"; name: string }
   | { t: "session.delete"; name: string; typedName: string }
   | { t: "pane.history"; session: string; pane: string; instance: string; ansi?: boolean }
@@ -102,6 +104,7 @@ export type ClientMsg =
   | { t: "pane.prompt"; session: string; pane: string; instance: string; gen: string; text: string }
   | { t: "tab.rename"; session: string; tab: string; instance: string; label: string; from?: string }
   | { t: "ideas.sub" | "ideas.unsub"; session: string }
+  | { t: "containers.status" } // [lc35 T18] the container feature's one ask
   | { t: "ideas.add"; session: string; kind: IdeaKind; text: string }
   | { t: "ideas.set"; session: string; id: string; status?: IdeaStatus; note?: string; text?: string } // EXACTLY ONE change
   | { t: "ideas.drop"; session: string; id: string };
@@ -128,11 +131,12 @@ export type ServerMsg =
   | { t: "term.mode"; sid: number; mode: "observe" | "control"; lease?: number }
   | { t: "term.resync" | "term.closed"; sid: number; reason?: string }
   | { t: "pane.history"; session: string; pane: string; text: string; truncated: boolean }
-  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy; team?: TeamResult }
+  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
   | { t: "team.catalog"; roles: TeamRole[] | null }
   | { t: "settings"; settings: Settings }
   | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
-  | { t: "activity"; events: ActivityEvent[]; newest: number } // the last ACTIVITY_LIST events ascending, built from memory
+  | { t: "activity"; events: ActivityEvent[]; newest: number }
+  | { t: "containers"; status: ContainersStatus } // [lc35 T18] the status answer + the push // the last ACTIVITY_LIST events ascending, built from memory
   | { t: "usage"; usage: Usage }
   | { t: "push.state"; available: boolean; publicKey?: string; subscribed: boolean }
   | { t: "prompt.result"; session: string; pane: string }
@@ -217,7 +221,13 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       return { t: "session.stop", name: m.name, typedName: m.typedName };
     case "session.new":
       if (!isSessionName(m.name) || !isCwd(m.cwd)) return undefined;
-      if (m.team === undefined) return { t: "session.new", name: m.name, cwd: m.cwd }; // Solo: byte-identical to before
+      // [lc35 T18] container?: ONLY the literal true; false/"x"/1/null refuse the WHOLE
+      // message (a typo'd flag must never silently start a host session)
+      const container = m.container;
+      if (container !== undefined && container !== true) return undefined;
+      if (m.team === undefined) return container === true
+        ? { t: "session.new", name: m.name, cwd: m.cwd, container: true }
+        : { t: "session.new", name: m.name, cwd: m.cwd }; // Solo: byte-identical to before
       // a team is strict: an invalid one is a parse failure, never silently Solo
       if (typeof m.team !== "object" || m.team === null || Array.isArray(m.team)) return undefined;
       {
@@ -226,11 +236,16 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
         const roles = validRoleKeys(team.roles);
         if (roles === undefined) return undefined;
         if (teamRequestProblem(m.name, m.cwd) !== undefined) return undefined; // the team-only name/path rule
-        return { t: "session.new", name: m.name, cwd: m.cwd, team: { roles } };
+        return container === true
+          ? { t: "session.new", name: m.name, cwd: m.cwd, team: { roles }, container: true } // parsed: the lifecycle refuses it (T7)
+          : { t: "session.new", name: m.name, cwd: m.cwd, team: { roles } };
       }
     case "team.catalog":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "team.catalog" };
+    case "containers.status": // [lc35 T18] strict: extra keys refuse
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "containers.status" };
     case "session.start":
       if (!isSessionName(m.name)) return undefined;
       return { t: "session.start", name: m.name };

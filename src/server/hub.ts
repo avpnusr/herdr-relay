@@ -9,8 +9,12 @@
 // on every reconnect, so a stale client instance can never address a pane (H1).
 import { createHash, randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
-import { listSessions, type CliSession } from "./herdr/cli.ts";
+import { listSessions, validReachRoot, type CliSession, type Reach } from "./herdr/cli.ts";
+import { childEnv } from "./herdr/env.ts";
 import { HerdrSocket, requestOnce } from "./herdr/socket.ts";
+
+const CONTAINER_MAX_BUF = 1024 * 1024; // [T6-fix2 O2] a container session's line cap (the hostile server is bounded); hosts keep the 8 MiB default
+import { hardenTree } from "./containertree.ts";
 import { isSessionName, isTabId, clampSize } from "./ids.ts";
 import { sanitizeLabel } from "../shared/text.ts";
 import type {
@@ -92,6 +96,7 @@ interface Watcher {
   name: string;
   directory: string;
   socketPath: string;
+  env?: NodeJS.ProcessEnv; // [lc35] a container session's reach env (XDG_CONFIG_HOME = the synthetic root)
   default: boolean; // herdr's default flag: the client hides Delete for this session
   listed: boolean; // running flag from the session list (truth)
   state: SessionState;
@@ -108,12 +113,15 @@ interface Watcher {
   lossEpoch: number; // bumped on every loss/connect: reads requested in an older epoch are discarded
   lastResubAt?: number;
   resubTimer?: NodeJS.Timeout | null; // a postponed resubscribe (never dropped)
+  reReadTimer?: NodeJS.Timeout | null; // [T6-fix M2] a container's coalesced re-read
   resubPending?: boolean;
   dirty: boolean;
   pumping: boolean;
   connCounter: number;
   instance?: string;
   lastReadAt: number;
+  lastReadAttemptAt?: number; // [T6-fix2 O1] a container's gate stamps BEFORE the request, so a hostile server failing every read is still bounded
+  containerReadFails?: number; // consecutive failed/invalid reads (a container): the backoff source
   nextAttemptAt: number;
   backoffMs: number;
   wasUp: boolean;
@@ -265,6 +273,8 @@ export function createHub(deps: {
   clearTimer?: (handle: unknown) => void;
   promptTimeoutMs?: number; // test seam: a short agent.prompt timeout (default 10 s, herdr answers in ~400 ms)
   tabRenameTimeoutMs?: number; // test seam: a short tab.rename timeout (a rename without ack is simply failed)
+  /** [lc35] T6: a container session's reach (undefined = a host session, byte for byte unchanged). */
+  reachOf?: (name: string) => Reach | undefined;
 }): Hub {
   const pollMs = deps.pollMs ?? 5000;
   const now = deps.now ?? Date.now;
@@ -308,7 +318,7 @@ export function createHub(deps: {
     // herdr guards non-agent/exited/foreground-busy panes itself, spike D2: no fresh-snapshot read here.
     try {
       await requestOnce(
-        w.socketPath, "agent.prompt", { target: pane, text }, undefined,
+        w.socketPath, "agent.prompt", { target: pane, text }, w.env,
         { ack: true, ...(deps.promptTimeoutMs !== undefined ? { timeoutMs: deps.promptTimeoutMs } : {}) },
       );
     } catch (e) {
@@ -351,7 +361,7 @@ export function createHub(deps: {
     // no ack: a rename is idempotent, so every loss after the write is simply failed (design)
     try {
       await requestOnce(
-        w.socketPath, "tab.rename", { tab_id: tab, label }, undefined,
+        w.socketPath, "tab.rename", { tab_id: tab, label }, w.env,
         { ...(deps.tabRenameTimeoutMs !== undefined ? { timeoutMs: deps.tabRenameTimeoutMs } : {}) },
       );
     } catch (e) {
@@ -433,7 +443,7 @@ export function createHub(deps: {
     w.subUnsub = undefined;
     w.subPaneIds = undefined;
     w.sock?.close();
-    w.sock = new HerdrSocket(w.socketPath);
+    w.sock = new HerdrSocket(w.socketPath, w.env, w.env !== undefined ? CONTAINER_MAX_BUF : undefined);
     const paneIds = w.tree ? Object.keys(w.tree.panes) : [];
     w.subPaneIds = paneIds;
     const subs = [
@@ -455,7 +465,7 @@ export function createHub(deps: {
         w.lossEpoch++; // reads requested before this loss must be discarded on arrival
         // events_lost (server answers) vs a dead server: probe on a FRESH connection
         // (herdr serves one request per connection)
-        void requestOnce(w.socketPath, "ping").then(
+        void requestOnce(w.socketPath, "ping", undefined, w.env, w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : undefined).then(
           () => {
             if (w.gone || closed || w.state !== "running") return;
             const elapsed = now() - (w.lastResubAt ?? 0);
@@ -491,12 +501,28 @@ export function createHub(deps: {
       clearTimeout(w.resubTimer);
       w.resubTimer = null;
     }
+    if (w.reReadTimer) { // [T6-fix2 O4] a pending deferred read never fires on a torn-down watcher
+      clearTimer(w.reReadTimer);
+      w.reReadTimer = null;
+    }
     w.resubPending = false;
     w.subUnsub?.();
     w.subUnsub = undefined;
     w.subPaneIds = undefined;
     w.sock?.close();
     w.sock = undefined;
+  };
+
+/** [T6-fix M2] Truncate a container session's RAW snapshot before mapSnapshot: the mapper is
+ * quadratic in tabs/panes, so a hostile 8 MiB answer is bounded to 512 of each array and
+ * 256 layout panes (hardenTree caps again after the mapping). */
+  const truncateRaw = (snapRaw: any): any => {
+    if (typeof snapRaw !== "object" || snapRaw === null || Array.isArray(snapRaw)) return snapRaw;
+    const cap = (arr: unknown, n: number): unknown => (Array.isArray(arr) ? arr.slice(0, n) : arr);
+    const out = { ...snapRaw };
+    for (const k of ["panes", "agents", "tabs", "layouts", "workspaces"]) out[k] = cap(out[k], 512);
+    if (Array.isArray(out.layouts)) out.layouts = out.layouts.map((l: any) => ({ ...l, ...(Array.isArray(l?.panes) ? { panes: l.panes.slice(0, 256) } : {}) }));
+    return out;
   };
 
   // --- serialized, coalescing snapshot re-reads -------------------------------------------------
@@ -523,27 +549,83 @@ export function createHub(deps: {
     // server's panes - it must be discarded, never stamped with the new instance (H1)
     const inoBefore = inodeOf(w.socketPath);
     const epoch = w.lossEpoch; // a loss or reconnect during the request invalidates this reply
-    let res: any;
     try {
-      // one request per connection: a FRESH socket for every snapshot (herdr closes
-      // the API socket after each response, e2e-verified against 0.9.5)
-      res = await requestOnce(w.socketPath, "session.snapshot");
+      await readSnapshotInner(w, epoch, inoBefore);
     } catch {
-      return; // connection lost: onLost / poll tick handle it; the 5 s safety net re-reads
+      // [T6-fix M2] any throw in the read+map path is swallowed here - never an unhandled
+      // rejection (void pump(w) has no catch), never a service crash. A connection error
+      // behaves exactly as before (the poll/lost paths own the disconnect); a hostile tree
+      // that fails hardenTree disconnects inside readSnapshotInner (teardown + backoff).
+      if (w.env !== undefined) {
+        // [T6-fix2 O1/O3] a failing read counts AND a container's stale tree is never
+        // served as running: the disconnect is the same full clear as an invalid tree
+        w.containerReadFails = (w.containerReadFails ?? 1) + 1;
+        if (w.wasUp) { // [batch-3 m2] no w.tree condition: a session that never yielded a tree must not sit 'running'
+          teardown(w);
+          w.tree = undefined;
+          w.raw = undefined;
+          w.treeJson = undefined;
+          setState(w, "disconnected");
+          w.nextAttemptAt = now() + w.backoffMs;
+          w.backoffMs = Math.min(MAX_BACKOFF_MS, w.backoffMs * 2);
+          notifyTree(w.name, { disconnected: true });
+        }
+      }
+      return;
     }
+  };
+
+  const readSnapshotInner = async (w: Watcher, epoch: number, inoBefore: string): Promise<void> => {
+    // [T6-fix M2] a container session's snapshot reads are coalesced to <= 4/s: a hostile
+    // event flood (10 000 events/s) cannot make the hub read back to back
+    if (w.env !== undefined) {
+      // [T6-fix2 O1] the gate measures from the last ATTEMPT (stamped before the request),
+      // not the last successful read: a hostile server answering garbage while flooding
+      // events still gets at most 4 connects/s, and consecutive failures back off x2 to 5 s
+      const t = now();
+      const fails = w.containerReadFails ?? 0;
+      const minGap = Math.min(250 * 2 ** fails, 5000);
+      const last = w.lastReadAttemptAt ?? 0;
+      if (t - last < minGap) {
+        if (!w.reReadTimer) {
+          w.reReadTimer = setTimer(() => {
+            w.reReadTimer = undefined;
+            if (!w.gone && !closed) {
+              w.dirty = true; // the deferred read must re-enter the pump loop
+              void pump(w);
+            }
+          }, minGap - (t - last)) as NodeJS.Timeout | null;
+          (w.reReadTimer as unknown as { unref?: () => void })?.unref?.();
+        }
+        return;
+      }
+      w.lastReadAttemptAt = t;
+    }
+    let res: any;
+    // one request per connection: a FRESH socket for every snapshot (herdr closes
+    // the API socket after each response, e2e-verified against 0.9.5)
+    res = await requestOnce(w.socketPath, "session.snapshot", undefined, w.env, w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : undefined);
     if (w.gone || closed) return;
     if (w.lossEpoch !== epoch) {
       // the reply was requested before a loss: it cannot prove anything about the
       // current server, and inode reuse can defeat the inode check - discard it
+        if (w.env !== undefined) w.containerReadFails = (w.containerReadFails ?? 0) + 1;
       invalidate(w);
       return;
     }
     const inoAfter = inodeOf(w.socketPath);
     if (inoAfter !== inoBefore) {
+      if (w.env !== undefined) w.containerReadFails = (w.containerReadFails ?? 0) + 1;
       invalidate(w); // throw the stale reply away and re-read
       return;
     }
-    const snapRaw = res?.snapshot ?? res;
+    let snapRaw = res?.snapshot ?? res;
+    if (w.env !== undefined) { // [T6-fix m5] the env decided at reconcile; a mid-run reachOf change is a disconnect
+      // [T6-fix M2] a container session's RAW snapshot is truncated BEFORE mapSnapshot:
+      // mapSnapshot is quadratic in tabs/panes, and a hostile 8 MiB answer must never cost
+      // minutes. 512 of each array, 256 layout panes: bounded work, then hardenTree caps again.
+      snapRaw = truncateRaw(snapRaw);
+    }
     if (inoAfter !== w.instanceIno) {
       // fresh data under a stale instance (the restart happened before this read):
       // bump the instance so paneExists never accepts the pre-restart one (H1)
@@ -561,20 +643,50 @@ export function createHub(deps: {
       }
       w.lastTerms = termsNow;
     }
-    const { tree, raw } = mapSnapshot(w.name, w.instance, snapRaw);
+    const { tree, raw } = mapSnapshot(w.name, w.instance!, snapRaw);
     w.raw = raw;
-    w.tree = tree;
+    if (w.env !== undefined) {
+      // [lc35 + T6-fix M1] a container session's herdr server is ADVERSARIAL: the tree is
+      // hardened before it mutates hub state; EVERYTHING downstream uses the HARDENED
+      // tree (json, paneIds, subscribe, notifyTree). A structurally invalid tree is a
+      // DISCONNECT with backoff ([T6-fix M1]) - never invalidate (the re-read loop).
+      const hardened = hardenTree(tree);
+      if (hardened === undefined) {
+        // [T6-fix2 O3] a structurally invalid tree is a FULL disconnect: the old tree is
+        // GONE (paneExists/tabGate must refuse), the state leaves running, the backoff grows
+        teardown(w);
+        w.tree = undefined;
+        w.raw = undefined;
+        w.treeJson = undefined;
+        setState(w, "disconnected");
+        w.nextAttemptAt = now() + w.backoffMs;
+        w.backoffMs = Math.min(MAX_BACKOFF_MS, w.backoffMs * 2);
+        if (w.wasUp) notifyTree(w.name, { disconnected: true });
+        return;
+      }
+      w.tree = hardened;
+    } else {
+      w.tree = tree; // the host path is unchanged (GUARD)
+    }
+    const t = w.tree!; // [T6-fix M1] the hardened tree, never the raw one
     w.lastReadAt = now();
+    if (w.env !== undefined) w.containerReadFails = 0; // a successful hardened read resets the backoff
     w.unverified = false; // this reply is verified: restarts were detected above
-    const json = JSON.stringify(tree);
+    const json = JSON.stringify(t);
     const changed = json !== w.treeJson;
     w.treeJson = json;
-    const paneIds = Object.keys(tree.panes).sort();
+    const paneIds = Object.keys(t.panes).sort();
     if (w.subPaneIds === undefined || paneIds.join("\n") !== w.subPaneIds.slice().sort().join("\n")) {
-      subscribe(w); // pane set changed: per-pane agent subscriptions follow (M0)
-      invalidate(w); // the socket swap loses in-flight events: re-read right away, not on the 5 s net
+      if (w.env === undefined) { // a HOST session: byte for byte today (no rate limit, no lastResubAt stamping)
+        subscribe(w); // pane set changed: per-pane agent subscriptions follow (M0)
+        invalidate(w); // the socket swap loses in-flight events: re-read right away, not on the 5 s net
+      } else if (now() - (w.lastResubAt ?? 0) >= 1000) { // [T6-fix M2] a CONTAINER resubscribes at most once per second
+        w.lastResubAt = now();
+        subscribe(w);
+        invalidate(w);
+      }
     }
-    if (changed) notifyTree(w.name, tree); // e2e BUG B: identical trees are never re-pushed
+    if (changed) notifyTree(w.name, t); // e2e BUG B: identical trees are never re-pushed; [T6-fix M1] the HARDENED tree
     notifyList(); // counts may have changed (deduped internally)
   };
 
@@ -589,7 +701,7 @@ export function createHub(deps: {
     w.connCounter++;
     w.instance = `${BOOT}-${w.instanceIno}-${w.connCounter}`;
     w.wasUp = true;
-    w.backoffMs = pollMs;
+    if (!(w.env !== undefined && (w.containerReadFails ?? 0) > 0)) w.backoffMs = pollMs; // [batch-3 m2] a failing container keeps its backoff
     setState(w, "running");
     // no subscribe here: the first read fills the tree, and readSnapshot subscribes
     // once with the correct per-pane set (avoids a second subscribe + duplicate events)
@@ -602,7 +714,7 @@ export function createHub(deps: {
     if (w.gone || closed || !w.listed) return;
     let pong: any;
     try {
-      pong = await requestOnce(w.socketPath, "ping");
+      pong = await requestOnce(w.socketPath, "ping", undefined, w.env, w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : undefined);
     } catch {
       w.nextAttemptAt = now() + w.backoffMs;
       w.backoffMs = Math.min(MAX_BACKOFF_MS, w.backoffMs * 2);
@@ -621,6 +733,14 @@ export function createHub(deps: {
   };
 
   // --- poll tick --------------------------------------------------------------------------------
+  // [lc35] a container session's env: XDG_CONFIG_HOME = its reach root (validated by the
+  // socket root rule on every connect); a host session keeps NO env (byte for byte today)
+  const envOf = (name: string): NodeJS.ProcessEnv | undefined => {
+    const reach = deps.reachOf?.(name);
+    if (reach === undefined) return undefined;
+    if (!validReachRoot(reach.root)) return undefined; // [T6-fix2 O5] the TRUSTED dataDir decides (never a per-call value); a forged reach = no reach (disconnected)
+    return { ...childEnv(process.env), XDG_CONFIG_HOME: reach.root };
+  };
   const reconcile = (list: CliSession[]) => {
     const seen = new Set<string>();
     for (const entry of list) {
@@ -633,11 +753,29 @@ export function createHub(deps: {
           default: entry.default, listed: entry.running, state: "stopped", connCounter: 0,
           dirty: false, pumping: false, lastReadAt: 0, nextAttemptAt: 0,
           backoffMs: pollMs, wasUp: false, gone: false, lossEpoch: 0,
+          ...(envOf(entry.name) !== undefined ? { env: envOf(entry.name) } : {}),
         };
         watchers.set(entry.name, nw);
       } else {
         w.directory = entry.directory;
         w.socketPath = entry.socket;
+        // [T6-fix2] the env is refreshed, but a watcher whose reach VANISHED mid-run
+        // (or changed) must never silently become a host watcher (unhardened, uncoalesced,
+        // a stale tree served as running): that is a disconnect
+        const nextEnv = envOf(entry.name);
+        const oldXdg = w.env?.XDG_CONFIG_HOME;
+        const newXdg = nextEnv?.XDG_CONFIG_HOME;
+        if (w.listed && oldXdg !== newXdg) {
+          teardown(w);
+          w.tree = undefined;
+          w.raw = undefined;
+          w.treeJson = undefined;
+          setState(w, "disconnected");
+          w.nextAttemptAt = now() + w.backoffMs;
+          w.backoffMs = Math.min(MAX_BACKOFF_MS, w.backoffMs * 2);
+          if (w.wasUp) notifyTree(w.name, { disconnected: true });
+        }
+        w.env = nextEnv;
         w.default = entry.default;
         const wasListed = w.listed;
         w.listed = entry.running;
@@ -769,7 +907,7 @@ export function createHub(deps: {
       const params = opts?.ansi
         ? { pane_id: pane, source: "recent_unwrapped", format: "ansi", lines: 3000 } // scroll spike: unwrapped colours (the socket variant is recent_UNwrapped; only the CLI flag has the dash)
         : { pane_id: pane, source: "recent", lines: 2000 }; // exactly as before
-      const res: any = await requestOnce(w.socketPath, "pane.read", params);
+      const res: any = await requestOnce(w.socketPath, "pane.read", params, w.env, w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : undefined);
       const text = res?.read?.text;
       if (typeof text !== "string") throw new Error("failed");
       return text; // never audited: reading terminal content is not a security event

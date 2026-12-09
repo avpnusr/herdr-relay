@@ -24,6 +24,7 @@ from machines that have no terminal, above all a phone.
 - **Text size:** a bigger interface text and a bigger terminal text, each per device, in the settings panel.
 - **Rename a tab:** a pencil on the active tab gives the tab a new name, and herdr uses that name everywhere.
 - **Start a team:** three questions and a suggestion, and the app starts a lead plus the workers you pick.
+- **Container sessions** (opt-in): a session can run in a rootless Podman container that sees only its mounts, has no network of its own and reaches only an allowlist (details: [Container sessions](#container-sessions)).
 - **Quick replies:** saved texts as chips in the reply box; one tap sends one.
 - **Snooze and quiet hours:** switch the alerts off for an hour, until the morning or for a daily window.
 - **Quota guard:** when a Claude or Ollama quota window is nearly used up, every agent **waits** for the reset instead of failing, and carries on by itself afterwards. The switch and the threshold live in the settings panel (details: [Quota guard](#quota-guard)).
@@ -62,6 +63,7 @@ a build or test tool; `npm ci` installs it all.
   server reads. Both are described in [Usage meters](#usage-meters-claude-and-ollama-limits).
 - **Start a team** needs a checkout of `herdr-team-setup` (**not included here; it will be published separately**) and the `teamSetupDir` config key. Without it the **Team** choice is simply not
   shown in the new session dialog; everything else works as before. Details: [Start a team](#start-a-team).
+- **Container sessions** need rootless Podman 5, `newuidmap`, cgroup v2 delegation of `cpu memory pids`, a built image and a `containers` block in the config. Without them the option is simply not shown; everything else works as before. Details: [Container sessions](#container-sessions).
 - **The browser tests** (`npm run e2e`) need a Chromium and a throwaway herdr session: [docs/e2e.md](docs/e2e.md).
 
 ## Quick start
@@ -123,7 +125,8 @@ Then open the address on the phone, sign in, and **add it to the Home Screen** (
 - **Install, configuration, the systemd user unit, HTTPS, residual risks: [deploy/README.md](deploy/README.md)**
 - Design (approved, Rev 3): [docs/superpowers/specs/2026-11-28-herdr-webui-design.md](docs/superpowers/specs/2026-11-28-herdr-webui-design.md)
 - herdr behaviour we rely on (verified against 0.9.5): [docs/spike-m0.md](docs/spike-m0.md)
-- End-to-end tests against a throwaway herdr session: [docs/e2e.md](docs/e2e.md)
+- End-to-end tests against a throwaway herdr session (and the container tests): [docs/e2e.md](docs/e2e.md)
+- Container sessions: scripts and asset layout in [deploy/containers/README.md](deploy/containers/README.md), design in [docs/superpowers/specs/2026-12-08-container-sessions-design.md](docs/superpowers/specs/2026-12-08-container-sessions-design.md)
 - All design specs: [docs/superpowers/](docs/superpowers/)
 
 Development: `npm test` runs the unit tests, `npm run e2e` the browser suite against a real herdr, `npm run dev` the Vite dev server.
@@ -140,7 +143,7 @@ defend against a process already running as your user: such a process can drive 
 
 What exists: sessions list, start, stop and delete, the tree with agent states, live terminals, the attention view, the pane grid with fill mode,
 settings and palettes, usage meters, push notifications (with snooze, quiet hours and usage alerts), the reply box (a prompt for an agent) and
-quick replies, the session order, the tab rename and the team start. Not yet: layout actions, worktrees (see the spec).
+quick replies, the session order, the tab rename, the team start and opt-in container sessions. Not yet: layout actions, worktrees (see the spec).
 
 ## The pane grid
 
@@ -214,7 +217,8 @@ legacy plan, the credits on a credits plan).
 
 - **Claude in the status bar:** the **5-hour** window as a percent used (the 7-day one only when there is no 5-hour reading). A thin tick marks
   how much of the window has passed; a tick behind the fill means you are faster than the clock, and a `▲` after the percent means that at this
-  rate the limit is reached before the reset. An old reading is dimmed and shows its age.
+  rate the limit is reached before the reset. Once a window's reset time has passed, it shows `0% · reset` until the next Claude reply brings a new
+  reading (the old percent is gone); an old reading is dimmed and shows its age.
 - **Ollama in the status bar:** the percent used of the session limit on a legacy plan; on a credits plan the dollars left, with the bar
   showing the share used. A key that was refused, a rate limit or an unreachable API shows a short text instead of a bar.
 - **In the panel:** the Claude 5-hour and 7-day windows as bars with their reset countdowns, the pace in words (how long until the limit, how
@@ -525,6 +529,52 @@ keystrokes (no bracketed paste), refuses non-agent panes itself, and answers abo
 - a herdr restart between the check and the send: the reply is refused, nothing is typed.
 - a reply starting with `/` runs an agent command (for example `/exit` ends the session): that is accepted.
 
+## Attach a picture
+
+In the reply dialog there is an **Attach picture** row: pick an image (a screenshot, a photo), and its path is appended to your draft as
+`picture: <path>`. **Nothing is sent automatically** - the text stays fully editable, and Send works exactly as before. A small note beside the
+button states the limits before you pick (pictures only, up to 25 MB, shrunk to at most 2000 px).
+
+- **The picture is re-encoded in your browser**: the long edge goes to at most **2000 px** and the result to at most **3 MiB**; an input over 25 MB
+  is refused before anything is sent. A **PNG stays a PNG** when its re-encode fits (a screenshot keeps its sharp text); every other input (and a
+  PNG that does not fit) becomes a JPEG through a quality ladder. A HEIC, a WebP or a GIF is decoded by the browser and re-encoded (a GIF becomes
+  its first frame), so no EXIF and no GPS ever leave the phone - **where the browser can decode it**: Safari decodes HEIC, desktop Chrome and
+  Firefox cannot and answer "This browser cannot read that picture. Try a JPEG or PNG.".
+- **The server strips it again** (it walks the bytes, it never decodes them): for a PNG only `IHDR`, `PLTE`, `tRNS`, `IDAT` and `IEND` survive, for
+  a JPEG only the image segments - no `tEXt`, no `eXIf`, no Exif block, nothing after the end of the image.
+- **The files** live in `~/.local/share/herdr-webui/uploads/<16 hex>.<png|jpg>` (the directory 0700, every file 0600, the name is the content
+  address). At most **64 files**; a file older than **7 days** is removed, and when the store is full the oldest file **older than 15 minutes** is
+  evicted - a **young file is never evicted**, so a full store answers "the picture store is full of recent pictures" for up to 15 minutes instead of
+  throwing a picture away that an agent is about to read.
+- **The path is inserted, not the picture.** The agent reads the file like any other file on its machine (pi's `read` tool returns images as
+  attachments). The text never starts with `/` (pi would read it as a command) and never uses `@` (file-search autocomplete).
+- **It is not a secure store.** Anything that can read your home directory can read these files - that is the point (the agents of the same user
+  read them), but it is not a vault.
+- **A home directory with a space in it does not work**: the path would carry a space and the reply box refuses such a path (it would be odd text
+  in an agent prompt). The fixed text says the upload failed.
+- **An attached image is data for the agent.** Text inside a screenshot can still be followed by a careless agent - that is your own choice when you
+  attach it. A **Claude Code** agent may ask for a permission before it reads a path outside its project (you approve it); **pi** re-encodes every
+  image it reads to at most 2000 px (4.5 MiB base64) itself.
+- **The residual:** the bytes inside the kept chunks (the IDAT stream, the palette) are copied **verbatim**, so arbitrary bytes can hide inside the
+  compressed picture data. It is bounded (3 MiB per file, 64 files), the files are never served by the app (there is **no download route**) and they
+  are never executed.
+- **What a stolen login can do:** store up to **64 images** on your machine (it needs about 11 minutes at 6 per minute to fill the cap and is then
+  refused), learn your **absolute home path** from the answer - and **read nothing back**: there is no route that serves an upload. It can also hold
+  the server busy: at most **4 uploads** are in flight at once (a fifth gets "busy" and a `Retry-After: 5`), and **4 stalled uploads of a logged-in
+  client hold those slots until the 30 s request timeout**. **Log out all browsers** is the remedy.
+
+**After a restart:** swipe the app away and open it **once on each device** (an iOS app restored from memory keeps the old page). There is no
+service-worker change and no second reload.
+
+**Manual checks for the owner** (they cannot be tested here):
+
+- an upload over a **weak connection**: the request times out after 30 s, which needs about 100 KB/s for a 3 MiB picture; a failure shows the fixed
+  upload text and nothing is stored.
+- the **iPhone picker** (the Photos library and Files) and a **HEIC** photo.
+- a **big photo** and how it looks after the shrink.
+- the agent (pi, and Claude Code) really **reading** `picture: <path>`.
+- how **pi shows a 2000 px PNG** (it re-encodes every image it reads to at most 2000 px / 4.5 MiB base64).
+
 ## Quick replies
 
 Above the text field of the reply dialog sits a row of **chips**. A tap sends that text to the agent **at once**, through the same gates as a
@@ -696,6 +746,197 @@ several days). A role the server cannot offer is greyed out and never suggested.
 - a live check with the real script on a throwaway session (idle agents start without model calls).
 - a service restart in the middle of a team.
 - a dialog closed before `done`: the result panel is lost, the tree is the truth.
+
+## Container sessions
+
+A session can run **inside a rootless Podman container** instead of directly as you on the host. The herdr server, the lead, the workers and `pi` of such a
+session live in the container; the web UI stays on the host and drives it exactly like any other session (list, tree, stream, Take control, Reply,
+resize, alerts, Stop, Delete). It is **opt-in**: nothing changes for host sessions, and without a `containers` block in `config.json` there is no
+option at all.
+
+Why: the agents of a project run arbitrary commands. In a container they see **only what is mounted**, have **no network of their own** and reach
+**only an allowlist**, so a mistaken or hostile agent cannot read your SSH keys, your other projects or the web UI's own data, and cannot call the web
+UI itself.
+
+The three promises:
+
+1. **Mounts only.** The container sees its own session directory, the project directory (read-write), a private agent home, and read-only copies of
+   the tools it needs (the `herdr` binary, the pi install, node, the `claude` CLI, the bridge package tree). Never `~/.ssh`, `~/.config`, `~/.claude`,
+   `~/.pi/agent` as a whole, other projects, the uploads directory or the app's data directory.
+2. **No network of its own** (`--network none`: only loopback). Nothing can reach the host's addresses, your LAN or the web UI.
+3. **An allowlist.** The only way out is a per-session policy proxy on the host (a unix socket mounted into the container). It tunnels `CONNECT`
+   to the hosts you allow, refuses everything else, checks the TLS server name against the host it was asked for, and never connects to a private
+   or local address unless an entry says so explicitly.
+
+On top: `--read-only` root file system, all capabilities dropped, `no-new-privileges`, memory/CPU/pids limits, a cap on the number of container
+sessions, the host's `catatonit` as init.
+
+### What it needs (prerequisites)
+
+| You need | Check |
+|---|---|
+| **Podman 5, rootless** | `podman info --format '{{.Host.Security.Rootless}}'` prints `true` |
+| `newuidmap` (package `uidmap`) and a rootless network helper (`passt`/`pasta` or `slirp4netns`; the containers themselves run with no network, podman still wants its helper installed) | `command -v newuidmap` |
+| **cgroup v2 with `cpu memory pids` delegated to your user manager** (for the limits) | `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` contains `cpu memory pids` |
+| The tools the container mounts: herdr, node, a pi install (`~/.pi/agent/install`), optionally the `claude` CLI | the same ones the host uses |
+
+The dialog only offers **Run in a container** when a pre-flight passes (podman found and rootless, the image exists, cgroup delegation, `newuidmap`,
+the proxy available). When it does not, the dialog says why with one of these fixed words: `off` (containers not enabled), `podman` (binary
+missing), `rootless`, `image` (not built: run `build.sh`), `cgroup`, `uidmap`, `net` (the proxy is not available). A refused start
+carries one of `root` (the project directory is not allowed: see below), `git` (the project's `.git` was refused: see below), `cap` (the
+`maxSessions` cap), `mode` (the session-mode file is unreadable), `name` (the session name is too long: below), `team` / `team_container`, `attach`. (`busy`, `team` and `attach` are **reserved**: the server never produces them today; the dialog just does not offer the combination, and the Reply dialog shows the attach text on its own.)
+
+**Where it appears.** In the **new session** dialog, under the *Team* choice and above the one-line hint, as a checkbox **Run in a container** (data-testid `new-container`).
+- Containers off (no `containers` block, or `enabled: false`): nothing is shown at all.
+- Enabled but the pre-flight fails: **no checkbox**, one hint line under the form with the fixed text of the reason (table below).
+- Enabled and ready: the checkbox. In **Team** mode with at least one role picked it stays visible but **disabled**, with the hint *"Teams do not run in containers yet."*
+- A container session's row in the sidebar carries a small **container** tag. The status behind it is pushed to every open browser when it changes.
+
+The fixed texts (the same words are shown for a refused start; they never contain a path):
+
+| `why` | Text |
+|---|---|
+| `off` | Container sessions are not enabled on this server. |
+| `podman` | Podman is not installed on the server. |
+| `rootless` | Podman on the server is not running rootless. |
+| `image` | The container image is not built yet. Build it on the server first. |
+| `cgroup` | The server's user may not limit container resources (cgroup delegation is missing). |
+| `uidmap` | The server is missing newuidmap, which rootless containers need. |
+| `root` | This folder is not allowed for container sessions. |
+| `git` | The project's .git/config changed since the last container run: review it, then remove and recreate the container session. |
+| `cap` | The container session limit is reached. Stop or delete one first. |
+| `mode` | The container mode file is unreadable. Check the server log. |
+| `team` / `team_container` | Teams do not run in containers yet. |
+| `net` | The network proxy is not ready. |
+| `busy` | The server is busy with another container. Try again in a moment. |
+| `attach` | Attach picture is not available in container sessions yet. |
+| `name` | This session name is too long for a container session. |
+
+`name` is the **socket budget**: herdr's sockets of a container session live under `<data dir>/r/<8 hex>/herdr/sessions/<name>/` and the longest one (`herdr-client.sock`) must fit the 107 usable characters of a unix socket path. The rule is **`len(dataDir) + 45 + len(name) <= 107`**, with `dataDir` = `~/.local/share/herdr-webui` expanded (35 characters when `$HOME` is 10 characters long, such as `/home/<user>` with a 4-letter user name, 37 with a 6-letter one): names up to **27** characters for a 35-character data dir, **25** for a 37-character one. Longer names are refused with `name` **before anything is created**; use short names for container sessions.
+
+### Setup, in this order
+
+All scripts are in [`deploy/containers/`](deploy/containers/) (details and the asset layout: [`deploy/containers/README.md`](deploy/containers/README.md)); every one is run by **you**, as your own user, and none needs `sudo`.
+
+1. **Install Podman** (rootless) with `newuidmap` and a network helper, and check cgroup delegation (table above).
+2. **Build the image:** `deploy/containers/build.sh`. It builds `localhost/herdr-webui-agent` (Debian 13 slim pinned by digest + bash, git, openssh-client, ca-certificates, curl, procps, socat) with *your* uid/gid, and prints the digest and the installed package list. Containers are always started with `--pull=never`: a missing image refuses the start, nothing is ever downloaded at run time.
+3. **The Claude token** (only if the agents should use Claude): create a dedicated long-lived token with `claude setup-token` and store it, one line, mode `0600`, at `~/.config/herdr-webui/container-claude-token` (`chmod 600`). Never copy `~/.claude/.credentials.json`: a refresh inside a container would rotate your host login away. The file must be a regular file owned by you with mode exactly `0600`, one line of letters/digits/`._-`; anything else yields **no token at all** (never a partial one). The token is handed to the container through a server-owned `0600` env file, never on a command line. It **expires**: when Claude stops authenticating in containers, run `claude setup-token` again and overwrite the file; new and restarted sessions pick it up. Without the file the container has no Claude access (Ollama still works if you have an `ollama-cloud` key).
+   `~/.pi/agent/auth.json` itself must exist and be a JSON object (it may lack the `ollama-cloud` entry); a missing or invalid file refuses to start a container session.
+   The Ollama key: the container gets a derived `auth.json` that holds **only** the `ollama-cloud` entry of `~/.pi/agent/auth.json`; every other provider entry and `secrets.env` stay out.
+4. **The shared git key and the signing agent:** `deploy/containers/install-keys.sh` creates ONE dedicated unencrypted ed25519 key pair under `~/.config/herdr-webui/container-keys/` and starts ONE host-wide `ssh-agent` user unit (`herdr-webui-signing-agent.service`) that holds only that key. It prints the **public** key. Register it at your Git host (`git.example.internal` in these docs) as a **signing key** and as a **deploy key** per repository.
+   **Read what this means before you register it.** The key and the agent are **shared**: every container session sees the agent's socket, so **any container can authenticate as this key, sign data with it, and push to every repository where it is registered as a deploy key** (it cannot read the private key). The private key is an unencrypted `0600` file that **every process of your user on the host can read**, so every host agent or tool can use it too. Register it **only where you accept that**: a **read-only** deploy key where pushes are not needed, write access only for the repositories you choose, and never as a login key of your account when a deploy key is enough. Your own key is never used. (A key per project would need a per-session agent; v1 does not have one.)
+5. **The bridge package tree** (only for Claude through pi): `deploy/containers/bridge.sh` builds a read-only copy of the `pi-claude-bridge` package and its dependencies in `~/.local/share/herdr-webui/container-assets/bridge` (about 360 MiB), from *your* installed version and your own `package-lock.json` when there is one (`npm ci`, scripts disabled; otherwise an exact-version `npm install`, which the script says out loud). **Supply chain:** this downloads code from the public npm registry (your `~/.npmrc` is ignored on purpose) and that code runs inside the container next to the Claude token: compare the printed sha256 of the resolved tree with the last run, review what changed, re-run to update.
+6. **The `claude` CLI file** (only if you use the bridge): the CLI is one executable file, usually `~/.local/share/claude/versions/<version>` (`~/.local/bin/claude` is a symlink to it). Give its **resolved file path** as `containers.credentials.claudeCli`. When Claude updates itself the version in that path changes: update the config value.
+7. **Write the `containers` block** into `~/.config/herdr-webui/config.json` (next section) and **restart the service** (`systemctl --user restart herdr-webui`).
+8. Open the **new session** dialog: under the *Team* choice tick **Run in a container**, give a short name and a folder inside one of your `roots`, **Create session**. The progress steps run as for any session (plus the proxy and the ownership proof); the row in the sidebar gets the **container** tag. Check: `podman ps` shows `herdr-webui-<name>-<8 hex>` and `systemctl --user list-units 'herdr-webui-*'` shows the two units of the session (below).
+
+### The `containers` configuration
+
+Unknown keys are errors. Every path is absolute, normalised and may only contain letters, digits and `._@+=/-` (**no spaces, no colons**: a path with a space cannot be mounted in v1).
+
+```json
+{
+  "containers": {
+    "enabled": true,
+    "roots": ["/home/<user>/projects"],
+    "image": "localhost/herdr-webui-agent",
+    "limits": { "memory": "2g", "cpus": 2, "pids": 4096 },
+    "maxSessions": 2,
+    "credentials": {
+      "claudeCli": "/home/<user>/.local/share/claude/versions/<version>"
+    },
+    "allow": [
+      { "host": "api.anthropic.com" },
+      { "host": "ollama.com" },
+      { "host": "github.com" },
+      { "host": "ssh.github.com", "ports": [443], "proto": "ssh" },
+      { "host": "registry.npmjs.org" },
+      { "host": "git.example.internal", "ports": [2222], "proto": "ssh", "allowPrivate": true }
+    ]
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | the switch; without it (or without the block) there is no container option |
+| `podmanBin` | `/usr/bin/podman` | absolute path of podman |
+| `podmanHome` | unset | an absolute `HOME` for every podman call (leave unset in production) |
+| `image` | `localhost/herdr-webui-agent` | the image; it must exist locally |
+| `roots` | `[]` | up to 10 absolute directories; a container session's **project directory must lie inside one of them**. A root may not equal or contain your home directory |
+| `limits` | `memory "2g"`, `cpus 2`, `pids 4096` | per container: memory `64m`..`256g`, CPUs `0.5`..`64`, processes `64`..`32768`. A fork storm inside a container starves *that* container's herdr for a while (the host is unaffected) |
+| `maxSessions` | `2` | `1`..`16` container sessions at once (counted from the mode file plus the running list) |
+| `credentials.piAgentFrom` | `~/.pi/agent` | where the extensions, `fd`/`rg` and the `ollama-cloud` entry are taken from (read, never mounted as a whole) |
+| `credentials.piInstallDir` | `~/.pi/agent/install` | the pi install, mounted read-only |
+| `credentials.nodeDir` | `~/.local/share/pi-node` | the node install (its `current` link is resolved), mounted read-only |
+| `credentials.claudeCli` | unset | the resolved path of the `claude` executable (a file) |
+| `credentials.bridgeDir` | `~/.local/share/herdr-webui/container-assets/bridge` | the tree `bridge.sh` builds |
+| `credentials.claudeTokenFile` | `~/.config/herdr-webui/container-claude-token` | step 3 |
+| `credentials.keyDir` | `~/.config/herdr-webui/container-keys` | the dedicated key pair (only the public key is used by the session; the private key is read by the agent unit only) |
+| `signingAgentDir` | `~/.local/share/herdr-webui/signing-agent` | the agent's socket **directory** (mounted read-only) |
+| `allow` | the four defaults below | the allowlist; **a list you give REPLACES the defaults**, so repeat the ones you still want |
+
+**The allowlist.** Each entry is `{ "host", "ports"?, "proto"?, "allowPrivate"? }`:
+
+- `host`: an exact lowercase name with at least one dot, or a wildcard `*.example.net` (the suffix needs at least two labels). A wildcard may **never** cover a user-hosting or public zone (for example `amazonaws.com`, `cloudfront.net`, `github.io`, `githubusercontent.com`, `vercel.app`, `workers.dev`, `herokuapp.com`, `co.uk`: the config refuses it). **No IP literals, no punycode/IDN, no numeric forms.**
+- `ports`: default `[443]`; up to 16 numbers.
+- `proto`: `"tls"` (default) or `"ssh"`. A **tls** entry must start with a TLS handshake whose server name (SNI) equals the host asked for, without the encrypted-client-hello extension (so a shared CDN cannot be used to reach a host you did not allow). An **ssh** entry is a raw tunnel to exactly `host:port` (ssh speaks first, so it cannot be sniffed): it needs explicit `ports`, and an ssh server on a port you did not list is simply unreachable.
+- `allowPrivate`: lets that **exact** host resolve to a private, loopback, link-local or CGNAT address. It needs an exact host (no wildcard) and explicit `ports`. Use it for a Git server on your LAN (`git.example.internal`, which resolves to e.g. `203.0.113.10` in your network). Without it, the proxy refuses private destinations, and **every address of the host's own interfaces** is always refused (the web UI is never reachable through the proxy).
+- Only `CONNECT` is accepted (no plain HTTP through the proxy, no absolute-form requests). The proxy answers `403` to everything else.
+
+**Defaults:** `api.anthropic.com:443`, `ollama.com:443`, `github.com:443`, `ssh.github.com:443` (ssh). npm (`registry.npmjs.org:443`) is **opt-in**: add it as in the example if the agents should run `npm install`.
+The proxy writes its refusals (host, port, one fixed reason; never a URL or a path) as JSON lines to **its own journal**, one proxy unit per session: `journalctl --user -u 'herdr-webui-*-net.service'`. The unit is **`herdr-webui-<name>-<8 hex>-net.service`** (a transient user unit; the hex is derived from the session and is **not** the container unit's suffix): it is `PartOf`, `BindsTo` and `After` the container unit (it stops whenever the container stops, and a proxy crash never stops the container), `Restart=on-failure` (back within about a second), `MemoryMax=128M`, `TasksMax=64`, and sandboxed (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `SystemCallFilter=@system-service`). A journal line is `{"ts":...,"session":"<name>","host":"<host>","port":443,"why":"<word>"}`, at most one per second per word; the words are `line`, `headers`, `method`, `connect`, `name` (the host is not a valid name), `host` (not on the allowlist), `port`, `proto`, `hello`, `sni`, `ech`, `addr` (a private or local destination), `own` (one of the host's own addresses), `resolve`, `handshake`, `cap`.
+
+### The project directory rules (the forbidden-directory table, in plain words)
+
+The project must be a real **directory inside one of `roots`**, found after resolving every symlink. It is refused (`root`) when it equals, contains or lies inside:
+
+- your **home directory itself**, or any **dot-directory directly under it** (`~/.config`, `~/.ssh`, `~/.gnupg`, `~/.local`, `~/.pi`, `~/.claude`, `~/.cache`, ...);
+- the **herdr config directory**, the web UI's **app data directory**, the **checkout the service runs from**, the `teamSetupDir`, any directory of `sessionPath`, and the directories of the credentials above;
+- **another container session's project** (in either direction: no nesting).
+
+A `.git` **file** (a worktree or a submodule pointer) and a `.git/modules` directory (submodules) are refused in v1.
+
+### What the git guard does (and what "git tamper" / "git unverified" mean)
+
+The project directory is writable from the container, so the agent can edit `.git` too: a planted hook or a config key like `core.fsmonitor` would run **on the host** the next time *you* run git there. (This was measured: `mv .git .git.old; git init` followed by a planted `post-commit` hook ran on the host.) The defence:
+
+- `.git/hooks` and `.git/config` are mounted **read-only** over the project (the casual case), but that is not trusted by itself.
+- At **every start and every stop**, before the directory is handed back, the app **scans** `.git`: it must be a real directory; `hooks/` may hold only `*.sample` files; the config may not contain keys that run code or redirect git (hook paths, `core.fsmonitor`, `core.sshCommand`, `core.askPass`, editors and pagers, `!`-aliases, `filter.*`, `credential.helper`, `url.*.insteadOf`, `include`/`includeIf`, `diff.external`, custom merge/diff drivers, ...). A project that legitimately has such a hook or key is **refused** in v1 (a documented over-refusal).
+- At the first start it records the **hash of `.git/config`** and the **identity of the `.git` directory** (path and inode). At every later start and at every stop they are compared: a changed config or a *replaced* `.git` directory is a **tamper**.
+- **git tamper:** the next start is refused with the fixed text *"the project's .git/config changed since the last container run: review it, then remove and recreate the container session"* and the event goes to the activity feed and the audit log. In the **activity feed** it reads *"Container session flagged a .git change: review the project before the next start"* (with the session name). Before you touch that project on the host: look at it. `ls .git/hooks` (anything that is not `*.sample`), `git config --local --list` (the keys above), `ls -a` for a stray `.git.old`, then `git remote -v`. Remove the container session and create a new one only when you are satisfied.
+- **git unverified:** at stop the app waits (up to 30 s) until the container is really gone before it scans. If the container is still alive at that bound (a hostile process ignoring the stop), the scan could not run: the session is marked **unverified** (persisted, so a restart of the service does not lose it) and the activity feed says *"Container session stopped without the .git review completing: review the project before the next start"*. The scan then runs **first** at the next start attempt (with the container down): clean clears the mark, a failed scan becomes a tamper. Treat an unverified project like a tampered one until it clears: do not run host tools in it.
+- A **container-authored `.git`** (the project had none when the session started, e.g. the agent runs `git init` or `git clone` into an empty project) is checked against a strict allowlist instead: remote URLs only **`https://`, `ssh://` or scp-style `user@host:path`** (no `ext::`, `file:` or local paths), branch and fetch settings, and a few core flags; anything else is a tamper.
+
+### v1 limits, stated plainly
+
+- **No teams in container sessions** and **no Attach picture** (the upload route has no session): in a container session the Reply dialog does not show the **Attach picture** row at all, it shows the hint *"Attach picture is not available in container sessions yet."* instead. The Team choice disables the container checkbox (see above).
+- **Short session names** (the socket budget `len(dataDir) + 45 + len(name) <= 107`, see the table above: about 25 to 27 characters). Uppercase letters are fine.
+- **The quota guard does not wait inside containers** (its settings path is baked at install time): it fails open there. The usage meters of the status bar are unaffected (the container gets the usage cache **read-only**).
+- **Submodule repositories are refused**, `.git` files are refused.
+- **No restart at boot:** after a reboot a container session is stopped; click **Start** (it always starts as a container again).
+- Only **Podman, rootless**. No Docker, no VM. No UI for the allowlist: edit `config.json` and restart.
+- Paths with spaces or colons cannot be mounted.
+- **Never attach a host terminal TUI to a container session** (`herdr --session <container session>`): with the container stopped it could start a server for that session **on the host**. Use the web UI. The app itself never does that: the mode of a session (`~/.local/share/herdr-webui/session-backends.json`, outside every mount) decides, a missing or corrupt file refuses to start a container session, and a container session can only be started as a container again.
+- **If the mode file is corrupt** (the dialog says `mode`), the app refuses to start, and stopping a *running* container session through the UI also fails safe (it takes no host action). Fix or remove the file first; a running container can always be stopped with `systemctl --user stop herdr-webui-<name>-<hex>.service` (the unit name is in `systemctl --user list-units 'herdr-webui-*'`).
+- **The image pin:** the image is referenced by its (immutable) tag and always started with `--pull=never`; a missing image refuses the start. The app does **not** yet compare the image id before a start. Upgrade path: rebuild with `build.sh` (new tag or the same one), and later record the digest `build.sh` prints in a `containers.imageId` key once the app checks it. The base image of the `Containerfile` is pinned by digest: to take a new Debian build, update the digest there, rebuild, read the package list.
+
+### The residual risks (read them once)
+
+- **A shared read-write project.** The agent can edit every file of the project (that is the point). **A project used by a container session is untrusted for host tools afterwards**: `npm install`, `make`, `direnv`, editors with project settings, git hooks of *other* repositories, build scripts. **Review its changes before you run anything from it on the host.**
+- **Allowed hosts are tunnels.** The allowlist limits *where* data can go, not whether a determined agent sends it. A write-capable host (a Git server) is an exfiltration sink with the attacker's own credentials. A `Host:` header *inside* an allowed TLS session can still reach another site on some shared CDNs (the proxy sees only the TLS server name).
+- **Every mounted token is readable by every process in the container** (the Claude token is in the environment of every pane) and is exfiltratable through the allowlist. Use dedicated, revocable credentials.
+- **The signing agent is a signing oracle** for every container session and the shared deploy key is as powerful as you registered it (step 4).
+- **A stolen web login** can create container sessions (within `roots`, the forbidden table, the cap) and, from inside one, send traffic to the allowlist. It cannot change mounts, the image, the limits or the allowlist (those are `config.json` only).
+- The proxy's refusals are in the **proxy unit's journal**, not in the app's audit log.
+
+### Testing it
+
+The unit rows run with `npm test` (no podman needed). The real-podman integration file and the container e2e run on demand from a throwaway build copy (never `npm run build` in the checkout the service runs from); how, with the short-path layout they need, and when they skip: [docs/e2e.md](docs/e2e.md), "Container sessions". Why the code looks the way it does (and the real-host lessons behind the integration file): [docs/container-sessions-architecture.md](docs/container-sessions-architecture.md).
+
+### Not checked here (the owner's manual list)
+
+A real `pi` turn with the real Claude token and Ollama key; the quota guard (it does not wait in containers); a signed commit and a push with the dedicated key to your Git server; real allowlisted traffic (Claude, Ollama, your Git server over ssh, GitHub); the feel of the memory and CPU limits; a **reboot**; **other hosts** (SELinux, cgroup v1, other Podman versions, a uid other than 1000, other architectures); the `Host:`-header fronting residual; the real `containers.status` hint wording on a phone.
 
 ## Settings and color palettes
 

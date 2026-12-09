@@ -1,0 +1,38 @@
+# herdr-webui agent image: what a container session runs in ([lc35] T15). Built by deploy/containers/build.sh as
+# localhost/herdr-webui-agent. Deliberately small and boring: no sudo, no sshd, no secrets, no package manager at run time,
+# no catatonit (podman run --init injects the HOST's catatonit as pid 1), no curl|sh, no ADD of remote content.
+# herdr, node, pi, the claude CLI and the bridge package are NOT in the image: they are mounted read-only from the host
+# (see containerpaths.ts), so updating them never needs a rebuild.
+#
+# BASE is pinned by DIGEST (supply chain: a moving tag could change under us). The digest below is the multi-arch INDEX of
+# docker.io/library/debian:13-slim as recorded in the local image's RepoDigests on 2026-12-08 (its linux/amd64 manifest is
+# sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d, what `podman image inspect --format '{{.Digest}}'`
+# prints for the pulled image). To bump deliberately: pull the new tag, read its digest the same way, replace the value, rebuild
+# with build.sh and review the diff of installed packages. Security updates of the packages below arrive only with a rebuild.
+ARG BASE=docker.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM ${BASE}
+
+# the runtime user: the SAME uid/gid as the host user (build.sh passes them), so `--userns=keep-id --user uid:gid` gives every
+# file a mounted directory receives the host owner; the container never runs as root
+ARG UID=1000
+ARG GID=1000
+
+# socat: the in-container forwarder 127.0.0.1:3128 -> the proxy's unix socket and the ssh ProxyCommand helper;
+# git + openssh-client + ca-certificates + curl: what an agent working on a repository needs; procps: ps/pkill for humans.
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      bash git openssh-client ca-certificates curl procps socat \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g "${GID}" agent \
+ && useradd -u "${UID}" -g "${GID}" -m -d /home/agent -s /bin/bash agent \
+ && mkdir -p /cfg /opt/hw /usr/local/bin
+
+COPY entry.sh /usr/local/bin/entry.sh
+RUN chmod 0755 /usr/local/bin/entry.sh
+
+# HOME, XDG_CONFIG_HOME, the proxy variables and SSH_AUTH_SOCK come from the run template (podmanargv.ts ENV_CONSTANTS); the
+# PATH finds the pi launcher and node that the host-side agent home links into /home/agent
+ENV LANG=C.UTF-8 \
+    PATH=/home/agent/.pi/agent/bin:/home/agent/.local/share/pi-node/current/bin:/usr/local/bin:/usr/bin:/bin
+
+# no CMD / ENTRYPOINT: the run template names /usr/local/bin/entry.sh <session> explicitly

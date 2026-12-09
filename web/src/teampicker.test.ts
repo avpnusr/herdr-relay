@@ -73,7 +73,7 @@ test("the dialog never adds the guidelines line itself (only teamResultText does
 
 test("'Use this path' resends through resendArgs (roles kept), never a bare send(name, resolved)", () => {
   assert.match(dialog, /resendArgs\(submitted!, to\)/);
-  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles\)/);
+  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container\)/);
   assert.doesNotMatch(dialog, /send\(submitted!\.name, resolved\)/);
 });
 

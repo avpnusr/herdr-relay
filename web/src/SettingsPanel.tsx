@@ -8,7 +8,7 @@ import { alertDelay, palette, setAlertDelay, setPalette, settingsStatus } from "
 import { push } from "./pushstore.ts";
 import { delayLabel, pushRowView } from "./pushview.ts";
 import { usage } from "./store.ts";
-import { claudeRows, claudeStatusText, formatAsOf, ollamaRows, ollamaStatusText, usd, type Row } from "./usageformat.ts";
+import { claudeRows, claudeStatusText, formatAsOf, localTime, ollamaRows, ollamaStatusText, usd, type Row } from "./usageformat.ts";
 import { setTermText, setUiText, TERM_TEXT_IDS, termText, UI_TEXT_IDS, uiText } from "./textsize.ts";
 import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
@@ -18,6 +18,7 @@ import { flushQuick } from "./quickreplies.ts";
 import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl, QuotaSummaryLine } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
+import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
 const STEP: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
@@ -60,8 +61,6 @@ function PaletteControl() {
   );
 }
 
-const localTime = (ms: number): string => new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
-
 /** SPIKE (throwaway): one usage bar, a <progress> coloured by its level class (no style attribute), with the reset time and, for Claude, the raw reading. */
 function UsageBar({ row }: { row: Row }) {
   return (
@@ -81,7 +80,7 @@ function UsageBar({ row }: { row: Row }) {
 
 function ClaudeUsageControl() {
   const u = useSignal(usage).claude;
-  const now = Date.now();
+  const [now] = useNow(30_000); // the same clock as the status bar chip: a countdown, an "as of" and a reset flip while the panel stays open
   const note = claudeStatusText(u, now);
   const rows = claudeRows(u, now);
   return (
@@ -97,7 +96,7 @@ function ClaudeUsageControl() {
 
 function OllamaUsageControl() {
   const u = useSignal(usage).ollama;
-  const now = Date.now();
+  const [now] = useNow(30_000);
   const note = ollamaStatusText(u);
   return (
     <div class="usage-block" data-testid="usage-panel-ollama">

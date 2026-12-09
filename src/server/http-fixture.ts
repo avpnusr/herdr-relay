@@ -19,6 +19,7 @@ import { createPushStore } from "./pushstore.ts";
 import { createIdeasStore, type IdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor, type BackgroundStore } from "./backgroundstore.ts";
 import { activityFor } from "./activityrecorder.ts";
+import { uploadStoreFor, type UploadStore } from "./uploadstore.ts";
 import type { ActivityStore } from "./activitystore.ts";
 import { createPushService, type PushService } from "./pushservice.ts";
 import { createViewRegistry, type ViewRegistry } from "./views.ts";
@@ -273,7 +274,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore } = {}) {
+export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
   const token = initToken(authDir).plaintext!;
@@ -325,6 +326,8 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
   // clock); an injected store replaces the listener surface for the cleanup rows
   const { store: activityDefault, record } = activityFor(dir, audit, () => clock.t);
   const activity = over.activity ?? activityDefault;
+  // the reply-picture store: the same wiring main.ts uses (the fixture's temp home and clock)
+  const uploads = over.uploads ?? uploadStoreFor(dir, () => clock.t);
   // the team service: a disabled fake unless a test injects one
   const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => false, start: async () => undefined };
   const push = over.push ?? createPushService({
@@ -338,7 +341,8 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     hub: hubF.hub, streams: streamsF.mgr, lifecycle: lifecycleF.lifecycle, audit, settings, usage, authDir,
     allowedHosts: [HOST], allowedOrigins: [ORIGIN], staticDir,
     cookieSecure: over.cookieSecure, limits: over.limits, now: () => clock.t,
-    push, views, team, ideas, backgrounds, activity,
+    push, views, team, ideas, backgrounds, activity, uploads,
+    ...(over.containers !== undefined ? { containers: over.containers } : {}), // [T17] the pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
@@ -353,7 +357,8 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
   return {
     dir, authDir, token, staticDir, hubF, streamsF, lifecycleF, clock, auditLines, settings, usage,
     server: server as Server & { closeWebSockets(): void }, port,
-    pushF, views, push, ideas, backgrounds, activity, record,
+    pushF, views, push, ideas, backgrounds, activity, record, uploads,
+    uploadsInFlight: () => server.uploadsInFlight(),
   };
 }
 export type F = Awaited<ReturnType<typeof start>>;

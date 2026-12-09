@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import type { AttentionItem } from "./attention.ts";
+import { isContainerSession, containersStatus } from "./containers.ts";
 import { Dot } from "./Dot.tsx";
 import { agentRows, groupAgentRows } from "./nav.ts";
 import { activityLabel } from "./activityview.ts";
@@ -38,9 +39,9 @@ export interface SidebarProps {
   activityCount: number;
 }
 
-interface RowProps { s: SessionSummary; selected: boolean; starting: boolean; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
+interface RowProps { s: SessionSummary; container: boolean; selected: boolean; starting: boolean; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
 
-function SessionRow({ s, selected, starting, onNavigate, onStop, onStart, onDelete }: RowProps) {
+function SessionRow({ s, container, selected, starting, onNavigate, onStop, onStart, onDelete }: RowProps) {
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
@@ -60,6 +61,7 @@ function SessionRow({ s, selected, starting, onNavigate, onStop, onStart, onDele
     <>
       <Dot state={s.state} />
       <span class="row-main"><span class="row-title">{name}</span>{starting ? <span class="row-sub">starting…</span> : !up && <span class="row-sub">{s.state}</span>}</span>
+      {container && <span class="container-tag" data-testid="container-tag">container</span>}
       {blocked > 0 && <span class="badge badge-wait" title={`${blocked} blocked`}>{blocked}<span class="sr-only"> blocked</span></span>}
     </>
   );
@@ -105,6 +107,7 @@ function OrderRow({ s, index, count, onMove }: OrderRowProps) {
 }
 
 export function Sidebar(p: SidebarProps) {
+  const cstatus = useSignal(containersStatus); // which sessions run in a container (the tag)
   const draft = useSignal(orderDraft);
   const ostatus = useSignal(orderStatus);
   const known = useSignal(settingsLoaded); // the saved order is known only after the first `settings` message
@@ -171,7 +174,7 @@ export function Sidebar(p: SidebarProps) {
           : editing ? editRows.map((s, i) => <OrderRow key={s.name} s={s} index={i} count={editRows.length} onMove={(dir) => move(s.name, dir)} />)
           : sortSessions(p.sessions, p.order).map((s) => (
             <SessionRow
-              key={s.name} s={s} selected={s.name === p.sel.session} starting={p.progress.get(s.name)?.step !== undefined && p.progress.get(s.name)?.step !== "failed"}
+              key={s.name} s={s} container={isContainerSession(cstatus, s.name)} selected={s.name === p.sel.session} starting={p.progress.get(s.name)?.step !== undefined && p.progress.get(s.name)?.step !== "failed"}
               onNavigate={p.onNavigate} onStop={() => p.onStop(s.name)} onStart={() => p.onStart(s.name)} onDelete={() => p.onDelete(s.name)}
             />
           ))}

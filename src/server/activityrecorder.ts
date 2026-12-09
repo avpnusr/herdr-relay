@@ -30,7 +30,12 @@ export function createActivityRecorder(o: {
     try { o.audit("activity_dropped", { why }); } catch { /* a throwing sink never escapes the recorder */ } // a fixed word
   };
 
-  const keyOf = (d: ActivityDraft): string => (d.kind === "usage" ? `usage|${d.window}` : `${d.session}|${d.pane}|${d.kind}`);
+  const keyOf = (d: ActivityDraft): string => {
+    if (d.kind === "usage") return `usage|${d.window}`;
+    if (d.kind === "git_unverified" || d.kind === "git_tamper") return `git|${d.session}|${d.kind}`; // [T9-fix2 M1e] the git kinds carry no pane
+    const r = d as { session: string; pane: string; kind: string }; // the Omit-distributed union does not narrow; only blocked|finished remain here
+    return `${r.session}|${r.pane}|${r.kind}`;
+  };
 
   return (d: ActivityDraft): number | undefined => {
     if (d.outcome === "pushed") return o.store.append(d); // a delivered alert is never braked

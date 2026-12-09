@@ -2,6 +2,7 @@
 import { isCwd, MAX_CWD_BYTES, type SessionTree } from "../../src/shared/protocol.ts";
 import { isSessionName } from "../../src/server/ids.ts";
 import { teamRequestProblem, type TeamWhy } from "../../src/shared/team.ts";
+import type { ContainerWhy } from "../../src/shared/containers.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 
 const SUGGESTIONS = 8;
@@ -89,7 +90,7 @@ const TEAM_REFUSALS: Record<TeamWhy, string> = {
 };
 
 /** The fixed text of a pre-flight refusal (`why` of a failed team start); undefined without a known why (the generic code text applies). */
-export const teamRefusalText = (why: TeamWhy | undefined): string | undefined => (why !== undefined && Object.hasOwn(TEAM_REFUSALS, why) ? TEAM_REFUSALS[why] : undefined);
+export const teamRefusalText = (why: TeamWhy | ContainerWhy | undefined): string | undefined => (why !== undefined && Object.hasOwn(TEAM_REFUSALS, why) ? (TEAM_REFUSALS as Record<string, string>)[why] : undefined); // [lc35] a container why falls through to codeText until T19 maps it
 
 export function codeText(code: string | undefined): string {
   switch (code) {

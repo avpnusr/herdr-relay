@@ -1,0 +1,178 @@
+{
+  "system": [
+    {
+      "mode": "systemd-run",
+      "argv": [
+        "--user",
+        "--collect",
+        "--quiet",
+        "--unit=herdr-webui-webui-test-1-0123abcd.service",
+        "--property=Type=simple",
+        "--property=KillMode=control-group",
+        "--property=TimeoutStopSec=15s",
+        "--property=StandardOutput=null",
+        "--property=UnsetEnvironment=HERDR_SESSION HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_ENV",
+        "--setenv=PATH=<NODEBIN>:/usr/bin:/bin",
+        "--setenv=HOME",
+        "--setenv=LANG",
+        "--setenv=XDG_CONFIG_HOME=<ROOT>/cfg",
+        "--",
+        "<FAKEHERDR>",
+        "--session",
+        "webui-test-1",
+        "server"
+      ]
+    },
+    {
+      "mode": "systemctl",
+      "argv": [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState,MainPID",
+        "herdr-webui-webui-test-1-0123abcd.service"
+      ]
+    },
+    {
+      "mode": "systemctl",
+      "argv": [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState,MainPID",
+        "herdr-webui-webui-test-1-0123abcd.service"
+      ]
+    },
+    {
+      "mode": "systemd-run",
+      "argv": [
+        "--user",
+        "--collect",
+        "--quiet",
+        "--unit=herdr-webui-webui-test-1-0123abcd.service",
+        "--property=Type=simple",
+        "--property=KillMode=control-group",
+        "--property=TimeoutStopSec=15s",
+        "--property=StandardOutput=null",
+        "--property=UnsetEnvironment=HERDR_SESSION HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_ENV",
+        "--setenv=PATH=<NODEBIN>:/usr/bin:/bin",
+        "--setenv=HOME",
+        "--setenv=LANG",
+        "--setenv=XDG_CONFIG_HOME=<ROOT>/cfg",
+        "--",
+        "<FAKEHERDR>",
+        "--session",
+        "webui-test-1",
+        "server"
+      ]
+    },
+    {
+      "mode": "systemctl",
+      "argv": [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState,MainPID",
+        "herdr-webui-webui-test-1-0123abcd.service"
+      ]
+    },
+    {
+      "mode": "systemctl",
+      "argv": [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState,MainPID",
+        "herdr-webui-webui-test-1-0123abcd.service"
+      ]
+    }
+  ],
+  "herdr": [
+    {
+      "argv": [
+        "session",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "--session",
+        "webui-test-1",
+        "workspace",
+        "create",
+        "--cwd",
+        "<ROOT>/home/dev",
+        "--label",
+        "webui-test-1"
+      ]
+    },
+    {
+      "argv": [
+        "--session",
+        "webui-test-1",
+        "agent",
+        "start",
+        "pi",
+        "--kind",
+        "pi",
+        "--pane",
+        "w1:p1",
+        "--timeout",
+        "70000"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "stop",
+        "webui-test-1",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "stop",
+        "webui-test-1",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "argv": [
+        "session",
+        "delete",
+        "webui-test-1",
+        "--json"
+      ]
+    }
+  ]
+}

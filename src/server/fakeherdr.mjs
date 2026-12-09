@@ -169,7 +169,7 @@ if (argv[0] === "socket") {
                 (subConn ?? conn).write(JSON.stringify({ event: "pane_updated", data: {} }) + "\n");
               }
             }
-            const snapReply = JSON.stringify({ id: m.id, result: { type: "session_snapshot", snapshot: state.snapshot ?? defaultSnapshot() } });
+            const snapReply = state.snapshotRaw !== undefined ? String(state.snapshotRaw) : JSON.stringify({ id: m.id, result: { type: "session_snapshot", snapshot: state.snapshot ?? defaultSnapshot() } });
             if (state.delaySnapshot) {
               // test hook: the reconnect window / the snapshot-vs-subscribe race; ONE-SHOT
               const d = state.delaySnapshot;

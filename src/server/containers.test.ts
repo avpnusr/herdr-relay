@@ -1,0 +1,338 @@
+// [lc35] T17 rows: the wiring helper. The GUARD first: a config without `containers`
+// (or enabled:false) returns undefined and the app behaves byte for byte as today.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { containersFor } from "./containers.ts";
+import { validateContainers } from "./containersconfig.ts";
+import { createHash } from "node:crypto";
+import type { Config } from "./config.ts";
+import type { Audit } from "./audit.ts";
+
+const root = mkdtempSync(join(tmpdir(), "hw-t17-"));
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+
+const baseCfg = (containers?: unknown): Config => ({
+  herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
+  sessionPath: "/usr/bin:/bin", sessionNamePrefix: "", teamAgentCap: 30, pushSubject: "s", authDir: "/auth",
+  ollamaKeyFile: "/k", claudeUsageFile: "/c", cookieSecure: true,
+  ...(containers !== undefined ? { containers: containers as never } : {}),
+}) as unknown as Config;
+
+const hub = { sessions: (): [] => [], tree: (): undefined => undefined, refresh: (): void => {} };
+const audit: Audit = { log: (_e: string, _f?: Record<string, string | number>): void => {} };
+
+const fakeDeps = (): Partial<import("./containerruntime.ts").RuntimeDeps> & Partial<import("./netunit.ts").NetUnitDeps> & Partial<import("./containerpreflight.ts").PreflightDeps> & { systemctl?: (args: string[]) => Promise<{ code: number; stdout: string }> } => ({
+  // the pre-flight: a podman that answers ok
+  exec: async () => ({ code: 0, stdout: JSON.stringify({ host: { security: { rootless: true } } }) }), // [T17-fix2 BUG #2 the REAL shape
+  readFile: async (p: string): Promise<string> => {
+    if (p === "/proc/self/cgroup") return "0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-abc.scope\\n";
+    if (p === "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers") return "cpu memory pids";
+    throw new Error("ENOENT");
+  },
+  exists: (async (_p: string) => true) as never,
+  readable: async () => true,
+  net: { proxyScript: "/opt/hw/netproxy.ts", nodeBin: "/usr/bin/node" } as never,
+  // the podman runner + the unit state + the net unit runner: all recording fakes
+  podman: async (args: string[]) => ({ code: args[0] === "ps" ? 0 : 0, stdout: "" }),
+  systemctl: async () => ({ code: 1, stdout: "inactive" }),
+  unitActive: async () => false,
+  run: async () => ({ code: 0, stdout: "" }),
+  // the fs seams: minimal no-op fakes (the runtime rows cover them; here only the wiring matters)
+  fs: { realpath: async (p: string) => p, lstat: async () => { throw new Error("ENOENT"); }, mkdir: async () => {}, readdir: async () => [], readFile: async () => { throw new Error("ENOENT"); } } as never,
+  fsAssets: {} as never,
+  procFs: {} as never,
+});
+
+const ENABLED = { enabled: true, podmanBin: "/usr/bin/podman", image: "localhost/herdr-webui-agent", roots: ["/home/u/dev"], limits: { memory: "2g", cpus: 2, pids: 256 }, maxSessions: 4, credentials: { piAgentFrom: "/h/.pi/agent", piInstallDir: "/h/.pi/agent/install", nodeDir: "/h/n", bridgeDir: "/h/b", claudeTokenFile: "/h/t", keyDir: "/h/k" }, signingAgentDir: "/h/s", allow: [] };
+
+
+test("T17 GUARD: containersFor returns undefined for an absent or disabled config (the host-only app, byte for byte)", () => {
+  assert.equal(containersFor({ cfg: baseCfg(), hub, audit, env: {}, deps: fakeDeps() }), undefined, "absent");
+  assert.equal(containersFor({ cfg: baseCfg({ ...ENABLED, enabled: false }), hub, audit, env: {}, deps: fakeDeps() }), undefined, "enabled:false");
+});
+
+test("T17-fix2 production-defaults smoke: containersFor over a temp HOME with the DEFAULT derived paths drives the pre-flight AND a begin to the spawn spec", { timeout: 20000 }, async () => {
+  // [the 5-times-bitten class: cgroup path, inspect .Id, host.rootless, newuidmap, the
+  // usage-cache tree] ONE row that uses the REAL containersFor-derived DEFAULTS for
+  // every path (the config's own credential defaults, the dataDir-derived usage cache,
+  // bridge, signing dir, proxy dir, the import.meta.url proxy script, process.execPath)
+  // and only injects what is HOST-DEPENDENT or systemd: the /proc cgroup reads, the
+  // net-unit listing and the unit-active check.
+  // [the session socket path must stay under sun_path's 108: a home nested under the
+  // shared root would push <home>/.local/share/herdr-webui/container-sessions/... over
+  // it and the row's real listener cannot bind (EADDRINUSE is how the too-long path
+  // surfaces) - a SHALLOW temp home, cleaned by the row itself]
+  const home = mkdtempSync(join(tmpdir(), "hw-sm-"));
+  const cleanups: Array<() => void> = [];
+  const bin = join(root, "smoke-bin");
+  mkdirSync(bin, { recursive: true });
+  for (const m of ["newuidmap", "newgidmap"]) writeFileSync(join(bin, m), "#!/bin/sh\n", { mode: 0o755 });
+  const podman = join(bin, "podman");
+  // [BUG #5] the STATEFUL inspect: the first call fails (herdr not up yet - the real
+  // shape the post-spawn retry handles), the later ones answer the 4-line contract
+  const inspDir = join(root, "smoke-insp");
+  mkdirSync(inspDir, { recursive: true });
+  const CTR_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const PID = 4321;
+  const SCOPE = `/user.slice/user-1000.slice/user@1000.service/app.slice/libpod-${CTR_ID}.scope`;
+  writeFileSync(podman, `#!/bin/sh\nif [ "$1" = info ]; then printf %s '{"host":{"security":{"rootless":true}}}'; exit 0; fi\nif [ "$1" = inspect ]; then\n  n=$(cat ${join(inspDir, "n")} 2>/dev/null || echo 0)\n  echo $((n+1)) > ${join(inspDir, "n")}\n  if [ "$n" -ge 1 ]; then cat ${join(inspDir, "out")}; exit 0; fi\n  exit 1\nfi\nexit 0\n`, { mode: 0o755 });
+  // the DEFAULT agent tree at the config's own derived locations
+  const mkD = (p: string): string => { mkdirSync(p, { recursive: true }); return p; };
+  mkdirSync(join(home, ".pi/agent/bin"), { recursive: true });
+  mkdirSync(join(home, ".pi/agent/extensions/quota-guard"), { recursive: true });
+  writeFileSync(join(home, ".pi/agent/auth.json"), JSON.stringify({ "ollama-cloud": { key: "fake-ollama-0000" } }));
+  writeFileSync(join(home, ".pi/agent/bin/pi"), "pi\n", { mode: 0o755 });
+  writeFileSync(join(home, ".pi/agent/extensions/quota-guard/index.ts"), "q");
+  // the production assetsOpts copies THREE extensions (a missing one is a hard 'failed'):
+  // usage-export is a dir, herdr-agent-state.ts a FILE - mirror the real agent tree
+  mkdirSync(join(home, ".pi/agent/extensions/usage-export"), { recursive: true });
+  writeFileSync(join(home, ".pi/agent/extensions/usage-export/index.ts"), "u");
+  writeFileSync(join(home, ".pi/agent/extensions/herdr-agent-state.ts"), "h");
+  mkD(join(home, ".pi/agent/install"));
+  mkD(join(home, ".local/share/pi-node/current"));
+  const dataDir = join(home, ".local/share/herdr-webui");
+  // [the modes file's data dir must be 0700 (the sessionmodes ideas rules): pre-create
+  // it exactly as containersFor does, or a 0755 parent reads as a corrupt mode file]
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
+  // [BUG #5] the inspect answer file: the labels carry the REAL instance hex (sha256 of
+  // the dataDir) and the mount Source is the REAL session dir - a production-only drift fails
+  const instanceHex = createHash("sha256").update(dataDir).digest("hex").slice(0, 8);
+  const sessionDirSm = join(dataDir, "container-sessions", "smoke-1", "cfg", "herdr", "sessions", "smoke-1");
+  writeFileSync(join(inspDir, "out"), [JSON.stringify(CTR_ID), JSON.stringify(PID), JSON.stringify({ "herdr-webui.session": "smoke-1", "herdr-webui.instance": instanceHex }), JSON.stringify([{ Source: sessionDirSm, Destination: "/cfg/herdr/sessions/smoke-1" }])].join("\n") + "\n");
+  mkD(join(dataDir, "container-assets/bridge/node_modules"));
+  mkD(join(dataDir, "container-assets/usage-cache"));
+  mkD(join(dataDir, "signing-agent"));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  writeFileSync(join(home, ".local/bin/herdr"), "h\n", { mode: 0o755 });
+  mkdirSync(join(home, ".config/herdr-webui"), { recursive: true });
+  writeFileSync(join(home, ".config/herdr-webui/container-claude-token"), "fake-claude-token-0000\n", { mode: 0o600 });
+  mkD(join(home, ".config/herdr-webui/container-keys"));
+  const projRoot = join(root, "smoke-proj-root");
+  const proj = mkD(join(projRoot, "p"));
+  const rt = mkD(join(root, "smoke-rt"));
+  // [BUG #5] the TOCTOU map: dst -> the REAL mount source, DERIVED from the spec's own
+  // --mount rows after the begin (the post-spawn lstats /proc/<pid>/root/<dst> and the
+  // dev:ino must equal the recorded source's)
+  const dstToSrc = new Map<string, string>();
+  // the config with NO credentials: validateContainers derives every default from home
+  const containers = validateContainers({ enabled: true, podmanBin: podman, image: "hw-smoke:1", roots: [projRoot], limits: { memory: "2g", cpus: 2, pids: 256 }, maxSessions: 2, allow: [] }, home);
+  assert.ok(containers !== undefined, "the config validates");
+  const cfg = baseCfg(containers);
+  const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
+  const c = containersFor({
+    cfg, home, hub, audit, env,
+    deps: {
+      // ONLY the host-dependent seams: the cgroup reads, the net-unit listing, the unit state
+      readFile: async (p: string): Promise<string> => {
+        if (p === "/proc/self/cgroup") return "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.slice/y.scope\n";
+        // [review 5] the EXACT derived path, never a p.endsWith catch-all: a path-shape
+        // drift (the cgroup slice derivation) must FAIL this row, not sail through it
+        if (p === "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers") return "cpu memory pids\n";
+        throw new Error("ENOENT");
+      },
+      run: async () => ({ code: 0, stdout: "" }),
+      systemctl: async () => ({ code: 1, stdout: "inactive" }),
+      unitActive: async () => false,
+      // [BUG #5] the /proc seam: the fake init pid is not a real process (host-dependent)
+      procFs: {
+        readFile: async (p: string): Promise<string> => {
+          if (p === `/proc/${PID}/cgroup`) return `0::${SCOPE}\n`;
+          if (p === `/proc/${PID}/net/unix`) return `Num RefCount Protocol Flags Type St Inode Path\nffff000000000000 0002 000 010000 0001 01 9876 /cfg/herdr/sessions/smoke-1/herdr.sock\n`;
+          if (p === `/sys/fs/cgroup${SCOPE}/cgroup.procs`) return `${PID}\n`;
+          throw new Error("ENOENT");
+        },
+        readdir: async (p: string): Promise<string[]> => (p === `/proc/${PID}/fd` ? ["0", "1", "2"] : []),
+        readlink: async (p: string): Promise<string> => (p === `/proc/${PID}/fd/0` ? "socket:[9876]" : (() => { throw new Error("ENOENT"); })()),
+        stat: async () => { throw new Error("ENOENT"); },
+        lstat: async (p: string) => {
+          const dst = p.replace(`/proc/${PID}/root`, "");
+          const src = dstToSrc.get(dst) ?? (dst === "" ? undefined : undefined);
+          if (src === undefined) throw new Error("ENOENT");
+          const { lstatSync } = await import("node:fs");
+          const st = lstatSync(src);
+          return { dev: st.dev, ino: st.ino, isSymbolicLink: () => st.isSymbolicLink() };
+        },
+      } as never,
+    } as never,
+  });
+  assert.ok(c !== undefined, "the object exists");
+  // 1) the PRE-FLIGHT through the REAL seams: the mkRunner on the fake podman script,
+  //    realExistsX over the PATH-resolved newuidmap/newgidmap, the REAL checkout script
+  //    + process.execPath
+  const st = await c.status();
+  assert.equal(st.ok, false, "not ready until the adopt ran (the net-unit listing is a fake)");
+  await c.reconcile();
+  const st2 = await c.status();
+  assert.ok(st2.ok, `the pre-flight passes with the REAL seams; got: ${JSON.stringify(st2)}`);
+  // 2) the BEGIN to the spawn spec through the REAL fs seams: the DEFAULT-derived
+  //    usage-cache + bridge sources must BOTH be in the mount table (BUG #4)
+  const b = await c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd: proj, fp: "fp-1" });
+  const argv = b.spec.argv.join(" ");
+  assert.ok(argv.includes(join(dataDir, "container-assets/usage-cache")), "the DEFAULT usage-cache source is in the spawn spec");
+  assert.ok(argv.includes(join(dataDir, "container-assets/bridge/node_modules")), "the DEFAULT bridge source is in the spawn spec");
+  assert.ok(/container-net\/[0-9a-f]{8}[,]/.test(argv), "the DEFAULT proxy dir is HEX-KEYED in the spawn spec (the mount src ends at the comma)");
+  assert.ok(argv.includes(join(home, ".pi/agent/install")), "the DEFAULT pi install dir is in the spawn spec");
+  for (const a of b.spec.argv) {
+    const m = /^type=bind,src=(\/[^,]*),dst=(\/[^,]*)(?:,ro)?$/.exec(a);
+    if (m !== null) dstToSrc.set(m[2]!, m[1]!); // the TOCTOU map: every mounted dst
+  }
+  assert.ok(dstToSrc.size > 0, "the mount rows parsed");
+  // the agent home was really built by the REAL fsAssets
+  const { existsSync } = await import("node:fs");
+  assert.ok(existsSync(join(dataDir, "container-agents/smoke-1/.pi/agent/auth.json")), "the agent home copy ran");
+  // 3) [BUG #5] the POST-SPAWN through the REAL seams: the session socket (a real
+  //    listener) + the net unit's p.sock (a real listener), then afterSpawn + the
+  //    BOUNDED socket() poll - the FIRST inspect fails (no pid yet), the retry answers,
+  //    the reach is pinned from the proven container session dir
+  const { createServer } = await import("node:net");
+  const servers: Array<import("node:net").Server> = [];
+  const boot = async (path: string): Promise<void> => {
+    // [the reach hard-link pass in postSpawn can leave the pinned socket from a PRIOR
+    // poll attempt: bind is idempotent here - a leftover file is removed first]
+    const { unlinkSync } = await import("node:fs");
+    try { unlinkSync(path); } catch { /* not there: the normal case */ }
+    await new Promise<void>((res, rej) => {
+      const srv = createServer(() => {});
+      servers.push(srv);
+      srv.once("error", rej);
+      srv.listen(path, () => res());
+    });
+  };
+  // [BUG #6 shape] the HOST-side session-dir path can exceed sun_path (the CONTAINER binds
+  // the short in-container path; the host only ever hard-links the file - link() has no
+  // sun_path). Mirror production: bind at a SHORT path, hard-link into the session dir.
+  const { linkSync } = await import("node:fs");
+  const shortSock = join(root, "s1.sock");
+  const shortClient = join(root, "s1c.sock");
+  await boot(shortSock);
+  await boot(shortClient);
+  linkSync(shortSock, join(sessionDirSm, "herdr.sock"));
+  linkSync(shortClient, join(sessionDirSm, "herdr-client.sock"));
+  const netHex = createHash("sha256").update(instanceHex + "smoke-1").digest("hex").slice(0, 8);
+  mkdirSync(join(dataDir, "container-net", netHex), { recursive: true, mode: 0o700 });
+  await boot(join(dataDir, "container-net", netHex, "p.sock"));
+  cleanups.push(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  try {
+    await b.afterSpawn(); // the net unit start finds p.sock at once (the fake run)
+    let sock: string | undefined;
+    const pollUntil = Date.now() + 5000;
+    while (sock === undefined && Date.now() < pollUntil) {
+      sock = await b.socket().catch(() => undefined); // [the confirmOurs shape] undefined = keep polling
+      if (sock === undefined) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(sock !== undefined, "the post-spawn resolves through the REAL seams (the failed first inspect retried)");
+    assert.ok(sock.startsWith(join(dataDir, "r")), "the socket is under the reach root");
+    const { lstatSync } = await import("node:fs");
+    assert.ok(lstatSync(sock).isSocket(), "a REAL hard link to the pinned socket");
+    // 4) [BUG #8] the RESTART: a SECOND containersFor over the SAME home (the first
+    //    "process died" - the object is dropped, the listeners stay = the container
+    //    and its sockets keep running). The net unit is ACTIVE (the injected listing),
+    //    the record under <container-net>/<hex>/allow.json survives - the reconcile's
+    //    adopt must find it and mark the session LIVE for the hub list.
+    const c2 = containersFor({
+      cfg, home, hub, audit, env,
+      deps: {
+        readFile: async (p: string): Promise<string> => {
+          if (p === "/proc/self/cgroup") return "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.slice/y.scope\n";
+          if (p === "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers") return "cpu memory pids\n";
+          throw new Error("ENOENT");
+        },
+        // the net-unit listing: the unit of the FIRST process is still ACTIVE
+        run: async (_bin: string, args: string[]): Promise<{ code: number; stdout: string }> =>
+          (args[1] === "list-units" ? { code: 0, stdout: `herdr-webui-smoke-1-${netHex}-net.service load active running\n` } : { code: 0, stdout: "" }),
+        systemctl: async () => ({ code: 0, stdout: "active" }),
+        unitActive: async () => true, // the container unit is still running (the debugger's restart state)
+      } as never,
+    });
+    assert.ok(c2 !== undefined, "the second process assembles");
+    await c2.reconcile();
+    const listed2 = c2.runtime.list().find((x) => x.name === "smoke-1");
+    assert.ok(listed2 !== undefined, "the session is listed after the restart");
+    assert.equal(listed2.running, true, "[BUG #8] ADOPT marks the still-running session LIVE (the hub list shows running, not stopped)");
+    assert.ok(listed2.socket.startsWith(join(dataDir, "r")), "the socket is the REACH socket (the hard links survived the process death)");
+    // the hub's merged list would show it running; a raw connect through the reach link
+    // succeeds (what the hub's watcher does)
+    const { connect } = await import("node:net");
+    assert.ok(await new Promise<boolean>((res) => { const cc = connect(listed2!.socket); cc.once("connect", () => { cc.destroy(); res(true); }); cc.once("error", () => res(false)); }), "the reach link still answers");
+    const { mergeSessionLists } = await import("./containers.ts");
+    assert.equal(mergeSessionLists([], c2.runtime.list()).find((x: { name: string; running: boolean }) => x.name === "smoke-1")?.running, true, "the hub merge carries running");
+    // a second START answers exists (the live-unit check, independent of the in-memory state)
+    await assert.rejects(c2.runtime.begin({ kind: "start", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", fp: "fp-1" }), (e: Error) => /exists/.test(e.message), "a START of the still-running session answers exists");
+  } finally {
+    for (const srv of servers) await new Promise<void>((res) => srv.close(() => res()));
+    for (const cl of cleanups) cl();
+  }
+});
+test("T17: the assembled object - the status, the instance id, the cache, the reconcile", async () => {
+  const home = mkdtempSync(join(root, "home-"));
+  let clock = 1_000_000;
+  const d = fakeDeps();
+  let execCalls = 0;
+  const origExec = (d as { exec: (...a: never[]) => Promise<{ code: number; stdout: string }> }).exec;
+  (d as { exec?: unknown }).exec = async (...a: unknown[]) => { execCalls += 1; return origExec(...(a as [])); };
+  const env = { XDG_RUNTIME_DIR: join(root, "rt"), XDG_CONFIG_HOME: join(root, "cfg"), HOME: "/home/u", PATH: process.env.PATH, LANG: "en_US.UTF-8" };
+  const c = containersFor({ cfg: baseCfg(ENABLED), home, hub, audit, env, now: () => clock, deps: d });
+  assert.ok(c !== undefined, "the object exists for an enabled config");
+  // the status: the pre-flight passes, the net units are not adopted yet -> why 'net'
+  const s0 = await c.status();
+  assert.equal(s0.enabled, true);
+  assert.equal(s0.ok, false);
+  assert.equal(s0.why, "net", "not ready until adopt ran once");
+  // the reconcile: adopt + the reconcile sweep; then ready
+  await c.reconcile();
+  const s1 = await c.status();
+  assert.equal(s1.ok, true, "ready after the startup adopt");
+  assert.deepEqual(s1.containerSessions, [], "no podman entries yet");
+  // the 60 s cache: the second status call does not re-run the pre-flight
+  const before = execCalls;
+  await c.status();
+  assert.equal(execCalls, before, "cached within 60 s");
+  clock += 61_000;
+  await c.status();
+  assert.ok(execCalls > before, "a call after 61 s re-runs the pre-flight");
+  // the runtime: mode('x') is 'host' for an unknown name (the mode file is empty)
+  assert.equal(c.runtime.mode("sess-x"), "host");
+  // the instance id: derived from the config dir - two dirs differ, the same dir agrees
+  // [T17-fix2 m2 row] a REJECTED pre-flight (a deps exec that THROWS, not a verdict)
+  // rejects its caller, and the NEXT ask RE-RUNS (the .finally clear: the in-flight
+  // slot never wedges on a dead promise)
+  let throwOnce = true;
+  const dReject = fakeDeps();
+  const origExists = (dReject as { exists: (p: string) => Promise<boolean> }).exists;
+  // the exec throws are CAUGHT by the pre-flight (why 'podman'); the uidmap exists call
+  // is OUTSIDE any catch: a throwing seam is the one path that rejects the in-flight
+  (dReject as { exists?: unknown }).exists = async (p: string) => { if (throwOnce) { throwOnce = false; throw new Error("boom"); } return origExists(p); };
+  const cR = containersFor({ cfg: baseCfg(ENABLED), home: mkdtempSync(join(root, "homeR-")), hub, audit, env, now: () => clock, deps: dReject });
+  assert.ok(cR !== undefined);
+  await assert.rejects(cR.status(), /boom/, "the first ask sees the rejection");
+  const sR = await cR.status(); // the .finally clear: the slot is free again
+  assert.equal(typeof sR.why, "string", "the second ask re-runs and answers a verdict, never wedged");
+  const c2 = containersFor({ cfg: baseCfg(ENABLED), home: mkdtempSync(join(root, "home2-")), hub, audit, env, now: () => clock, deps: fakeDeps() });
+  assert.ok(c2 !== undefined);
+  assert.notEqual(c.runtime.mode("sess-y"), "refused");
+  void c2;
+});
+
+test("secrev final m1: the collision audit logs ONCE per collision EPISODE (3 ticks, 1 line; the collision ends and returns: a second line)", async () => {
+  const { collisionEpisodeAudit } = await import("./containers.ts");
+  const lines: string[] = [];
+  const auditPass = collisionEpisodeAudit((name) => lines.push(name));
+  // 3 hub ticks with the SAME persistent collision: ONE line
+  auditPass(["dup"]);
+  auditPass(["dup"]);
+  auditPass(["dup"]);
+  assert.deepEqual(lines, ["dup"], "3 ticks, 1 line: the persistent collision does not flood the journal (~17k lines/day at a 5 s poll)");
+  // the collision ends (the host list no longer carries the name): quiet
+  auditPass([]);
+  assert.deepEqual(lines, ["dup"], "the ended episode logs nothing");
+  // it returns: a SECOND line (a new episode)
+  auditPass(["dup"]);
+  assert.deepEqual(lines, ["dup", "dup"], "the return logs again");
+  // a second colliding name: its own episode
+  auditPass(["dup", "dup2"]);
+  assert.deepEqual(lines, ["dup", "dup", "dup2"], "each name has its own episode");
+});

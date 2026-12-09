@@ -44,12 +44,26 @@ export function parseSttySize(out: string): PtySize | undefined {
   return { rows: ns[0]!, cols: ns[1]! };
 }
 
-function sttySize(ptyPath: string): Promise<PtySize | undefined> {
+/** [T10] the one stty attempt, exported for the container sizer: `stty -F <path> size`.
+ *  The path is the CALLER's choice: the container sizer passes /proc/<hostpid>/fd/0, the
+ *  host variant a /dev/pts/<n> - and the ptyPathOf guard is applied by the CALLERS. */
+export function sttyOn(ptyPath: string): Promise<PtySize | undefined> {
+  return sttySpawn(["-F", ptyPath, "size"], ["ignore", "pipe", "pipe"]);
+}
+
+/** [T10-fix m1] the container sizer's stty: the pty rides the CHILD'S STDIN as an
+ *  already-opened fd - no path is re-resolved at exec time, so a pid reuse between the
+ *  checks and the exec cannot redirect the device. The CALLER owns the fd and closes it. */
+export function sttyOnFd(fd: number): Promise<PtySize | undefined> {
+  return sttySpawn(["size"], [fd, "pipe", "pipe"]);
+}
+
+function sttySpawn(args: string[], stdio: ["ignore" | number, "pipe", "pipe"]): Promise<PtySize | undefined> {
   return new Promise((resolve) => {
     let child;
     try {
-      // args array only, never a shell; minimal env; the path already passed ptyPathOf
-      child = spawn(STTY_BIN, ["-F", ptyPath, "size"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
+      // args array only, never a shell; minimal env; the caller guards the path/fd
+      child = spawn(STTY_BIN, args, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: stdio as ["ignore" | number, "pipe", "pipe"] });
     } catch {
       resolve(undefined);
       return;
@@ -66,7 +80,7 @@ function sttySize(ptyPath: string): Promise<PtySize | undefined> {
       child.kill("SIGKILL");
       finish(undefined);
     }, STTY_TIMEOUT_MS);
-    child.stdout.on("data", (d: Buffer) => {
+    child.stdout?.on("data", (d: Buffer) => {
       out += d;
       if (out.length > 128) { // garbage stream: cut it short
         child.kill("SIGKILL");
@@ -98,7 +112,7 @@ export async function livePtySize(bin: string, session: string, pane: string): P
         }
         if (!path || tried.has(path)) continue;
         tried.add(path);
-        return await sttySize(path); // the single stty attempt of this lookup
+        return await sttyOn(path); // the single stty attempt of this lookup
       }
     }
   } catch {

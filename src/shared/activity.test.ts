@@ -36,7 +36,7 @@ test("GUARD: the caps and the vocabulary constants", () => {
   assert.equal(ACTIVITY_LIST, 200);
   assert.equal(ACTIVITY_LINE_MAX, 512);
   assert.equal(SEQ_MAX, 2 ** 31 - 1);
-  assert.deepEqual(ACTIVITY_KIND_TEXT, { blocked: "Needs your input", finished: "Finished, waiting for you" });
+  assert.deepEqual(ACTIVITY_KIND_TEXT, { blocked: "Needs your input", finished: "Finished, waiting for you", git_unverified: "Container session stopped without the .git review completing: review the project before the next start", git_tamper: "Container session flagged a .git change: review the project before the next start" }); // [T9-fix2 M1e] the container git lines: fixed text
   assert.deepEqual(USAGE_LABELS, {
     claude5h: "Claude 5-hour limit",
     claude7d: "Claude 7-day limit",

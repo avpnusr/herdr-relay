@@ -160,10 +160,11 @@ test("StatusBar: the chip button, openPanel('notifications') and a one-shot time
   const src = readFileSync(new URL("StatusBar.tsx", import.meta.url), "utf8");
   assert.match(src, /data-testid="alert-chip"/);
   assert.match(src, /openPanel\("notifications"\)/);
-  assert.match(src, /setTimeout\(\(\) => setNow\(Date\.now\(\)\), Math\.min\(ms \+ 50, 2_147_483_647\)\)/);
+  assert.match(src, /setTimeout\(refreshNow, Math\.min\(ms \+ 50, 2_147_483_647\)\)/);
   assert.match(src, /clearTimeout\(t\)/, "the timer is cleared on change and unmount");
   assert.match(src, /\[sn\.until\]/);
-  assert.match(src, /setInterval\(\(\) => setNow\(Date\.now\(\)\), 30_000\)/, "the existing 30 s tick stays");
+  assert.match(src, /const \[now, refreshNow\] = useNow\(30_000\)/, "the existing 30 s tick stays (now in useNow)");
+  assert.match(readFileSync(new URL("useNow.ts", import.meta.url), "utf8"), /setInterval\(\(\) => setNow\(Date\.now\(\)\), intervalMs\)/);
   assert.doesNotMatch(src, /\bstyle=|dangerouslySetInnerHTML/);
 });
 

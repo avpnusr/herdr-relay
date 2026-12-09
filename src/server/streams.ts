@@ -82,10 +82,18 @@ interface StreamRec {
   controlSeq?: number; // bumped by release/close: an in-flight control start must not grant control
 }
 
-export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined> }): StreamManager {
+export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined>; reachOf?: (session: string) => import("./herdr/cli.ts").Reach | undefined; /** [T10] the container sizer: resolves to a promise for a container session, undefined = a host session (livePtySize as today). */ containerSize?: (session: string, pane: string) => Promise<PtySize | undefined> | undefined }): StreamManager {
   const limits = { ...DEFAULT_STREAM_LIMITS, ...(deps.limits ?? {}) };
   const { hub, audit } = deps;
-  const sizeFn = deps.livePtySize ?? ((session: string, pane: string) => livePtySize(deps.bin, session, pane));
+  const hostSize = deps.livePtySize ?? ((session: string, pane: string) => livePtySize(deps.bin, session, pane));
+  // [T10] the sizer pick: a container session goes through the container sizer (the
+  // NSpid mapping), a host session through livePtySize - NEVER the host variant for a
+  // container session (the container pid would hit an unrelated host process)
+  const sizeFn = (session: string, pane: string): Promise<PtySize | undefined> => {
+    const container = deps.containerSize?.(session, pane);
+    if (container !== undefined) return container;
+    return hostSize(session, pane);
+  };
   const conns = new Set<ConnRec>();
   const controllers = new Map<string, { conn: ConnRec; sid: number; lease: number }>(); // keyed by pane; the holder is the connection, NOT the fp (two tabs share fp and sid numbering)
   const leaseCounters = new Map<string, number>();
@@ -169,9 +177,11 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
     const sz = size ?? spawnSize(st);
     if (mode === "control") appliedSizes.set(sizeKey(st), sz); // the server applies this
     st.mode = mode;
+    const reach = deps.reachOf?.(st.session);
     const term = openStream({
       bin: deps.bin, session: st.session, pane: st.pane, mode, takeover,
       cols: sz.cols, rows: sz.rows,
+      ...(reach !== undefined ? { reach } : {}), // a container session's reach (m7: cfgRootOf read ONCE)
     });
     st.term = term;
     // identity guard: after killTerm + respawn, a stale child's late close/frame
@@ -431,14 +441,19 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
             }
             const cur2 = hub.instanceOf(st.session);
             if (!cur2 || cur2 !== st.instance || !hub.paneExists(st.session, st.pane, cur2)) return err(sid, "not_found");
-            let size: PtySize | undefined = pty;
-            let source: "pty" | "applied" | "estimate" = "pty";
+            // [BUG #10] the applied size (what the SERVER last fitted - spawn or
+            // fit_resize, alive exactly while a lease is held) BEATS the pty read on a
+            // re-take: the container pty read can lag the fit (the resize races the
+            // child the re-take then kills) and the pane would end at the stale size
+            // while the page believes its fill. A FIRST take has no entry (the pty read
+            // or the estimate, as before).
+            const applied = appliedSizes.get(sizeKey(st));
+            let size: PtySize | undefined = applied;
+            let source: "pty" | "applied" | "estimate" = "applied";
             if (!size) {
-              const applied = appliedSizes.get(sizeKey(st));
-              if (applied) {
-                size = applied;
-                source = "applied";
-              } else {
+              size = pty;
+              source = "pty";
+              if (!size) {
                 size = hub.paneSize(st.session, st.pane) ?? FALLBACK_SIZE;
                 source = "estimate";
               }

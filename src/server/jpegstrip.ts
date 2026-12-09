@@ -20,7 +20,7 @@ export type StripReason =
   | "too_many_segments" // more than 64 length-bearing segments
   | "bad_size" // a side outside 16..2048
   | "bad_components" // components not 1 or 3, a SOF/SOS length that does not match its component count
-  | "too_large" // the stripped output is over JPEG_MAX_BYTES
+  | "too_large" // the stripped output is over maxBytes (default JPEG_MAX_BYTES)
   | "fill_bytes"; // FF FF fill runs
 
 export type StripResult =
@@ -45,9 +45,13 @@ const isSof = (m: number): boolean => m === 0xc0 || m === 0xc1 || m === 0xc2;
  * 1 or 3 components, each side 16..2048), SOS plus its entropy data (FF00 and RST0-7 stay in
  * the scan; the next allowed marker ends it, so progressive files with several scans work).
  * Dropped: every APPn, COM, and EVERYTHING after the first EOI. Everything else is refused.
- * v = the first 16 hex chars of the sha256 of the STORED (stripped) bytes.
+ * `maxBytes` ([lc32], the upload route's 3 MiB cap): overrides the size cap of the STRIPPED
+ * output; a non-finite or <= 0 value means the JPEG_MAX_BYTES default. The side cap, the
+ * segment cap and every other rule are NOT options. `v` = the first 16 hex chars of the
+ * sha256 of the STORED (stripped) bytes.
  */
-export function stripJpeg(input: Buffer): StripResult {
+export function stripJpeg(input: Buffer, opts?: { maxBytes?: number }): StripResult {
+  const maxBytes = typeof opts?.maxBytes === "number" && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : JPEG_MAX_BYTES;
   const bad = (reason: StripReason): StripResult => ({ ok: false, reason });
   if (input.length < 2 || input[0] !== 0xff || input[1] !== SOI) return bad("not_jpeg");
   const out: Buffer[] = [input.subarray(0, 2)]; // SOI
@@ -131,7 +135,7 @@ export function stripJpeg(input: Buffer): StripResult {
   }
 
   const bytes = Buffer.concat(out);
-  if (bytes.length > JPEG_MAX_BYTES) return bad("too_large");
+  if (bytes.length > maxBytes) return bad("too_large");
   const v = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   return { ok: true, bytes, v, width: sof!.w, height: sof!.h };
 }

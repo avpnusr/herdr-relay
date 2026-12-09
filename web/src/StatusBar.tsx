@@ -1,10 +1,11 @@
 // One slim line: where you are, the connection, live streams n/4, and the controller state of the focused pane.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { connection, liveStreams, usage, viewState } from "./store.ts";
 import { openPanel } from "./panelstate.ts";
 import { claudeChip, ollamaChip, type Chip } from "./usageformat.ts";
 import { STREAM_CAP } from "./mainstate.ts";
 import { alertChip, msUntilSnoozeEnds, quietHours, snooze } from "./snooze.ts";
+import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
 /** SPIKE (throwaway): a usage meter pill (label, thin bar, percent or remaining); a tap opens the Settings panel at "Usage". Hidden while its source is unconfigured. */
@@ -30,15 +31,14 @@ export function StatusBar({ where }: { where: string }) {
   const live = useSignal(liveStreams);
   const view = useSignal(viewState);
   const u = useSignal(usage);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // "as of" ages without a new push
+  const [now, refreshNow] = useNow(30_000); // "as of" and the reset flip age without a new push
   const sn = useSignal(snooze);
   const qh = useSignal(quietHours);
   // the snooze chip disappears BY ITSELF at `until` on every device: a one-shot timer at the end (the 30 s tick alone would leave it up to 30 s late)
   useEffect(() => {
     const ms = msUntilSnoozeEnds(sn, Date.now());
     if (ms === undefined) return;
-    const t = setTimeout(() => setNow(Date.now()), Math.min(ms + 50, 2_147_483_647)); // a timer over 2^31 ms would fire at once; the 30 s tick covers a snooze that far away
+    const t = setTimeout(refreshNow, Math.min(ms + 50, 2_147_483_647)); // a timer over 2^31 ms would fire at once; the 30 s tick covers a snooze that far away
     return () => clearTimeout(t);
   }, [sn.until]);
   const alert = alertChip({ snooze: sn, quietHours: qh }, now);

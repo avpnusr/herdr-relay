@@ -7,6 +7,7 @@ import { chipCounts, followIdeas, ideaLists } from "./ideas.ts";
 import { chipCount } from "./ideasview.ts";
 import { ActivityView } from "./ActivityView.tsx";
 import { feedUnread } from "./activity.ts";
+import { containerFlag, containersStatus, requestContainersStatus } from "./containers.ts";
 import { IdeasView } from "./IdeasView.tsx";
 import { MainArea } from "./MainArea.tsx";
 import { resolveRoute } from "./nav.ts";
@@ -105,6 +106,8 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const [offline, setOffline] = useState<string | undefined>(); // a Start that could not be sent
   const prog = useSignal(progress);
   const [notSent, setNotSent] = useState(false);
+  const cstatus = useSignal(containersStatus); // the pre-flight status of container sessions (undefined until the first answer): the sidebar tag, the dialog row, the reply dialog
+  useEffect(() => { if (conn === "up") requestContainersStatus(); }, [conn]); // every (re)connect asks for the status: the server pushes later changes itself
   const activityCount = useSignal(feedUnread); // the unread alerts of the feed on this device: the sidebar row and the drawer dot
 
   // one connection per login; it replays only the read subscriptions after a reconnect (never term.*)
@@ -234,7 +237,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
         />
       )}
       {newOpen && (
-        <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={sendNewSession} onCancel={() => setNewOpen(false)} />
+        <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c) => sendNewSession(n, d, r, containerFlag(c === true, cstatus, r))} onCancel={() => setNewOpen(false)} />
       )}
     </div>
     {open && <SettingsPanel />}

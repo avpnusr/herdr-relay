@@ -2,6 +2,9 @@
 // The draft text is a controlled <textarea> value and every message is a text node; it is deliberately not inside a form element (no form history, no accidental submit).
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
+import { attachAppended, attachState, attachView, clampSel, startAttach } from "./attach.ts";
+import { attachNote } from "./attachment.ts";
+import { containersStatus, isContainerSession, WHY_TEXT } from "./containers.ts";
 import { composerState, draftOf, draftVersion, sendPrompt, sendQuick, setDraft, swallowOpenRepeat } from "./composer.ts";
 import { paneKey } from "./panes.ts";
 import { quickReplies } from "./quickreplies.ts";
@@ -18,6 +21,18 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
   const chips = useSignal(quickReplies);
   const ready = useSignal(settingsLoaded); // before the first `settings` push the list is the starters, not the owner's: no chips
   useSignal(draftVersion); // a draft change (text, unbinding) re-renders
+  const inContainer = isContainerSession(useSignal(containersStatus), session); // the upload route has no session: a container session would get a host path the agent cannot read
+  const att = attachView(useSignal(attachState).get(paneKey(session, pane)));
+  // the picture path is appended to the controlled value from outside: the caret is read in the RENDER that sees the bump (the DOM still holds the old value and caret before Preact
+  // commits the new one) and restored in the layout effect below, only while the textarea has the focus. No event tracking.
+  const appended = useSignal(attachAppended);
+  const seenAppended = useRef(appended);
+  const caret = useRef<{ start: number; end: number } | undefined>(undefined);
+  if (appended !== seenAppended.current) {
+    seenAppended.current = appended;
+    const t = text.current;
+    caret.current = t !== null && document.activeElement === t ? { start: t.selectionStart, end: t.selectionEnd } : undefined;
+  }
   const mine: typeof state = state.key === paneKey(session, pane) ? state : { status: "idle" };
   const d = draftOf(session, pane);
   const v = replyView({ status: mine.status, text: d.text, unbound: d.unbound, rebound: d.rebound === true, paneStatus, ...(mine.source === "chip" && mine.chip !== undefined ? { source: "chip" as const, chip: mine.chip } : {}) });
@@ -28,6 +43,12 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
     text.current?.focus();
     return () => { if (opener.current?.isConnected) opener.current.focus?.(); };
   }, []);
+  useLayoutEffect(() => {
+    const t = text.current;
+    const c = clampSel(caret.current, t?.value.length ?? 0);
+    caret.current = undefined;
+    if (t !== null && c !== undefined && document.activeElement === t) t.setSelectionRange(c.start, c.end);
+  }, [appended]);
   // delivery confirmed: close at once (a layout effect, so no frame of the finished dialog is painted); a stale "sent" cannot close a reopened dialog, openComposer resets it first
   useLayoutEffect(() => { if (mine.status === "sent") onClose(); }, [mine.status]);
 
@@ -56,6 +77,20 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
           autocomplete="off" autocapitalize="sentences" spellcheck={true}
           value={d.text} onInput={(e) => setDraft(session, pane, (e.currentTarget as HTMLTextAreaElement).value)}
         />
+        {inContainer && <p class="hint attach-unavailable" data-testid="attach-unavailable">{WHY_TEXT.attach}</p>}
+        {!inContainer && (
+          <div class="attach-row">
+            <label class="attach-pick" data-testid="attach-pick" aria-disabled={att.pickDisabled ? "true" : undefined}>
+              <span>Attach picture</span>
+              <input
+                type="file" accept="image/*" class="attach-input" data-testid="attach-input" disabled={att.pickDisabled} aria-describedby="attach-note"
+                onChange={(e) => { const input = e.currentTarget as HTMLInputElement; const f = input.files?.[0]; input.value = ""; if (f !== undefined) startAttach(session, pane, f); }}
+              />
+            </label>
+            <span class="hint attach-note" id="attach-note" data-testid="attach-note">{attachNote()}</span>
+          </div>
+        )}
+        {!inContainer && att.status !== undefined && <p class="hint attach-status" role="status" data-testid="attach-status" data-kind={att.statusKind}>{att.status}</p>}
         <div class="reply-meta">
           <span class={`reply-counter${v.over ? " over" : ""}`} data-testid="reply-counter">{v.counter}</span>
           {v.collapseNote !== undefined && <span class="hint" data-testid="reply-collapse">{v.collapseNote}</span>}

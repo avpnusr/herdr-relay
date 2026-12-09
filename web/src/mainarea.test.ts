@@ -279,7 +279,19 @@ test("source: ReplyDialog swallows the open key's repeat through swallowOpenRepe
 test("source: PaneTerminal exposes a pending control request as data-pending and every place that clears pendingControl keeps the attribute in sync", () => {
   const src = readFileSync(new URL("PaneTerminal.tsx", import.meta.url), "utf8");
   assert.match(src, /data-mode=\{mode\} data-pending=\{pending \? "control" : undefined\}/);
-  assert.doesNotMatch(src.replace("const setPending = (v: boolean): void => { live.current.pendingControl = v; setPendingState(v); };", ""), /(?:L|live\.current)\.pendingControl = /, "writes go through setPending (ref + state together)");
-  assert.match(src, /setPendingState\(L\.pendingControl\); \/\/ controlError/, "a failed control request clears the attribute");
+  assert.doesNotMatch(src.replace(/const setPending = [^\n]*\n/, ""), /(?:L|live\.current)\.pendingControl = /, "writes go through setPending (ref + state together)");
+  assert.match(src, /setPendingState\(exposedPending\(\)\); \/\/ controlError/, "a failed control request clears the attribute");
   assert.ok((src.match(/setPendingState\(false\)/g) ?? []).length >= 3, "endControl sites (new stream, term.mode, reconnect) clear it");
+});
+
+test("source: data-pending exposes only the USER's control request, never the automatic fill ask (a fill cell would refuse `r` for as long as its lease is outstanding)", () => {
+  const src = readFileSync(new URL("PaneTerminal.tsx", import.meta.url), "utf8");
+  assert.match(src, /const exposedPending = \(\): boolean => live\.current\.pendingControl && !live\.current\.fillAsk;/);
+  assert.match(src, /const setPending = \(v: boolean\): void => \{ live\.current\.pendingControl = v; setPendingState\(exposedPending\(\)\); \};/);
+  assert.match(src, /setPendingState\(exposedPending\(\)\); \/\/ controlError/);
+  const take = src.indexOf("const takeControl = ");
+  const body = src.slice(take, take + 400);
+  assert.ok(body.indexOf("live.current.fillAsk = false;") > 0 && body.indexOf("live.current.fillAsk = false;") < body.indexOf("setPending(true);"), "the user's take clears fillAsk BEFORE it exposes the pending state");
+  const ask = src.indexOf("L.fillAsk = true;");
+  assert.ok(ask > 0 && src.indexOf("setPending(true);", ask) > ask, "the fill ask sets fillAsk first, so its pending is not exposed");
 });

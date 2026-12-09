@@ -167,16 +167,16 @@ export function listTestUnits(): string[] {
  * KillMode=control-group, Restart=on-failure, the unit's PATH shape) instead of as a plain child: the ownership proof of the lifecycle (/proc/net/unix, cgroup, /proc/<pid>/fd)
  * only means something under those limits. The unit is `APP_UNIT`, stopped (and --collect'ed) by stop() and the exit handlers.
  */
-export async function startHarness(opts: { unit?: boolean; settingsFile?: string; config?: Record<string, unknown> } = {}): Promise<Harness> {
+export async function startHarness(opts: { unit?: boolean; settingsFile?: string; config?: Record<string, unknown>; /** the container e2e: a SHORT base (/dev/shm/hXXXXXX, the base itself is the HOME) so the app's unix socket paths stay under sun_path and outside the proxy unit's PrivateTmp */ shortBase?: boolean } = {}): Promise<Harness> {
   const unitMode = opts.unit === true;
   if (!existsSync(join(REPO, "dist", "web", "index.html"))) throw new Error("dist/web is missing: run `npm run build` first");
   const bin = herdrBinary();
-  const base = mkdtempSync(join(tmpdir(), "hw-e2e-"));
+  const base = opts.shortBase === true ? mkdtempSync("/dev/shm/h") : mkdtempSync(join(tmpdir(), "hw-e2e-"));
   const cfgDir = join(base, "config");
   mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
   // the settings store reads its file at startup: a seeded (e.g. corrupt) file must be in place before the app starts
   if (opts.settingsFile !== undefined) writeFileSync(join(cfgDir, "settings.json"), opts.settingsFile);
-  const home = join(base, "home");
+  const home = opts.shortBase === true ? base : join(base, "home");
   mkdirSync(home, { recursive: true });
   const stubs = join(REPO, "tests", "e2e", "stubs");
   writeFileSync(join(home, ".bashrc"), `export PATH=${stubs}:$PATH\nPS1='e2e$ '\n`);

@@ -2,6 +2,7 @@
 // dialog is closed; the sidebar's pending row and the list show the outcome.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { sanitizeLabel } from "../../src/shared/text.ts";
+import { containerChoice, containerFlag, containerRefusalText, containersStatus, requestContainersStatus } from "./containers.ts";
 import { codeText, confirmPath, formProblems, phase, stepText, suggestName, teamRefusalText } from "./lifecycle.ts";
 import { sessionHref } from "./route.ts";
 import { connection, dismissProgress, finished, progress, requestTeamCatalog, teamCatalog, teamResult } from "./store.ts";
@@ -12,8 +13,8 @@ import { useSignal } from "./useSignal.ts";
 export interface NewSessionDialogProps {
   existing: string[];
   dirs: string[];
-  /** False when nothing was sent (offline): the dialog stays on the form. `roles` = the owner's confirmed team (absent for Solo). */
-  onSubmit(name: string, cwd: string, roles?: string[]): boolean | void;
+  /** False when nothing was sent (offline): the dialog stays on the form. `roles` = the owner's confirmed team (absent for Solo); `container` is the literal `true` only when the box was ticked and offered. */
+  onSubmit(name: string, cwd: string, roles?: string[], container?: true): boolean | void;
   onCancel(): void;
 }
 
@@ -25,8 +26,10 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   const [dir, setDir] = useState(initialDir);
   const [name, setName] = useState(() => (initialDir === "" ? "" : suggestName(initialDir, existing)));
   const [nameEdited, setNameEdited] = useState(false);
-  const [submitted, setSubmitted] = useState<{ name: string; cwd: string; roles?: string[] } | undefined>();
+  const [submitted, setSubmitted] = useState<{ name: string; cwd: string; roles?: string[]; container?: true } | undefined>();
   const catalog = useSignal(teamCatalog);
+  const cstatus = useSignal(containersStatus);
+  const [container, setContainer] = useState(false);
   const result = useSignal(teamResult);
   const [mode, setMode] = useState<"solo" | "team">("solo");
   const [picker, setPicker] = useState<PickerState>(pickerInit); // memory only; gone with the dialog
@@ -42,6 +45,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     const opener = document.activeElement as HTMLElement | null;
     first.current?.focus();
     requestTeamCatalog(); // the Team choice appears only when the server's script answered with a catalogue
+    requestContainersStatus(); // the container choice appears only when the pre-flight passes
     return () => opener?.focus?.();
   }, []);
 
@@ -55,11 +59,13 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   const roles = teamOn ? pickedRoles(picker, catalog) : []; // zero picked roles = Solo
   const team = roles.length > 0;
   const problems = formProblems(name, dir, existing, team);
-  const send = (n: string, d: string, r?: string[]) => {
-    if (onSubmit(n, d, r) === false) { setUnsent(true); setSubmitted(undefined); setConfirming(false); return; }
+  const choice = containerChoice(cstatus, team); // picked roles disable the box (the server refuses team + container anyway)
+  const wantContainer = containerFlag(container, cstatus, roles) === true; // the same rule Shell applies
+  const send = (n: string, d: string, r?: string[], c?: true) => {
+    if ((c === true ? onSubmit(n, d, r, true) : onSubmit(n, d, r)) === false) { setUnsent(true); setSubmitted(undefined); setConfirming(false); return; } // without the tick the call is today's, byte for byte
     setUnsent(false);
     setConfirming(false);
-    setSubmitted(r !== undefined && r.length > 0 ? { name: n, cwd: d, roles: r } : { name: n, cwd: d });
+    setSubmitted({ name: n, cwd: d, ...(r !== undefined && r.length > 0 ? { roles: r } : {}), ...(c === true ? { container: true as const } : {}) });
   };
   const submit = (ev: Event) => {
     ev.preventDefault();
@@ -67,7 +73,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     setShown(true);
     if (problems.name !== undefined || problems.dir !== undefined) return;
     if (team) setConfirming(true); // nothing is started before the owner confirms the count
-    else send(name, dir);
+    else send(name, dir, undefined, wantContainer ? true : undefined);
   };
   const close = () => { if (submitted !== undefined && (entry?.step === "failed" || ph === "done")) dismissProgress(submitted.name); onCancel(); };
   const applyResolved = (to: string) => { // the same request on the resolved path, roles kept; a problem there sends the owner back to the form
@@ -75,7 +81,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     dismissProgress(submitted!.name);
     setDir(to);
     if (!r.ok) { setSubmitted(undefined); setShown(true); return; }
-    send(r.name, r.cwd, r.roles);
+    send(r.name, r.cwd, r.roles, submitted!.container);
   };
   const back = () => { if (submitted !== undefined) dismissProgress(submitted.name); setSubmitted(undefined); };
   const resolved = submitted !== undefined ? confirmPath(entry, submitted.cwd) : undefined;
@@ -123,6 +129,12 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
               </fieldset>
             )}
             {teamOn && <TeamPicker catalog={catalog} state={picker} onChange={setPicker} />}
+            {choice.show && (
+              <label class="container-choice" data-testid="new-container-row">
+                <input type="checkbox" data-testid="new-container" checked={wantContainer} disabled={choice.disabled} aria-describedby={choice.text !== undefined ? "container-hint" : undefined} onChange={(e) => setContainer((e.target as HTMLInputElement).checked)} /> Run in a container
+              </label>
+            )}
+            {choice.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">{choice.text}</p>}
             <p id="new-hint" class="hint">{team ? "Opens one workspace in this directory, starts pi in it and then the team you picked." : "Opens one workspace in this directory and starts pi in it."}</p>
             {(!up || unsent) && <p class="error" role="alert">Not connected: the request was not sent.</p>}
             <div class="dialog-actions">
@@ -150,7 +162,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
                 </>
               ) : (
                 <>
-                  <p class="error" role="alert">{teamRefusalText(entry?.why) ?? codeText(entry?.code)}</p>
+                  <p class="error" role="alert">{(entry?.container === true ? containerRefusalText(entry.why) : teamRefusalText(entry?.why)) ?? codeText(entry?.code)}</p>
                   <div class="dialog-actions"><button type="button" onClick={back}>Back</button><button type="button" onClick={close}>Close</button></div>
                 </>
               )

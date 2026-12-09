@@ -54,6 +54,9 @@ export interface Limits {
   ideasPerMin: number; // ideas.add/set/drop per login-session per minute
   backgroundPerSec: number; // background picture uploads per login-session per second (terminal backgrounds spec)
   backgroundPerMin: number; // background picture uploads per login-session per minute
+  uploadPerSec: number; // reply-picture uploads per login-session per second (attach picture spec)
+  uploadPerMin: number; // reply-picture uploads per login-session per minute
+  uploadInflight: number; // server-wide concurrent reply-picture uploads in flight (memory bound)
 }
 
 /** ONE predicate for sub AND writes: a running or disconnected session can use the ideas view. */
@@ -86,6 +89,9 @@ export const DEFAULT_LIMITS: Limits = {
   ideasPerMin: 30,
   backgroundPerSec: 2,
   backgroundPerMin: 6,
+  uploadPerSec: 2,
+  uploadPerMin: 6,
+  uploadInflight: 4,
 };
 
 export interface Connection {
@@ -154,6 +160,8 @@ export function runConnection(ws: WebSocket, ctx: {
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
   settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
   ideas: IdeasStore; // the ideas store (ideas view spec)
+  /** [lc35 T18] the container feature: absent = every containers.* answer says why 'off' */
+  containers?: import("./containers.ts").Containers;
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
   activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
@@ -184,6 +192,10 @@ export function runConnection(ws: WebSocket, ctx: {
   let settingsUnsub: (() => void) | undefined;
   let usageUnsub: (() => void) | undefined; // SPIKE usage meters
   let headUnsub: (() => void) | undefined; // activity feed spec: ONE head listener per connection
+  // [lc35 T18] per-connection containers.status budget (fixed 4/s window, like activity.list)
+  let containersWindowStart = 0;
+  let containersCount = 0;
+  let containersLimitSent = false;
   // per-connection activity.list budget (fixed window, like the message budget)
   let activityListWindowStart = 0;
   let activityListCount = 0;
@@ -421,6 +433,33 @@ export function runConnection(ws: WebSocket, ctx: {
         void ctx.team.catalog().then(
           (roles) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })) }),
           () => send({ t: "team.catalog", roles: null }),
+        );
+        return;
+      }
+      case "containers.status": {
+        // [lc35 T18] the status ask: a fixed 4/s window per connection (error limit ref
+        // 'containers', the failInFlight contract: a bare limit would end an in-flight
+        // session.new/start in the web store); absent = why 'off', never a bare error
+        const t = ctx.now();
+        if (t - containersWindowStart < 1000 && ++containersCount > 4) {
+          if (!containersLimitSent) {
+            containersLimitSent = true;
+            send({ t: "error", code: "limit", ref: "containers" });
+          }
+          return;
+        }
+        if (t - containersWindowStart >= 1000) {
+          containersWindowStart = t;
+          containersCount = 1;
+          containersLimitSent = false;
+        }
+        if (ctx.containers === undefined) {
+          send({ t: "containers", status: { enabled: false, ok: false, why: "off", containerSessions: [] } });
+          return;
+        }
+        void ctx.containers.status().then(
+          (status) => send({ t: "containers", status }),
+          () => send({ t: "containers", status: { enabled: false, ok: false, why: "off", containerSessions: [] } }),
         );
         return;
       }
@@ -688,11 +727,14 @@ export function runConnection(ws: WebSocket, ctx: {
         };
         const fail = (err: unknown) => {
           if (sawFailed) return;
-          const why = (err as { why?: import("../shared/team.ts").TeamWhy }).why;
+          const why = (err as { why?: import("../shared/team.ts").TeamWhy | import("../shared/containers.ts").ContainerWhy }).why;
           send({ t: "session.progress", name: m.name, step: "failed", code: classify(err), ...(why !== undefined ? { why } : {}) });
         };
         const run = m.t === "session.new"
-          ? ctx.lifecycle.newSession({ name: m.name, cwd: (m as { cwd: string }).cwd, ...(m.team !== undefined ? { team: m.team } : {}) }, prog, ctx.browserFp)
+          ? ctx.lifecycle.newSession(
+              { name: m.name, cwd: (m as { cwd: string }).cwd, ...(m.team !== undefined ? { team: m.team } : {}), ...((m as { container?: true }).container === true ? { container: true } : {}) },
+              prog, ctx.browserFp,
+            )
           : ctx.lifecycle.startSession(m.name, prog, ctx.browserFp);
         void run.catch(fail);
         return;

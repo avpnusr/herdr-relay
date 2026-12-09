@@ -6,8 +6,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { childEnv } from "./env.ts";
 import { clampSize, isPaneId, isSessionName } from "../ids.ts";
+import { validReachRoot, type Reach } from "./cli.ts";
 
 const MAX_LINE = 8 * 1024 * 1024;
+const CONTAINER_MAX_LINE = 1024 * 1024; // [r1] a container session's frame cap: the hostile server is bounded; hosts keep 8 MiB
 const MAX_STDIN_QUEUED = 1_048_576; // input flood: drop (and report) instead of growing memory
 
 export interface TermFrame {
@@ -35,12 +37,17 @@ export interface StreamOpts {
   takeover?: boolean;
   cols: number;
   rows: number;
+  /** [lc35] T5: the per-session reach for a container session (undefined = a host session, byte for byte unchanged). */
+  reach?: Reach;
 }
 
 export function openStream(opts: StreamOpts): TermStream {
   // last checkpoint before herdr: ids must match herdr's patterns, sizes finite (secrev)
   if (!isSessionName(opts.session) || !isPaneId(opts.pane) ||
     !Number.isFinite(opts.cols) || !Number.isFinite(opts.rows)) throw new Error("bad_request");
+  if (opts.reach !== undefined && !validReachRoot(opts.reach.root)) throw new Error("bad_request"); // the TRUSTED dataDir decides, never a per-call value
+  const env = childEnv(process.env);
+  if (opts.reach !== undefined) env.XDG_CONFIG_HOME = opts.reach.root;
   const cols = clampSize(opts.cols);
   const rows = clampSize(opts.rows);
   const args = [
@@ -50,7 +57,7 @@ export function openStream(opts: StreamOpts): TermStream {
   ];
   if (opts.mode === "control" && opts.takeover) args.push("--takeover");
   const child: ChildProcess = spawn(opts.bin, args, {
-    env: childEnv(process.env),
+    env,
     stdio: [opts.mode === "observe" ? "ignore" : "pipe", "pipe", "ignore"], // herdr stderr is never surfaced
   });
   // async EPIPE on a dead child's stdin must never crash the server (secrev Medium)
@@ -130,7 +137,7 @@ export function openStream(opts: StreamOpts): TermStream {
       handleLine(line);
       if (closed) return;
     }
-    if (buf.length > MAX_LINE) finish("line_too_long");
+    if (buf.length > (opts.reach !== undefined ? CONTAINER_MAX_LINE : MAX_LINE)) finish("line_too_long");
   });
   child.stdout?.on("error", () => finish("closed"));
   child.on("error", () => finish("error"));
