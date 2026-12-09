@@ -194,3 +194,44 @@ test("real docs/wiki passes check", { timeout: 30_000 }, () => {
   const problems = checkDir(wikiDir, repoRoot);
   assert.deepEqual(problems, [], `the real docs/wiki passes check (${problems.length} problems)`);
 });
+
+test("publish: the temp clone takes the PROJECT checkout's identity (no global git identity needed)", { timeout: 60_000 }, () => {
+  // found at the first real publish: a fresh clone has no user.name/email, so `git commit` died
+  const { root, wiki } = fixture({
+    "Home.md": "# Home\n",
+    "_Sidebar.md": sidebarWith("Home.md"),
+  }, {});
+  const work = mkdtempSync(join(tmpdir(), "hw-wiki-id-"));
+  mkdirSync(join(root, "repo.git"), { recursive: true });
+  const wikiBare = join(root, "repo.wiki.git");
+  mkdirSync(wikiBare);
+  assert.equal(realGit(["init", "--bare", "-b", "main"], wikiBare).code, 0);
+  // the project checkout carries the identity LOCALLY; the environment has none
+  assert.equal(realGit(["init", "-b", "main"], root).code, 0);
+  assert.equal(realGit(["config", "user.name", "Local Owner"], root).code, 0);
+  assert.equal(realGit(["config", "user.email", "owner@example.invalid"], root).code, 0);
+  const saved = { g: process.env.GIT_CONFIG_GLOBAL, s: process.env.GIT_CONFIG_SYSTEM, n: process.env.GIT_CONFIG_NOSYSTEM };
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  try {
+    const r = publishWiki({ origin: `file://${join(root, "repo.git")}`, yes: true, wikiDir: wiki, repoRoot: root, workDir: work, log: () => {} });
+    assert.equal(r.code, 0, r.message);
+    const probe = mkdtempSync(join(tmpdir(), "hw-wiki-probe-"));
+    assert.equal(realGit(["clone", wikiBare, "p"], probe).code, 0);
+    const who = realGit(["log", "-1", "--format=%an <%ae>"], join(probe, "p"));
+    assert.equal(who.stdout.trim(), "Local Owner <owner@example.invalid>");
+  } finally {
+    for (const [k, v] of [["GIT_CONFIG_GLOBAL", saved.g], ["GIT_CONFIG_SYSTEM", saved.s], ["GIT_CONFIG_NOSYSTEM", saved.n]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
+test("build for a GitHub origin: repo files use /blob/main, images use the raw wiki URL; a Gitea origin keeps /src/branch/main and relative images", () => {
+  const names = new Set(["Home.md", "Install.md"]);
+  const text = "[i](Install.md#x) [d](../../deploy/README.md) ![s](../screenshots/a.png)";
+  const gh = rewritePage(text, { repoWebUrl: "https://github.com/owner/repo", pageNames: names });
+  assert.equal(gh, "[i](Install#x) [d](https://github.com/owner/repo/blob/main/deploy/README.md) ![s](https://raw.githubusercontent.com/wiki/owner/repo/screenshots/a.png)");
+  const gt = rewritePage(text, { repoWebUrl: "https://git.example.internal/owner/repo", pageNames: names });
+  assert.ok(gt.includes("https://git.example.internal/owner/repo/src/branch/main/deploy/README.md") && gt.includes("(screenshots/a.png)"));
+});

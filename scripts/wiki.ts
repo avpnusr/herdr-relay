@@ -172,7 +172,9 @@ export function rewritePage(text: string, o: { repoWebUrl: string; pageNames: Se
     if (IMAGE_EXT.test(path)) {
       // the flat wiki tree: every image lands under screenshots/<basename>
       const img = `screenshots/${posix.basename(path)}`;
-      return `[${label}](${img}${anchor})`;
+      // a GitHub wiki serves repo files of the wiki from raw.githubusercontent.com/wiki/<owner>/<repo>/
+      const gh = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(o.repoWebUrl);
+      return `[${label}](${gh !== null ? `https://raw.githubusercontent.com/wiki/${gh[1]}/${img}` : img}${anchor})`;
     }
     if (path.endsWith(".md")) {
       const page = path.replace(/^\.\//, "").replace(/^\.\.\//, "");
@@ -180,7 +182,8 @@ export function rewritePage(text: string, o: { repoWebUrl: string; pageNames: Se
     }
     // a repo file: the absolute web URL of the RESOLVED repo-relative path
     const rel = repoRelOf(wikiBase, path);
-    return `[${label}](${o.repoWebUrl}/src/branch/main/${rel}${anchor})`;
+    const blob = /^https:\/\/github\.com\//.test(o.repoWebUrl) ? "blob/main" : "src/branch/main"; // GitHub vs Gitea file URLs
+    return `[${label}](${o.repoWebUrl}/${blob}/${rel}${anchor})`;
   });
 }
 
@@ -258,6 +261,11 @@ export function publishWiki(o: {
     git(["remote", "add", "origin", wikiRemote], cloneDir);
     fresh = true;
   }
+  // the temp clone has no identity of its own: copy the project checkout's (name, email, signing)
+  for (const k of ["user.name", "user.email", "user.signingkey", "gpg.format", "gpg.ssh.allowedSignersFile", "commit.gpgsign"]) {
+    const v = git(["config", "--get", k], o.repoRoot);
+    if (v.code === 0 && v.stdout.trim() !== "") git(["config", k, v.stdout.trim()], cloneDir);
+  }
   // replace the tree: everything except .git goes, then the build output lands
   for (const f of readdirSync(cloneDir)) {
     if (f === ".git") continue;
@@ -277,7 +285,7 @@ export function publishWiki(o: {
   if (commit.code !== 0) {
     // nothing to commit: an unchanged re-publish is a success, not a failure
     if (/nothing to commit|no changes/i.test(commit.stdout + commit.stderr)) return { code: 0, message: "unchanged" };
-    return { code: 1, message: "commit failed" };
+    return { code: 1, message: `commit failed: ${(commit.stderr.trim().split("\n").find((l) => l.trim() !== "") ?? "no output")}` };
   }
   const push = git(fresh ? ["push", "-u", "origin", "main"] : ["push"], cloneDir);
   if (push.code !== 0) return { code: 1, message: "push failed" };
