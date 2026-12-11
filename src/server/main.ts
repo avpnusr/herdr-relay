@@ -98,7 +98,7 @@ async function serve(): Promise<void> {
   });
   // the team start feature: off unless teamSetupDir is configured (start team spec);
   // the lifecycle pre-flights with it, the ws catalogue asks it, the startup ask warms the cache
-  const team = createTeamService({ cfg, env: process.env, now: Date.now, audit });
+  const team = createTeamService({ cfg, env: process.env, now: Date.now, audit, ...(containers !== undefined ? { overlaps: (dir: string) => containers.runtime.overlapsDir?.(dir) === true } : {}) }); // [lc40] T6-FIX 6, decision 2] the runtime's own overlap predicate (in depth)
   const lifecycle = createLifecycle({ cfg, hub, audit, team, ...(containers !== undefined ? { containers: containers.runtime } : {}) });
   const streams = createStreamManager({
     bin: cfg.herdrBin, hub, audit,
@@ -125,11 +125,12 @@ async function serve(): Promise<void> {
   const usage = createUsageService({
     keyFile: cfg.ollamaKeyFile,
     claudeFile: cfg.claudeUsageFile,
+    ...(cfg.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: cfg.claudeCredentialsFile } : {}),
     ollamaUsageFile: join(dirname(cfg.claudeUsageFile), "ollama-usage.json"), // next to the Claude file: no new config key
     guardPercent: () => { const g = settings.get().quotaGuard; return g.on ? g.percent : undefined; },
     log: (event, fields) => audit.log(event, fields),
   });
-  usage.start(); // the Ollama poll (60 s near the guard threshold, else 5 min; only with a key file) and the 10 s Claude mtime check
+  usage.start(); // the Ollama poll (60 s near the guard threshold, else 5 min; only with a key file), the 10 s Claude mtime check and the Claude usage poller (only with claudeCredentialsFile)
   // push spec: VAPID keys + a sub claim decide availability; a missing piece is a warning, never a refusal
   const vapid = loadOrCreateVapid({ dir: authDir, log: (event, fields) => audit.log(event, fields) });
   const subject = resolvePushSubject(cfg);

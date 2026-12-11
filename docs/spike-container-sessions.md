@@ -96,7 +96,7 @@ cgroup v2 delegation: `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.servi
 
 ## 8. Network (CONDITIONAL)
 
-Default rootless mode here = **pasta** (netavark). Test servers on the host: `python3 -m http.server` on `127.0.0.1`, on the WireGuard address `10.0.0.2` and on `0.0.0.0` (the live UI on `10.0.0.2:8787` was NOT contacted; a throwaway server on the same address class stands in for it).
+Default rootless mode here = **pasta** (netavark). Test servers on the host: `python3 -m http.server` on `127.0.0.1`, on a WireGuard address (10.x) and on `0.0.0.0` (the live UI on that address was NOT contacted; a throwaway server on the same address class stands in for it).
 
 | From the container | Result |
 |---|---|
@@ -104,7 +104,7 @@ Default rootless mode here = **pasta** (netavark). Test servers on the host: `py
 | `127.0.0.1:<port>` (container's own loopback) | refused |
 | host `127.0.0.1`-only server via `host.containers.internal` | refused (host loopback is NOT reachable by default) |
 | host `0.0.0.0` server via `host.containers.internal` | **200** |
-| server bound to the host's WireGuard address `10.0.0.2` | **200** (pasta connects out from the host netns, so every host-routable address works, including the wg network and its peers) |
+| server bound to the host's WireGuard address (10.x) | **200** (pasta connects out from the host netns, so every host-routable address works, including the wg network and its peers) |
 | the host's own eth0 address, loopback-only server | refused |
 
 Variants: `--network none` -> no outbound at all (also breaks pi, git push and the fd/rg download); `--network slirp4netns:allow_host_loopback=false` -> `10.0.2.2` (host loopback) refused but the wg address and `0.0.0.0` services STILL reachable; `slirp4netns:allow_host_loopback=true` and `pasta:--map-host-loopback,169.254.1.2` -> host loopback REACHABLE (do not use); `pasta:--no-map-gw` changes nothing for these. **Consequence:** the live web UI (listening on the wg address) would be reachable from an agent in a container (login still needs the token and is rate limited, but it is a path to the control plane). An allowlist is therefore real work (not implemented here): either (1) `--network none` plus an HTTP(S) CONNECT proxy on the host reached through a mounted unix socket with a domain allowlist (pi/git/curl via `HTTPS_PROXY`), or (2) a container netns firewall (rootless user namespaces own the netns, so an init step with `CAP_NET_ADMIN` inside the container can load nftables rules dropping RFC1918/link-local/wg destinations, then drop to uid 1000), or (3) bind the live UI to a socket/interface that pasta cannot reach. Pick (1) or (2) before offering the mode for untrusted agent work; for "same trust as today, just tidier" the default is acceptable.

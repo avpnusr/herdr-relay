@@ -22,6 +22,7 @@ test("config: defaults", () => {
     sessionNamePrefix: "", alertIgnoreSessions: ["webui-test-"], sessionPath: pathDefault(),
     systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     ollamaKeyFile: undefined, claudeUsageFile: "/home/u/.cache/herdr-webui/claude-usage.json",
+    claudeCredentialsFile: undefined,
     pushSubject: undefined,
     teamSetupDir: undefined, teamAgentCap: 30,
   });
@@ -30,7 +31,7 @@ test("config: defaults", () => {
 test("config: every field", () => {
   const raw = { port: 9000, host: "::1", allowedOrigins: ["https://hw.example.org"], allowedHosts: ["hw.example.org", "[::1]:9000"], herdrBin: "/opt/herdr", cookieSecure: false, allowExternalBind: false,
     sessionNamePrefix: "webui-test-", alertIgnoreSessions: ["demo-"], sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
-    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
+    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", claudeCredentialsFile: "/home/u/.claude/.credentials.json", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
   assert.deepEqual(validateConfig(raw, "/home/u"), raw);
 });
 
@@ -43,6 +44,7 @@ test("config: rejects unknown keys", () => {
   bad(JSON.parse('{"port":80,"__proto__":{"x":1}}'), /unknown.*__proto__/i);
   bad({ roots: ["/a"] }, /unknown.*roots/i); // the pi-command-center keys are gone
   bad({ piBin: "/opt/pi" }, /unknown.*piBin/i);
+  bad({ claudeCredentialFile: "/home/u/.claude/.credentials.json" }, /unknown.*claudeCredentialFile/i);
   bad({ secretNames: ["A"] }, /unknown.*secretNames/i);
   bad({ maxSessions: 3 }, /unknown.*maxSessions/i);
 });
@@ -230,6 +232,16 @@ test("config: usage keys - ollamaKeyFile unset by default, claudeUsageFile defau
   const set = validateConfig({ ollamaKeyFile: "/home/u/.config/herdr-webui/ollama.key", claudeUsageFile: "/tmp/u.json" }, "/home/u");
   assert.equal(set.ollamaKeyFile, "/home/u/.config/herdr-webui/ollama.key");
   assert.equal(set.claudeUsageFile, "/tmp/u.json");
+});
+
+test("config: claudeCredentialsFile is optional, absolute only", () => {
+  const set = validateConfig({ claudeCredentialsFile: "/home/u/.claude/.credentials.json" }, "/home/u");
+  assert.equal(set.claudeCredentialsFile, "/home/u/.claude/.credentials.json", "set: returned verbatim");
+  assert.equal(validateConfig({}, "/home/u").claudeCredentialsFile, undefined, "unset: undefined, the poll is off");
+  bad({ claudeCredentialsFile: "rel/c.json" }, /claudeCredentialsFile must be an absolute path/);
+  bad({ claudeCredentialsFile: 5 }, /claudeCredentialsFile must be an absolute path/);
+  bad({ claudeCredentialsFile: null }, /claudeCredentialsFile must be an absolute path/);
+  bad({ claudeCredentialsFile: "" }, /claudeCredentialsFile must be an absolute path/);
 });
 
 test("config: usage keys must be absolute strings", () => {

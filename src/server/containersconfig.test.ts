@@ -5,7 +5,7 @@
 // roots[i], piInstallDir - a missing one is NOT an error here: the pre-flight reports it).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_ALLOW, USER_HOSTING_ZONES, validateContainers, type AllowEntry, type ContainersConfig } from "./containersconfig.ts";
+import { DEFAULT_ALLOW, USER_HOSTING_ZONES, teamRamWarning, validateContainers, type AllowEntry, type ContainersConfig } from "./containersconfig.ts";
 import { CONTAINER_WHY, type ContainerWhy, type ContainersStatus } from "../shared/containers.ts";
 import { readFileSync } from "node:fs";
 import { validateConfig } from "./config.ts";
@@ -31,6 +31,8 @@ test("a minimal {enabled:false} object fills every default", () => {
   assert.deepEqual(c.roots, []);
   assert.deepEqual(c.limits, { memory: "2g", cpus: 2, pids: 4096 });
   assert.equal(c.maxSessions, 2);
+  assert.deepEqual(c.teamLimits, { memory: "8g", cpus: 4, pids: 4096 });
+  assert.equal(c.maxTeamSessions, 1);
   assert.deepEqual(c.credentials, {
     piAgentFrom: `${HOME}/.pi/agent`,
     piInstallDir: `${HOME}/.pi/agent/install`,
@@ -70,6 +72,15 @@ test("every refusal throws with the containers.<key> message", () => {
   for (const pids of [63, 40000, 100.5, "4096", -1]) bad({ enabled: true, limits: { pids } }, /config: containers\.limits\.pids/, `pids ${String(pids)}`);
   bad({ enabled: true, limits: { extra: 1 } }, /config: containers\.limits\.extra/, "an unknown limits key");
   for (const maxSessions of [0, 17, 1.5, "2"]) bad({ enabled: true, maxSessions }, /config: containers\.maxSessions/, `maxSessions ${String(maxSessions)}`);
+  // [lc40] T3: teamLimits (ONE shared limits validator) and maxTeamSessions
+  bad({ enabled: true, teamLimits: { memory: "2" } }, /config: containers\.teamLimits\.memory/, "teamLimits memory grammar");
+  bad({ enabled: true, teamLimits: { memory: "32m" } }, /config: containers\.teamLimits\.memory/, "teamLimits memory bounds");
+  bad({ enabled: true, teamLimits: { cpus: 0.4 } }, /config: containers\.teamLimits\.cpus/, "teamLimits cpus");
+  bad({ enabled: true, teamLimits: { pids: 63 } }, /config: containers\.teamLimits\.pids/, "teamLimits pids");
+  bad({ enabled: true, teamLimits: { extra: 1 } }, /config: containers\.teamLimits\.extra/, "an unknown teamLimits key");
+  bad({ enabled: true, teamLimits: "8g" }, /config: containers\.teamLimits/, "teamLimits not an object");
+  bad({ enabled: true, teamLimits: [] }, /config: containers\.teamLimits/, "teamLimits an array");
+  for (const maxTeamSessions of [17, -1, 1.5, "1", NaN]) bad({ enabled: true, maxTeamSessions }, /config: containers\.maxTeamSessions/, `maxTeamSessions ${String(maxTeamSessions)}`);
   for (const host of [
     "10.0.0.1", // an IPv4 literal
     "[::1]", // brackets
@@ -127,6 +138,12 @@ test("accepted: a wildcard with two labels, a replacing list, the Gitea placehol
   assert.equal(memOk.limits.memory, "64m");
   const memOk2 = validateContainers({ enabled: true, limits: { memory: "256g" } }, HOME)!;
   assert.equal(memOk2.limits.memory, "256g");
+  // [lc40] T3: teamLimits fills partial shapes, maxTeamSessions 0 and 16 are accepted
+  const team = validateContainers({ enabled: true, teamLimits: { memory: "4g" }, maxTeamSessions: 16 }, HOME)!;
+  assert.deepEqual(team.teamLimits, { memory: "4g", cpus: 4, pids: 4096 }, "the shared validator fills the defaults");
+  assert.equal(team.maxTeamSessions, 16);
+  const team0 = validateContainers({ enabled: true, maxTeamSessions: 0 }, HOME)!;
+  assert.equal(team0.maxTeamSessions, 0, "0 = no team containers, a legal value");
   // a host of 253 chars with 63-char labels is fine; a 64-char label is refused
   const longOk = validateContainers({ enabled: true, allow: [{ host: "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61) }] }, HOME);
   assert.ok(longOk, "253 chars of 63-char labels is fine");
@@ -152,12 +169,12 @@ test("DEFAULT_ALLOW is the four O3 entries; the hosting zones and the why tokens
     "github.com", "gitlab.com", "npmjs.org", "npmjs.com",
   ]);
   assert.deepEqual(CONTAINER_WHY, [
-    "off", "podman", "rootless", "image", "cgroup", "uidmap", "root", "git", "cap", "mode", "team",
-    "team_container", "net", "busy", "attach", "name",
-  ], "the fixed-token pin: 'git' is the tamper refusal, 'name' the BUG #6 reach-path bound");
+    "off", "podman", "rootless", "image", "cgroup", "uidmap", "root", "git", "cap", "mode",
+    "net", "busy", "attach", "name",
+  ], "[lc40] T6] the fixed-token pin: the two team tokens are RETIRED; 'git' is the tamper refusal, 'name' the BUG #6 reach-path bound");
   const status: ContainersStatus = { enabled: true, ok: true, containerSessions: [] };
   assert.equal(status.ok, true);
-  const why: ContainerWhy = "team_container";
+  const why: ContainerWhy = "net";
   assert.equal(CONTAINER_WHY.includes(why), true);
 });
 
@@ -198,8 +215,29 @@ test("type-level sanity: the config interface compiles with every field", () => 
   const c: ContainersConfig = {
     enabled: true, podmanBin: "/usr/bin/podman", image: "localhost/herdr-webui-agent", roots: ["/r"],
     limits: { memory: "2g", cpus: 2, pids: 4096 }, maxSessions: 2,
+    teamLimits: { memory: "8g", cpus: 4, pids: 4096 }, maxTeamSessions: 1,
     credentials: { piAgentFrom: "/h/.pi/agent", piInstallDir: "/h/.pi/agent/install", nodeDir: "/h/n", bridgeDir: "/h/b", claudeTokenFile: "/h/t", keyDir: "/h/k" },
     signingAgentDir: "/h/s", allow: [...DEFAULT_ALLOW],
   };
   assert.equal(c.enabled, true);
+});
+
+test("[lc40] T6-FIX 3: teamRamWarning - min(maxSessions, maxTeamSessions) x teamLimits.memory + the rest x limits.memory against the host RAM", () => {
+  // the DEFAULT config (maxSessions 2, maxTeamSessions 1, teamLimits 8g, limits 2g):
+  // t = 1 -> 8g + 1 x 2g = 10 GiB: fits a 15 GiB host (the old naive 2 x 8g = 16 GiB warned)
+  const c = validateContainers({ enabled: true, maxSessions: 2 }, HOME)!;
+  assert.equal(teamRamWarning(c, 15 * 1024 ** 3), undefined, "10 GiB on a 15 GiB host: silent");
+  assert.ok(teamRamWarning(c, 9 * 1024 ** 3) !== undefined, "10 GiB on a 9 GiB host: warns");
+  assert.equal(teamRamWarning(c, 10 * 1024 ** 3), undefined, "exactly 10 GiB fits");
+  assert.ok(teamRamWarning(c, 10 * 1024 ** 3 - 1) !== undefined, "one byte under warns");
+  // maxTeamSessions 0: no team containers -> the warning is ONLY about the solo limits
+  const none = validateContainers({ enabled: true, maxSessions: 2, maxTeamSessions: 0 }, HOME)!;
+  assert.equal(teamRamWarning(none, 5 * 1024 ** 3), undefined, "t=0: 2 x 2g = 4 GiB on a 5 GiB host: silent even though the team limit is 8g");
+  const noneBig = validateContainers({ enabled: true, maxSessions: 16, maxTeamSessions: 0, limits: { memory: "8g" } }, HOME)!;
+  assert.ok(teamRamWarning(noneBig, 100 * 1024 ** 3) !== undefined, "16 x 8g solo still warns");
+  // maxTeamSessions > maxSessions: the smaller binds (t = maxSessions)
+  const both = validateContainers({ enabled: true, maxSessions: 2, maxTeamSessions: 5 }, HOME)!;
+  assert.equal(teamRamWarning(both, 16 * 1024 ** 3), undefined, "t = 2: 16 GiB exactly fits");
+  assert.ok(teamRamWarning(both, 15 * 1024 ** 3) !== undefined, "under 16 GiB warns");
+  assert.equal(teamRamWarning(both, 64 * 1024 ** 3), undefined, "16 GiB on a 64 GiB host: silent");
 });

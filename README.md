@@ -23,7 +23,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Usage meters:** your Claude (5-hour and 7-day, with a pace tick) and Ollama limits, a quota guard that makes agents wait for a reset, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
-- **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist. [Container sessions](docs/wiki/Container-sessions.md)
+- **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
 - **Safe by default:** loopback bind, a login token, Host and Origin checks, read-only terminals enforced on the server. [Security model](docs/wiki/Security-model.md)
 
 ## Quick start
@@ -76,7 +76,7 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Reference:** [Configuration reference](docs/wiki/Configuration-reference.md) · [Security model](docs/wiki/Security-model.md) · [Troubleshooting](docs/wiki/Troubleshooting.md) · [Known limits and untested cases](docs/wiki/Known-limits-and-untested-cases.md) · [Development and testing](docs/wiki/Development-and-testing.md)
 
-**Developers:** [container sessions architecture](docs/container-sessions-architecture.md) · [deploy/README.md](deploy/README.md) (install, systemd, HTTPS, residual risks) · [docs/e2e.md](docs/e2e.md) (browser tests) · [docs/spike-m0.md](docs/spike-m0.md) (herdr behaviour we rely on, verified against 0.9.5) · [docs/superpowers/specs/](docs/superpowers/specs/) (design specs).
+**Developers:** [container sessions architecture](docs/container-sessions-architecture.md) · [team-setup/](team-setup/README.md) (the team start scripts, bundled) · [deploy/README.md](deploy/README.md) (install, systemd, HTTPS, residual risks) · [docs/e2e.md](docs/e2e.md) (browser tests) · [docs/spike-m0.md](docs/spike-m0.md) (herdr behaviour we rely on, verified against 0.9.5) · [docs/superpowers/specs/](docs/superpowers/specs/) (design specs).
 
 Development: `npm test` runs the unit tests, `npm run e2e` the browser suite against a real herdr, `npm run dev` the Vite dev server.
 
@@ -90,7 +90,7 @@ A web terminal is a remote shell as your user. The service binds to loopback, re
 - [Node.js](https://nodejs.org) **22.18 or newer** (it runs the `.ts` files directly) and npm.
 - [herdr](https://herdr.dev) **0.9.5** (protocol 22), usually `~/.local/bin/herdr`.
 - A modern browser; iOS 16.4+ or Android Chrome for push.
-- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, a `herdr-team-setup` checkout for teams, an Ollama key file for the Ollama meter.
+- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter.
 
 Runtime packages are only `ws`, `@xterm/xterm` and `web-push`. Details: [Install](docs/wiki/Install.md).
 

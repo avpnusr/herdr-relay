@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake git for tests/test-plan.sh. When FAKE_GIT_LOG is set the argv of every call is appended to it (one line).
+# FAKE_GIT_MODE=dubious answers like git does for a repository owned by someone else (exit 128, no output); any other call is the REAL git.
+# test-plan.sh sets REAL_GIT before it puts this directory first on PATH.
+[ -z "${FAKE_GIT_LOG-}" ] || printf '%s\n' "$*" >> "$FAKE_GIT_LOG"
+if [ "${FAKE_GIT_MODE-}" = dubious ]; then
+  echo "fatal: detected dubious ownership in repository at '/fake/path'" >&2
+  exit 128
+fi
+exec "${REAL_GIT:?REAL_GIT not set}" "$@"

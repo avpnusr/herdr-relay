@@ -464,9 +464,9 @@ Three layers, with different needs:
 |---|---|---|
 | **Unit rows** (`src/server/container*.test.ts`, `deploy/containers/*.test.ts`) | **No.** A fake podman (`src/server/fakepodman.mjs`: a state file and an argv log) and injected file-system seams over temp `/proc` and cgroup trees stand in; nothing in `npm test` ever starts a container | `npm test` (about 5 minutes for the whole suite now: give the gate more than 300 s) |
 | **Real-podman integration** (`tests/integration/container.test.ts`) | **Yes**, a built image | on demand, from a build copy; **outside** the `npm test` and e2e globs on purpose |
-| **Browser e2e** (`tests/e2e/container.test.ts`) | **Yes**, a built image, plus chromium | **part of the default `npm run e2e` gate** (the glob is `tests/e2e/*.test.ts`): it **skips with one clear line** without podman, the image, cgroup delegation of `cpu memory pids` or a writable `/dev/shm`, and otherwise adds ten rows with 240-600 s timeouts (several minutes) to the run |
+| **Browser e2e** (`tests/e2e/container.test.ts`, `tests/e2e/container-team.test.ts`) | **Yes**, a built image, plus chromium | **part of the default `npm run e2e` gate** (the glob is `tests/e2e/*.test.ts`): it **skips with one clear line** without podman, the image, cgroup delegation of `cpu memory pids` or a writable `/dev/shm`, and otherwise adds **fifteen rows** with 240-600 s timeouts (several minutes) to the run: the ten solo rows in `container.test.ts` and the five container-TEAM rows in `container-team.test.ts` |
 
-The e2e file `tests/e2e/container.test.ts` and the integration file `tests/integration/container.test.ts` exist (rows below).
+The e2e files `tests/e2e/container.test.ts` (the ten solo rows, `maxSessions: 1`) and `tests/e2e/container-team.test.ts` (container TEAMS: its own harness with `maxSessions: 2`, `maxTeamSessions: 1`, so the TEAM cap is what binds in row 3; the ten solo rows are untouched on purpose) and the integration file `tests/integration/container.test.ts` exist (rows below).
 
 **What the unit rows in `deploy/containers/` cover:** `entry.test.ts` runs `entry.sh` with recorder stubs for `socat` and `herdr` (the name rule, the forwarder
 argv, the readiness window, the supervisor restart) **inside a private network namespace** (`unshare -Urn`, loopback up), so it never collides with a listener on
@@ -483,9 +483,10 @@ Each file **skips with one clear line** (never fails) when any of these is missi
 - `podman` is not installed or `podman info` fails (override the binary with `TEST_PODMAN_BIN`);
 - the image `localhost/herdr-webui-agent` does not exist (`podman image exists`; override with `TEST_CONTAINER_IMAGE`): build it first with `deploy/containers/build.sh`;
 - rootless podman or the cgroup v2 delegation of `cpu memory pids` to the user manager (`user@<uid>.service/cgroup.controllers`) is absent (the e2e needs the real pre-flight to pass);
-- `/dev/shm` is not writable (the e2e's short harness layout; the integration file falls back to the OS temp dir).
+- `/dev/shm` is not writable (the e2e's short harness layout; the integration file falls back to the OS temp dir);
+- **the team rows** (integration rows 1-6 of "Team rows" below, and `container-team.test.ts`) also need an image whose label `herdr-webui.image-rev` is **>= 2** (an older image has no `jq` and no `team-run.sh`: rebuild with `deploy/containers/build.sh`), and the integration team rows need the real package tree (below).
 
-A skip is **not** a pass: at the release gate the container e2e and the integration file must actually run (no skip line, N tests executed).
+A skip is **not** a pass: at the release gate the container e2e and the integration file must actually run (no skip line, N tests executed). **`HW_REQUIRE_CONTAINER=1`** turns a missing precondition into a FAILURE instead of a skip in the integration file (every row) and in `container-team.test.ts` (every row); set it in the gate command. (The old `container.test.ts` still skips quietly: check `# skipped 0` in its summary.)
 
 ### Running them from a build copy
 
@@ -496,14 +497,18 @@ Two environment rules come from the per-session proxy unit (it runs with `Privat
 - the **e2e harness directory must not be under `/tmp`** and must be SHORT: the container e2e starts the harness with `shortBase: true` (HOME = `/dev/shm/hXXXXXX`: the unit's `ReadWritePaths` dir would not exist in its private `/tmp`, status 226/NAMESPACE, and the reach sockets live under `<HOME>/.local/share/herdr-webui/r/<8hex>/herdr/sessions/<name>/herdr-client.sock`, which must stay under the 108-character `sun_path` limit: HOME 16 + 25 + 11 + 16 + name + 18 <= 107, so the session names are `webui-test-<8hex>-<one letter>`, 21 characters, never longer than 24: the `name` refusal of a real dataDir is `len(dataDir) + 45 + len(name) <= 107`), and the app runs as the harness's unit (`unit: true`: NoNewPrivileges, the production shape, `restartApp()` for the restart/adopt row).
 
 ```bash
-D="$HOME/.cache/hw-run-container"; rm -rf "$D"; mkdir -p "$D"
+D="$HOME/.cache/hw-run-copy"; rm -rf "$D"; mkdir -p "$D"
 git archive HEAD | tar -x -C "$D"          # the committed tree; copy your uncommitted test files over it if needed
 ln -s "$PWD/node_modules" "$D/node_modules"
 (cd "$D" && npm run build)
 # the image must exist once (built from the checkout): deploy/containers/build.sh   (TEST_CONTAINER_IMAGE selects another tag)
-(cd "$D" && timeout 1100 node --test --test-concurrency=1 --test-timeout=600000 tests/integration/container.test.ts tests/e2e/container.test.ts)
+export HW_REQUIRE_CONTAINER=1                                                           # a skip at the gate FAILS
+export TEST_BRIDGE_TREE="$HOME/.cache/hw-run-container/data/container-assets/bridge"   # the dir that CONTAINS node_modules (bridge.sh output); mounted read-only, never written
+(cd "$D" && timeout 1700 node --test --test-concurrency=1 --test-timeout=600000 tests/integration/container.test.ts tests/e2e/container.test.ts tests/e2e/container-team.test.ts)
 rm -rf "$D"
 ```
+
+`TEST_BRIDGE_TREE` (integration team rows only) = a prebuilt `<dir>` holding `node_modules/{pi-claude-bridge,pi-intercom,pi-ollama-cloud,tsx,@esbuild/linux-x64}` as built by `deploy/containers/bridge.sh --data-dir <x>` (the tree is `<x>/container-assets/bridge`). Unset: the file builds it once into a temp dir with `bridge.sh` (needs the network) and the rows skip with one line when that fails. Keep the tree OUTSIDE `$D` (the recipe deletes `$D`; the example tree lives in `hw-run-container/data`, the copy in `hw-run-copy`). **Preconditions to rebuild before a gate**: `deploy/containers/build.sh` (image, label rev 2, `jq`, `team-run.sh`; `smoke.sh` checks them) and `bridge.sh` (the tree: LOCKED, bridge 0.13.3, intercom 0.19.0, ollama 0.13.1).
 
 The e2e harness configuration: `containers: { enabled: true, podmanHome: <the real home>, roots: [<a temp dir>], maxSessions: 1, limits: 512m/1 cpu/512 pids, allow: [example.com:443], credentials: { piAgentFrom: <a temp copy of the pi extensions and launcher with a FAKE auth.json>, claudeTokenFile: <a temp file holding fake-claude-token-0000>, keyDir/bridgeDir/signingAgentDir: temp fixtures } }` (the pi install and the pi-managed node are mounted read-only from the real home: they are code), a throwaway git repository as the project, sessions named by the harness (`webui-test-*`). **Every credentials path of a test is a temp fixture with FAKE values**; the file refuses a credentials path under the real home. The credential fixtures and the roots live in SEPARATE temp dirs (the forbidden table refuses a project below the grandparent of the bridge dir or the token file's parent). Nothing writes the owner's `~/.local/share/herdr-webui` or `~/.config/herdr-webui` (the harness app has its own HOME). The `after` hook stops the container sessions through the product path and sweeps leftovers (containers `herdr-webui-webui-test-*`, units, temp dirs).
 
@@ -526,6 +531,37 @@ The file starts one harness in the production shape (`unit: true`: the app runs 
 8. **Stop, Start, refusals:** Stop removes the container; Start creates a **new** container on the same session dir (the state survives); with the container stopped and the mode file **corrupt at app start**, Start fails and nothing starts, not even a host server (host processes are told apart from the container's by their one-field `NSpid`); with the file restored Start works again.
 9. **Cap and limits:** with `maxSessions: 1` a second container session answers `cap`; `podman inspect` shows the configured memory, CPUs, pids and the read-only root file system.
 10. **Delete:** the session dir, the mode entry (last), the agent home, the env file, the proxy dir and units are gone; `podman ps -a` and `systemctl --user list-units 'herdr-webui-*'` are clean (asserted in `after`).
+
+### Team rows (integration, `tests/integration/container.test.ts`, "REAL team container row N")
+
+A real **team container** started like the product: the real `ensureAgentHome({team: true})`, `containerMounts` (row 13 `/opt/hw/team` ro), `podmanRunArgv` with the real `entry.sh`, over the real image, herdr, pi install and package tree; the team scripts are a REAL `scripts/deploy-team-setup.sh` run (the script + `team-setup/` are copied into a throwaway git repo first: a build copy has no `.git`). Fake credentials, `--network none`, names `hspike-t*`; everything is removed in `after`.
+
+1. **env:** `podman exec ... env` KEY set = `ENV_CONSTANTS` + the env file + the image `ENV` + podman's own `container`, nothing else (names only, never values); proxy variables, `SSH_AUTH_SOCK` and the token key are inherited, no `HERDR_*`.
+2. **models + broker:** with the team agent home `pi --list-models` lists `claude-bridge` and `ollama-cloud`; `settings.json` = bridge, ollama, intercom (last); the lead pi is started like the lifecycle does and `pi-intercom list --json` (`cli.mjs` of the mounted tree, output `{ok, sessions:[{name,...}]}`) shows it.
+3. **a:** the REAL exec argv (`podmanExecArgv`) through `runExec` and `team-run.sh` with the REAL deployed script builds the 4-role team (`explorer,backend,tests,reviewer`): exit 0, lead + 4 agents in `herdr pane list`, lead + 4 on the intercom broker, `.herdr-team/state.json` owned by the host uid. **b:** with a stub `up` that sleeps 5 s the exec client returns only after >= 5 s (and < 15 s).
+4. **timeout:** a stub `up` sleeping 60 s (a non-exec'd child) with `deadline-s 2`: the exec ends with **124** (`timedOut`) within 6 s and `podman top` shows no `sleep` / `timeout` / script left.
+5. **stale installs** through the REAL `createTeamCapability` + real podman: the good install passes; an image without the label (`podman tag docker.io/library/debian:13-slim localhost/hspike-nolabel`, removed afterwards) -> `image`; a tree without `pi-intercom` -> `image`; a deploy dir with an extra file -> `root`; the audit words `image`, `tree`, `teamdir` appear once each; the host's OCI runtime passes `ociRuntimeOk`.
+6. **dev:ino:** after a real `deploy-team-setup.sh` rename swap into the mounted dir the in-container `stat /opt/hw/team` still equals the begin-time record (the mount pins the OLD inode; the dir is empty), while the HOST path's dev:ino differs from it: `execTeam` must compare **both** with `sameInode` (the reviewer's finding).
+
+### The team e2e rows (`tests/e2e/container-team.test.ts`; they run in order, rows 1-4 share team containers)
+
+Its own harness (`startHarness({unit: true, shortBase: true, config})`, SHORT names `webui-test-<id>-t|v|u`), config `containers.maxSessions: 2`, `maxTeamSessions: 1`, `teamLimits` 512m / 1 CPU / 512 pids, `teamSetupDir` = a `makeTeamStub({shape: "deployed"})` dir (ONLY `herdr-team-full.sh`, `herdr-team-small.sh`, `lib/herdr-team-lib.sh`, `templates/`, `DEPLOYED_FROM`; the catalogue is embedded; `up` appends its argv to `<project>/.hw-team-calls.log` and sleeps when `<project>/.hw-stub-mode` says `sleep`; the stub `pi` is in a separate trusted bin dir = `sessionPath`), `teamAgentCap: 0`, and a package-tree fixture of three minimal no-op packages (`pi-intercom`, `pi-ollama-cloud`, `tsx`; a bare `{}` package makes pi print "Failed to load extension" and the lead never becomes ready). Persona files are written to the app's HOME (`installPersonas(home, {shm: true})`) and to `<piAgentFrom>/agents/`. It skips with one line without podman, the image **with its label >= 2**, systemd, cgroup delegation or `/dev/shm`.
+
+1. **The dialog:** Team (small, 4 workers) + the container box: the confirm text contains "in one container" and "share one Claude token"; Start: progress `server, workspace, agent, team, done`, `done.team {started: 4, failed: []}`, the sidebar container tag.
+2. **What was started:** exactly one `up` line `["up","--session",<name>,"--dir",<realpath>,"--roles","explorer,backend,tests,reviewer"]` in the project; `podman inspect`: memory 512m with `MemorySwap` equal, 1 CPU, 512 pids, read-only root, `/opt/hw/team` read-only, the image label; inside: `settings.json` lists the three packages (intercom last), persona files, `bin/herdr-team` -> `/opt/hw/team/herdr-team-full.sh`; the mode entry has `team: 5`; the audit `team_start` has `container: 1`, `started: 4`, no path.
+3. **Team cap:** with `maxSessions: 2` a second team start while one exists answers exactly `code: limit, why: cap, container: true` (the `maxTeamSessions` check, not the session cap); no container, no unit, no `team_start`.
+4. **Stop while the stub sleeps:** the first session is stopped and deleted, a second run with `.hw-stub-mode` = `sleep`: at the team step Stop removes the container within 25 s, the dialog says "The team start was stopped.", `podman ps -a` clean, audit reason `stopped`.
+5. **Delete:** dirs, mode entry, agent home, env file, units gone, and `<dataDir>/container-net` holds no entries (the proxy dir is hex-keyed, so the test checks the parent, dot names aside).
+
+### Live check (`tests/e2e/live-container-team.live.ts`, by hand; NOT in the e2e glob)
+
+A manual tool for the final gate of container teams, not a regression test: a throwaway app instance (unit mode, short base: the `startHarness` shape, never the live service) with the REAL `scripts/deploy-team-setup.sh` copy as `teamSetupDir`, the built image, the `bridge.sh` tree (`TEST_BRIDGE_TREE`) and fake keys, real idle pi workers, `--network none`. It needs the real image (label >= 2), the tree and the host's persona files. Run it from a throwaway copy:
+
+```bash
+TEST_BRIDGE_TREE=<dir containing node_modules> timeout 2700 node --test --test-concurrency=1 --test-timeout=1200000 tests/e2e/live-container-team.live.ts
+```
+
+Every measurement prints as a `LIVE:` line. **S1** a 4-role team: `done.team {started 4}`, `pi-intercom list` inside shows lead + 4, the pane list, `podman stats` RAM/pids, Take control on a worker pane (time, `size_source`), typing, Stop leaves no container / unit / net unit / net dir. **S2** the full team (9 roles + lead = 10 panes): RAM and pids, ten timed Take controls, Stop. **S3** a web-UI restart (`restartApp`) mid-run: what the in-container `up` does (measured on the real app: it keeps running, because the exec's `conmon` lives in `libpod-conmon-<id>.scope`, not in the service cgroup, and ends by itself inside its deadline), and that Stop through the new app process still removes the container. **S4** a real `deploy-team-setup.sh` rename swap while a container is starting: the exec refuses with the audit `container_team_exec_refused {code: owner}` and nothing starts; **S5** the next start after the swap works.
 
 ### Cleanliness after any run
 

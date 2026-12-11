@@ -164,7 +164,7 @@ test("StatusBar: the chip button, openPanel('notifications') and a one-shot time
   assert.match(src, /clearTimeout\(t\)/, "the timer is cleared on change and unmount");
   assert.match(src, /\[sn\.until\]/);
   assert.match(src, /const \[now, refreshNow\] = useNow\(30_000\)/, "the existing 30 s tick stays (now in useNow)");
-  assert.match(readFileSync(new URL("useNow.ts", import.meta.url), "utf8"), /setInterval\(\(\) => setNow\(Date\.now\(\)\), intervalMs\)/);
+  assert.match(readFileSync(new URL("useNow.ts", import.meta.url), "utf8"), /setInterval\(\(\) => setNow\(nowMs\(\)\), intervalMs\)/);
   assert.doesNotMatch(src, /\bstyle=|dangerouslySetInnerHTML/);
 });
 

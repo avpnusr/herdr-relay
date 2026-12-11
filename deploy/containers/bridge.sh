@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# OWNER-RUN: builds the derived install of the Claude bridge package for container sessions (spec rev 2 + A3):
-#   npm install --omit=dev --prefix <data dir>/container-assets/bridge pi-claude-bridge@<version>
-# The version is read from YOUR installed package (only its package.json is read; nothing else of ~/.pi/agent is touched).
+# OWNER-RUN: builds the derived install of the pi packages a container session loads, ONE tree (spec rev 2 + A3, [lc40] 4.3):
+#   npm install --omit=dev --prefix <data dir>/container-assets/bridge pi-claude-bridge@<v> pi-intercom@<v> pi-ollama-cloud@<v>
+# (pi-intercom brings tsx with esbuild's linux-x64 binary). The versions are read from YOUR installed packages (only their
+# package.json files are read; nothing else of ~/.pi/agent is touched).
 # The result (node_modules, about 500 MB with the SDK's own claude binary) is mounted READ-ONLY at /opt/hw/bridge/node_modules
 # in every container session; the owner's own ~/.pi/agent/npm (every package you ever installed) is never mounted.
-#   usage: bridge.sh [--from DIR] [--data-dir DIR]
-#     --from      the installed package dir   (default ~/.pi/agent/npm/node_modules/pi-claude-bridge)
+#   usage: bridge.sh [--from DIR] [--data-dir DIR] [--unlocked]
+#     --from      the installed pi-claude-bridge dir (default ~/.pi/agent/npm/node_modules/pi-claude-bridge); pi-intercom and
+#                 pi-ollama-cloud are read from its SIBLING dirs (the same node_modules)
+#     --unlocked  install from the registry WITHOUT your lock file (see below); never the default
 #     --data-dir  the app data dir            (default ~/.local/share/herdr-webui)
 # SUPPLY CHAIN: the tree is downloaded from the public npm registry (the registry is forced on the command line, YOUR ~/.npmrc and
 # any global npmrc are NOT read: they may carry a registry override or a token) with --ignore-scripts (no install script runs).
-# LOCKED mode (preferred): the subtree of pi-claude-bridge is cut out of the package-lock.json next to YOUR installed pi packages
-# (bridge-lock.mjs) and installed with `npm ci`: the very versions and integrity hashes you already run. UNLOCKED fallback (no lock
-# file next to --from, or ci fails): `npm install pi-claude-bridge@<exact version>`, its dependency ranges resolved by npm NOW; the
-# script says so. Peer dependencies are not installed (pi supplies them), the musl build of the SDK's claude binary is skipped.
+# LOCKED mode (the default and the only one without a flag): the subtree of the three packages is cut out of the package-lock.json next
+# to YOUR installed pi packages (bridge-lock.mjs, which refuses a link, an entry without an integrity hash and any source other than
+# the public npm registry) and installed with `npm ci`: the very versions and integrity hashes you already run. It FAILS CLOSED: no lock
+# file, a lock that cannot be cut or a failed `npm ci` stops the script with the old tree kept. Only an explicit `--unlocked` runs
+# `npm install <name>@<exact version>` for the three packages, their dependency ranges resolved by npm NOW; it prints UNLOCKED.
+# Peer dependencies are not installed (pi supplies them), the musl build of the SDK's claude binary is skipped.
 # That code runs inside the container next to the Claude token, so treat it like any dependency you run: compare the printed
 # sha256 of node_modules/.package-lock.json with the last run, re-run this script to update, delete <data dir>/container-assets/bridge
 # to remove it. The new tree replaces the old one atomically only after a successful install; a failed run keeps the old tree.
@@ -26,11 +31,13 @@ home="${HOME:-}"
 case "$home" in /*) ;; *) die "HOME is '$home', not an absolute path" ;; esac
 from="$home/.pi/agent/npm/node_modules/pi-claude-bridge"
 data="$home/.local/share/herdr-webui"
+unlocked=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from) [ "$#" -ge 2 ] || die "--from needs a value"; from="$2"; shift 2 ;;
     --data-dir) [ "$#" -ge 2 ] || die "--data-dir needs a value"; data="$2"; shift 2 ;;
-    *) die "unknown argument '$1' (usage: bridge.sh [--from DIR] [--data-dir DIR])" ;;
+    --unlocked) unlocked=1; shift ;;
+    *) die "unknown argument '$1' (usage: bridge.sh [--from DIR] [--data-dir DIR] [--unlocked])" ;;
   esac
 done
 
@@ -41,22 +48,30 @@ check_path() { # name path
   case "$p" in *//*|*/./*|*/../*|*/.|*/..|*/) die "refusing the $n '$p': not a normalised path" ;; esac
 }
 check_path "source dir" "$from"
+nm="$(dirname -- "$from")"
 check_path "data dir" "$data"
 
 node_bin="$(command -v node || true)"; npm_bin="$(command -v npm || true)"
 [ -n "$node_bin" ] || die "node not found in PATH"
 [ -n "$npm_bin" ] || die "npm not found in PATH"
-[ -f "$from/package.json" ] || die "no package.json in '$from' (is pi-claude-bridge installed? use --from)"
 
 # name + version from YOUR installed package (the path goes to node as an argument, never into the script text)
-info="$("$node_bin" --no-warnings -e '
+pkg_version() { # name dir -> prints the version, or dies
+  local n="$1" d="$2" info
+  [ -f "$d/package.json" ] || die "no package.json in '$d' (is $n installed? use --from)"
+  info="$("$node_bin" --no-warnings -e '
 const fs = require("fs");
-let p; try { p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { console.error("not valid JSON"); process.exit(2); }
-if (p.name !== "pi-claude-bridge" || typeof p.version !== "string") { console.error("not the pi-claude-bridge package"); process.exit(3); }
+let p; try { p = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); } catch { console.error("not valid JSON"); process.exit(2); }
+if (p.name !== process.argv[1] || typeof p.version !== "string") { console.error("not the " + process.argv[1] + " package"); process.exit(3); }
 console.log(p.version);
-' "$from/package.json" 2>&1)" || die "cannot read the package: $info"
-ver="$info"
-[[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "the installed version '$ver' is not a plain semver"
+' "$n" "$d/package.json" 2>&1)" || die "cannot read the package: $info"
+  [[ "$info" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "the installed version '$info' of $n is not a plain semver"
+  echo "$info"
+}
+ver="$(pkg_version pi-claude-bridge "$from")"
+iver="$(pkg_version pi-intercom "$nm/pi-intercom")"
+over="$(pkg_version pi-ollama-cloud "$nm/pi-ollama-cloud")"
+specs=("pi-claude-bridge@$ver" "pi-intercom@$iver" "pi-ollama-cloud@$over")
 
 assets="$data/container-assets"
 dest="$assets/bridge"
@@ -73,28 +88,28 @@ mkdir -m 700 -- "$stage" "$npmrc"
 : > "$npmrc/user.npmrc"; : > "$npmrc/global.npmrc"
 npm_safe=(--userconfig="$npmrc/user.npmrc" --globalconfig="$npmrc/global.npmrc" --registry=https://registry.npmjs.org/ --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund)
 
-# the owner's lock file lies next to the node_modules that holds the package: <root>/node_modules/pi-claude-bridge
-mode="UNLOCKED"
-lock=""
-case "$from" in */node_modules/pi-claude-bridge) lock="${from%/node_modules/pi-claude-bridge}/package-lock.json" ;; esac
-if [ -n "$lock" ] && [ -f "$lock" ]; then
-  if "$node_bin" --no-warnings "$here/bridge-lock.mjs" "$lock" "$ver" "$stage" >/dev/null 2>&1 \
-     && (cd "$stage" && "$npm_bin" ci "${npm_safe[@]}"); then
-    mode="LOCKED"
-  else
-    echo "bridge: the locked install failed; falling back to an unlocked install of the exact version" >&2
-    rm -rf -- "$stage"; mkdir -m 700 -- "$stage"
-  fi
+mode="LOCKED"
+if [ "$unlocked" = 1 ]; then
+  mode="UNLOCKED"
+  echo "bridge: installing ${specs[*]} (network: the public npm registry; --unlocked: dependency ranges are resolved NOW, not by your lock)"
+  (cd "$stage" && "$npm_bin" install "${npm_safe[@]}" --prefix "$stage" "${specs[@]}")
 else
-  echo "bridge: no package-lock.json next to '$from': installing the exact version unlocked" >&2
-fi
-if [ "$mode" = "UNLOCKED" ]; then
-  echo "bridge: installing pi-claude-bridge@$ver (network: the public npm registry)"
-  (cd "$stage" && "$npm_bin" install "${npm_safe[@]}" --prefix "$stage" "pi-claude-bridge@$ver")
+  # the owner's lock file lies next to the node_modules that holds the package: <root>/node_modules/pi-claude-bridge
+  lock=""
+  case "$from" in */node_modules/pi-claude-bridge) lock="${from%/node_modules/pi-claude-bridge}/package-lock.json" ;; esac
+  [ -n "$lock" ] && [ -f "$lock" ] || die "no package-lock.json next to '$from': refusing to install unlocked from the registry. Re-run with --unlocked to accept that (the dependency ranges are then resolved by npm now)"
+  cut="$("$node_bin" --no-warnings "$here/bridge-lock.mjs" "$lock" "$stage" "${specs[@]}" 2>&1)" || die "the lock file cannot be used: $cut. Fix it or re-run with --unlocked"
+  (cd "$stage" && "$npm_bin" ci "${npm_safe[@]}") || die "the locked install failed (npm ci). Nothing was replaced. Fix the cause or re-run with --unlocked"
 fi
 
-got="$("$node_bin" --no-warnings -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$stage/node_modules/pi-claude-bridge/package.json" 2>/dev/null || true)"
-[ "$got" = "$ver" ] || die "the installed tree holds pi-claude-bridge '$got', expected '$ver': nothing was replaced"
+for spec in "${specs[@]}"; do
+  n="${spec%@*}"; want="${spec##*@}"
+  got="$("$node_bin" --no-warnings -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$stage/node_modules/$n/package.json" 2>/dev/null || true)"
+  [ "$got" = "$want" ] || die "the installed tree holds $n '$got', expected '$want': nothing was replaced"
+done
+# pi-intercom runs through tsx, which needs esbuild's linux-x64 binary package (--ignore-scripts leaves no postinstall fallback)
+[ -f "$stage/node_modules/tsx/package.json" ] || die "the installed tree has no tsx (pi-intercom needs it): nothing was replaced"
+[ -d "$stage/node_modules/@esbuild/linux-x64" ] || die "the installed tree has no @esbuild/linux-x64 (tsx needs it): nothing was replaced"
 sdk="$stage/node_modules/@anthropic-ai/claude-agent-sdk/package.json"
 sdkver="(not found)"
 [ -f "$sdk" ] && sdkver="$("$node_bin" --no-warnings -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$sdk" 2>/dev/null || echo '?')"
@@ -115,6 +130,8 @@ sha="$(sha256sum -- "$dest/node_modules/.package-lock.json" 2>/dev/null | cut -d
 echo
 echo "bridge tree     : $dest/node_modules   (mounted read-only at /opt/hw/bridge/node_modules)"
 echo "pi-claude-bridge: $ver (read from $from)"
+echo "pi-intercom     : $iver"
+echo "pi-ollama-cloud : $over"
 echo "claude-agent-sdk: $sdkver"
 echo "size            : $((size / 1024)) MiB"
 echo "install mode    : $mode$([ "$mode" = LOCKED ] && echo " (npm ci from your package-lock.json: your versions and integrity hashes)" || echo " (npm install of the exact version: dependency ranges were resolved just now)")"

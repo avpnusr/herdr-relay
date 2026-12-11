@@ -2,9 +2,10 @@
 import { useEffect } from "preact/hooks";
 import { connection, liveStreams, usage, viewState } from "./store.ts";
 import { openPanel } from "./panelstate.ts";
-import { claudeChip, ollamaChip, type Chip } from "./usageformat.ts";
+import { claudeChip, ollamaChip, refreshAtNextReset, type Chip } from "./usageformat.ts";
 import { STREAM_CAP } from "./mainstate.ts";
 import { alertChip, msUntilSnoozeEnds, quietHours, snooze } from "./snooze.ts";
+import { nowMs } from "./clock.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
@@ -41,6 +42,8 @@ export function StatusBar({ where }: { where: string }) {
     const t = setTimeout(refreshNow, Math.min(ms + 50, 2_147_483_647)); // a timer over 2^31 ms would fire at once; the 30 s tick covers a snooze that far away
     return () => clearTimeout(t);
   }, [sn.until]);
+  // a window's "0% · reset" flip comes AT the next reset (server clock), not up to 30 s later; `now` in the deps re-arms it for the next reset after it fired
+  useEffect(() => refreshAtNextReset(u.claude, nowMs(), refreshNow), [u.claude, now]);
   const alert = alertChip({ snooze: sn, quietHours: qh }, now);
   const claude = claudeChip(u.claude, now);
   const ollama = ollamaChip(u.ollama, now);

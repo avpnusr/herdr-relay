@@ -8,6 +8,7 @@ import type { ContainerSpec } from "./podmanargv.ts";
 import type { PtySize } from "./ptysize.ts";
 import type { Reach, CliSession } from "./herdr/cli.ts";
 import type { ContainerWhy } from "../shared/containers.ts";
+import type { Run } from "./teamrun.ts";
 
 /** The net-unit manager (T13 implements): started/stopped by the runtime, never by the lifecycle. */
 export type { NetUnits } from "./netunit.ts"; // [T13-fix M2] ONE definition, owned by netunit.ts
@@ -61,13 +62,25 @@ export interface ContainerRuntime {
    * The one entry entry point for new and start. Throws Error with .why (ContainerWhy) for every
    * refusal: cap (the container cap), root (roots/forbidden/.git), mode (the corrupt file),
    * net (the proxy). "off" is NOT a begin token: it is the missing runtime itself.
-   * team_container never reaches here (the lifecycle refuses first).
+   * [lc40] T6] a TEAM begin carries `team` (the agent count) and runs the capability gate
+   *  first; the retired team-in-container refusal is gone (a team runs IN the container).
    *
    * [secrev t3, a contract the lifecycle RELIES ON] begin rolls back its OWN partial work
    * when it throws - the kind:'new' mode entry, the dirs it created, the net unit it
    * started: the lifecycle has NO ContainerStart to call failed() on when begin throws.
    */
-  begin(o: { kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string }): Promise<ContainerStart>;
+  begin(o: { kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string; team?: number }): Promise<ContainerStart>;
+  /** [lc40] T3] the agent count of a TEAM container session (integer 2..17), read from
+   *  the mode entry; undefined = a solo entry or no entry. */
+  teamSize?(name: string): number | undefined;
+  /** [lc40] T5] the team-start exec runner: builds the hardened `podman exec` after a
+   *  FRESH proof and runs it (runExec semantics; 124 = timedOut). undefined = refused
+   *  (notteam/owner/trust/argv, audited container_team_exec_refused) - the lifecycle
+   *  tallies script_failed. */
+  execTeam?(name: string, o: { roles: readonly string[]; deadlineMs: number }): Promise<Run | undefined>;
+  /** [lc40] T5] path-boundary overlap with any container entry's dir (the host-overlap
+   *  defence; a corrupt mode file answers false - the lifecycle's mode refusal wins). */
+  overlapsDir?(dir: string): boolean;
   /**
    * After a stop: the net unit, the proxy dir, the reach dir.
    *

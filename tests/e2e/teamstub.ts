@@ -44,7 +44,7 @@ export interface TeamStub {
   /** a unique-per-run string the `fail` mode writes to stderr: it must appear nowhere in the app */
   stderrMarker: string;
   /** the persona files of the catalogue's roles under `<home>/.pi/agent/agents/` (dirs 0700, files 0600; `home` itself is chmod 0700); asserts `home` lies under os.tmpdir() */
-  installPersonas(home: string): void;
+  installPersonas(home: string, o?: { shm?: boolean }): void;
   cleanup(): void;
 }
 
@@ -57,8 +57,17 @@ function assertTrustedPath(sessionPath: string): void {
   }
 }
 
-export function makeTeamStub(opts: { roles?: StubRole[] } = {}): TeamStub {
+/**
+ * `shape: "deployed"` ([lc40] T9, the container team e2e): the team dir holds ONLY what scripts/deploy-team-setup.sh deploys (`herdr-team-full.sh`, `herdr-team-small.sh`,
+ * `lib/herdr-team-lib.sh`, `templates/`, `DEPLOYED_FROM`; nothing else, so the container team capability check accepts it) and is mounted read-only at /opt/hw/team.
+ * `roles --json` (run by the APP on the host) prints the catalogue embedded in the script; `up` (run INSIDE the container by team-run.sh) appends its argv, as one JSON line
+ * (`jq -cn '$ARGS.positional' --args -- "$@"`), to `$PWD/.hw-team-calls.log` (the project, rw in the container) and behaves by the file `$PWD/.hw-stub-mode`
+ * (`sleep` = a non-exec'd `sleep 60`, anything else = exit 0). Because the script runs in the container, `calls()` is always empty and `setMode` throws: read the project's
+ * log and write the project's mode file instead. The stub `pi` lives in a SEPARATE trusted bin dir (`sessionPath`), never inside the team dir.
+ */
+export function makeTeamStub(opts: { roles?: StubRole[]; shape?: "plain" | "deployed" } = {}): TeamStub {
   const roles = opts.roles ?? REAL_ROLES;
+  if (opts.shape === "deployed") return makeDeployedStub(roles);
   const dir = mkdtempSync(join(tmpdir(), "hw-teamstub-"));
   chmodSync(dir, 0o700);
   const sleepMarker = `STUB-SLEEP-${randomBytes(6).toString("hex")}`;
@@ -98,13 +107,57 @@ esac
       return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : [];
     },
     setMode: (m) => writeFileSync(join(dir, "mode"), `${m}\n`),
-    installPersonas(home) {
-      if (!home.startsWith(`${tmpdir()}/`)) throw new Error(`the harness home ${home} is not under ${tmpdir()}: refusing to write persona files there`);
+    installPersonas(home, o) {
+      if (!home.startsWith(`${tmpdir()}/`) && !(o?.shm === true && /^\/dev\/shm\/h[A-Za-z0-9]+$/.test(home))) throw new Error(`the harness home ${home} is not under ${tmpdir()}: refusing to write persona files there`);
       chmodSync(home, 0o700);
       for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) mkdirSync(join(home, sub), { recursive: true, mode: 0o700 });
       for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) chmodSync(join(home, sub), 0o700); // mkdir -p applies the umask to what it creates
       for (const r of roles) writeFileSync(join(home, ".pi", "agent", "agents", `${r.persona}.md`), `# ${r.persona}\n`, { mode: 0o600 });
     },
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function makeDeployedStub(roles: StubRole[]): TeamStub {
+  const dir = mkdtempSync(join(tmpdir(), "hw-teamstub-"));
+  chmodSync(dir, 0o700);
+  const binDir = mkdtempSync(join(tmpdir(), "hw-teambin-"));
+  chmodSync(binDir, 0o700);
+  const here = dirname(fileURLToPath(import.meta.url));
+  copyFileSync(join(here, "stubs", "pi"), join(binDir, "pi"));
+  chmodSync(join(binDir, "pi"), 0o755);
+  mkdirSync(join(dir, "lib"), { mode: 0o700 });
+  mkdirSync(join(dir, "templates"), { mode: 0o700 });
+  writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: never sourced\n", { mode: 0o600 });
+  writeFileSync(join(dir, "DEPLOYED_FROM"), "from stub\n", { mode: 0o600 });
+  const catalog = JSON.stringify({ roles }).replace(/'/g, "'\\''");
+  const body = `#!/usr/bin/env bash
+case "$1" in
+  roles) [ "$2" = "--json" ] || exit 2; printf '%s\\n' '${catalog}'; exit 0 ;;
+  up)
+    jq -cn '$ARGS.positional' --args -- "$@" >> "$PWD/.hw-team-calls.log"
+    case "$(cat "$PWD/.hw-stub-mode" 2>/dev/null)" in
+      sleep) sleep 60; exit 0 ;;
+      *) exit 0 ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+`;
+  for (const f of ["herdr-team-full.sh", "herdr-team-small.sh"]) { writeFileSync(join(dir, f), body, { mode: 0o755 }); chmodSync(join(dir, f), 0o755); }
+  const sessionPath = `${binDir}:/usr/local/bin:/usr/bin:/bin`;
+  assertTrustedPath(sessionPath);
+  const home0 = (home: string, o?: { shm?: boolean }): void => {
+    if (!home.startsWith(`${tmpdir()}/`) && !(o?.shm === true && /^\/dev\/shm\/h[A-Za-z0-9]+$/.test(home))) throw new Error(`the harness home ${home} is not under ${tmpdir()} (or /dev/shm/h* with {shm:true}): refusing to write persona files there`);
+    chmodSync(home, 0o700);
+    for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) mkdirSync(join(home, sub), { recursive: true, mode: 0o700 });
+    for (const sub of [".pi", ".pi/agent", ".pi/agent/agents"]) chmodSync(join(home, sub), 0o700);
+    for (const r of roles) writeFileSync(join(home, ".pi", "agent", "agents", `${r.persona}.md`), `# ${r.persona}\n`, { mode: 0o600 });
+  };
+  return {
+    dir, sessionPath, sleepMarker: "", stderrMarker: "",
+    calls: () => [],
+    setMode: () => { throw new Error("deployed shape: the script runs in the container; write <project>/.hw-stub-mode instead"); },
+    installPersonas: home0,
+    cleanup: () => { rmSync(dir, { recursive: true, force: true }); rmSync(binDir, { recursive: true, force: true }); },
   };
 }

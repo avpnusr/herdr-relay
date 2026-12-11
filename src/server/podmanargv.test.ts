@@ -5,7 +5,7 @@
 // net unit; the net unit ordering lives in T13's begin.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ENV_CONSTANTS, assertSafePodmanArgv, podmanRunArgv, type RunInput } from "./podmanargv.ts";
+import { ENV_CONSTANTS, assertSafeExecArgv, assertSafePodmanArgv, podmanExecArgv, podmanRunArgv, type RunInput } from "./podmanargv.ts";
 
 const ENV_FILE = "/data/container-env/sess-a.env";
 const base = (): RunInput & { podmanBin: string } => ({
@@ -64,6 +64,7 @@ test("the exact argv template, in order, with the mounts as --mount rows", () =>
     "--tmpfs", "/tmp:rw,nosuid,nodev",
     "--stop-timeout=10",
     "--memory", "2g",
+    "--memory-swap", "2g", // [lc40] T3] pinned to memory on EVERY container (podman's default would add as much swap again)
     "--cpus", "2",
     "--pids-limit", "4096",
     "--ulimit", "nofile=4096:4096", // [T9-fix m3] bounds the fd walk the proof caps rely on
@@ -95,6 +96,25 @@ test("T17-fix4 G3: an UPPERCASE session name flows through the argv, the ctr nam
   // and the reconcile's CTR_RE accepts the same ctr
   assert.ok(/^herdr-webui-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}$/.test("herdr-webui-Ab-1-0123abcd"), "the ctr regex");
   assert.ok(/^herdr-webui-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}\.service$/.test("herdr-webui-Ab-1-0123abcd.service"), "the unit regex");
+});
+
+test("[lc40] T3 GUARD: --memory-swap sits right after --memory, equals it, and every mutation refuses", () => {
+  const spec = podmanRunArgv(base());
+  const mi = spec.argv.indexOf("--memory");
+  assert.deepEqual(spec.argv.slice(mi, mi + 4), ["--memory", "2g", "--memory-swap", "2g"], "exactly one flag, right after, equal to memory");
+  const bad = (mutate: (argv: string[]) => string[], note: string): void => {
+    const argv = mutate([...spec.argv]);
+    assert.throws(() => assertSafePodmanArgv(argv, ENV_FILE), /failed/, note);
+  };
+  bad((a) => { a.splice(a.indexOf("--memory-swap"), 2); return a; }, "swap missing");
+  bad((a) => { a[a.indexOf("--memory-swap") + 1] = "3g"; return a; }, "swap != memory");
+  bad((a) => { const i = a.indexOf("--memory-swap"); const pair = a.splice(i, 2); a.splice(a.indexOf("--ulimit"), 0, pair[0]!, pair[1]!); return a; }, "swap moved");
+  bad((a) => { a[a.indexOf("--memory-swap")] = "--swap"; return a; }, "a different flag in the position");
+  // teamLimits values flow through the same pinned positions
+  const team = podmanRunArgv({ ...base(), limits: { memory: "8g", cpus: 4, pids: 4096 } });
+  const ti = team.argv.indexOf("--memory");
+  assert.deepEqual(team.argv.slice(ti, ti + 8), ["--memory", "8g", "--memory-swap", "8g", "--cpus", "4", "--pids-limit", "4096"], "the team limits in the template's order");
+  assertSafePodmanArgv(team.argv, ENV_FILE);
 });
 
 test("inputs are refused before an argv exists", () => {
@@ -294,4 +314,81 @@ test("m1: the STRUCTURAL scan refuses everything a partial denylist missed", () 
   bad((a) => { a.push("extra"); return a; }, "nothing after the name");
   bad((a) => { const i = a.indexOf("--env-file"); a.splice(i, 2); return a; }, "the env file is structural");
   bad((a) => { const i = a.indexOf("--env", a.indexOf("--env") + 1); a.splice(i, 2); return a; }, "a missing env constant");
+});
+
+// --- [lc40] T5: the exec argv template + the positional exec scan ---
+
+const EX = { uid: 1000, gid: 1000, id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", session: "sess-a", roles: ["backend", "tests"], deadlineS: 120, dir: "/home/u/dev/proj" };
+const EX_ARGV = ["exec", "--user", "1000:1000", EX.id, "/usr/local/bin/team-run.sh", "sess-a", "backend,tests", "120", "/home/u/dev/proj"];
+
+test("[lc40] T5: the exec argv is byte-exact the spec template, and the builder's own output passes the scan", () => {
+  assert.deepEqual(podmanExecArgv(EX), EX_ARGV, "exec --user <uid>:<gid> <64-hex id> /usr/local/bin/team-run.sh <session> <roles-csv> <deadline-s> <project dir>");
+  assertSafeExecArgv(podmanExecArgv(EX), { id: EX.id, dir: EX.dir });
+  // 16 roles are legal, the csv joins in order
+  const many = { ...EX, roles: Array.from({ length: 16 }, (_, i) => `r${i}`) };
+  assert.deepEqual(podmanExecArgv(many).slice(6, 7), ["r0,r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12,r13,r14,r15"]);
+  // deadline bounds 1 and 600
+  assertSafeExecArgv(podmanExecArgv({ ...EX, deadlineS: 1 }), { id: EX.id, dir: EX.dir });
+  assertSafeExecArgv(podmanExecArgv({ ...EX, deadlineS: 600 }), { id: EX.id, dir: EX.dir });
+});
+
+test("[lc40] T5: podmanExecArgv refuses every invalid input BEFORE an argv exists", () => {
+  const bad = (over: Record<string, unknown>, note: string): void => {
+    assert.throws(() => podmanExecArgv({ ...EX, ...over } as never), /failed/, note);
+  };
+  bad({ uid: 0 }, "uid 0");
+  bad({ gid: 0 }, "gid 0");
+  bad({ uid: 1.5 }, "uid a float");
+  bad({ uid: "1000" }, "uid a string");
+  bad({ id: "ABC" }, "not 64 hex");
+  bad({ id: EX.id.slice(0, 63) }, "63 hex");
+  bad({ id: EX.id.toUpperCase() }, "uppercase");
+  bad({ session: "a..b" }, "the session charset");
+  bad({ session: "-x" }, "the session name");
+  bad({ session: "" }, "empty");
+  bad({ roles: [] }, "no roles");
+  bad({ roles: ["A"] }, "an uppercase role");
+  bad({ roles: ["a b"] }, "a space in a role");
+  bad({ roles: ["1a"] }, "a role starting with a digit");
+  bad({ roles: Array.from({ length: 17 }, (_, i) => `r${i}`) }, "17 roles");
+  bad({ deadlineS: 0 }, "deadline 0");
+  bad({ deadlineS: 601 }, "deadline 601");
+  bad({ deadlineS: 601.5 }, "deadline a float");
+  bad({ deadlineS: Number.NaN }, "deadline NaN");
+  bad({ deadlineS: "120" }, "deadline a string");
+  bad({ dir: "relative" }, "dir relative");
+  bad({ dir: "/a b" }, "dir with a space (TEAM_PATH_RE)");
+  bad({ dir: "/x/../y" }, "dir with ..");
+});
+
+test("[lc40] T5: assertSafeExecArgv refuses every mutation: flags, extra/missing tokens, wrong id/dir, malformed args", () => {
+  const good = podmanExecArgv(EX);
+  const bad = (mutate: (argv: string[]) => string[], note: string): void => {
+    assert.throws(() => assertSafeExecArgv(mutate([...good]), { id: EX.id, dir: EX.dir }), /failed/, note);
+  };
+  for (const flag of ["--env", "--env-file", "--privileged", "-d", "-i", "-t", "--workdir"]) {
+    bad((a) => [...a.slice(0, 4), flag, ...a.slice(4)], `spliced ${flag}`);
+  }
+  for (const flag of ["--env", "--env-file", "--privileged", "-d", "-i", "-t", "--workdir", "--userns=host", "-p", "--detach"]) {
+    bad((a) => [...a, flag], `appended ${flag}`);
+  }
+  bad((a) => { a.splice(4, 1); return a; }, "a missing token (short argv)");
+  bad((a) => [...a, "extra"], "an extra token");
+  bad((a) => { a[2] = "0:1000"; return a; }, "uid 0");
+  bad((a) => { a[2] = "1000:0"; return a; }, "gid 0");
+  bad((a) => { a[2] = "1000"; return a; }, "a malformed --user value");
+  bad((a) => { a[3] = "b".repeat(64); return a; }, "a different id (byte-exact)");
+  bad((a) => { a[8] = "/home/u/other"; return a; }, "a different dir (byte-exact)");
+  bad((a) => { a[6] = "Backend"; return a; }, "an uppercase role in the csv");
+  bad((a) => { a[7] = "0"; return a; }, "deadline 0");
+  bad((a) => { a[7] = "601"; return a; }, "deadline 601");
+  bad((a) => { a[7] = "120.0"; return a; }, "a non-integer deadline");
+  bad((a) => { a[8] = "/a b"; return a; }, "a dir outside TEAM_PATH_RE");
+  bad((a) => { a[5] = ""; return a; }, "an empty token");
+  bad((a) => { a[5] = "a\nb"; return a; }, "a newline in a token");
+  bad((a) => { a[5] = "a\0b"; return a; }, "a NUL in a token");
+  // the expect mismatch: the scan pins id AND dir against the caller's values
+  assert.throws(() => assertSafeExecArgv(good, { id: "b".repeat(64), dir: EX.dir }), /failed/, "the expected id");
+  assert.throws(() => assertSafeExecArgv(good, { id: EX.id, dir: "/other" }), /failed/, "the expected dir");
+  assertSafeExecArgv(good, { id: EX.id, dir: EX.dir }); // the right expect passes
 });

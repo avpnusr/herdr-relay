@@ -18,6 +18,8 @@ import type { ContainerSpec } from "./podmanargv.ts";
 import type { CliSession } from "./herdr/cli.ts";
 import type { SessionState, SessionSummary, SessionTree } from "../shared/protocol.ts";
 import type { ContainerWhy } from "../shared/containers.ts";
+import type { TeamService } from "./team.ts";
+import type { Run, RunResult } from "./teamrun.ts";
 
 const fakeHerdBin = fileURLToPath(new URL("./fakeherdr.mjs", import.meta.url));
 const fakeSdSrc = fileURLToPath(new URL("./fakesystemd.mjs", import.meta.url));
@@ -56,11 +58,13 @@ const makeTimers = () => {
 };
 
 const makeHub = () => {
+  let sess: SessionSummary[] = [];
   const listFns = new Set<(s: SessionSummary[]) => void>();
   const treeFns = new Map<string, Set<(t: SessionTree | { disconnected: true }) => void>>();
   let refreshes = 0;
   return {
-    sessions: (): SessionSummary[] => [],
+    sessions: (): SessionSummary[] => sess,
+    setSessions: (x: SessionSummary[]) => { sess = x; },
     tree: (): SessionTree | undefined => undefined,
     refresh: () => { refreshes++; },
     onList: (fn: (s: SessionSummary[]) => void) => { listFns.add(fn); return () => { listFns.delete(fn); }; },
@@ -83,6 +87,9 @@ const makeRuntime = (o: {
   calls: string[];
   afterSpawnFail?: boolean; // [A1] afterSpawn throws why:'net' (the net-unit failure row)
   mode?: (name: string) => "host" | "podman" | "refused";
+  teamSize?: (name: string) => number | undefined; // [lc40] T6] the entry's team value (the agent cap)
+  overlapsDir?: (dir: string) => boolean; // [lc40] T6] the host-overlap defence
+  execTeamResult?: "ok" | "fail" | "timeout" | "undefined" | "held"; // [lc40] T6] the scripted exec runner answer
   beginErr?: { code: string; why: ContainerWhy }; // when set, begin throws (the cap/root/mode refusals)
   noSocket?: boolean; // socket() resolves undefined FOREVER: the init never came up
   socketUndefinedTimes?: number; // [BUG #5] undefined for the first N calls, then the socket: herdr binds late
@@ -95,7 +102,10 @@ const makeRuntime = (o: {
 }) => {
   const calls = o.calls;
   const rec = {
-    beginCalls: [] as Array<{ kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string }>,
+    beginCalls: [] as Array<{ kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string; team?: number }>,
+    execTeamCalls: [] as Array<{ name: string; roles: readonly string[]; deadlineMs: number }>, // [lc40] T6]
+    execAbortCount: 0,
+    releaseExec: (): void => {}, // the "held" run settles through this or the abort
     failedCount: 0, stoppedCount: 0, forgetCount: 0, removeCount: 0, rtStopUnitCount: 0,
     modes: new Map<string, "host" | "podman" | "refused">(), // the mode-file witness: rows set/inspect it
     containerSessions: [] as CliSession[], // the runtime's list(): the merged lookup's container half
@@ -117,8 +127,30 @@ const makeRuntime = (o: {
     failed: async () => { calls.push("c-failed"); rec.failedCount++; },
   };
   const startWithAfterSpawn = { ...start, afterSpawn: async () => { calls.push("afterSpawn"); if (o.afterSpawnFail === true) throw Object.assign(new Error("bad_request"), { why: "net" }); } };
+  const mkRun = (r: RunResult): Run => ({ result: Promise.resolve(r), abort: async () => { rec.execAbortCount++; } });
+  let settleExec: ((r: RunResult) => void) | undefined;
+  if (o.execTeamResult === "held") {
+    const pr = new Promise<RunResult>((res) => { settleExec = res; });
+    rec.releaseExec = () => settleExec?.({ code: null, signal: null, timedOut: false, aborted: true, stdout: "", truncated: false });
+  }
   const rt: ContainerRuntime = {
     mode: (name: string) => rec.modes.get(name) ?? (o.mode?.(name) ?? "host"),
+    teamSize: (name: string) => o.teamSize?.(name), // [lc40] T6] the entry-based agent count
+    overlapsDir: (dir: string) => o.overlapsDir?.(dir) === true, // [lc40] T6]
+    execTeam: async (name: string, x: { roles: readonly string[]; deadlineMs: number }) => {
+      calls.push("execTeam");
+      rec.execTeamCalls.push({ name, roles: [...x.roles], deadlineMs: x.deadlineMs });
+      switch (o.execTeamResult) {
+        case "undefined": return undefined;
+        case "fail": return mkRun({ code: 1, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false });
+        case "timeout": return mkRun({ code: 124, signal: null, timedOut: true, aborted: false, stdout: "", truncated: false });
+        case "held": {
+          const pr = new Promise<RunResult>((res) => { settleExec = res; });
+          return { result: pr, abort: async () => { rec.execAbortCount++; settleExec?.({ code: null, signal: null, timedOut: false, aborted: true, stdout: "", truncated: false }); } };
+        }
+        default: return mkRun({ code: 0, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false });
+      }
+    },
     paneSize: async () => undefined, // [T17-fix2] the pane sizer is the runtime rows' concern
     adopt: (_name: string) => {}, // [T17-fix M3] the seam: adopted names are fed by T17's reconcile row
     list: () => [...rec.containerSessions], // the container half of the merged lookup
@@ -139,10 +171,36 @@ const makeRuntime = (o: {
   return { rt, rec, spec, opts: o };
 };
 
-const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime> } = {}) => {
+/** [lc40] T6] the fake TeamService: mirrors the REAL start contract - with a runner the
+ * run is the runner's answer (the lifecycle passes containers.execTeam), without one it
+ * answers undefined (the host rows live in team-lifecycle.test.ts). */
+let takeSeq = 0; // [lc40] T5-FIX m4] the fake take tokens
+const makeTeamSvc = (o: { calls?: string[]; prepareRoles?: (r: readonly string[]) => string[]; takeOk?: boolean; startLate?: boolean } = {}): { svc: TeamService; calls: unknown[][] } => {
+  const calls: unknown[][] = o.calls !== undefined ? (o.calls as unknown as unknown[][]) : [];
+  const svc: TeamService = {
+    enabled: () => true,
+    catalog: async () => [],
+    prepare: async (roles) => { const out = o.prepareRoles !== undefined ? o.prepareRoles(roles) : [...roles]; calls.push(["prepare", [...roles]]); return { ok: true, roles: out }; },
+    take: (fp) => { calls.push(["take", fp]); return o.takeOk !== false ? { fp, at: Date.now(), id: ++takeSeq } : undefined; },
+    refund: (token) => { calls.push(["refund", token.fp]); },
+    async start(x) {
+      calls.push(["start", x]);
+      if (o.startLate === true) return { late: true };
+      if (x.runner !== undefined) {
+        const r = await x.runner({ roles: x.roles, deadlineMs: 55_000 });
+        calls.push(["runner-answer", r === undefined ? "undefined" : "run"]);
+        return r;
+      }
+      return undefined;
+    },
+  };
+  return { svc, calls };
+};
+
+const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; team?: (calls: string[]) => { svc: TeamService; calls: unknown[][] }; agentCap?: number } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
-    sessionPath: "/usr/bin:/bin", sessionNamePrefix: "", teamAgentCap: 30,
+    sessionPath: "/usr/bin:/bin", sessionNamePrefix: "", teamAgentCap: o.agentCap ?? 30,
   };
   const dirs = new Set<string>(["/home/u/dev"]);
   const files = new Set<string>();
@@ -151,6 +209,7 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime> }
   const sessions: CliSession[] = [];
   const calls: string[] = [];
   const runtime = o.runtime?.(calls);
+  const teamFake = o.team?.(calls);
   const timers = makeTimers();
   const clock = { t: 10_000 };
   const hub = makeHub();
@@ -229,6 +288,7 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime> }
     rand: () => "0123abcd",
     audit,
     ...(runtime !== undefined ? { containers: runtime.rt } : {}),
+    ...(teamFake !== undefined ? { team: teamFake.svc } : {}),
   });
   const P = (x: SessionProgress) => { progress.push(x); };
   const finishDone = async (name: string, p: Promise<unknown>) => {
@@ -241,7 +301,15 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime> }
     lc, cfg, dirs, files, enterable, links, sessions, calls, timers, clock, hub, progress, pingEnvs,
     auditLines, spawnCalls, stopUnitCalls, deleteCalls, stopCalls, agentCalls, workspaceCalls, fl, P, finishDone,
     addDir: (p: string) => { dirs.add(p); },
-    runtime,
+    runtime, teamFake,
+    tick: async () => { await tick(); },
+    untilStart: async (): Promise<boolean> => {
+      for (let i = 0; i < 3000; i++) {
+        timers.fire(250); clock.t += 250; await tick(); await tick();
+        if (teamFake !== undefined && teamFake.calls.some((c) => (c as unknown[])[0] === "start")) return true;
+      }
+      return false;
+    },
   };
 };
 
@@ -349,23 +417,14 @@ test("T13/A1: a net-unit start failure (afterSpawn) leaves no container unit, no
   assert.equal(g.progress.at(-1)?.why, "net", "the why token reaches the client");
 });
 
-test("T7: team + container is refused team_container and begin is never called; container:true with NO runtime is refused off", async () => {
-  const g = mk({ runtime: (calls) => makeRuntime({ calls }) });
-  const rt = g.runtime!;
+test("[lc40] T6] container:true with NO runtime is refused off (the team-in-container refusal is GONE)", async () => {
+  const g = mk({});
   await assert.rejects(
     g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["lead"] } }, g.P, "fp-1"),
     /bad_request/,
   );
-  assert.equal(g.progress.at(-1)?.why, "team_container");
+  assert.equal(g.progress.at(-1)?.why, "off");
   assert.equal(g.progress.at(-1)?.container, true, "the discriminator is set: no team text may render for it");
-  assert.equal(rt.rec.beginCalls.length, 0, "begin is never called");
-  assert.equal(g.spawnCalls.length, 0);
-  // and the off row: no runtime at all
-  const h = mk();
-  await assert.rejects(h.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true }, h.P, "fp-1"), /bad_request/);
-  assert.equal(h.progress.at(-1)?.why, "off");
-  assert.equal(h.progress.at(-1)?.container, true, "the off refusal is a CONTAINER refusal, not the team's off");
-  assert.equal(h.spawnCalls.length, 0);
 });
 
 test("T7fix m2/m1: the cap refusal (inside begin) is BEFORE armed: no cooldown, no needless unit stop, and the container discriminator is set", async () => {
@@ -708,4 +767,177 @@ test("BUG #6: the container ping carries the REACH env (XDG_CONFIG_HOME = the re
   } finally {
     await new Promise<void>((res) => srv.close(() => res()));
   }
+});
+
+// --- [lc40] T6: the team IN the container (the lifecycle wiring) ----------------------------------
+
+test("[lc40] T6 (a): team + container happy: progress to done, begin team: roles+1, the runner reaches execTeam, done.team, the audit carries container:1 - and the HOST pre-flight never touched the dir", async () => {
+  const g = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
+  // [reviewer 2] a REAL project dir holding .herdr-team/state.json: a real teamPreflight
+  // would answer state_exists DETERMINISTICALLY (the lstat/git half never runs for a
+  // container team) - the row reaching done is the proof
+  const proj = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  try {
+    mkdirSync(join(proj, ".herdr-team"), { recursive: true });
+    writeFileSync(join(proj, ".herdr-team", "state.json"), "{}");
+    g.addDir(proj);
+    g.enterable.add(proj);
+    const p = g.lc.newSession({ name: "webui-test-1", cwd: proj, container: true, team: { roles: ["explorer", "backend"] } }, g.P, "fp-1");
+    await g.finishDone("webui-test-1", p);
+  } finally {
+    rmSync(proj, { recursive: true, force: true, maxRetries: 5 });
+  }
+  const rt = g.runtime!;
+  assert.deepEqual(g.progress.map((x) => x.step), ["server", "workspace", "agent", "team", "done"]);
+  assert.ok(g.progress.every((x) => x.why === undefined), "no refusal token anywhere");
+  assert.equal(rt.rec.beginCalls[0]!.cwd, proj, "the project dir reaches begin");
+  assert.equal(rt.rec.beginCalls[0]!.team, 3, "begin gets team: roles.length + 1");
+  assert.equal(rt.rec.beginCalls[0]!.name, "webui-test-1");
+  const startCall = g.teamFake!.calls.find((c) => c[0] === "start")![1] as { runner?: unknown };
+  assert.ok(startCall.runner !== undefined, "start got a runner");
+  assert.deepEqual(rt.rec.execTeamCalls, [{ name: "webui-test-1", roles: ["explorer", "backend"], deadlineMs: 55_000 }], "the runner reached execTeam with the roles and the deadline");
+  assert.deepEqual(g.progress.at(-1)!.team, { started: 2, failed: [] }, "done.team");
+  const line = g.auditLines.find((l) => l.event === "team_start")!;
+  assert.equal(line.fields.container, 1, "the audit carries container: 1");
+  assert.equal("cwd" in line.fields || "path" in line.fields || "dir" in line.fields, false, "no path in the audit line");
+  assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "refund"), [], "no refund on the happy path");
+});
+
+test("[lc40] T6 (b): the pure name/path rules refuse a container team BEFORE any begin", async () => {
+  const g = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
+  const longName = "a".repeat(42); // isSessionName allows 64; the TEAM cap is 41
+  await assert.rejects(g.lc.newSession({ name: longName, cwd: "/home/u/dev", container: true, team: { roles: ["backend"] } }, g.P, "fp-1"), /bad_request/);
+  assert.equal(g.progress.at(-1)?.why, "name", "the pure name rule");
+  assert.deepEqual(g.runtime!.rec.beginCalls, [], "begin never called");
+  // a path with a space: the pure path rule (TEAM_PATH_RE)
+  const g2 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
+  g2.addDir("/home/u/dev x");
+  g2.enterable.add("/home/u/dev x");
+  await assert.rejects(g2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev x", container: true, team: { roles: ["backend"] } }, g2.P, "fp-1"), /bad_request/);
+  assert.equal(g2.progress.at(-1)?.why, "path", "the pure path rule");
+  assert.deepEqual(g2.runtime!.rec.beginCalls, [], "begin never called");
+});
+
+test("[lc40] T6 (c): a begin refusal refunds the team slot EXACTLY ONCE, no unit spawned; a rate refusal refunds nothing", async () => {
+  for (const why of ["image", "root", "podman", "cap", "git", "net"] as ContainerWhy[]) {
+    const g = mk({ runtime: (calls) => makeRuntime({ calls, beginErr: { code: "bad_request", why } }), team: (calls) => makeTeamSvc({ calls }) });
+    await assert.rejects(g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["backend"] } }, g.P, "fp-1"), (e: Error) => /bad_request/.test(e.message) && (e as { why?: string }).why === why, `why ${why}`);
+    const last = g.progress.at(-1)!;
+    assert.equal(last.step, "failed", `why ${why}: failed progress`);
+    assert.equal(last.container, true, `why ${why}: the container discriminator`);
+    assert.deepEqual(g.spawnCalls, [], "nothing spawned");
+    assert.deepEqual(g.stopUnitCalls, [], "no unit to stop");
+    assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "take"), [["take", "fp-1"]], "the slot was taken");
+    assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "refund"), [["refund", "fp-1"]], `why ${why}: refunded exactly once`);
+  }
+  // a LATER failure (the spawn) refunds NOTHING (the budget was spent creating things)
+  const g2 = mk({ runtime: (calls) => makeRuntime({ calls }), team: (calls) => makeTeamSvc({ calls }) });
+  g2.fl.spawnFail = true;
+  await assert.rejects(g2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["backend"] } }, g2.P, "fp-1"), /failed/);
+  assert.deepEqual(g2.teamFake!.calls.filter((c) => c[0] === "refund"), [], "a spawn failure keeps the slot (no refund)");
+  // the rate refusal: the take itself refused - no refund, no begin
+  const g3 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls, takeOk: false }) });
+  await assert.rejects(g3.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["backend"] } }, g3.P, "fp-1"), (e: Error) => (e as { why?: string }).why === "rate");
+  assert.deepEqual(g3.teamFake!.calls.filter((c) => c[0] === "refund"), [], "no refund without a take");
+  assert.deepEqual(g3.runtime!.rec.beginCalls, [], "begin never called");
+});
+
+test("[lc40] T6 (d/e/f/g): the exec runner's answers tally - Stop aborts (stopped), undefined is script_failed (the session stays), late is timeout, 124 is timeout", async () => {
+  // (d) Stop during the exec: the abort resolves, the tally is stopped
+  const g = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "held" }), team: (calls) => makeTeamSvc({ calls }) });
+  const op = g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer", "backend"] } }, g.P, "fp-1").then(() => "done", (e) => "err:" + e.message);
+  // waitDone: the op waits for the hub list before the team step runs
+  for (let i = 0; i < 3000 && g.hub.listCount() === 0; i++) await g.tick();
+  g.hub.emitList([summary("webui-test-1", "running")]);
+  g.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  assert.ok(await g.untilStart(), "the team run started");
+  const stopP = g.lc.stopSession("webui-test-1", "webui-test-1", "fp").then(() => "stop-ok", (e) => "stop-err:" + e.message);
+  for (let i = 0; i < 10; i++) await g.tick();
+  assert.equal(g.runtime!.rec.execAbortCount, 1, "the exec client's abort ran");
+  assert.equal(await op, "done", "the op ends done");
+  const done = g.progress.filter((x) => x.step === "done").at(-1)!;
+  assert.deepEqual(done.team, { started: 0, failed: ["explorer", "backend"], reason: "stopped" });
+  await stopP;
+  // (e) the runner answers undefined: script_failed, the session STAYS
+  const g2 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "undefined" }), team: (calls) => makeTeamSvc({ calls }) });
+  const p2 = g2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer"] } }, g2.P, "fp-1");
+  await g2.finishDone("webui-test-1", p2);
+  assert.deepEqual(g2.progress.at(-1)!.team, { started: 0, failed: ["explorer"], reason: "script_failed" }, "the runner refused: script_failed");
+  assert.deepEqual(g2.progress.map((x) => x.step), ["server", "workspace", "agent", "team", "done"], "the session stays (done, not failed)");
+  // (f) late: the marker still wins (reason timeout, nothing ran)
+  const g3 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls, startLate: true }) });
+  const p3 = g3.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer"] } }, g3.P, "fp-1");
+  await g3.finishDone("webui-test-1", p3);
+  assert.deepEqual(g3.progress.at(-1)!.team, { started: 0, failed: ["explorer"], reason: "timeout" }, "the late marker");
+  assert.deepEqual(g3.runtime!.rec.execTeamCalls, [], "no exec for a late run");
+  // (g) exit 124 (the in-container timeout): reason timeout (the 5 s grace runs on the FAKE clock)
+  const g4 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "timeout" }), team: (calls) => makeTeamSvc({ calls }) });
+  const p4 = g4.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer", "backend"] } }, g4.P, "fp-1");
+  for (let i = 0; i < 3000 && g4.hub.listCount() === 0; i++) await g4.tick();
+  g4.hub.emitList([summary("webui-test-1", "running")]);
+  g4.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  let settled4 = false;
+  p4.then(() => { settled4 = true; }, () => { settled4 = true; });
+  for (let i = 0; i < 3000 && !settled4; i++) { g4.timers.fire(5000); g4.clock.t += 5000; await g4.tick(); }
+  await p4;
+  assert.equal(g4.progress.at(-1)!.team!.reason, "timeout", "124 tallies timeout");
+});
+
+test("[lc40] T6 (h): the agent cap counts the ENTRY for podman sessions (solo 1, team its size, stopped 0, a hostile 500-agent tree changes nothing), host sessions as today", async () => {
+  const mkCap = (o: { teamSize?: (n: string) => number | undefined } = {}) => mk({
+    runtime: (calls) => makeRuntime({ calls, mode: (name) => (name.startsWith("pod-") ? "podman" : "host"), ...(o.teamSize !== undefined ? { teamSize: o.teamSize } : {}) }),
+    team: (calls) => makeTeamSvc({ calls }),
+    agentCap: 12,
+  });
+  const counts = (n: number) => ({ idle: n, working: 0, blocked: 0, done: 0, unknown: 0 });
+  const g = mkCap({ teamSize: (n) => (n === "pod-team" ? 5 : undefined) });
+  g.hub.setSessions([
+    summary("pod-solo", "running"), // counts 0 in the summary but the TREE would say more: use the hostile row
+    summary("pod-team", "running"),
+    summary("pod-stopped", "stopped"),
+    summary("host-one", "running"),
+  ]);
+  g.hub.setSessions([
+    { name: "pod-solo", state: "running", directory: "/d", counts: counts(500) }, // a hostile 500-agent tree: the entry says SOLO (1)
+    { name: "pod-team", state: "running", directory: "/d", counts: counts(0) }, // the entry says 5
+    { name: "pod-stopped", state: "stopped", directory: "/d", counts: counts(500) }, // stopped: 0
+    { name: "host-one", state: "running", directory: "/d", counts: counts(3) }, // host: the counts as today
+  ]);
+  // 1 (solo) + 5 (team) + 0 (stopped) + 3 (host) = 9; two roles + the lead = 3 -> 12 fits the cap of 12
+  const p = g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer", "backend"] } }, g.P, "fp-1");
+  await g.finishDone("webui-test-1", p);
+  assert.deepEqual(g.progress.map((x) => x.step), ["server", "workspace", "agent", "team", "done"], "12 = cap: passes");
+  // one over: 13 > 12 -> refuse cap, before any begin
+  const g2 = mkCap({ teamSize: (n) => (n === "pod-team" ? 6 : undefined) }); // 1 + 6 + 0 + 3 = 10, + 3 = 13
+  g2.hub.setSessions([
+    { name: "pod-solo", state: "running", directory: "/d", counts: counts(500) },
+    { name: "pod-team", state: "running", directory: "/d", counts: counts(0) },
+    { name: "pod-stopped", state: "stopped", directory: "/d", counts: counts(500) },
+    { name: "host-one", state: "running", directory: "/d", counts: counts(3) },
+  ]);
+  await assert.rejects(g2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["explorer", "backend"] } }, g2.P, "fp-1"), (e: Error) => (e as { why?: string }).why === "cap");
+  assert.deepEqual(g2.runtime!.rec.beginCalls, [], "the cap fires before begin");
+});
+
+test("[lc40] T6 (i): a HOST new on a dir overlapping a container dir is refused bad_request + audit reason overlap; no overlap -> today's path", async () => {
+  // overlapping (equal): refused, nothing spawned, the audit line
+  const g = mk({ runtime: (calls) => makeRuntime({ calls, overlapsDir: (dir) => dir === "/home/u/dev" }) });
+  await assert.rejects(g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, g.P, "fp-1"), /bad_request/);
+  assert.deepEqual(g.spawnCalls, [], "nothing spawned");
+  assert.deepEqual(g.stopUnitCalls, [], "no unit");
+  const refused = g.auditLines.filter((l) => l.event === "session_new_refused");
+  assert.ok(refused.some((l) => (l.fields as Record<string, string | number>).reason === "overlap"), "the overlap audit line");
+  // a child and a parent overlap too
+  for (const cwd of ["/home/u/dev/sub", "/home/u"]) {
+    const g2 = mk({ runtime: (calls) => makeRuntime({ calls, overlapsDir: () => true }) });
+    g2.addDir(cwd);
+    g2.enterable.add(cwd);
+    await assert.rejects(g2.lc.newSession({ name: "webui-test-1", cwd }, g2.P, "fp-1"), /bad_request/, `${cwd} refuses`);
+  }
+  // no overlap: today's host path (a full healthy session)
+  const g3 = mk({ runtime: (calls) => makeRuntime({ calls, overlapsDir: () => false }) });
+  const p = g3.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, g3.P, "fp-1");
+  await g3.finishDone("webui-test-1", p);
+  assert.deepEqual(g3.progress.map((x) => x.step), ["server", "workspace", "agent", "done"], "no overlap: the host path");
+  assert.deepEqual(g3.auditLines.filter((l) => l.event === "session_new_refused"), [], "no refusal line");
 });

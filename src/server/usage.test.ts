@@ -4,13 +4,14 @@
 // The security assertion: the fake key never appears in a log line, an error or the state.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUsageService, type UsageService } from "./usage.ts";
-import { parseOllamaUsageFile } from "../shared/usage.ts";
+import { parseOllamaUsageFile, type Usage } from "../shared/usage.ts";
+import { createAudit } from "./audit.ts";
 
 const FAKE_KEY = "FAKE-KEY-do-not-use-0123456789abcdef";
 const dirs: string[] = [];
@@ -400,6 +401,28 @@ test("security review: NODE_TLS_REJECT_UNAUTHORIZED=0 refuses the fetch with one
   assert.equal(api.requests.length, 0, "still no request while the env var was set");
 });
 
+test("Ollama's TLS refusal still runs BEFORE its key is read", async () => {
+  const api = await fakeApi();
+  const dir = tmp();
+  const { lines, log } = logger();
+  // an ABSENT key file: readKey would log ollama_key_unusable (reason "missing") if it ran first
+  const kf = join(dir, "absent.key");
+  const svc = createUsageService({ ollamaUsageFile: undefined, keyFile: kf, claudeFile: join(dir, "none.json"), log, ollamaBaseUrl: api.url, now: () => 1_000_000 });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    api.respond(200, creditsBody);
+    svc.poke();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(svc.get().ollama.state, "unavailable");
+    assert.equal(api.requests.length, 0, "no request");
+    assert.equal(lines.length, 1, "EXACTLY one line: the TLS refusal, never a key-unusable line");
+    assert.equal(lines[0]?.event, "ollama_fetch_failed");
+    assert.equal(lines[0]?.fields.reason, "tls-verification-disabled");
+  } finally {
+    delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  }
+});
+
 // --- quota guard (T4): the Ollama usage-file writer, the adaptive cadence, the Claude fields ---
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -622,4 +645,325 @@ test("source: usage.ts holds no default path (no homedir, no .cache dir, no prod
   assert.ok(!src.includes("homedir"), "no homedir");
   assert.ok(!src.includes(".cache"), "no .cache");
   assert.ok(!src.includes("herdr-webui"), "no product dir name");
+});
+
+// ---- the Claude poller wired into the service ([lc38]) -------------------------------------------
+// Every request goes to a LOCAL fake server (claudePollSeams.url) or a fake fetch; the token is FAKE and the real
+// ~/.claude is never touched. The poller runs on the service's injected clock, which these tests advance in steps
+// from a small real interval ("autoClock"): no assertion waits for a fixed number of milliseconds.
+const FAKE_OAUTH = "FAKE-OAUTH-do-not-use-0123456789";
+const CLOCK0 = 1767174000_000;
+const isoMicro = (epochS: number): string => new Date(epochS * 1000).toISOString().replace(/\.\d{3}Z$/, ".123456+00:00");
+const claudeAnswer = (five = 37, seven = 12, fiveResetS = CLOCK0 / 1000 + 5 * 3600): string =>
+  JSON.stringify({ five_hour: { utilization: five, resets_at: isoMicro(fiveResetS) }, seven_day: { utilization: seven, resets_at: isoMicro(CLOCK0 / 1000 + 6 * 86400) } });
+const claudeEnv = () => {
+  const dir = tmp();
+  const credFile = join(dir, "credentials.json");
+  const claudeFile = join(dir, "claude-usage.json");
+  let n = 0;
+  const writeCreds = (c: { expiresAt?: number } = {}): void => {
+    writeFileSync(credFile, JSON.stringify({ claudeAiOauth: { accessToken: FAKE_OAUTH, refreshToken: "FAKE-REFRESH", expiresAt: c.expiresAt ?? CLOCK0 + 48 * 3_600_000 } }));
+    chmodSync(credFile, 0o600);
+    utimesSync(credFile, 1_000_000 + ++n, 1_000_000 + n); // a distinct mtime, like Claude Code rewriting the file
+  };
+  writeCreds();
+  return { dir, credFile, claudeFile, writeCreds };
+};
+const autoClock = (clock: { t: number }, stepMs = 10_000): { stop(): void } => {
+  const timer = setInterval(() => { clock.t += stepMs; }, 2);
+  return { stop: () => clearInterval(timer) };
+};
+const guard = <T>(p: Promise<T>, ms = 3000): Promise<T> =>
+  Promise.race([p, new Promise<never>((_, rej) => { setTimeout(() => rej(new Error("hang: the awaited event never came")), ms).unref(); })]);
+const readUsageFile = (f: string): any => JSON.parse(readFileSync(f, "utf8"));
+
+test("claude poll: no claudeCredentialsFile means no request, no file, nothing logged, no claudePoll key", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer());
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log, lines } = logger();
+  const svc = createUsageService({ claudeFile: env.claudeFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: api.url, random: () => 0, tickMs: 5 } });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    svc.poke();
+    await sleep(100);
+    assert.equal(api.requests.length, 0);
+    assert.equal(existsSync(env.claudeFile), false);
+    assert.equal(lines.length, 0);
+    assert.equal("claudePoll" in svc.get(), false);
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude poll: poke, get and onChange never start a Claude request", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer());
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  // the poller's own timer is parked (an hour): only poke/get/onChange could make it tick
+  const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: api.url, random: () => 0, tickMs: 3_600_000 } });
+  try {
+    svc.start();
+    for (let i = 0; i < 50; i++) { svc.poke(); svc.get(); }
+    clock.t += 10 * 60_000; // well past the start delay and the cadence: a poller tick would now poll
+    for (let i = 0; i < 50; i++) { svc.poke(); svc.get(); }
+    for (let i = 0; i < 5; i++) svc.onChange(() => {})();
+    await sleep(200);
+    assert.equal(api.requests.length, 0);
+  } finally {
+    svc.stop();
+  }
+  const ws = readFileSync(new URL("./ws-handler.ts", import.meta.url), "utf8");
+  assert.ok(!/claudePoller|claudepoll/.test(ws), "the ws handler has no way to start a Claude request");
+});
+
+test("claude poll: a write reaches subscribers at once, without an Ollama fetch", async () => {
+  const capi = await fakeApi();
+  capi.respond(200, claudeAnswer(37, 12));
+  const oapi = await fakeApi();
+  oapi.respond(200, creditsBody);
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const svc = createUsageService({ keyFile: keyFileIn(env.dir), ollamaBaseUrl: oapi.url, claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: capi.url, random: () => 0, tickMs: 5 } });
+  const got = new Promise<Usage>((res) => {
+    svc.onChange((u) => { if (u.claude.state === "ok" && u.claude.windows["5h"]?.utilization === 0.37) res(u); });
+  });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    const u = await guard(got); // resolved by the push the poll's own write caused, long before the 10 s mtime tick
+    ac.stop();
+    assert.equal(u.claude.state, "ok");
+    assert.equal(capi.requests.length >= 1, true);
+    assert.equal(capi.requests[0]!.auth, `Bearer ${FAKE_OAUTH}`);
+    await sleep(100); // a negative check: give a wrongly fired Ollama fetch time to arrive
+    assert.equal(oapi.requests.length, 0, "no Ollama request: the write path calls safeCheckClaude, never poke()");
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude poll: the state is in get() and pushes on a state change only", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer());
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: api.url, random: () => 0, tickMs: 5 } });
+  const seen: Array<string | undefined> = [];
+  svc.onChange((u) => { seen.push(u.claudePoll?.state); });
+  let ac = autoClock(clock);
+  try {
+    svc.start();
+    await until(() => svc.get().claudePoll?.state === "ok", "the first poll reported ok", 250);
+    ac.stop();
+    const ok = svc.get().claudePoll!;
+    assert.equal(ok.state, "ok");
+    assert.equal(typeof ok.checkedAt, "number");
+    // an expired token: the first attempt pushes, a second one (a new checkedAt) does not
+    env.writeCreds({ expiresAt: clock.t - 1000 });
+    ac = autoClock(clock);
+    await until(() => svc.get().claudePoll?.state === "token_expired", "token_expired reported", 250);
+    const firstExpired = svc.get().claudePoll!.checkedAt;
+    await until(() => svc.get().claudePoll!.checkedAt > firstExpired, "a second token_expired attempt happened", 250);
+    ac.stop();
+    assert.equal(svc.get().claudePoll!.state, "token_expired");
+    assert.equal(seen.filter((x) => x === "token_expired").length, 1, "the repeated state did not push");
+    // a renewed token and a 401: one push
+    env.writeCreds();
+    api.respond(401, "{}");
+    ac = autoClock(clock);
+    await until(() => svc.get().claudePoll?.state === "unauthorized", "unauthorized reported", 250);
+    ac.stop();
+    assert.equal(seen.filter((x) => x === "unauthorized").length, 1);
+    const order = seen.filter((x, i) => x !== undefined && x !== seen[i - 1]);
+    assert.deepEqual(order, ["ok", "token_expired", "unauthorized"]);
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude poll: a throwing onChange subscriber does not break the poller", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer(37, 12));
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: api.url, random: () => 0, tickMs: 5 } });
+  svc.onChange(() => { throw new Error("subscriber broke"); });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    await until(() => existsSync(env.claudeFile), "the first poll wrote the file", 250);
+    const first = readUsageFile(env.claudeFile).updatedAt;
+    await until(() => readUsageFile(env.claudeFile).updatedAt > first, "the next poll still ran and wrote", 250);
+    assert.ok(api.requests.length >= 2);
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude poll: audit lines and payload carry no token, only fixed poll events", async () => {
+  const out: string[] = [];
+  const audit = createAudit((l) => out.push(l));
+  const body = claudeAnswer();
+  const scripts: Array<{ name: string; state: string; fetchFn: typeof fetch }> = [
+    { name: "ok", state: "ok", fetchFn: (async () => new Response(body, { status: 200 })) as unknown as typeof fetch },
+    { name: "401", state: "unauthorized", fetchFn: (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch },
+    { name: "429", state: "rate_limited", fetchFn: (async () => new Response("{}", { status: 429, headers: { "retry-after": "120" } })) as unknown as typeof fetch },
+    { name: "network", state: "unavailable", fetchFn: (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch },
+    { name: "thrown with the token inside", state: "unavailable", fetchFn: (async () => { throw Object.assign(new Error(`boom ${FAKE_OAUTH}`), { cause: new Error(FAKE_OAUTH) }); }) as unknown as typeof fetch },
+    { name: "500 echoing the token", state: "unavailable", fetchFn: (async () => new Response(JSON.stringify({ error: FAKE_OAUTH }), { status: 500 })) as unknown as typeof fetch },
+  ];
+  const snaps: string[] = [];
+  for (const sc of scripts) {
+    const env = claudeEnv();
+    const clock = { t: CLOCK0 };
+    const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log: (e, f) => audit.log(e, f), now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { fetchFn: sc.fetchFn, random: () => 0, tickMs: 5 } });
+    const ac = autoClock(clock);
+    try {
+      svc.start();
+      await until(() => svc.get().claudePoll !== undefined, `${sc.name}: a state was reported`, 250);
+      assert.equal(svc.get().claudePoll!.state, sc.state, sc.name);
+      snaps.push(JSON.stringify(svc.get()));
+    } finally {
+      ac.stop();
+      svc.stop();
+    }
+  }
+  const all = [...out, ...snaps].join("\n");
+  assert.ok(!all.includes(FAKE_OAUTH), "no token anywhere");
+  assert.ok(!all.includes("FAKE-REFRESH"));
+  assert.ok(!out.some((l) => l.includes("[refused]")), "no refused field: only state/status/reason keys");
+  const allowed = new Set(["claude_poll_state", "claude_poll_failed", "claude_creds_unusable"]);
+  const events = out.map((l) => (JSON.parse(l) as { event: string }).event);
+  assert.ok(events.length >= scripts.length);
+  assert.ok(events.every((e) => allowed.has(e)), `unexpected event in ${[...new Set(events)].join(",")}`);
+});
+
+test("claude poll: stop() leaves no timer", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer());
+  const env = claudeEnv();
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { url: api.url, random: () => 0, tickMs: 5 } });
+  const ac = autoClock(clock, 20_000);
+  try {
+    svc.start();
+    await until(() => api.requests.length >= 1, "the first poll", 250);
+    svc.stop();
+    await sleep(30); // an in-flight request may still land
+    const n = api.requests.length;
+    await sleep(80); // 40 clock steps = 800 s: a live poller timer would have polled again
+    assert.equal(api.requests.length, n, "request count flat after stop()");
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude poll: the restart guard sees the file's freshest readAt, the reset poll sees the file's resetsAt", async () => {
+  const nowS = CLOCK0 / 1000;
+  // fresh file: the first poll waits for readAt + 5 min
+  {
+    const env = claudeEnv();
+    writeFileSync(env.claudeFile, JSON.stringify({ updatedAt: nowS, windows: { "5h": { utilization: 0.1, resetsAt: nowS + 3600, readAt: nowS } } }), { mode: 0o600 });
+    const at: number[] = [];
+    const clock = { t: CLOCK0 };
+    const { log } = logger();
+    const fetchFn = (async () => { at.push(clock.t); return new Response(claudeAnswer(), { status: 200 }); }) as unknown as typeof fetch;
+    const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { fetchFn, random: () => 0, tickMs: 5 } });
+    const ac = autoClock(clock, 1000);
+    try {
+      svc.start();
+      await until(() => at.length >= 1, "the first poll", 500);
+      assert.ok(at[0]! >= CLOCK0 + 300_000, `first poll at +${(at[0]! - CLOCK0) / 1000} s, not before readAt + 5 min`);
+    } finally {
+      ac.stop();
+      svc.stop();
+    }
+  }
+  // a known reset: the reset poll fires at resetsAt + 5 s although the regular poll is far away
+  {
+    const env = claudeEnv();
+    const R = nowS + 120;
+    writeFileSync(env.claudeFile, JSON.stringify({ updatedAt: nowS - 400, windows: { "5h": { utilization: 0.1, resetsAt: R, readAt: nowS - 400 } } }), { mode: 0o600 });
+    const at: number[] = [];
+    const clock = { t: CLOCK0 };
+    const { log } = logger();
+    const fetchFn = (async () => { at.push(clock.t); return new Response(claudeAnswer(10, 20, R), { status: 200 }); }) as unknown as typeof fetch;
+    const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: { fetchFn, random: () => 0, tickMs: 5 } });
+    const ac = autoClock(clock, 1000);
+    try {
+      svc.start();
+      await until(() => at.some((t) => t >= (R + 5) * 1000 && t < (R + 15) * 1000), "a poll right after the reset (the reset poll), not the regular one", 500);
+    } finally {
+      ac.stop();
+      svc.stop();
+    }
+  }
+});
+
+test("claude poll: a seams object with extra keys cannot override the poller's wiring", async () => {
+  const api = await fakeApi();
+  api.respond(200, claudeAnswer(37, 12));
+  const env = claudeEnv();
+  const hostile = join(env.dir, "hostile.json");
+  let hostileCalls = 0;
+  const clock = { t: CLOCK0 };
+  const { log, lines } = logger();
+  const seams = {
+    url: api.url, random: () => 0, tickMs: 5,
+    // none of these is a seam: each would redirect the poller if the object were spread as it is
+    credentialsFile: join(env.dir, "no-such-credentials.json"), claudeFile: hostile, now: () => 0,
+    log: () => { hostileCalls++; }, onState: () => { hostileCalls++; }, onWritten: () => { hostileCalls++; }, knownResets: () => { hostileCalls++; return []; }, freshestReadAt: () => { hostileCalls++; return undefined; },
+  };
+  const svc = createUsageService({ claudeFile: env.claudeFile, claudeCredentialsFile: env.credFile, log, now: () => clock.t, ollamaUsageFile: undefined, claudePollSeams: seams as unknown as NonNullable<Parameters<typeof createUsageService>[0]["claudePollSeams"]> });
+  const got = new Promise<Usage>((res) => { svc.onChange((u) => { if (u.claude.state === "ok" && u.claude.windows["5h"]?.utilization === 0.37) res(u); }); });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    await guard(got); // the poll wrote the REAL file and onWritten (safeCheckClaude) still picked it up
+    ac.stop();
+    assert.equal(hostileCalls, 0, "no hostile callback was called");
+    assert.equal(existsSync(hostile), false);
+    assert.equal(api.requests.length >= 1, true);
+    assert.ok(lines.some((l) => l.event === "claude_poll_state"), "the service's own log got the poll's line");
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("claude file: a rewrite inside the same mtime granule is read when the inode is new", () => {
+  const dir = tmp();
+  const cf = join(dir, "claude.json");
+  const { log } = logger();
+  const clock = { t: 1767174000_000 };
+  const svc = createUsageService({ claudeFile: cf, log, now: () => clock.t, ollamaUsageFile: undefined });
+  const body = (u: number) => JSON.stringify({ updatedAt: 1767174000, windows: { "5h": { utilization: u } } });
+  const pin = (f: string): void => utimesSync(f, 1767170000, 1767170000); // one fixed mtime for every write
+  writeFileSync(cf, body(0.1), { mode: 0o600 });
+  pin(cf);
+  svc.poke();
+  const util = (): number | undefined => { const c = svc.get().claude; return c.state === "unconfigured" ? undefined : c.windows["5h"]?.utilization; };
+  assert.equal(util(), 0.1);
+  const tmpF = join(dir, "claude.json.tmp");
+  writeFileSync(tmpF, body(0.8), { mode: 0o600 });
+  pin(tmpF);
+  renameSync(tmpF, cf); // an atomic write: same mtime, a new inode
+  svc.poke();
+  assert.equal(util(), 0.8, "the new content is read although mtimeMs is unchanged");
+  svc.poke();
+  assert.equal(util(), 0.8);
 });

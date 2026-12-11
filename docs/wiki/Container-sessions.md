@@ -54,8 +54,11 @@ Read this as a picture in words:
 
 Version 1 has deliberate limits:
 
-- **No teams** and **no Attach picture** in a container session. The new-session dialog disables the container box when you choose Team, and the Reply
-  box shows a short hint instead of the Attach row.
+- **No Attach picture** in a container session: the Reply box shows a short hint instead of the Attach row.
+- **A team can run in a container, as ONE trust domain.** The lead and all workers share one container, one uid, one home, one Claude token, one Ollama key
+  and the signing agent. Any worker can read the others' environment and **impersonate the lead or another role** through the in-container intercom, so a
+  reviewer's or security reviewer's verdict is **not independent**. A hostile team can also ignore the quota guard and use up the shared Claude quota.
+  Setup and limits: [setup](Container-sessions-setup.md#teams-in-a-container-optional), [New sessions and teams](New-sessions-and-teams.md).
 - **The quota guard does not wait inside containers.** It fails open there. The usage meters in the status bar still work.
 - **Projects with submodules, or a `.git` that is a file (a worktree or submodule pointer), are refused.** A project with a hand-made git hook or
   a code-running git setting is refused too (see [git guard](Container-sessions-daily-use.md#what-the-git-guard-does)).

@@ -14,7 +14,7 @@ create it, a small **container** tag in the sessions list, a few refusals that p
 1. In the sessions list, click **new**.
 2. Type the **Start directory**. It must be a real folder **inside one of your `roots`** (the config key `containers.roots`).
 3. Check the **Session name** (the dialog suggests one from the folder name). Use a short one: see [session names](#session-names) below.
-4. Tick **Run in a container**. The box sits under the Team choice. If it is missing, read
+4. Tick **Run in a container**. The box sits under the Team choice and can be combined with it. If it is missing, read
    [If the dialog does not offer the box](Container-sessions-setup.md#if-the-dialog-does-not-offer-the-box).
 5. Click **Create session**. The steps run as for any session: *starting server*, *opening workspace*, *starting pi*. A container session also starts
    its proxy and checks that the herdr server that answers is really the one in your container.
@@ -25,7 +25,7 @@ The session then shows in the list with a **container** tag. Open it, read its t
 
 ### What is different in the screens
 
-- **Team** and **Run in a container** exclude each other: with a team picked the box is disabled and says *"Teams do not run in containers yet."*
+- **Team** and **Run in a container** can be combined: the whole team (the lead and the workers) runs in ONE container. The confirm screen then adds one line: *"N agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists."* The server does not look into your project before the session exists, so a project that already has `.herdr-team/` state or a tracked `.herdr-team` shows up afterwards as a failed team panel, not as a refusal in the dialog. More: [Teams in a container](Container-sessions-setup.md#teams-in-a-container-optional).
 - In the **Reply** box the **Attach picture** row is replaced by a hint.
 - All version 1 limits are listed once, in [Container sessions](Container-sessions.md#good-to-know).
 
@@ -59,12 +59,14 @@ A refused create or start shows one fixed sentence in the dialog:
 
 | Message | What to do |
 |---|---|
-| This folder is not allowed for container sessions. | the folder is outside `roots`, or one of the [forbidden folders](#which-folders-are-allowed) |
+| This folder is not allowed for container sessions. | the folder is outside `roots`, or one of the [forbidden folders](#which-folders-are-allowed); for a team also: `teamSetupDir` is unset, untrusted or not the exact deployed copy |
 | The project's .git/config changed since the last container run: review it, then remove and recreate the container session. | see [the git guard](#what-the-git-guard-does) |
-| The container session limit is reached. Delete one first. | `containers.maxSessions` (default 2) counts all container sessions, **stopped ones too**, so only deleting one frees a place (or raise `maxSessions`) |
+| The container session limit is reached. Delete one first. | `containers.maxSessions` (default 2) counts all container sessions, **stopped ones too**, so only deleting one frees a place (or raise `maxSessions`); team containers have their own cap `containers.maxTeamSessions` (default 1) |
 | The container mode file is unreadable. Check the server log. | see [the escape hatch](#the-escape-hatch) |
 | This session name is too long for a container session. | a shorter name |
-| Teams do not run in containers yet. | create it without a team |
+| The container image is missing or too old for this feature. Rebuild it on the server. | for a team: run `deploy/containers/build.sh` and `deploy/containers/bridge.sh` again ([setup](Container-sessions-setup.md#teams-in-a-container-optional)) |
+| Podman (or its OCI runtime) is missing or too old on the server. | for a team: runc must be 1.2.8 / 1.3.3 / 1.4.x or newer (crun is refused) |
+| The name or directory was refused. | a **host** session cannot be created in a folder that overlaps a container session's folder; use another folder or delete the container session |
 | The network proxy is not ready. | wait a moment and try again; see [Troubleshooting](Troubleshooting.md#container-sessions) |
 | A session with this name already exists, or the server could not start (see the journal). | the name is in use, or a start failed: read the journal |
 

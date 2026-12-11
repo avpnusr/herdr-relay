@@ -46,7 +46,7 @@ const fakeDeps = (): Partial<import("./containerruntime.ts").RuntimeDeps> & Part
   procFs: {} as never,
 });
 
-const ENABLED = { enabled: true, podmanBin: "/usr/bin/podman", image: "localhost/herdr-webui-agent", roots: ["/home/u/dev"], limits: { memory: "2g", cpus: 2, pids: 256 }, maxSessions: 4, credentials: { piAgentFrom: "/h/.pi/agent", piInstallDir: "/h/.pi/agent/install", nodeDir: "/h/n", bridgeDir: "/h/b", claudeTokenFile: "/h/t", keyDir: "/h/k" }, signingAgentDir: "/h/s", allow: [] };
+const ENABLED = { enabled: true, podmanBin: "/usr/bin/podman", image: "localhost/herdr-webui-agent", roots: ["/home/u/dev"], limits: { memory: "2g", cpus: 2, pids: 256 }, teamLimits: { memory: "64m", cpus: 1, pids: 64 }, maxSessions: 4, maxTeamSessions: 1, credentials: { piAgentFrom: "/h/.pi/agent", piInstallDir: "/h/.pi/agent/install", nodeDir: "/h/n", bridgeDir: "/h/b", claudeTokenFile: "/h/t", keyDir: "/h/k" }, signingAgentDir: "/h/s", allow: [] }; // [lc40] T3] teamLimits/maxTeamSessions: every validated config carries them (a 64m team limit keeps the assembly-time RAM warning off this fixture)
 
 
 test("T17 GUARD: containersFor returns undefined for an absent or disabled config (the host-only app, byte for byte)", () => {
@@ -54,7 +54,8 @@ test("T17 GUARD: containersFor returns undefined for an absent or disabled confi
   assert.equal(containersFor({ cfg: baseCfg({ ...ENABLED, enabled: false }), hub, audit, env: {}, deps: fakeDeps() }), undefined, "enabled:false");
 });
 
-test("T17-fix2 production-defaults smoke: containersFor over a temp HOME with the DEFAULT derived paths drives the pre-flight AND a begin to the spawn spec", { timeout: 20000 }, async () => {
+// the smoke fixture: the REAL containersFor over a temp HOME up to the passed pre-flight (shared by the smoke row and the [lc38] forbidden-list rows)
+async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string } = {}) {
   // [the 5-times-bitten class: cgroup path, inspect .Id, host.rootless, newuidmap, the
   // usage-cache tree] ONE row that uses the REAL containersFor-derived DEFAULTS for
   // every path (the config's own credential defaults, the dataDir-derived usage cache,
@@ -121,7 +122,8 @@ test("T17-fix2 production-defaults smoke: containersFor over a temp HOME with th
   // the config with NO credentials: validateContainers derives every default from home
   const containers = validateContainers({ enabled: true, podmanBin: podman, image: "hw-smoke:1", roots: [projRoot], limits: { memory: "2g", cpus: 2, pids: 256 }, maxSessions: 2, allow: [] }, home);
   assert.ok(containers !== undefined, "the config validates");
-  const cfg = baseCfg(containers);
+  // [lc38] an optional claudeCredentialsFile (a function of the project dir) for the forbidden-list rows
+  const cfg = { ...baseCfg(containers), ...(o.credentialsFile !== undefined ? { claudeCredentialsFile: o.credentialsFile(proj, home) } : {}) } as Config;
   const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
   const c = containersFor({
     cfg, home, hub, audit, env,
@@ -168,6 +170,11 @@ test("T17-fix2 production-defaults smoke: containersFor over a temp HOME with th
   await c.reconcile();
   const st2 = await c.status();
   assert.ok(st2.ok, `the pre-flight passes with the REAL seams; got: ${JSON.stringify(st2)}`);
+  return { home, cleanups, dataDir, proj, dstToSrc, instanceHex, sessionDirSm, c, cfg, env };
+}
+
+test("T17-fix2 production-defaults smoke: containersFor over a temp HOME with the DEFAULT derived paths drives the pre-flight AND a begin to the spawn spec", { timeout: 20000 }, async () => {
+  const { home, cleanups, dataDir, proj, dstToSrc, instanceHex, sessionDirSm, c, cfg, env } = await smokeSetup();
   // 2) the BEGIN to the spawn spec through the REAL fs seams: the DEFAULT-derived
   //    usage-cache + bridge sources must BOTH be in the mount table (BUG #4)
   const b = await c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd: proj, fp: "fp-1" });
@@ -335,4 +342,50 @@ test("secrev final m1: the collision audit logs ONCE per collision EPISODE (3 ti
   // a second colliding name: its own episode
   auditPass(["dup", "dup2"]);
   assert.deepEqual(lines, ["dup", "dup", "dup2"], "each name has its own episode");
+});
+
+test("[lc38] containersFor: the configured claudeCredentialsFile is forbidden as a project, in both directions", { timeout: 20000 }, async () => {
+  const begin = (c: Awaited<ReturnType<typeof smokeSetup>>["c"], cwd: string) => c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd, fp: "fp-1" });
+  const isRoot = (e: unknown): boolean => (e as { why?: string }).why === "root";
+  const fixture = async (credentialsFile: boolean) => {
+    const f = await smokeSetup(credentialsFile ? { credentialsFile: (proj) => join(proj, "cred", "c.json") } : {});
+    mkdirSync(join(f.proj, "cred"), { recursive: true });
+    writeFileSync(join(f.proj, "cred", "c.json"), "{}", { mode: 0o600 });
+    return f;
+  };
+  const fs: Array<Awaited<ReturnType<typeof smokeSetup>>> = [];
+  try {
+    const on1 = await fixture(true);
+    fs.push(on1);
+    await assert.rejects(begin(on1.c, on1.proj), isRoot, "the project CONTAINS the credentials file");
+    const on2 = await fixture(true);
+    fs.push(on2);
+    await assert.rejects(begin(on2.c, join(on2.proj, "cred")), isRoot, "the project is the file's parent dir");
+    // the read-only source check: a credentials file INSIDE the node dir (a mounted source) refuses the mounts
+    const ro = await smokeSetup({ credentialsFile: (_proj, home) => join(home, ".local/share/pi-node/current/credentials.json") });
+    fs.push(ro);
+    await assert.rejects(begin(ro.c, ro.proj), isRoot, "the credentials file's directory is the node dir mount source");
+    const off = await fixture(false);
+    fs.push(off);
+    const b = await begin(off.c, off.proj); // the control: the same project with the key unset begins
+    assert.ok(b.spec.argv.length > 0, "the control resolves");
+  } finally {
+    for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 }); // the helper only registers its own cleanup in the smoke row
+  }
+});
+
+test("[lc40] T3: the team RAM warning is audited ONCE at assembly when maxSessions x teamLimits.memory exceeds the host RAM, and not when it fits", () => {
+  // a config that warns on ANY host: 16 x 256g is beyond every machine
+  const events: string[] = [];
+  const recAudit: Audit = { log: (e: string): void => { events.push(e); } };
+  const warn = validateContainers({ enabled: true, maxSessions: 16, limits: { memory: "64m" }, teamLimits: { memory: "256g" } }, "/home/u")!;
+  const cw = containersFor({ cfg: baseCfg(warn), home: mkdtempSync(join(root, "hw-ram-")), hub, audit: recAudit, env: {}, deps: fakeDeps() });
+  assert.ok(cw !== undefined, "the object still assembles (a warning, never a refusal)");
+  assert.equal(events.filter((e) => e === "container_team_ram_warning").length, 1, "ONE audit line, fixed fields");
+  // a config that fits: no line
+  const events2: string[] = [];
+  const quiet = validateContainers({ enabled: true, maxSessions: 1, teamLimits: { memory: "64m" } }, "/home/u")!;
+  const cq = containersFor({ cfg: baseCfg(quiet), home: mkdtempSync(join(root, "hw-ram2-")), hub, audit: { log: (e: string): void => { events2.push(e); } }, env: {}, deps: fakeDeps() });
+  assert.ok(cq !== undefined);
+  assert.equal(events2.includes("container_team_ram_warning"), false, "fits: silent");
 });

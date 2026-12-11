@@ -1,10 +1,9 @@
-// deploy/containers: entry.sh, the Containerfile, build.sh and bridge.sh ([lc35] T15). Nothing here starts a container or touches the
-// network: entry.sh runs under bash with recorder stubs on PATH (socat, herdr); bridge.sh runs with a stub npm and HOME/--data-dir in a temp
-// dir; the source rows read the files. The real image build and a smoke run are deploy/containers/build.sh + smoke.sh (run by hand and at T20).
+// deploy/containers: entry.sh, team-run.sh, the Containerfile and build.sh ([lc35] T15, [lc40] T1). Nothing here starts a container or touches the
+// network: entry.sh runs under bash with recorder stubs on PATH (socat, herdr); the source rows read the files. bridge.sh: bridge.test.ts. The real image build and a smoke run are deploy/containers/build.sh + smoke.sh (run by hand and at T20).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, lstatSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -170,7 +169,7 @@ test("source rows: entry.sh has set -eu, no eval, no set -x, no env dump, only q
   const unquoted = code.split("\n").map((l) => l.replace(/"[^"]*"/g, '""')).filter((l) => /\$[A-Za-z_{]/.test(l));
   assert.deepEqual(unquoted, [], `unquoted expansions: ${unquoted.join(" | ")}`);
   if (spawnSync("sh", ["-c", "command -v shellcheck"]).status === 0) {
-    const sc = spawnSync("shellcheck", [ENTRY, BUILD, BRIDGE, join(DIR, "smoke.sh")], { encoding: "utf8" });
+    const sc = spawnSync("shellcheck", [ENTRY, TEAM_RUN, BUILD, BRIDGE, join(DIR, "smoke.sh")], { encoding: "utf8" });
     assert.equal(sc.status, 0, sc.stdout + sc.stderr);
   }
 });
@@ -184,14 +183,14 @@ test("source rows: the Containerfile pins the base by digest, builds user agent 
   assert.match(code, /^ARG GID=\d+$/m);
   assert.match(code, /groupadd -g "\$\{GID\}" agent/);
   assert.match(code, /useradd -u "\$\{UID\}" -g "\$\{GID\}" -m -d \/home\/agent -s \/bin\/bash agent/);
-  assert.match(code, /bash git openssh-client ca-certificates curl procps socat/);
+  assert.match(code, /bash git openssh-client ca-certificates curl procps socat jq/);
   assert.ok(!/\b(sudo|openssh-server|catatonit|sshd)\b/.test(code), "no sudo/sshd/catatonit");
   assert.ok(!/\|\s*(sh|bash)\b/.test(code), "no curl | sh");
   assert.ok(!/^\s*ADD\s+https?:/im.test(code), "no ADD of remote content");
   assert.ok(!/^(CMD|ENTRYPOINT|USER)\b/m.test(code), "no CMD / ENTRYPOINT / USER (the run template names entry.sh and --user)");
   assert.match(code, /^COPY entry\.sh \/usr\/local\/bin\/entry\.sh$/m);
   assert.ok(!/(TOKEN|SECRET|PASSWORD|KEY)=/i.test(code), "no secret in the image");
-  assert.match(readFileSync(join(DIR, ".containerignore"), "utf8"), /^\*\n!entry\.sh\n?$/);
+  assert.match(readFileSync(join(DIR, ".containerignore"), "utf8"), /^\*\n!entry\.sh\n!team-run\.sh\n?$/);
 });
 
 test("source rows: build.sh refuses root, passes the uid/gid build args, tags localhost/herdr-webui-agent, prints the digest", () => {
@@ -208,185 +207,100 @@ test("source rows: build.sh refuses root, passes the uid/gid build args, tags lo
   assert.match(String(r.stderr), /not a valid image name/);
 });
 
-// ---- bridge.sh -------------------------------------------------------------------------------------------------------
+// ---- team-run.sh ([lc40] T1) ---------------------------------------------------------------------------------------------
 
-interface Bridge {
-  root: string; home: string; data: string; from: string; npmLog: string;
-  run(args?: string[], o?: { npmFail?: "all" | "ci"; home?: string }): ReturnType<typeof spawnSync>;
-  cleanup(): void;
+const TEAM_RUN = join(DIR, "team-run.sh");
+interface TeamRig { root: string; script: string; log: string; run(args: string[]): ReturnType<typeof spawnSync>; cleanup(): void }
+/** team-run.sh is copied with its `/usr/bin/timeout` replaced by a recorder (argv, HERDR_BIN, cwd) that exits with the code in `code`. */
+function teamRig(code = 0): TeamRig {
+  const root = mk("hw-teamrun-");
+  const log = join(root, "calls.log");
+  const stub = join(root, "timeout-stub");
+  put(stub, `#!/bin/sh\n{ echo "argv $*"; echo "herdr_bin $HERDR_BIN"; echo "cwd $(pwd -P)"; } >> "${log}"\nexit ${code}\n`);
+  const src = readFileSync(TEAM_RUN, "utf8");
+  assert.ok(src.includes("/usr/bin/timeout -s TERM -k 2"), "the documented absolute timeout path");
+  const script = join(root, "team-run.sh");
+  put(script, src.replace("/usr/bin/timeout", stub));
+  return { root, script, log, run: (args) => spawnSync("/bin/bash", [script, ...args], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" }), cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
-/** `locked`: the installed package lies at <npmroot>/node_modules/pi-claude-bridge with a package-lock.json next to node_modules. */
-function bridge(opts: { version?: string; name?: string; locked?: boolean } = {}): Bridge {
-  const version = opts.version ?? "9.8.7";
-  const root = mk("hw-bridge-");
-  const home = join(root, "home");
-  const data = join(root, "data");
-  const npmroot = join(root, "npmroot");
-  const from = opts.locked === true ? join(npmroot, "node_modules", "pi-claude-bridge") : join(root, "installed", "pi-claude-bridge");
-  mkdirSync(home, { recursive: true });
-  put(join(from, "package.json"), JSON.stringify({ name: opts.name ?? "pi-claude-bridge", version }), 0o644);
-  if (opts.locked === true) {
-    put(join(npmroot, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {
-      "": { name: "owner", dependencies: { "pi-claude-bridge": "^9", other: "1" } },
-      "node_modules/pi-claude-bridge": { version, dependencies: { "dep-a": "1" }, peerDependencies: { "@earendil-works/pi-ai": ">=1" } },
-      "node_modules/dep-a": { version: "1.0.0" },
-      "node_modules/other": { version: "1.0.0" },
-    } }), 0o644);
-  }
-  const stub = join(root, "stub");
-  mkdirSync(stub);
-  const npmLog = join(root, "npm.log");
-  for (const t of ["bash", "cat", "chmod", "cut", "dirname", "du", "id", "mkdir", "mv", "rm", "sha256sum"]) symlinkSync(which(t), join(stub, t));
-  symlinkSync(NODE, join(stub, "node"));
-  const run: Bridge["run"] = (args = [], o = {}) => {
-    // the stub npm: records argv, cwd, the staged project files, and fakes the install (or fails)
-    put(join(stub, "npm"), `#!${NODE}
-const fs = require("fs"), path = require("path");
-const a = process.argv.slice(2);
-const log = (x) => fs.appendFileSync(${JSON.stringify(npmLog)}, x + "\\n");
-log("argv " + a.join(" "));
-log("cwd " + process.cwd());
-log("cwd-mode " + (fs.statSync(process.cwd()).mode & 0o777).toString(8));
-for (const f of ["package.json", "package-lock.json"]) log(f + " " + (fs.existsSync(f) ? fs.readFileSync(f, "utf8").replace(/\\s+/g, " ") : "(absent)"));
-for (const f of ["userconfig", "globalconfig"]) { const v = a.find((x) => x.startsWith("--" + f + "=")); if (v) { const p = v.split("=")[1]; log(f + "-empty " + (fs.existsSync(p) && fs.statSync(p).size === 0) + " " + (fs.statSync(p).mode & 0o777).toString(8)); } }
-${o.npmFail === "all" ? "process.exit(1);" : o.npmFail === "ci" ? "if (a[0] === 'ci') process.exit(1);" : ""}
-const prefix = a.includes("--prefix") ? a[a.indexOf("--prefix") + 1] : process.cwd();
-const w = (p, c) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, c); };
-w(path.join(prefix, "node_modules/pi-claude-bridge/package.json"), JSON.stringify({ name: "pi-claude-bridge", version: ${JSON.stringify(version)} }));
-w(path.join(prefix, "node_modules/@anthropic-ai/claude-agent-sdk/package.json"), JSON.stringify({ version: "0.0.1" }));
-w(path.join(prefix, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"), "#!/bin/sh\\n");
-w(path.join(prefix, "node_modules/.package-lock.json"), "tree:" + a[0]);
-w(path.join(prefix, "node_modules/marker"), String(Date.now()));
-`);
-    return spawnSync("bash", [BRIDGE, ...args], { env: { HOME: o.home ?? home, PATH: stub }, cwd: root, encoding: "utf8" });
-  };
-  return { root, home, data, from, npmLog, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
-}
-const snap = (dir: string): string[] => {
-  const out: string[] = [];
-  const walk = (d: string): void => { for (const n of readdirSync(d).sort()) { const p = join(d, n); const st = lstatSync(p); out.push(`${st.isDirectory() ? "d" : "f"} ${p}`); if (st.isDirectory()) walk(p); } };
-  if (existsSync(dir)) walk(dir);
-  return out;
-};
-const SAFE = (cfg: RegExp): RegExp => new RegExp(`--userconfig=${cfg.source}/user\\.npmrc --globalconfig=${cfg.source}/global\\.npmrc --registry=https://registry\\.npmjs\\.org/ --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund`);
 
-test("bridge.sh LOCKED: the owner's lock subtree + an exact package.json are staged, `npm ci` runs in the stage with the owner's npmrc replaced by empty files and the registry forced; the tree lands in container-assets/bridge; the sha256 is printed", () => {
-  const b = bridge({ locked: true });
-  try {
-    const r = b.run(["--from", b.from, "--data-dir", b.data]);
-    assert.equal(r.status, 0, String(r.stderr));
-    const log = readFileSync(b.npmLog, "utf8").split("\n");
-    const argv = log.find((l) => l.startsWith("argv "))!;
-    assert.match(argv, new RegExp(`^argv ci ${SAFE(new RegExp(`${b.data}/container-assets/\\.bridge-npmrc\\.\\d+`)).source}$`));
-    const cwd = log.find((l) => l.startsWith("cwd "))!;
-    assert.match(cwd, new RegExp(`^cwd ${b.data}/container-assets/\\.bridge-stage\\.\\d+$`), "npm runs INSIDE the stage");
-    assert.ok(log.includes("cwd-mode 700"));
-    assert.ok(log.some((l) => l.startsWith("package.json ") && l.includes('"pi-claude-bridge": "9.8.7"')), "an exact version in the staged package.json");
-    const lock = log.find((l) => l.startsWith("package-lock.json "))!;
-    assert.ok(lock.includes("node_modules/dep-a") && lock.includes("node_modules/pi-claude-bridge"), "the closure is staged");
-    assert.ok(!lock.includes("node_modules/other") && !lock.includes("node_modules/@earendil-works"), "unrelated and peer packages are not");
-    assert.ok(log.some((l) => l.startsWith("userconfig-empty true")) && log.some((l) => l.startsWith("globalconfig-empty true")), "both npm configs are EMPTY files");
-    const dest = join(b.data, "container-assets", "bridge");
-    assert.ok(existsSync(join(dest, "node_modules", "pi-claude-bridge", "package.json")));
-    assert.equal((statSync(join(b.data, "container-assets")).mode & 0o777).toString(8), "700");
-    assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"], "no staging, npmrc or old dir is left");
-    const out = String(r.stdout);
-    assert.match(out, /pi-claude-bridge: 9\.8\.7/);
-    assert.match(out, /claude-agent-sdk: 0\.0\.1/);
-    assert.match(out, /size\s+: \d+ MiB/);
-    assert.match(out, /install mode\s+: LOCKED/);
-    assert.match(out, /tree sha256\s+: [0-9a-f]{64}/);
-    assert.match(out, /\/opt\/hw\/bridge\/node_modules/);
-    assert.match(out, /Supply chain/);
-  } finally { b.cleanup(); }
-});
-
-test("bridge.sh UNLOCKED fallback: no lock next to the package -> `npm install ... --prefix <stage> pi-claude-bridge@<exact>` with the same safety flags, and the output says UNLOCKED", () => {
-  const b = bridge();
-  try {
-    const r = b.run(["--from", b.from, "--data-dir", b.data]);
-    assert.equal(r.status, 0, String(r.stderr));
-    const log = readFileSync(b.npmLog, "utf8").split("\n");
-    const argv = log.find((l) => l.startsWith("argv "))!;
-    assert.match(argv, new RegExp(`^argv install ${SAFE(new RegExp(`${b.data}/container-assets/\\.bridge-npmrc\\.\\d+`)).source} --prefix ${b.data}/container-assets/\\.bridge-stage\\.\\d+ pi-claude-bridge@9\\.8\\.7$`));
-    assert.match(log.find((l) => l.startsWith("cwd "))!, /\.bridge-stage\.\d+$/);
-    assert.match(String(r.stdout), /install mode\s+: UNLOCKED/);
-    assert.match(String(r.stderr), /no package-lock\.json next to/);
-    assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"]);
-  } finally { b.cleanup(); }
-});
-
-test("bridge.sh: a FAILED `npm ci` falls back to the unlocked install (with a notice); a failed install keeps the old tree and leaves nothing behind; a second run replaces the tree", () => {
-  const b = bridge({ locked: true });
-  try {
-    const r1 = b.run(["--from", b.from, "--data-dir", b.data], { npmFail: "ci" });
-    assert.equal(r1.status, 0, String(r1.stderr));
-    assert.match(String(r1.stderr), /locked install failed/);
-    assert.match(String(r1.stdout), /install mode\s+: UNLOCKED/);
-    const dest = join(b.data, "container-assets", "bridge");
-    const m1 = readFileSync(join(dest, "node_modules", "marker"), "utf8");
-    const bad = b.run(["--from", b.from, "--data-dir", b.data], { npmFail: "all" });
-    assert.notEqual(bad.status, 0);
-    assert.equal(readFileSync(join(dest, "node_modules", "marker"), "utf8"), m1, "the old tree is untouched");
-    assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"], "stage and npmrc dirs are removed");
-    const ok = b.run(["--from", b.from, "--data-dir", b.data]);
-    assert.equal(ok.status, 0, String(ok.stderr));
-    assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"]);
-    assert.match(String(ok.stdout), /install mode\s+: LOCKED/);
-  } finally { b.cleanup(); }
-});
-
-test("bridge-lock.mjs: the closure follows dependencies + optionalDependencies through nested node_modules, skips peers, musl builds and absent optionals, and refuses a missing required dependency or a wrong version", async () => {
-  const { derive } = await import("./bridge-lock.mjs");
-  const lock = { lockfileVersion: 3, packages: {
-    "": { name: "owner" },
-    "node_modules/pi-claude-bridge": { version: "1.0.0", dependencies: { sdk: "1", "dep-b": "2" }, peerDependencies: { "pi-ai": "*" } },
-    "node_modules/sdk": { version: "1.1.0", optionalDependencies: { "sdk-linux-x64": "1", "sdk-linux-x64-musl": "1", "sdk-win32": "1" } },
-    "node_modules/sdk-linux-x64": { version: "1.1.0", optional: true },
-    "node_modules/sdk-linux-x64-musl": { version: "1.1.0", optional: true },
-    "node_modules/dep-b": { version: "2.0.0", dependencies: { shared: "1" } },
-    "node_modules/dep-b/node_modules/shared": { version: "1.5.0" },
-    "node_modules/shared": { version: "2.0.0" },
-    "node_modules/unrelated": { version: "1.0.0" },
-    "node_modules/pi-ai": { version: "1.0.0" },
-  } };
-  const d = derive(lock, "pi-claude-bridge", "1.0.0");
-  assert.deepEqual(Object.keys(d.lock.packages), ["", "node_modules/dep-b", "node_modules/dep-b/node_modules/shared", "node_modules/pi-claude-bridge", "node_modules/sdk", "node_modules/sdk-linux-x64"]);
-  assert.equal(d.lock.packages["node_modules/dep-b/node_modules/shared"].version, "1.5.0", "the NESTED copy wins for dep-b's dependency");
-  assert.deepEqual(d.lock.packages[""], { name: "hw-bridge", version: "0.0.0", dependencies: { "pi-claude-bridge": "1.0.0" } });
-  assert.deepEqual(d.pkg.dependencies, { "pi-claude-bridge": "1.0.0" });
-  assert.throws(() => derive(lock, "pi-claude-bridge", "2.0.0"), /expected 2\.0\.0/);
-  assert.throws(() => derive(lock, "nope", "1.0.0"), /not in the lock file/);
-  const broken = structuredClone(lock);
-  delete (broken.packages as Record<string, unknown>)["node_modules/sdk"];
-  assert.throws(() => derive(broken, "pi-claude-bridge", "1.0.0"), /required dependency sdk/);
-  assert.throws(() => derive({}, "pi-claude-bridge", "1.0.0"), /not an npm lockfile/);
-});
-
-test("bridge.sh refusals write nothing and never call npm: wrong package name, bad version, missing package.json, relative / spaced / dotted paths, symlinked dest, no HOME", () => {
-  const rows: { name: string; setup(b: Bridge): string[]; env?: { home?: string }; re: RegExp }[] = [
-    { name: "a different package", setup: (b) => { put(join(b.from, "package.json"), JSON.stringify({ name: "evil", version: "1.0.0" }), 0o644); return ["--from", b.from, "--data-dir", b.data]; }, re: /not the pi-claude-bridge package/ },
-    { name: "a version that is a shell fragment", setup: (b) => { put(join(b.from, "package.json"), JSON.stringify({ name: "pi-claude-bridge", version: "1.0.0; touch x" }), 0o644); return ["--from", b.from, "--data-dir", b.data]; }, re: /not a plain semver/ },
-    { name: "a version with a path", setup: (b) => { put(join(b.from, "package.json"), JSON.stringify({ name: "pi-claude-bridge", version: "../../x" }), 0o644); return ["--from", b.from, "--data-dir", b.data]; }, re: /not a plain semver/ },
-    { name: "no package.json", setup: (b) => ["--from", join(b.root, "nothing"), "--data-dir", b.data], re: /no package\.json/ },
-    { name: "invalid JSON", setup: (b) => { put(join(b.from, "package.json"), "{", 0o644); return ["--from", b.from, "--data-dir", b.data]; }, re: /cannot read the package/ },
-    { name: "a relative data dir", setup: (b) => ["--from", b.from, "--data-dir", "rel"], re: /not an absolute path/ },
-    { name: "a data dir with a space", setup: (b) => ["--from", b.from, "--data-dir", `${b.root}/a b`], re: /no spaces/ },
-    { name: "a data dir with ..", setup: (b) => ["--from", b.from, "--data-dir", `${b.root}/x/../y`], re: /not a normalised path/ },
-    { name: "a symlinked container-assets dir", setup: (b) => { mkdirSync(b.data, { recursive: true }); mkdirSync(join(b.root, "elsewhere")); symlinkSync(join(b.root, "elsewhere"), join(b.data, "container-assets")); return ["--from", b.from, "--data-dir", b.data]; }, re: /symlink/ },
-    { name: "an unknown argument", setup: (b) => ["--frm", b.from], re: /unknown argument/ },
-    { name: "HOME unset", setup: (b) => ["--from", b.from, "--data-dir", b.data], env: { home: "" }, re: /HOME is not set/ },
-  ];
-  for (const row of rows) {
-    const b = bridge();
+test("team-run.sh: valid arguments exec the timeout line byte-exactly, in the project dir, with HERDR_BIN, and pass the exit code through", () => {
+  for (const code of [0, 3, 124]) {
+    const r = teamRig(code);
     try {
-      const args = row.setup(b);
-      const before = snap(b.root);
-      const r = b.run(args, row.env);
-      assert.notEqual(r.status, 0, `${row.name}: must fail`);
-      assert.match(String(r.stderr), row.re, `${row.name}: ${r.stderr}`);
-      assert.ok(!existsSync(b.npmLog), `${row.name}: npm must not run`);
-      assert.deepEqual(snap(b.root).filter((l) => !l.includes("/stub")), before.filter((l) => !l.includes("/stub")), `${row.name}: nothing written`);
-    } finally { b.cleanup(); }
+      const dir = join(r.root, "proj");
+      mkdirSync(dir);
+      const real = realpathSync(dir);
+      const res = r.run(["s1", "backend,tests", "120", real]);
+      assert.equal(res.status, code, String(res.stderr));
+      assert.deepEqual(readFileSync(r.log, "utf8").trim().split("\n"), [
+        `argv -s TERM -k 2 120 /bin/bash /opt/hw/team/herdr-team-full.sh up --session s1 --dir ${real} --roles backend,tests`,
+        "herdr_bin /usr/local/bin/herdr",
+        `cwd ${real}`,
+      ]);
+      assert.equal(res.stdout, "");
+    } finally { r.cleanup(); }
   }
+});
+
+test("team-run.sh: every invalid argument exits 2 with one fixed line and execs nothing", () => {
+  const r = teamRig();
+  try {
+    const dir = join(r.root, "proj");
+    mkdirSync(dir);
+    const real = realpathSync(dir);
+    const link = join(r.root, "link");
+    symlinkSync(real, link);
+    const sixteen = Array.from({ length: 16 }, (_, i) => `r${i}`).join(",");
+    const rows: { name: string; args: string[] }[] = [
+      { name: "argc 3", args: ["s1", "a", "5"] },
+      { name: "argc 5", args: ["s1", "a", "5", real, "x"] },
+      { name: "argc 0", args: [] },
+      ...["", "-x", "a..b", "x".repeat(65), "a b", "a/b", "$HOME"].map((s) => ({ name: `session ${JSON.stringify(s)}`, args: [s, "a", "5", real] })),
+      ...["", "Backend", "a,,b", "a,", ",a", `${sixteen},extra`, `a${"b".repeat(20)}`, "1a", "a b", "a;b"].map((x) => ({ name: `roles ${JSON.stringify(x)}`, args: ["s1", x, "5", real] })),
+      ...["0", "601", "1e3", "-1", " 5", "5 ", "", "05", "5\n", "1000"].map((d) => ({ name: `deadline ${JSON.stringify(d)}`, args: ["s1", "a", d, real] })),
+      ...["rel/dir", "", "/a/../b", `${real} x`, join(r.root, "missing"), link, `${real}/`, "/tmp/a;b"].map((d) => ({ name: `dir ${JSON.stringify(d)}`, args: ["s1", "a", "5", d] })),
+    ];
+    for (const row of rows) {
+      const res = r.run(row.args);
+      assert.equal(res.status, 2, `${row.name}: status ${res.status} ${res.stderr}`);
+      assert.equal(String(res.stderr).trim().split("\n").length, 1, `${row.name}: one line: ${res.stderr}`);
+      assert.match(String(res.stderr), /^team-run: /);
+      assert.ok(!existsSync(r.log), `${row.name}: nothing may be exec'd`);
+    }
+    // the boundaries that ARE valid: 16 roles of 20 chars, deadline 1 and 600, a 64-char session
+    for (const [s, ro, d] of [["a".repeat(64), Array.from({ length: 16 }, () => `a${"b".repeat(19)}`).join(","), "600"], ["s", "a", "1"]]) {
+      assert.equal(r.run([s, ro, d, real]).status, 0, `${s.length}/${d}`);
+    }
+  } finally { r.cleanup(); }
+});
+
+test("source rows: team-run.sh has set -eu, no eval/setsid/pid file/xtrace, only quoted expansions, ends in the exec of the timeout line", () => {
+  const src = readFileSync(TEAM_RUN, "utf8");
+  assert.match(src, /^#!\/bin\/bash\n/);
+  const code = src.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  assert.match(code, /^set -eu$/m);
+  assert.ok(!/\beval\b/.test(code), "no eval");
+  assert.ok(!/\bsetsid\b/.test(code), "no setsid");
+  assert.ok(!/\.pid\b|\bpidfile\b/i.test(code), "no pid file");
+  assert.ok(!/set -[a-z]*x/.test(code), "no xtrace");
+  assert.ok(!/\b(env|printenv|export -p)\b/.test(code), "never dumps the environment");
+  const unquoted = code.split("\n").map((l) => l.replace(/"[^"]*"/g, '""')).filter((l) => /\$[A-Za-z_{]/.test(l));
+  assert.deepEqual(unquoted, [], `unquoted expansions: ${unquoted.join(" | ")}`);
+  assert.equal(code.trim().split("\n").at(-1), 'exec /usr/bin/timeout -s TERM -k 2 "$deadline" /bin/bash /opt/hw/team/herdr-team-full.sh up --session "$s" --dir "$dir" --roles "$roles"');
+  assert.equal(statSync(TEAM_RUN).mode & 0o111, 0o111, "executable in the repo (the Containerfile also chmods it)");
+  assert.equal(spawnSync("bash", ["-n", TEAM_RUN]).status, 0);
+});
+
+test("source rows: the image has jq, copies team-run.sh at 0755, carries the image-rev label; smoke.sh checks all three; the build context allows the file", () => {
+  const code = readFileSync(join(DIR, "Containerfile"), "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  assert.match(code, /bash git openssh-client ca-certificates curl procps socat jq/);
+  assert.match(code, /^COPY team-run\.sh \/usr\/local\/bin\/team-run\.sh$/m);
+  assert.match(code, /chmod 0755 \/usr\/local\/bin\/entry\.sh \/usr\/local\/bin\/team-run\.sh/);
+  assert.match(code, /^LABEL herdr-webui\.image-rev="2"$/m);
+  const smoke = readFileSync(join(DIR, "smoke.sh"), "utf8");
+  assert.match(smoke, /jq --version/);
+  assert.match(smoke, /test -x \/usr\/local\/bin\/team-run\.sh/);
+  assert.match(smoke, /herdr-webui\.image-rev/);
+  assert.match(readFileSync(join(DIR, ".containerignore"), "utf8"), /^\*\n!entry\.sh\n!team-run\.sh\n?$/);
 });

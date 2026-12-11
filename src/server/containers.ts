@@ -6,7 +6,7 @@
 // the results: containers?.runtime into createLifecycle, containers?.reachOf into the hub,
 // containers?.reconcile() at startup (after the hub start), containers?.close() on shutdown.
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, totalmem } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -21,8 +21,12 @@ import type { Reach } from "./herdr/cli.ts";
 import { createSessionModes, type ModeEntry, type SessionModes } from "./sessionmodes.ts";
 import { createContainerRuntime, type RuntimeDeps } from "./containerruntime.ts";
 import { createNetUnits, type NetUnitDeps } from "./netunit.ts";
+import { teamRamWarning } from "./containersconfig.ts";
 import { preflight, type PreflightDeps, type PreflightResult } from "./containerpreflight.ts";
 import { reconcile } from "./containerreconcile.ts";
+import { createTeamCapability } from "./containerteamcap.ts";
+import { checkTeamTrust } from "./teamtrust.ts";
+import { childEnv } from "./herdr/env.ts";
 import { realExistsX, realFsSeam, realProcFs, realReadable, mkRunner, mkUnitActive } from "./containerseams.ts";
 import { realFsAssets } from "./containerassets.ts";
 import { herdrConfigRoot } from "./herdr/socket.ts";
@@ -94,6 +98,9 @@ export function containersFor(o: {
   // wedge every begin (ensureIdeasDir's realpath === dir check) - setReachDataDir + the
   // runtime + the net units all use THIS one value
   const dataDir = (() => { try { return realpathSync(dataDirRaw); } catch { return dataDirRaw; } })();
+  // [lc40] T3] the team RAM warning: pure, logged ONCE at assembly (a warning, never a
+  // refusal; fixed fields: none - the event alone is the signal)
+  if (teamRamWarning(cfgc, totalmem()) !== undefined) o.audit.log("container_team_ram_warning", {});
   // [T17-fix m6] the instance id comes from the DATA DIR (shared per HOME), not the
   // config root: two installs with one HOME share the mode file, so they MUST share the id
   const instance = createHash("sha256").update(dataDir).digest("hex").slice(0, 8);
@@ -115,6 +122,19 @@ export function containersFor(o: {
   // the proxy dir: <dataDir>/container-net/<8 hex> ([BUG #5 fix2] netDirHex - the ONE source, the T13-fix contract)
   // [BUG #5 fix2] hex-keyed like the runtime's proxyDirOf (the ONE netDirHex derivation)
   const proxyDir = (name: string): string => join(dataDir, "container-net", netDirHex(instance, name));
+  // [lc40] T5] the team capability gate + the exec client's env + the trust seam: wired
+  // ONCE here, consumed by the runtime's begin (capability) and execTeam (trust, env)
+  const pathDirs = o.cfg.sessionPath.split(":").filter((d) => d !== "");
+  const teamCap = createTeamCapability(cfgc, o.cfg.teamSetupDir, {
+    exec: (args) => podmanRunner(args), // the existing 10 s podman runner
+    exists: async (p) => { try { await fsPromises.stat(p); return true; } catch { return false; } },
+    stat: async (p) => { try { const st = await fsPromises.lstat(p); return { uid: st.uid, mode: st.mode, isFile: st.isFile() }; } catch { return undefined; } }, // [secrev m6] no-follow (a symlink is not a regular file)
+    readdir: async (p) => (await fsPromises.readdir(p)).sort(),
+    trust: async () => o.cfg.teamSetupDir === undefined ? false : (await checkTeamTrust({ dir: o.cfg.teamSetupDir, pathDirs, uid })).ok,
+    now,
+    audit: { log: (event, fields) => o.audit.log(event, fields) },
+  });
+  const execEnv: NodeJS.ProcessEnv = { ...childEnv(o.env), ...(cfgc.podmanHome !== undefined ? { HOME: cfgc.podmanHome } : {}) };
   // [T17-fix2 fix3 nit] the proxy script is the CHECKOUT's own netproxy.ts (derived
   // from import.meta.url: absolute, next to the running code, readable under
   // ProtectHome=read-only, its imports resolve naturally) - NEVER a data-dir copy (the
@@ -208,6 +228,7 @@ export function containersFor(o: {
       cfgc.credentials.piAgentFrom,
       cfgc.credentials.keyDir,
       cfgc.credentials.claudeTokenFile,
+      ...(o.cfg.claudeCredentialsFile !== undefined ? [o.cfg.claudeCredentialsFile] : []), // [lc38] the Claude OAuth token file: never a project, never inside one
       ...binaries, // [T17-fix2 m1] the entries ONLY: the dirname+grandparent rules were dropped (the entry itself covers containment both ways; the parents over-refused a whole ~/dev)
     ].filter((d) => d !== "");
     return {
@@ -242,6 +263,11 @@ export function containersFor(o: {
     instance,
     herdrBin: o.cfg.herdrBin,
     usageCacheDir: join(dataDir, "container-assets", "usage-cache"),
+    ...(o.cfg.teamSetupDir !== undefined ? { teamSetupDir: o.cfg.teamSetupDir } : {}), // [lc40] T4] row 13's source for team entries
+    teamCapability: teamCap.check, // [lc40] T5] the stale-install gate before any state is created
+    teamTrust: teamCap.trustNow, // [lc40] T5] the trust chain right before every exec
+    execEnv, // [lc40] T5] the exec client's env (childEnv + HOME=podmanHome)
+    ...(o.cfg.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: o.cfg.claudeCredentialsFile } : {}),
     assetsOpts: {
       extensions: ["quota-guard", "usage-export", "herdr-agent-state.ts"],
     },

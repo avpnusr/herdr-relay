@@ -413,6 +413,44 @@ test("T17-fix2 fix3 BUG #4: the PRODUCTION-DEFAULT derived paths ALL pass contai
   assert.ok(!evilR.ok, "a child of the exempt dir is NOT exempt (exact paths only)");
 });
 
+test("[lc38] the credentials directory is protected even inside an exempt product source (usage-cache, bridge node_modules)", async () => {
+  const fs = realFs();
+  const pd = join(mkHome(), "u");
+  const dataDirD = join(pd, ".local/share/herdr-webui");
+  const mkD = (p: string): string => { mkdirSync(p, { recursive: true }); return p; };
+  const piInstallD = mkD(join(pd, ".pi/agent/install"));
+  mkD(join(pd, ".local/share/pi-node/current"));
+  mkD(join(dataDirD, "container-assets/bridge/node_modules/sub"));
+  mkD(join(dataDirD, "container-assets/usage-cache/sub"));
+  mkD(join(dataDirD, "container-net/sess-pc"));
+  const projD = mkD(join(pd, "dev/proj"));
+  const input = (over: Partial<MountInput> = {}): MountInput => ({
+    name: "sess-pc", dir: projD, dataDir: dataDirD,
+    agentHome: join(dataDirD, "container-agents/sess-pc"),
+    herdrBin: join(pd, ".local/bin/herdr"),
+    piInstallDir: piInstallD, nodeDir: join(pd, ".local/share/pi-node"),
+    bridgeDir: join(dataDirD, "container-assets/bridge"),
+    usageCacheDir: join(dataDirD, "container-assets/usage-cache"),
+    signingAgentDir: join(dataDirD, "signing-agent"),
+    proxyDir: join(dataDirD, "container-net/sess-pc"),
+    home: pd, keyDir: join(pd, ".config/herdr-webui/container-keys"), claudeTokenFile: join(pd, ".config/herdr-webui/container-claude-token"),
+    piAgentFrom: join(pd, ".pi/agent"),
+    ...over,
+  });
+  const control = await containerMounts(input(), fs);
+  assert.ok(control.ok, `control: the exempt sources mount with the key unset; got ${JSON.stringify(control)}`);
+  if (control.ok) assert.ok(control.mounts.some((m) => m.src === join(dataDirD, "container-assets/usage-cache")), "the exempt usage-cache source is mounted");
+  for (const file of [
+    join(dataDirD, "container-assets/usage-cache/sub/c.json"), // the dir lies INSIDE the exempt source
+    join(dataDirD, "container-assets/usage-cache/c.json"), // the dir IS the exempt source
+    join(dataDirD, "container-assets/bridge/node_modules/sub/c.json"),
+  ]) {
+    assert.ok(!(await containerMounts(input({ claudeCredentialsFile: file }), fs)).ok, `${file} refuses the mounts`);
+  }
+  // a credentials file elsewhere changes nothing
+  assert.ok((await containerMounts(input({ claudeCredentialsFile: join(pd, ".claude/.credentials.json") }), fs)).ok, "an unrelated credentials dir still mounts");
+});
+
 // --- the T3-fix rows: the git-parse scanner (real git), the m5 overlaps, M2/M3 ---
 
 test("lc37: the GIT_BIN env knob is IGNORED (an undocumented env var on a security check is gone): the runner uses the absolute /usr/bin/git", { skip: !gitOk && "no git" }, async () => {
@@ -539,6 +577,41 @@ test("m5: an RO source overlapping a home/credential/data tree refuses the mount
   }
   // piAgentFrom's install CHILD is fine
   assert.ok((await containerMounts({ ...base, piInstallDir: "/home/u/.pi/agent/install" }, fs)).ok, "the install child is fine");
+});
+
+test("[lc38] an RO source overlapping the credentials file's directory refuses the mounts (a non-default path is never mounted)", async () => {
+  const h = mkHome();
+  const proj = join(h, "proj");
+  mkdirSync(proj, { recursive: true });
+  const fs = realFs();
+  const base: MountInput = {
+    name: "sess-a", dir: proj, dataDir: join(h, "appdata"), agentHome: join(h, "agent"), herdrBin: "/usr/local/bin/herdr",
+    piInstallDir: "/opt/pi-install", nodeDir: "/opt/node", bridgeDir: join(h, "bridge"), usageCacheDir: join(h, "cache"), signingAgentDir: "/sig", proxyDir: "/net",
+    home: "/home/u", keyDir: "/home/u/.config/herdr-webui/container-keys",
+    claudeTokenFile: "/home/u/.config/herdr-webui/container-claude-token", piAgentFrom: "/home/u/.pi/agent",
+    claudeCredentialsFile: "/srv/claude-creds/credentials.json",
+  };
+  assert.ok((await containerMounts(base, fs)).ok, "the clean fixture passes");
+  for (const [note, over] of [
+    ["nodeDir IS the credentials file's directory", { nodeDir: "/srv/claude-creds" }],
+    ["nodeDir contains the credentials file's directory", { nodeDir: "/srv" }],
+    ["nodeDir inside the credentials file's directory", { nodeDir: "/srv/claude-creds/node" }],
+  ] as Array<[string, Partial<MountInput>]>) {
+    assert.ok(!(await containerMounts({ ...base, ...over }, fs)).ok, `${note} refuses`);
+  }
+  // without the key the same sources pass: the new check is what refuses
+  const { claudeCredentialsFile: _unset, ...without } = base;
+  assert.ok((await containerMounts({ ...without, nodeDir: "/srv/claude-creds" }, fs)).ok, "control: key unset, the same nodeDir passes");
+});
+
+test("home itself (~) and ~/.claude are refused even with an empty forbidden list (the feature relies on this built-in rule)", async () => {
+  const ctx = ctxOf({ forbidden: [] });
+  const fs = realFs();
+  for (const dir of ["/home/u", "/home/u/.claude", "/home/u/.claude/sub"]) {
+    const r = await checkProjectDir(dir, ctx, fs);
+    assert.ok(!r.ok, `${dir} must be refused`);
+    if (!r.ok) assert.equal(r.why, "root");
+  }
 });
 
 test("M2: forbidden entries are realpath'd at use (a symlinked home, a symlinked teamSetupDir)", async () => {
@@ -753,3 +826,62 @@ test("batch3 M1c/m6: claudeCli must be an existing regular FILE with a safe base
   assert.ok(sym.ok, "a symlinked piInstallDir passes the checks");
   assert.equal(sym.mounts.find((m) => m.dst === "/opt/hw/pi-install")!.src, realInstall, "the mount src is the TARGET");
   });
+
+test("[lc40] T4 GUARD + row 13: the SOLO table stays byte for byte (the pin above, no teamDir key); a teamDir adds /opt/hw/team LAST, realpath'd, ro - and the overlap/file rules refuse", async () => {
+  const base = (h: string, proj: string, dataDir: string, claudeCliPath: string) => ({
+    name: "sess-a",
+    dir: proj,
+    dataDir,
+    agentHome: join(h, "agenthome"),
+    herdrBin: "/usr/local/bin/herdr",
+    piInstallDir: "/pi/install",
+    nodeDir: "/node",
+    claudeCli: claudeCliPath,
+    bridgeDir: "/bridge",
+    usageCacheDir: "/usage/cache",
+    signingAgentDir: "/sig/sock",
+    proxyDir: "/net/sock",
+    home: "/home/u",
+    keyDir: "/keys",
+    claudeTokenFile: "/tokens/claude",
+    piAgentFrom: "/pi/agent",
+  });
+  const h = mkHome();
+  const proj = join(h, "myproj");
+  mkdirSync(proj, { recursive: true });
+  const dataDir = join(h, "appdata");
+  const fs = realFs();
+  const claudeCliPath = join(h, "claude-cli");
+  writeFileSync(claudeCliPath, "ELF");
+  // the solo GUARD: without teamDir the table has NO /opt/hw/team row (byte for byte the pin above)
+  const solo = await containerMounts(base(h, proj, dataDir, claudeCliPath), fs);
+  assert.ok(solo.ok && !solo.mounts.some((m) => m.dst === "/opt/hw/team"), "no row 13 without teamDir");
+  // the team table = solo + row 13 LAST
+  const teamDir = join(h, "team-setup");
+  mkdirSync(join(teamDir, "lib"), { recursive: true });
+  const team = await containerMounts({ ...base(h, proj, dataDir, claudeCliPath), teamDir }, fs);
+  assert.ok(team.ok);
+  assert.equal(team.mounts.length, solo.mounts.length + 1, "exactly one more row");
+  for (let k = 0; k < solo.mounts.length; k++) assert.deepEqual(team.mounts[k], solo.mounts[k], `row ${k} unchanged`);
+  const last = team.mounts.at(-1)!;
+  assert.deepEqual(last, { src: realpathSync(teamDir), dst: "/opt/hw/team", ro: true }, "row 13 LAST, realpath'd, read-only");
+  // a SYMLINKED teamDir mounts its realpath
+  const realTeam = join(h, "team-real");
+  mkdirSync(realTeam, { recursive: true });
+  symlinkSync(realTeam, join(h, "team-link"));
+  const linked = await containerMounts({ ...base(h, proj, dataDir, claudeCliPath), teamDir: join(h, "team-link") }, fs);
+  assert.ok(linked.ok && linked.mounts.at(-1)!.src === realpathSync(join(h, "team-link")), "the realpath");
+  // the refusal table: inside the data dir, equal to $HOME, under ~/.ssh, a FILE
+  mkdirSync(join(dataDir, "inside"), { recursive: true });
+  for (const bad of [join(dataDir, "inside"), "/home/u", "/home/u/.ssh/team"]) {
+    const r = await containerMounts({ ...base(h, proj, dataDir, claudeCliPath), teamDir: bad }, fs);
+    assert.ok(!r.ok, `${bad} refuses the mounts`);
+  }
+  writeFileSync(join(h, "team-file"), "x");
+  const fileTeam = await containerMounts({ ...base(h, proj, dataDir, claudeCliPath), teamDir: join(h, "team-file") }, fs);
+  assert.ok(!fileTeam.ok, "a FILE at teamDir refuses");
+  const missingTeam = await containerMounts({ ...base(h, proj, dataDir, claudeCliPath), teamDir: join(h, "team-missing") }, fs);
+  assert.ok(!missingTeam.ok, "a MISSING teamDir refuses (the team mount needs its source)");
+  // the nested-mountpoint rules still hold with the extra row
+  assert.ok(team.mounts.every((m) => m.ro || m.dst === "/cfg/herdr/sessions/sess-a" || m.dst === proj || m.dst === "/home/agent"), "row 13 breaks nothing");
+});

@@ -678,6 +678,43 @@ test("usage.sub answers with the current state and pushes on a change; unsubscri
   assert.equal(a.frames.filter((x) => x.t === "usage" && x.usage.claude?.windows?.["5h"]?.utilization === 0.7).length, 1, "one push for the fresh value, not one per sub");
 });
 
+test("[lc39] every usage frame carries serverNow: the injected clock at ITS send time, per subscriber", async () => {
+  const subs: Set<(u: unknown) => void> = new Set();
+  const usage = { ollama: { state: "unconfigured" }, claude: { state: "unconfigured" } };
+  const fakeUsage = {
+    get: () => usage,
+    poke: () => {},
+    onChange: (cb: (u: unknown) => void) => { subs.add(cb); return () => void subs.delete(cb); },
+    start: () => {}, stop: () => {},
+  };
+  const f = await start({ usage: fakeUsage as unknown as import("./usage.ts").UsageService });
+  f.clock.t = 1_800_000_000_123;
+  const a = await wsOpen(f);
+  a.send({ t: "usage.sub" });
+  const first = await a.waitFor((x) => x.t === "usage", "the initial usage frame");
+  assert.equal(first.serverNow, 1_800_000_000_123, "the initial answer carries the clock");
+  assert.ok(Number.isInteger(first.serverNow));
+  // a later push: the clock moved between the two frames
+  await until(() => subs.size === 1, "subscribed");
+  f.clock.t = 1_800_000_090_456;
+  for (const cb of subs) cb({ ...usage, claude: { state: "stale" } });
+  const push = await a.waitFor((x) => x.t === "usage" && x.usage.claude?.state === "stale", "the push");
+  assert.equal(push.serverNow, 1_800_000_090_456, "the push carries the clock of ITS send time");
+  assert.equal(first.serverNow, 1_800_000_000_123, "the earlier frame is unchanged");
+  // a second subscriber gets its own frame with the (frozen) clock
+  const b = await wsOpen(f);
+  b.send({ t: "usage.sub" });
+  const bFirst = await b.waitFor((x) => x.t === "usage", "the second subscriber's initial frame");
+  assert.equal(bFirst.serverNow, 1_800_000_090_456);
+  await until(() => subs.size === 2, "both subscribed");
+  for (const cb of subs) cb({ ...usage, claude: { state: "ok" } });
+  const aPush = await a.waitFor((x) => x.t === "usage" && x.usage.claude?.state === "ok", "a's push");
+  const bPush = await b.waitFor((x) => x.t === "usage" && x.usage.claude?.state === "ok", "b's push");
+  assert.equal(aPush.serverNow, 1_800_000_090_456);
+  assert.equal(bPush.serverNow, 1_800_000_090_456);
+  assert.ok(a.frames.filter((x) => x.t === "usage").every((x) => Number.isFinite(x.serverNow)), "every usage frame has a finite serverNow");
+});
+
 test("the usage subscription ends when the connection closes (and poke happened on the first sub)", async () => {
   const subs: Set<(u: unknown) => void> = new Set();
   let pokes = 0;

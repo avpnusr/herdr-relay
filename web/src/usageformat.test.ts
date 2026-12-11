@@ -335,3 +335,62 @@ test("the chip changes with the clock alone: the same reading flips from 90 % to
   assert.equal(claudeChip(c, NOW)?.value.startsWith("90%"), true);
   assert.equal(claudeChip(c, NOW + 30_000)?.value, "0% · reset");
 });
+
+// --- [lc39] the next reset: one-shot refresh and the server clock ---
+import { mock } from "node:test";
+import { msUntilNextReset, refreshAtNextReset } from "./usageformat.ts";
+import { nowMs, setServerNow } from "./clock.ts";
+
+const resets = (r5?: number, r7?: number): ClaudeUsage => ({
+  state: "ok", updatedAt: NOW / 1000 - 60,
+  windows: { ...(r5 !== undefined ? { "5h": { utilization: 0.5, resetsAt: r5 } } : {}), ...(r7 !== undefined ? { "7d": { utilization: 0.5, resetsAt: r7 } } : {}) },
+});
+
+test("msUntilNextReset: the earliest FUTURE reset (+250 ms), past ones ignored, never negative", () => {
+  assert.equal(msUntilNextReset(resets(NOW / 1000 + 3600, NOW / 1000 + 60), NOW), 60_250);
+  assert.equal(msUntilNextReset(resets(NOW / 1000 - 5, NOW / 1000 + 86_400), NOW), 86_400_250);
+  assert.equal(msUntilNextReset(resets(NOW / 1000, NOW / 1000 - 1), NOW), undefined, "a reset exactly now has passed");
+  assert.equal(msUntilNextReset(resets(NOW / 1000 + 0.001), NOW), 251);
+});
+
+test("msUntilNextReset: undefined for unconfigured, no windows, no resetsAt or a non-finite one; capped for a far reset", () => {
+  assert.equal(msUntilNextReset({ state: "unconfigured" }, NOW), undefined);
+  assert.equal(msUntilNextReset(resets(), NOW), undefined);
+  assert.equal(msUntilNextReset({ state: "ok", updatedAt: 1, windows: { "5h": { utilization: 0.1 } } }, NOW), undefined);
+  assert.equal(msUntilNextReset(resets(Number.NaN, Number.POSITIVE_INFINITY), NOW), undefined);
+  assert.equal(msUntilNextReset(resets(NOW / 1000 + 90 * 86_400), NOW), 2_147_000_000);
+});
+
+test("refreshAtNextReset: ONE timer at the next reset, no 30 s tick needed; cleanup cancels; nothing to arm gives undefined", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const off = refreshAtNextReset(resets(NOW / 1000 + 100), NOW, () => calls++);
+  assert.ok(off);
+  t.mock.timers.tick(99_000);
+  assert.equal(calls, 0);
+  t.mock.timers.tick(1_250);
+  assert.equal(calls, 1, "fired 100.25 s in, long before a second 30 s tick would matter and not 30 s late");
+  t.mock.timers.tick(200_000);
+  assert.equal(calls, 1, "one shot");
+  const cancelled = refreshAtNextReset(resets(NOW / 1000 + 10), NOW, () => calls++);
+  cancelled?.();
+  t.mock.timers.tick(20_000);
+  assert.equal(calls, 1);
+  assert.equal(refreshAtNextReset({ state: "unconfigured" }, NOW, () => calls++), undefined);
+});
+
+test("a skewed server clock: the chip flips to '0% · reset' at the SERVER's reset time, not the device's", (t) => {
+  const reset = NOW / 1000 + 600; // epoch s on the server clock
+  const c = resets(reset);
+  const serverAt = (msBeforeReset: number) => reset * 1000 - msBeforeReset;
+  t.mock.timers.enable({ apis: ["Date"], now: serverAt(60_000) + 400_000 }); // the DEVICE clock is 400 s fast
+  try {
+    setServerNow(serverAt(60_000)); // the frame says what time it is on the server
+    assert.doesNotMatch(claudeChip(c, nowMs())?.value ?? "", /0% · reset/);
+    assert.match(claudeChip(c, Date.now())?.value ?? "", /0% · reset/, "the raw device clock would have flipped 340 s early");
+    t.mock.timers.tick(59_000); // 1 s before the reset on the server
+    assert.doesNotMatch(claudeChip(c, nowMs())?.value ?? "", /0% · reset/);
+    t.mock.timers.tick(1_000); // the server's reset time
+    assert.match(claudeChip(c, nowMs())?.value ?? "", /0% · reset/);
+  } finally { setServerNow(5_000, 5_000); }
+});

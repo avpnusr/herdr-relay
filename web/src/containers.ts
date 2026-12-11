@@ -27,17 +27,15 @@ export const requestContainersStatus = (): boolean => send({ t: "containers.stat
 /** One fixed text per refusal token (a Record over the shared list: a new token without a text does not compile). Short, no paths. */
 export const WHY_TEXT: Record<ContainerWhy, string> = {
   off: "Container sessions are not enabled on this server.",
-  podman: "Podman is not installed on the server.",
+  podman: "Podman (or its OCI runtime) is missing or too old on the server.",
   rootless: "Podman on the server is not running rootless.",
-  image: "The container image is not built yet. Build it on the server first.",
+  image: "The container image is missing or too old for this feature. Rebuild it on the server.",
   cgroup: "The server's user may not limit container resources (cgroup delegation is missing).",
   uidmap: "The server is missing newuidmap, which rootless containers need.",
   root: "This folder is not allowed for container sessions.",
   git: "The project's .git/config changed since the last container run: review it, then remove and recreate the container session.",
   cap: "The container session limit is reached. Delete one first.",
   mode: "The container mode file is unreadable. Check the server log.",
-  team: "Teams do not run in containers yet.",
-  team_container: "Teams do not run in containers yet.",
   net: "The network proxy is not ready.",
   busy: "The server is busy with another container. Try again in a moment.",
   attach: "Attach picture is not available in container sessions yet.",
@@ -49,22 +47,21 @@ export const containerRefusalText = (why: string | undefined): string | undefine
 
 /**
  * The "Run in a container" row of the New session dialog. Shown only when containers are enabled AND the pre-flight passes (a proxy that is not ready means the option is not reachable:
- * `why: "net"` hides it); disabled with the fixed team text in Team mode; enabled but not ok: no checkbox, a one-line hint with the reason.
+ * `why: "net"` hides it); enabled but not ok: no checkbox, a one-line hint with the reason. A team may run in a container too, so the box is never disabled.
  */
-export function containerChoice(s: ContainersStatus | undefined, team: boolean): { show: boolean; disabled: boolean; text?: string } {
+export function containerChoice(s: ContainersStatus | undefined): { show: boolean; disabled: false; text?: string } {
   if (s === undefined || !s.enabled) return { show: false, disabled: false };
   if (!s.ok) return { show: false, disabled: false, text: WHY_TEXT[s.why ?? "off"] };
-  return team ? { show: true, disabled: true, text: WHY_TEXT.team_container } : { show: true, disabled: false };
+  return { show: true, disabled: false };
 }
 
-/**
- * The ONE rule for the literal `container: true` of a new session (the dialog and Shell both use it): ticked AND the box is offered AND enabled. Team mode = at least one picked role
- * (zero picked roles is a Solo start), which disables the box; no status, a not-ok status or no proxy means no flag.
- */
-export function containerFlag(ticked: boolean, s: ContainersStatus | undefined, roles: readonly string[] | undefined): true | undefined {
-  const c = containerChoice(s, roles !== undefined && roles.length > 0);
-  return ticked && c.show && !c.disabled ? true : undefined;
+/** The ONE rule for the literal `container: true` of a new session (the dialog and Shell both use it): ticked AND the box is offered; no status, a not-ok status or no proxy means no flag. */
+export function containerFlag(ticked: boolean, s: ContainersStatus | undefined): true | undefined {
+  return ticked && containerChoice(s).show ? true : undefined;
 }
+
+/** The extra line of the team confirm screen when the team runs in a container (fixed text, only the count varies). */
+export const teamContainerConfirmText = (agents: number): string => `${agents} agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists.`;
 
 /** Membership in the status list (an array lookup: a session called `constructor` is not a prototype member). */
 export const isContainerSession = (s: ContainersStatus | undefined, name: string): boolean => s !== undefined && s.containerSessions.includes(name);

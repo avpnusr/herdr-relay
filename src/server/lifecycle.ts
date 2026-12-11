@@ -10,14 +10,15 @@ import { childEnv } from "./herdr/env.ts";
 import { isSessionName } from "./ids.ts";
 import type { Audit } from "./audit.ts";
 import type { Config } from "./config.ts";
-import { ERROR_CODES, PROTOCOL, isCwd, type ErrorCode, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import { ERROR_CODES, PROTOCOL, isCwd, type ErrorCode, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import {
   OP_CEILING_MS, TEAM_CEILING, TEAM_GRACE_MS, TEAM_POST_RUN_MS,
   type TeamRequest, type TeamResult, type TeamWhy,
 } from "../shared/team.ts";
 import type { TeamService } from "./team.ts";
 import { teamPreflight } from "./teampreflight.ts";
-import { teamEnv } from "./team.ts";
+import { teamEnv, type TakeToken } from "./team.ts";
+import { teamNamePathWhy } from "./teampreflight.ts";
 import type { ContainerWhy } from "../shared/containers.ts";
 import type { ContainerRuntime, ContainerStart } from "./containerruntime.types.ts";
 import { isAbsolute, join } from "node:path";
@@ -130,6 +131,22 @@ export const teamDeadline = (opEndsAt: number, now: number): number =>
 /** The host's running agents (approximate): the sum of every counts value. */
 export const agentsRunning = (list: readonly { counts: Record<string, number> }[]): number =>
   list.reduce((n, s) => n + Object.values(s.counts).reduce((a, b) => a + b, 0), 0);
+
+/** [lc40] T6, decision 8] the agent-cap count for the team pre-flight: a host session
+ *  counts its tree exactly as `agentsRunning` always did; a RUNNING podman session
+ *  counts the MODE ENTRY's `team` value (a solo = 1) - NEVER the tree, which a hostile
+ *  container could inflate (to block every team start) or under-report; a stopped
+ *  podman session counts 0. `agentsRunning` stays exported and unchanged (host rows). */
+export const agentsRunningWith = (
+  list: readonly { name: string; state: SessionState; counts: Record<string, number> }[],
+  containers: ContainerRuntime | undefined,
+): number =>
+  list.reduce((n, s) => {
+    if (containers !== undefined && containers.mode(s.name) === "podman") {
+      return s.state === "running" ? n + (containers.teamSize?.(s.name) ?? 1) : n;
+    }
+    return n + Object.values(s.counts).reduce((a, b) => a + b, 0);
+  }, 0);
 const MAX_RUNNING = 16;
 const MAX_TOTAL = 64;
 const X_OK = 1; // fs.constants.X_OK on Linux
@@ -582,18 +599,27 @@ export function createLifecycle(deps: {
         await fs.access(resolved, X_OK).catch(() => { throw new Error("bad_request"); });
         guard();
 
-        // [lc35] the container refusals BEFORE anything spawns: off, team_container. The
-        // mode/refused verdicts live in the start path too (a new session may hit a
-        // RECYCLED name with a stale/corrupt entry). team_container fires BEFORE the
-        // team pre-flight: it outranks even 'off'.
+        // [lc35] the container refusals BEFORE anything spawns: off. The mode/refused
+        // verdicts live in the start path too (a new session may hit a RECYCLED name
+        // with a stale/corrupt entry).
+        // [lc40] T6, decision 2] a HOST new (solo or team) on a directory that overlaps
+        // (either direction, path boundary) a container session's dir refuses with the
+        // bare code + the audit reason: the host code (team pre-flight lstat/git, the
+        // host script, host pi) must never run on a tree a container controls.
         if (req.container === true) {
           if (containers === undefined) refuse("bad_request", "off", true);
-          if (req.team !== undefined) refuse("bad_request", "team_container", true); // begin is never called
+        } else if (containers?.overlapsDir?.(resolved) === true) {
+          audit.log("session_new_refused", { name: req.name, reason: "overlap" }, fp);
+          throw new Error("bad_request");
         }
 
         // --- the team pre-flight (start team spec): every foreseeable refusal happens HERE,
         // BEFORE the server exists, so a refusal leaves no unit, no session, no budget spent.
         // (Arms only the 250 ms guard: nothing was started.)
+        // [lc40] T6] a CONTAINER team runs the PURE name/path rules only (teamNamePathWhy):
+        // the host lstat/git half of teamPreflight must NEVER touch the project dir - the
+        // .herdr-team/git questions become in-container script failures after the session
+        // exists (spec 4.1, Review Focus 1: a throwing lstat/git seam proves the skip)
         let teamReq: TeamRequest | undefined;
         if (req.team !== undefined) {
           teamReq = req.team;
@@ -601,19 +627,28 @@ export function createLifecycle(deps: {
           const prep = await teamSvcRef!.prepare(teamReq.roles);
           guard();
           if (!prep.ok) refuse("bad_request", prep.why);
-          const why = await teamPreflight({ name: req.name, dir: resolved, uid: process.getuid?.() ?? 0, env: teamEnv(env, cfg) });
+          const why = req.container === true
+            ? teamNamePathWhy(req.name, resolved)
+            : await teamPreflight({ name: req.name, dir: resolved, uid: process.getuid?.() ?? 0, env: teamEnv(env, cfg) });
           guard();
           if (why !== undefined) refuse("bad_request", why);
           const cap = cfg.teamAgentCap; // the config key (0 = the resource guard is off)
-          if (cap > 0 && agentsRunning(hub.sessions()) + (prep as { roles: string[] }).roles.length + 1 > cap) refuse("limit", "cap");
+          if (cap > 0 && agentsRunningWith(hub.sessions(), containers) + (prep as { roles: string[] }).roles.length + 1 > cap) refuse("limit", "cap");
           teamReq = { roles: (prep as { roles: string[] }).roles }; // canonicalised: what the confirm screen showed
         }
 
         // the ownership proof needs unified cgroup v2: without it nothing may spawn
         if (!cgroupV2()) throw new Error("failed");
         // the rate is taken LAST (after every other gate, still before anything spawns):
-        // a refused name/path/cap/prepare consumes no budget (review cleanup)
-        if (teamReq !== undefined && teamSvcRef !== undefined && !teamSvcRef.take(fp)) refuse("limit", "rate");
+        // a refused name/path/cap/prepare consumes no budget (review cleanup).
+        // [lc40] T5-FIX m4/T6] the take answers a TOKEN; a BEGIN refusal refunds exactly
+        // THAT token once (never a later failure)
+        let teamTaken: TakeToken | undefined;
+        if (teamReq !== undefined) {
+          if (teamSvcRef === undefined) refuse("bad_request", "off");
+          teamTaken = teamSvcRef!.take(fp);
+          if (teamTaken === undefined) refuse("limit", "rate");
+        }
         h.step("server");
         h.emit({ step: "server" });
         const unit = cli.unitNameFor(req.name, rand);
@@ -624,8 +659,13 @@ export function createLifecycle(deps: {
         let c: ContainerStart | undefined;
         if (req.container === true) {
           try {
-            c = await containers!.begin({ kind: "new", name: req.name, unit, cwd: resolved, fp });
+            // [lc40] T6] a team begin carries the AGENT count (lead + workers); the capability
+            // gate has already run inside begin (T5) - every refusal lands before any state
+            c = await containers!.begin({ kind: "new", name: req.name, unit, cwd: resolved, fp, ...(teamReq !== undefined ? { team: teamReq.roles.length + 1 } : {}) });
           } catch (err) {
+            // [lc40] T6, Review Focus 4] the budget slot is refunded ONLY here: a begin
+            // refusal happened before anything spawned - never in the later failed()/rollback
+            if (teamTaken !== undefined) teamSvcRef?.refund(teamTaken);
             throw Object.assign(err as Error, { container: true }); // [T7-fix m1] the discriminator rides the why channel
           }
         }
@@ -751,7 +791,10 @@ export function createLifecycle(deps: {
               });
               let run: Awaited<ReturnType<TeamService["start"]>> | undefined;
               try {
-                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt() });
+                // [lc40] T6] a CONTAINER session hands the run to the exec runner (spec 4.1:
+                // a missing execTeam = the runner answering undefined = script_failed; the
+                // late marker and the prep are TeamService's own, unchanged)
+                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
               } finally {
                 theRun = run !== undefined && "late" in run ? undefined : run; // (only a real Run is abortable)
                 teamAbort.delete(req.name); // (the pending entry hands over to the run entry below)
@@ -780,9 +823,11 @@ export function createLifecycle(deps: {
             result.reason = "script_failed"; // the step NEVER throws: the op still ends done
           }
           // the audit line: fixed fields only, never a path or an argument line
+          // [lc40] T6] container: 1 ONLY for a container session (the host line is byte for byte)
           audit.log("team_start", {
             name: req.name, workers, started: result.started, failed: result.failed.length,
             reason: result.reason ?? "none", roles: roles.join(","),
+            ...(req.container === true ? { container: 1 } : {}),
           }, fp);
           return { team: result };
         }

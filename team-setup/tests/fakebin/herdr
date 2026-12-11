@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Fake herdr for tests/test-plan.sh: records every call and answers in the real herdr 0.9.5 JSON shapes.
+# Plan mode (FAKE_DIR unset): read-only queries only, anything else is refused (exit 97).
+# Fixture mode (FAKE_DIR set): a tiny stateful herdr. $FAKE_DIR/pane/<id with : -> _> holds a pane object,
+# $FAKE_DIR/agent/<name> an agent object; tab create / pane split / agent start / pane close change them.
+# Failure switches: FAKE_FAIL_SPLIT=N (the Nth split fails), FAKE_FAIL_AGENT=<name>, FAKE_FAIL_CLOSE=<pane id>, FAKE_FAIL_SEND=1.
+log="${FAKE_HERDR_LOG:?FAKE_HERDR_LOG not set}"
+printf 'env[HERDR_SESSION=%s HERDR_PANE_ID=%s] %s\n' "${HERDR_SESSION-}" "${HERDR_PANE_ID-}" "$*" >> "$log"
+[ "${1-}" = "--version" ] && { echo "herdr 0.9.5"; exit 0; }
+if [ "${1-}" = "--session" ]; then shift 2; fi
+fd="${FAKE_DIR-}"
+err() { printf '{"error":{"code":"%s","message":"fake"},"id":"cli"}\n' "$1"; exit "${2:-1}"; }
+pf() { printf '%s/pane/%s' "$fd" "${1//:/_}"; }
+next() { local n; n=$(( $(cat "$fd/seq" 2>/dev/null || echo 1) + 1 )); echo "$n" > "$fd/seq"; echo "$n"; }
+newpane() { # tab_id -> prints pane id; creates the pane file
+  local n; n="$(next)"; printf '{"pane_id":"w1:p%s","tab_id":"%s","terminal_id":"term_%s","workspace_id":"w1","cwd":"%s"}\n' "$n" "$1" "$n" "${FAKE_CWD:-/tmp}" > "$(pf "w1:p$n")"; echo "w1:p$n"
+}
+case "$*" in
+  "status --json") echo '{"server":{"running":true,"status":"running"}}'; exit 0 ;;
+  "session list --json") echo '{"sessions":[{"default":true,"name":"default","running":true}]}'; exit 0 ;;
+  "workspace list") echo '{"id":"cli:workspace:list","result":{"type":"workspace_list","workspaces":[{"workspace_id":"w1","label":"x","focused":true}]}}'; exit 0 ;;
+esac
+if [ -z "$fd" ]; then # plan mode
+  case "$*" in
+    "pane get "*) printf '{"id":"cli:pane:get","result":{"pane":{"pane_id":"%s","cwd":"%s","workspace_id":"w1","tab_id":"w1:t1","terminal_id":"term_x"},"type":"pane_info"}}\n' "${3-w1:p1}" "${FAKE_CWD:-/tmp}"; exit 0 ;;
+    "agent list") echo '{"id":"cli:agent:list","result":{"agents":[],"type":"agent_list"}}'; exit 0 ;;
+    "agent get "*) err agent_not_found ;;
+    *) err fake_refused 97 ;;
+  esac
+fi
+case "$*" in
+  "pane get "*) [ -f "$(pf "$3")" ] || err pane_not_found; printf '{"id":"cli:pane:get","result":{"pane":%s,"type":"pane_info"}}\n' "$(cat "$(pf "$3")")" ;;
+  "agent get "*) [ -f "$fd/agent/$3" ] || err agent_not_found; printf '{"id":"cli:agent:get","result":{"agent":%s,"type":"agent_info"}}\n' "$(cat "$fd/agent/$3")" ;;
+  "agent list") printf '{"id":"cli:agent:list","result":{"agents":%s,"type":"agent_list"}}\n' "$(cat "$fd"/agent/* 2>/dev/null | jq -s '.')" ;;
+  "tab create "*)
+    n="$(next)"; tab="w1:t$n"; p="$(newpane "$tab")"
+    printf '{"id":"cli:tab:create","result":{"root_pane":%s,"tab":{"tab_id":"%s","label":"x"},"type":"tab_created"}}\n' "$(cat "$(pf "$p")")" "$tab" ;;
+  "pane split "*)
+    c=$(( $(cat "$fd/splits" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$fd/splits"
+    [ "$c" = "${FAKE_FAIL_SPLIT-}" ] && err split_failed
+    [ -f "$(pf "$3")" ] || err pane_not_found
+    p="$(newpane "$(jq -r .tab_id "$(pf "$3")")")"
+    printf '{"id":"cli:pane:split","result":{"pane":%s,"type":"pane_info"}}\n' "$(cat "$(pf "$p")")" ;;
+  "agent start "*)
+    name="$3"; pane=""; prev=""; for a in "$@"; do [ "$prev" = --pane ] && pane="$a"; prev="$a"; done
+    [ "$name" = "${FAKE_FAIL_AGENT-}" ] && err timeout
+    [ -f "$(pf "$pane")" ] || err pane_not_found
+    printf '{"name":"%s","pane_id":"%s","agent_status":"idle"}\n' "$name" "$pane" > "$fd/agent/$name"
+    printf '{"id":"cli:agent:start","result":{"agent":%s,"type":"agent_started"}}\n' "$(cat "$fd/agent/$name")" ;;
+  "pane close "*)
+    [ "$3" = "${FAKE_FAIL_CLOSE-}" ] && err close_failed
+    [ -f "$(pf "$3")" ] || err pane_not_found
+    rm -f "$(pf "$3")"; for f in "$fd"/agent/*; do [ -f "$f" ] && [ "$(jq -r .pane_id "$f")" = "$3" ] && rm -f "$f"; done
+    echo '{"id":"cli:pane:close","result":{"type":"ok"}}' ;;
+  "pane send-text "*|"pane send-keys "*) [ -z "${FAKE_FAIL_SEND-}" ] || err send_failed; echo '{"result":{"type":"ok"}}' ;;
+  "pane read "*) echo 'user@host:~$ ' ;;
+  *) err fake_refused 97 ;;
+esac

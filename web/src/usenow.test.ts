@@ -7,7 +7,8 @@ const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 test("source: useNow re-reads the time on an interval and gives a refresh; StatusBar and both usage controls of the Settings panel use it (no copy of the interval, no Date.now() at render in the usage controls)", () => {
   const hook = read("useNow.ts");
   assert.match(hook, /export function useNow\(intervalMs: number\): \[number, \(\) => void\]/);
-  assert.match(hook, /setInterval\(\(\) => setNow\(Date\.now\(\)\), intervalMs\)/);
+  assert.match(hook, /setInterval\(\(\) => setNow\(nowMs\(\)\), intervalMs\)/);
+  assert.doesNotMatch(hook, /Date\.now/, "the server clock only (clock.ts)");
   assert.match(hook, /return \(\) => clearInterval\(t\)/);
   const bar = read("StatusBar.tsx");
   assert.match(bar, /const \[now, refreshNow\] = useNow\(30_000\)/);
@@ -18,4 +19,9 @@ test("source: useNow re-reads the time on an interval and gives a refresh; Statu
   assert.doesNotMatch(panel.slice(panel.indexOf("function ClaudeUsageControl"), panel.indexOf("/** The alert delay")), /Date\.now\(\)/);
   assert.match(panel, /import \{[^}]*localTime[^}]*\} from "\.\/usageformat\.ts"/, "one reset-time format, from usageformat.ts");
   assert.doesNotMatch(panel, /const localTime = /);
+});
+
+test("source: the status bar arms the one-shot at the next reset, the store feeds the server clock before the usage signal", () => {
+  assert.match(read("StatusBar.tsx"), /useEffect\(\(\) => refreshAtNextReset\(u\.claude, nowMs\(\), refreshNow\), \[u\.claude, now\]\)/);
+  assert.match(read("store.ts"), /if \(isUsage\(m\.usage\)\) \{ setServerNow\(m\.serverNow\); usage\.set\(m\.usage\); \}/);
 });

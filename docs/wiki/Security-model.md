@@ -64,6 +64,7 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.config/herdr-webui/settings.json` | the settings you change in the web UI ([the list](Settings-palettes-and-backgrounds.md)) | `0600`, written by the service |
 | `~/.config/herdr-webui/vapid.json`, `push.json` | the push signing key pair; the subscribed devices (at most 20) | `0600`; the store is tied to the token and emptied by `rotate` plus a restart |
 | the file named by `ollamaKeyFile` | your Ollama API key | you create it; the service only reads it and sends it to `https://ollama.com` |
+| the file named by `claudeCredentialsFile` | your Claude subscription OAuth token (Claude Code's own credentials file, `~/.claude/.credentials.json`) | read-only: the service reads it (your own file, mode exactly `0600`, at most 64 KiB), sends the token only to `https://api.anthropic.com` and **never** refreshes it, never writes to `~/.claude` and never logs it |
 | `~/.cache/herdr-webui/claude-usage.json`, `ollama-usage.json` | usage numbers only | numbers, no tokens |
 | `~/.local/share/herdr-webui/activity/events.jsonl` | the activity log (kind, outcome, ids; the newest 500 events, the file holds at most 1000 lines) | `0600`, directory `0700`; no terminal text, no paths |
 | `~/.local/share/herdr-webui/ideas/<session>.jsonl` | the ideas lists | `0600`, directory `0700` |
@@ -72,6 +73,8 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.local/share/herdr-webui/session-backends.json` and `container-*` | container session records and per-session files | `0600` / `0700`, outside every container mount |
 
 All of it sits in your own home directory, so **anything that runs as your user can read it**. That is the model: see below.
+
+**The Claude poll checks one TLS switch.** If `NODE_TLS_REJECT_UNAUTHORIZED` is `0` in the service's environment, the poll refuses to run: it reads no secret and sends nothing. `NODE_EXTRA_CA_CERTS` and a custom TLS dispatcher are out of scope; the poll uses Node's defaults and the system's trust store.
 
 ## What a stolen login can do
 

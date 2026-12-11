@@ -49,6 +49,9 @@ done
 if [ "$restarted" = yes ]; then ok "a killed forwarder is restarted by entry.sh"; else bad "the forwarder did not come back"; fi
 if [ "$(podman exec "$c" id -u)" = "$uid" ]; then ok "runs as the host uid ($uid)"; else bad "wrong uid"; fi
 if [ "$(podman exec "$c" sh -c 'grep CapEff /proc/self/status | tr -d "[:space:]"')" = "CapEff:0000000000000000" ]; then ok "no capabilities"; else bad "capabilities present"; fi
+if podman exec "$c" jq --version >/dev/null 2>&1; then ok "jq is installed"; else bad "jq is missing"; fi
+if podman exec "$c" test -x /usr/local/bin/team-run.sh; then ok "team-run.sh is installed and executable"; else bad "team-run.sh is missing or not executable"; fi
+if [ "$(podman image inspect "$img" --format '{{index .Config.Labels "herdr-webui.image-rev"}}' 2>/dev/null)" = 2 ]; then ok "image label herdr-webui.image-rev=2"; else bad "image label herdr-webui.image-rev is not 2"; fi
 podman rm -f -t 2 "$c" >/dev/null 2>&1
 podman run --rm --name "$c-bad" "${flags[@]}" "$img" /usr/local/bin/entry.sh '../x' >/dev/null 2>&1
 rc=$?

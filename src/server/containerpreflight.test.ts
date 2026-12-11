@@ -49,6 +49,8 @@ const setup = (state: Record<string, unknown>) => {
     roots: ["/home/u/dev"],
     limits: { memory: "2g", cpus: 2, pids: 256 },
     maxSessions: 4,
+    teamLimits: { memory: "8g", cpus: 4, pids: 4096 },
+    maxTeamSessions: 1,
     credentials: { piAgentFrom: "/h/.pi/agent", piInstallDir: "/h/.pi/agent/install", nodeDir: "/h/n", bridgeDir: "/h/b", claudeTokenFile: "/h/t", keyDir: "/h/k" },
     signingAgentDir: "/h/s",
     allow: [],

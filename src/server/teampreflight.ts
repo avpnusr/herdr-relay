@@ -76,6 +76,15 @@ const runGit = (args: string[], env: NodeJS.ProcessEnv, deadlineMs: number): Pro
 export const PREFLIGHT_GIT_ARGS = (dir: string): string[] =>
   ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", dir, "ls-files", "--", ".herdr-team"];
 
+/** [lc40] T5] The PURE team name/path rules, exported for the container-team path
+ *  (the lifecycle calls them for a container session where the lstat/git half of the
+ *  pre-flight must never touch the project). */
+export function teamNamePathWhy(name: string, dir: string): "name" | "path" | undefined {
+  if (name.length > TEAM_NAME_MAX) return "name";
+  if (!TEAM_PATH_RE.test(dir)) return "path";
+  return undefined;
+}
+
 export async function teamPreflight(o: {
   name: string;
   dir: string;
@@ -85,9 +94,9 @@ export async function teamPreflight(o: {
   gitDeadlineMs?: number; // default GIT_DEADLINE_MS
   env: NodeJS.ProcessEnv;
 }): Promise<PreflightWhy | undefined> {
-  // 1. the team-only name cap and path rule
-  if (o.name.length > TEAM_NAME_MAX) return "name";
-  if (!TEAM_PATH_RE.test(o.dir)) return "path";
+  // 1. the team-only name cap and path rule (the PURE half, [lc40] T5] teamNamePathWhy)
+  const pure = teamNamePathWhy(o.name, o.dir);
+  if (pure !== undefined) return pure;
   const fs = o.fs ?? {
     lstat: async (p: string) => {
       const st = await lstat(p);

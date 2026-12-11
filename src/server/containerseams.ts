@@ -81,7 +81,7 @@ export const mkRunner = (o: { bin: string; env: NodeJS.ProcessEnv; podmanHome?: 
   const bin = o.bin;
   const env = { ...childEnv(o.env), ...(o.podmanHome !== undefined ? { HOME: o.podmanHome } : {}) };
   if (!bin.startsWith("/") || bin.includes("..")) return async () => ({ code: 1, stdout: "" }); // [T17-fix2 nit] the absolute-binary assertion is the runner's own
-  return async (args: string[]): Promise<{ code: number; stdout: string }> =>
+  return async (args: readonly string[]): Promise<{ code: number; stdout: string }> =>
     new Promise((resolve) => {
       let out = "";
       let done = false;

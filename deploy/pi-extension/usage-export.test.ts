@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeWindows, readHeaders, register, type PiLike } from "./usage-export.ts";
+import { readHeaders, register, type PiLike } from "./usage-export.ts";
 
 const dirs: string[] = [];
 const fakeHome = mkdtempSync(join(tmpdir(), "hw-ext-home-"));
@@ -156,50 +156,7 @@ test("merge: an event with only the 5h window keeps the 7d window of the file (w
   assert.equal(s.windows["7d"].utilization, 0.995);
 });
 
-test("mergeWindows: a window without a readAt falls back to the file's updatedAt; the kept window gets it written", () => {
-  const prev = { updatedAt: NOW_S - 100, windows: { "7d": { utilization: 0.9, resetsAt: NOW_S + 86_400 } } };
-  assert.deepEqual(mergeWindows(prev, { windows: {} }, NOW_S), { "7d": { utilization: 0.9, resetsAt: NOW_S + 86_400, readAt: NOW_S - 100 } });
-});
-
-test("mergeWindows drops a kept window whose reset is past, beyond the cap, missing, or whose reading is of another window", () => {
-  const w = (k: "5h" | "7d", resetsAt: number | undefined, readAt: number): any => ({
-    updatedAt: NOW_S, windows: { [k]: { utilization: 0.9, ...(resetsAt !== undefined ? { resetsAt } : {}), readAt } },
-  });
-  const kept = (p: any): boolean => Object.keys(mergeWindows(p, { windows: {} }, NOW_S)).length > 0;
-  // 5h: the reachable edge is now + 5 h (+ 5 min of skew): a reading cannot be from the future, so the
-  // belongs-to-window rule binds before the 6 h cap does; the cap stays as defense in depth
-  assert.ok(kept(w("5h", NOW_S + 5 * 3600, NOW_S)));
-  assert.ok(kept(w("5h", NOW_S + 5 * 3600 + 300, NOW_S + 300)));
-  assert.ok(!kept(w("5h", NOW_S + 5 * 3600 + 1, NOW_S)), "read before the window began");
-  assert.ok(!kept(w("5h", NOW_S + 6 * 3600 + 1, NOW_S + 3600)), "beyond the cap (and a future reading)");
-  assert.ok(!kept(w("5h", NOW_S, NOW_S)), "reset == now: over");
-  assert.ok(!kept(w("5h", NOW_S - 1, NOW_S)), "reset in the past");
-  assert.ok(!kept(w("5h", undefined, NOW_S)), "no reset");
-  // 7d: cap 8 days; a planted window ending in 20 days or in 2100 is never kept
-  assert.ok(kept(w("7d", NOW_S + 7 * 86_400, NOW_S)));
-  assert.ok(!kept(w("7d", NOW_S + 7 * 86_400 + 1, NOW_S)), "read before the window began");
-  assert.ok(!kept(w("7d", NOW_S + 8 * 86_400 + 1, NOW_S + 86_400)));
-  assert.ok(!kept(w("7d", NOW_S + 20 * 86_400, NOW_S)));
-  assert.ok(!kept(w("7d", 4_102_444_800, NOW_S)), "year 2100");
-  assert.ok(!kept(w("7d", 1e300, NOW_S)));
-  // the reading must belong to the window: readAt >= resetsAt - windowLength
-  assert.ok(kept(w("7d", NOW_S + 86_400, NOW_S + 86_400 - 7 * 86_400)));
-  assert.ok(!kept(w("7d", NOW_S + 86_400, NOW_S + 86_400 - 7 * 86_400 - 1)), "read before the window began");
-  assert.ok(!kept(w("5h", NOW_S + 3600, NOW_S + 3600 - 5 * 3600 - 1)));
-  // a fresh event window always wins over the old one and gets readAt = now
-  const both = mergeWindows(w("5h", NOW_S + 3600, NOW_S), { windows: { "5h": { utilization: 0.2, resetsAt: NOW_S + 7200 } } }, NOW_S + 5);
-  assert.deepEqual(both, { "5h": { utilization: 0.2, resetsAt: NOW_S + 7200, readAt: NOW_S + 5 } });
-  assert.deepEqual(mergeWindows(undefined, { windows: {} }, NOW_S), {});
-});
-
-test("mergeWindows drops a kept window whose reading lies in the FUTURE (a planted updatedAt/readAt never survives a rewrite)", () => {
-  const kept = (p: unknown): boolean => Object.keys(mergeWindows(p as never, { windows: {} }, NOW_S)).length > 0;
-  // the repro: updatedAt 3 days ahead, a 7d window ending in 7 days, no readAt (the updatedAt fallback is used)
-  assert.ok(!kept({ updatedAt: NOW_S + 3 * 86_400, windows: { "7d": { utilization: 1, resetsAt: NOW_S + 7 * 86_400 } } }));
-  assert.ok(!kept({ updatedAt: NOW_S, windows: { "7d": { utilization: 1, resetsAt: NOW_S + 7 * 86_400, readAt: NOW_S + 3 * 86_400 } } }), "a future readAt");
-  assert.ok(!kept({ updatedAt: NOW_S, windows: { "5h": { utilization: 1, resetsAt: NOW_S + 3600, readAt: NOW_S + 301 } } }), "5 minutes plus one second ahead");
-  assert.ok(kept({ updatedAt: NOW_S, windows: { "5h": { utilization: 1, resetsAt: NOW_S + 3600, readAt: NOW_S + 300 } } }), "5 minutes of clock skew are tolerated");
-  // and through the hook: the planted window is not kept in the rewritten file
+test("the hook drops a kept window whose reading lies in the FUTURE (a planted updatedAt never survives a rewrite)", () => {
   const dir = tmp();
   const file = join(dir, "claude-usage.json");
   put(file, { updatedAt: NOW_S + 3 * 86_400, windows: { "7d": { utilization: 1, resetsAt: NOW_S + 7 * 86_400 } } });
@@ -282,6 +239,6 @@ test("source: no env variable is read, no u > 1 heuristic, only the headers' num
   assert.ok(!/process\.env/.test(src), "no environment access");
   assert.ok(!/u\s*>\s*1\b/.test(src), "the percent heuristic is gone");
   assert.ok(!/representative/i.test(src), "representativeClaim is not written");
-  assert.deepEqual([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1]), ["node:fs", "node:crypto", "node:path", "node:os", "../lib/readbounded.ts", "../../src/shared/quotaguard.ts", "../../src/shared/usage.ts", "../../src/shared/usage.ts", "./paths.ts"]);
+  assert.deepEqual([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1]), ["node:fs", "node:crypto", "node:path", "node:os", "../lib/readbounded.ts", "../../src/shared/usage.ts", "../../src/shared/usage.ts", "./paths.ts"]);
   assert.ok(!/\b(6|8|5|7)\s*\*\s*(3600|86_?400)/.test(src), "the caps and window lengths come from quotaguard.ts, no copy");
 });

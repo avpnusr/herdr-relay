@@ -20,7 +20,7 @@ const READ_CAP = 1024 * 1024; // a bigger mode file is corrupt, never read whole
 const TEMP_AGE_MS = 10 * 60_000; // a torn temp is swept once older than this
 const TEMP_RE = /^\.session-backends\.[0-9a-f]+\.tmp$/;
 
-export type ModeEntry = { backend: "podman"; dir: string; gitSha?: string; gitIno?: string; hadGit?: boolean; gitTamper?: boolean; unit?: string; gitUnverified?: boolean }; // + [T9-fix2 M1c] gitUnverified = a stop whose scan could not run (the unit would not die): PERSISTED, the next START scans first // the START record: sha256(.git/config), the .git dir <realpath>|<ino>, whether .git existed; [T9b t2] gitTamper = the STOP-side guard verdict, persisted so the NEXT start refuses why:'git'; [T9-fix m4] unit = the systemd unit of the LAST start, so stopUnit/stopped work from the entry alone after a web-UI restart
+export type ModeEntry = { backend: "podman"; dir: string; gitSha?: string; gitIno?: string; hadGit?: boolean; gitTamper?: boolean; unit?: string; gitUnverified?: boolean; team?: number }; // + [T9-fix2 M1c] gitUnverified = a stop whose scan could not run (the unit would not die): PERSISTED, the next START scans first // the START record: sha256(.git/config), the .git dir <realpath>|<ino>, whether .git existed; [T9b t2] gitTamper = the STOP-side guard verdict, persisted so the NEXT start refuses why:'git'; [T9-fix m4] unit = the systemd unit of the LAST start, so stopUnit/stopped work from the entry alone after a web-UI restart; [lc40] T3] team = the agent count (lead + workers, integer 2..17) of a TEAM container session, absent = solo - the runtime sets it EXPLICITLY (gitguard's fresh-baseline branch rebuilds the entry without unknown keys)
 
 export interface SessionModes {
   /** "ok" also for a MISSING file; "corrupt" refuses every start until the operator fixes the file. */
@@ -131,16 +131,17 @@ export function createSessionModes(o: { home: string; now?: () => number; log(ev
       const e = value as Record<string, unknown>;
       const keys = Object.keys(e);
       if (e.backend !== "podman" || typeof e.dir !== "string" || !MOUNT_PATH_RE.test(e.dir) || resolve(e.dir) !== e.dir) { markCorrupt(); return; } // normalised, no /a/./b
-      if (keys.length === 2 && e.gitSha === undefined && e.gitIno === undefined && e.hadGit === undefined && e.gitTamper === undefined && e.unit === undefined && e.gitUnverified === undefined) { entries.set(name, { backend: "podman", dir: e.dir }); continue; }
+      if (keys.length === 2 && e.gitSha === undefined && e.gitIno === undefined && e.hadGit === undefined && e.gitTamper === undefined && e.unit === undefined && e.gitUnverified === undefined && e.team === undefined) { entries.set(name, { backend: "podman", dir: e.dir }); continue; }
       const hasGitSha = typeof e.gitSha === "string" && /^[0-9a-f]{64}$/.test(e.gitSha);
       const hasGitIno = typeof e.gitIno === "string" && /^\/[^\n]*\|[0-9]+$/.test(e.gitIno); // <realpath>|<ino>
       const hasHadGit = typeof e.hadGit === "boolean";
       const hasTamper = typeof e.gitTamper === "boolean";
       const hasUnit = typeof e.unit === "string" && /^herdr-webui-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}\.service$/.test(e.unit); // [T9-fix m4] the exact unit shape
       const hasUnverified = typeof e.gitUnverified === "boolean";
-      const nOpt = [e.gitSha !== undefined, e.gitIno !== undefined, e.hadGit !== undefined, e.gitTamper !== undefined, e.unit !== undefined, e.gitUnverified !== undefined].filter(Boolean).length;
-      if (keys.length !== 2 + nOpt || (e.gitSha !== undefined && !hasGitSha) || (e.gitIno !== undefined && !hasGitIno) || (e.hadGit !== undefined && !hasHadGit) || (e.gitTamper !== undefined && !hasTamper) || (e.unit !== undefined && !hasUnit) || (e.gitUnverified !== undefined && !hasUnverified)) { markCorrupt(); return; }
-      entries.set(name, { backend: "podman", dir: e.dir, ...(hasGitSha ? { gitSha: e.gitSha as string } : {}), ...(hasGitIno ? { gitIno: e.gitIno as string } : {}), ...(hasHadGit ? { hadGit: e.hadGit as boolean } : {}), ...(hasTamper ? { gitTamper: e.gitTamper as boolean } : {}), ...(hasUnit ? { unit: e.unit as string } : {}), ...(hasUnverified ? { gitUnverified: e.gitUnverified as boolean } : {}) });
+      const hasTeam = typeof e.team === "number" && Number.isSafeInteger(e.team) && e.team >= 2 && e.team <= 17; // [lc40] T3] integer 2..17 (lead + up to 16 workers)
+      const nOpt = [e.gitSha !== undefined, e.gitIno !== undefined, e.hadGit !== undefined, e.gitTamper !== undefined, e.unit !== undefined, e.gitUnverified !== undefined, e.team !== undefined].filter(Boolean).length;
+      if (keys.length !== 2 + nOpt || (e.gitSha !== undefined && !hasGitSha) || (e.gitIno !== undefined && !hasGitIno) || (e.hadGit !== undefined && !hasHadGit) || (e.gitTamper !== undefined && !hasTamper) || (e.unit !== undefined && !hasUnit) || (e.gitUnverified !== undefined && !hasUnverified) || (e.team !== undefined && !hasTeam)) { markCorrupt(); return; }
+      entries.set(name, { backend: "podman", dir: e.dir, ...(hasGitSha ? { gitSha: e.gitSha as string } : {}), ...(hasGitIno ? { gitIno: e.gitIno as string } : {}), ...(hasHadGit ? { hadGit: e.hadGit as boolean } : {}), ...(hasTamper ? { gitTamper: e.gitTamper as boolean } : {}), ...(hasUnit ? { unit: e.unit as string } : {}), ...(hasUnverified ? { gitUnverified: e.gitUnverified as boolean } : {}), ...(hasTeam ? { team: e.team as number } : {}) });
     }
   };
 
@@ -194,11 +195,11 @@ export function createSessionModes(o: { home: string; now?: () => number; log(ev
     set: (name, e) => {
       if (corrupt) return "failed";
       if (!isSessionName(name) || e.backend !== "podman" || typeof e.dir !== "string" || !MOUNT_PATH_RE.test(e.dir) || resolve(e.dir) !== e.dir) return "failed";
-      const allowed = new Set(["backend", "dir", "gitSha", "gitIno", "hadGit", "gitTamper", "unit", "gitUnverified"]); // [T9b t2] the persisted verdict; [T9-fix m4] the unit of the last start
+      const allowed = new Set(["backend", "dir", "gitSha", "gitIno", "hadGit", "gitTamper", "unit", "gitUnverified", "team"]); // [T9b t2] the persisted verdict; [T9-fix m4] the unit of the last start; [lc40] T3] the team profile
       if (Object.keys(e).some((k) => !allowed.has(k))) return "failed"; // exactly the allowed keys
-      if (e.gitSha !== undefined && (typeof e.gitSha !== "string" || !/^[0-9a-f]{64}$/.test(e.gitSha)) || e.gitIno !== undefined && (typeof e.gitIno !== "string" || !/^\/[^\n]*\|[0-9]+$/.test(e.gitIno)) || e.hadGit !== undefined && typeof e.hadGit !== "boolean" || e.gitTamper !== undefined && typeof e.gitTamper !== "boolean" || e.unit !== undefined && (typeof e.unit !== "string" || !/^herdr-webui-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}\.service$/.test(e.unit)) || e.gitUnverified !== undefined && typeof e.gitUnverified !== "boolean") return "failed";
+      if (e.gitSha !== undefined && (typeof e.gitSha !== "string" || !/^[0-9a-f]{64}$/.test(e.gitSha)) || e.gitIno !== undefined && (typeof e.gitIno !== "string" || !/^\/[^\n]*\|[0-9]+$/.test(e.gitIno)) || e.hadGit !== undefined && typeof e.hadGit !== "boolean" || e.gitTamper !== undefined && typeof e.gitTamper !== "boolean" || e.unit !== undefined && (typeof e.unit !== "string" || !/^herdr-webui-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}\.service$/.test(e.unit)) || e.gitUnverified !== undefined && typeof e.gitUnverified !== "boolean" || e.team !== undefined && (typeof e.team !== "number" || !Number.isSafeInteger(e.team) || e.team < 2 || e.team > 17)) return "failed";
       const prev = entries.get(name);
-      entries.set(name, { backend: "podman", dir: e.dir, ...(e.gitSha !== undefined ? { gitSha: e.gitSha } : {}), ...(e.gitIno !== undefined ? { gitIno: e.gitIno } : {}), ...(e.hadGit !== undefined ? { hadGit: e.hadGit } : {}), ...(e.gitTamper !== undefined ? { gitTamper: e.gitTamper } : {}), ...(e.unit !== undefined ? { unit: e.unit } : {}), ...(e.gitUnverified !== undefined ? { gitUnverified: e.gitUnverified } : {}) });
+      entries.set(name, { backend: "podman", dir: e.dir, ...(e.gitSha !== undefined ? { gitSha: e.gitSha } : {}), ...(e.gitIno !== undefined ? { gitIno: e.gitIno } : {}), ...(e.hadGit !== undefined ? { hadGit: e.hadGit } : {}), ...(e.gitTamper !== undefined ? { gitTamper: e.gitTamper } : {}), ...(e.unit !== undefined ? { unit: e.unit } : {}), ...(e.gitUnverified !== undefined ? { gitUnverified: e.gitUnverified } : {}), ...(e.team !== undefined ? { team: e.team } : {}) });
       const r = persist();
       if (r === "failed") {
         if (prev === undefined) entries.delete(name); // nothing changed in memory either

@@ -153,6 +153,7 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 - The real script's `roles --json` under the service's `PATH` (`jq`, `bash` 4.4 or newer, `pi` on `sessionPath`).
 - A live check with the real script on a throwaway session.
 - A restart of the service in the middle of a team.
+- A team in a **container** with real model traffic from many workers through one Claude token, and the first Take control of its many panes. A restart of the service in the middle of a container team does not stop the team: it keeps building inside the container, but the panel of the old session may say "partial" although the team ends up complete (the tree in the sidebar is the truth).
 - A dialog closed before it is done: the result panel is lost, the tree is the truth.
 
 ## Terminals and text size

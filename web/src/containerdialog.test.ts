@@ -28,9 +28,20 @@ test("GUARD: a session.new without the container flag has NO `container` key (by
   assert.deepEqual(sent.at(-1), { t: "session.new", name: "d", cwd: "/x", container: true });
 });
 
-test("dialog source: the checkbox is INSIDE a label (tap-size class), a text node, test ids, no style=; it is offered only through containerChoice and disabled in Team mode", () => {
-  assert.match(dialog, /<label class="container-choice" data-testid="new-container-row">\s*<input type="checkbox" data-testid="new-container" checked=\{wantContainer\} disabled=\{choice\.disabled\} aria-describedby=\{choice\.text !== undefined \? "container-hint" : undefined\} onChange=\{\(e\) => setContainer\(\(e\.target as HTMLInputElement\)\.checked\)\} \/> Run in a container\s*<\/label>/);
-  assert.match(dialog, /const choice = containerChoice\(cstatus, team\);/, "picked roles (Team) disable the box");
+test("team + container reaches the wire: the literal carries team and container:true in the order protocol.ts parses; team only / container only / solo stay byte-identical", () => {
+  const wire = (...a: Parameters<typeof sendNewSession>): string => { sendNewSession(...a); return JSON.stringify(sent.at(-1)); };
+  assert.equal(wire("t1", "/x", ["r1", "r2"], true), '{"t":"session.new","name":"t1","cwd":"/x","team":{"roles":["r1","r2"]},"container":true}');
+  assert.equal(wire("t2", "/x", ["r1", "r2"]), '{"t":"session.new","name":"t2","cwd":"/x","team":{"roles":["r1","r2"]}}');
+  assert.equal(wire("t3", "/x", ["r1"], undefined), '{"t":"session.new","name":"t3","cwd":"/x","team":{"roles":["r1"]}}');
+  assert.equal(wire("c1", "/x", undefined, true), '{"t":"session.new","name":"c1","cwd":"/x","container":true}');
+  assert.equal(wire("c2", "/x", [], true), '{"t":"session.new","name":"c2","cwd":"/x","container":true}', "zero roles is a Solo start");
+  assert.equal(wire("s1", "/x"), '{"t":"session.new","name":"s1","cwd":"/x"}');
+});
+
+test("dialog source: the checkbox is INSIDE a label (tap-size class), a text node, test ids, no style=; it is offered only through containerChoice and is NOT disabled in Team mode", () => {
+  assert.match(dialog, /<label class="container-choice" data-testid="new-container-row">\s*<input type="checkbox" data-testid="new-container" checked=\{wantContainer\} aria-describedby=\{choice\.text !== undefined \? "container-hint" : undefined\} onChange=\{\(e\) => setContainer\(\(e\.target as HTMLInputElement\)\.checked\)\} \/> Run in a container\s*<\/label>/);
+  assert.match(dialog, /const choice = containerChoice\(cstatus\);/, "no team parameter: picked roles do not disable the box");
+  assert.doesNotMatch(dialog, /disabled=\{choice\./, "the box is never disabled");
   assert.match(dialog, /\{choice\.show && \(/);
   assert.match(dialog, /\{choice\.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">\{choice\.text\}<\/p>\}/, "the hint is a text node from the fixed table");
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
@@ -38,11 +49,18 @@ test("dialog source: the checkbox is INSIDE a label (tap-size class), a text nod
 
 test("dialog source: the status is requested on mount; the submit passes the literal true ONLY when ticked, offered and enabled; without the tick onSubmit is called exactly as before", () => {
   assert.match(dialog, /requestContainersStatus\(\);/);
-  assert.match(dialog, /const wantContainer = containerFlag\(container, cstatus, roles\) === true;/, "the one shared rule");
+  assert.match(dialog, /const wantContainer = containerFlag\(container, cstatus\) === true;/, "the one shared rule");
   assert.match(dialog, /\(c === true \? onSubmit\(n, d, r, true\) : onSubmit\(n, d, r\)\) === false/);
   assert.match(dialog, /else send\(name, dir, undefined, wantContainer \? true : undefined\);/);
   assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container\);/, "the resolved-path resend keeps the choice");
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined\)\}>Start \{view\.agents\} agents/, "the team confirm start carries the container choice");
   assert.match(dialog, /onSubmit\(name: string, cwd: string, roles\?: string\[\], container\?: true\)/);
+});
+
+test("dialog source: the team confirm screen shows the fixed container sentence (a text node) ONLY for team && wantContainer && confirming; confirmView is untouched", () => {
+  assert.match(dialog, /import \{ containerChoice, containerFlag, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText \} from "\.\/containers\.ts";/);
+  assert.match(dialog, /\{team && wantContainer && confirming && <p data-testid="team-container-confirm">\{teamContainerConfirmText\(view\.agents\)\}<\/p>\}/);
+  assert.match(dialog, /const view = confirming && team \? confirmView\(roles, Array\.isArray\(catalog\) \? catalog : \[\]\) : undefined;/);
 });
 
 test("dialog source: a failed container start shows the fixed WHY text (a text node); a team refusal keeps its own table; the generic code text is the fallback", () => {
@@ -50,7 +68,7 @@ test("dialog source: a failed container start shows the fixed WHY text (a text n
 });
 
 test("the option is unreachable without the proxy: Shell sends container:true only when containerChoice says show AND not disabled, and asks for the status on every (re)connect", () => {
-  assert.match(shell, /onSubmit=\{\(n, d, r, c\) => sendNewSession\(n, d, r, containerFlag\(c === true, cstatus, r\)\)\}/, "Shell calls the one rule");
+  assert.match(shell, /onSubmit=\{\(n, d, r, c\) => sendNewSession\(n, d, r, containerFlag\(c === true, cstatus\)\)\}/, "Shell calls the one rule");
   assert.match(shell, /useEffect\(\(\) => \{ if \(conn === "up"\) requestContainersStatus\(\); \}, \[conn\]\);/);
   assert.match(shell, /const cstatus = useSignal\(containersStatus\);/);
 });

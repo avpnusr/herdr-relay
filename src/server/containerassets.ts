@@ -32,6 +32,8 @@ export interface AssetsIn {
   /** `<home>/.local/share/herdr-webui` - the app data dir, never the real config root. */
   dataDir: string;
   creds: ContainersConfig["credentials"];
+  /** [lc40] T4] the TEAM profile: the intercom package LAST, the persona copy, the herdr-team symlink; absent = solo. */
+  team?: boolean;
   /** extension names under <piAgentFrom>/extensions to copy (quota-guard, usage-export, herdr-agent-state.ts). */
   extensions: readonly string[];
   /** The in-container signing layout (T14/T9b wire it): absent = the signing files are skipped. */
@@ -137,6 +139,48 @@ const CLAUDE_MOUNT = "/opt/hw/claude/claude";
 const PI_INSTALL_MOUNT = "/opt/hw/pi-install";
 const PI_NODE_MOUNT = "/opt/hw/pi-node";
 const SSH_AGENT_SOCK = "/run/hw/agent/agent.sock"; // ENV_CONSTANTS.SSH_AUTH_SOCK
+// [lc40] T4] the settings.json packages by profile (decision 5: solo [bridge, ollama], team adds intercom LAST)
+const packagesFor = (team: boolean): string[] => [
+  `${BRIDGE_MOUNT}/pi-claude-bridge`,
+  `${BRIDGE_MOUNT}/pi-ollama-cloud`,
+  ...(team ? [`${BRIDGE_MOUNT}/pi-intercom`] : []),
+];
+const TEAM_MOUNT = "/opt/hw/team"; // row 13's in-container target (containerpaths mounts it)
+const PERSONA_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}\.md$/; // [lc40] T4] the persona file NAME (the PERSONA_RE stem + .md)
+const PERSONA_MAX = 32; // at most 32 personas, the rest skipped
+const PERSONA_MAX_BYTES = 64 * 1024;
+
+/** [lc40] T4 + secrev final m1] The persona source scan (team homes only):
+ *  <piAgentFrom>/agents must be a REAL directory OWNED BY US and not group/world-
+ *  writable (another local user could otherwise swap a persona under us), and every
+ *  persona is READ FD-BASED (fs.readPrivate: O_NOFOLLOW, a regular file, our uid, the
+ *  size cap) - never re-opened by path, never copied with copyFile, so a file swapped
+ *  for a symlink between the scan and the read is SKIPPED and the target's bytes never
+ *  reach the hostile container's home. Zero valid personas refuses the whole home
+ *  (decision 6: the catalogue would say available while pi cannot find the persona). */
+async function collectPersonas(srcDir: string, fs: FsAssets): Promise<Array<{ name: string; text: string; mode: number }>> {
+  let st;
+  try { st = await fs.lstat(srcDir); } catch { return []; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return [];
+  if (st.uid !== (process.getuid?.() ?? -1) || (st.mode & 0o022) !== 0) return []; // [secrev m1] the dir itself must be ours and tight
+  const out: Array<{ name: string; text: string; mode: number }> = [];
+  let names: DirentLike[];
+  try { names = await fs.readdir(srcDir); } catch { return []; }
+  for (const e of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) { // deterministic: the first 32 in name order
+    if (!PERSONA_FILE_RE.test(e.name)) continue;
+    if (!e.isFile() || e.isSymbolicLink()) continue; // no-follow: a symlink/FIFO/dir entry is skipped
+    let pst;
+    try { pst = await fs.lstat(join(srcDir, e.name)); } catch { continue; }
+    if (pst.isSymbolicLink() || !pst.isFile()) continue; // the dirent and the lstat must agree
+    if (pst.uid !== (process.getuid?.() ?? -1) || (pst.mode & 0o022) !== 0 || pst.size > PERSONA_MAX_BYTES) continue;
+    // [secrev m1] the READ is fd-based: a swap between the checks and this read refuses
+    const read = await fs.readPrivate(join(srcDir, e.name), PERSONA_MAX_BYTES).catch(() => undefined);
+    if (read === undefined || !read.ok) continue; // swapped for a symlink / unreadable: skipped, never a leak
+    out.push({ name: e.name, text: read.text, mode: pst.mode });
+    if (out.length >= PERSONA_MAX) break;
+  }
+  return out;
+}
 
 /** [T8-fix m1] the ONLY provider entry of the source auth.json crosses the boundary,
  *  and only its ALLOWLISTED keys: `type` + `key`, strings, the key charset/length-checked.
@@ -283,6 +327,10 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
   const token = await readToken(i.creds.claudeTokenFile, fs);
   if (i.signing !== undefined && !validSigning(i.signing)) return { ok: false }; // [T8-fix m3]
   if (i.sshHosts !== undefined && !validSshHosts(i.sshHosts)) return { ok: false }; // [T8-fix nit]
+  // [lc40] T4] the persona scan runs BEFORE anything is created: a team home with ZERO
+  // valid personas refuses and leaves nothing (decision 6)
+  const personas = i.team === true ? await collectPersonas(join(i.creds.piAgentFrom, "agents"), fs) : [];
+  if (i.team === true && personas.length === 0) return { ok: false };
   // fixed per-name temp, UNIQUE asides (the lifecycle serialises per-name ops; the
   // container is not running): [T8-fix2 m2] a stuck aside (a subuid entry rm cannot
   // remove, A3.3) must never block the next swap, so each aside gets a fresh name and
@@ -309,7 +357,9 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
     await fs.mkdir(join(tmp, ".pi", "agent"), { recursive: true, mode: 0o700 });
     await fs.writeFile(join(tmp, ".pi", "agent", "auth.json"), auth.json, { mode: 0o600 });
     // the fresh in-container config (A3): the bridge package, the claude ELF - never the owner's files
-    await fs.writeFile(join(tmp, ".pi", "agent", "settings.json"), JSON.stringify({ packages: [`file:${BRIDGE_MOUNT}/pi-claude-bridge`] }, null, 2), { mode: 0o600 });
+    // a PLAIN absolute path: pi 1.8/1.9 silently ignores a `file:` source (no claude-bridge models; measured, docs/spike-container-teams.md)
+    // [lc40] T4] the packages by profile: solo [bridge, ollama], team adds intercom LAST (decision 5)
+    await fs.writeFile(join(tmp, ".pi", "agent", "settings.json"), JSON.stringify({ packages: packagesFor(i.team === true) }, null, 2), { mode: 0o600 });
     await fs.writeFile(join(tmp, ".pi", "agent", "claude-bridge.json"), JSON.stringify({ provider: { pathToClaudeCodeExecutable: CLAUDE_MOUNT } }, null, 2), { mode: 0o600 });
     if (i.signing !== undefined) {
       const s = i.signing;
@@ -352,6 +402,16 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
     await fs.mkdir(join(tmp, ".local", "share", "pi-node"), { recursive: true, mode: 0o700 });
     await fs.symlink(PI_INSTALL_MOUNT, join(tmp, ".pi", "agent", "install"));
     await fs.symlink(PI_NODE_MOUNT, join(tmp, ".local", "share", "pi-node", "current"));
+    // [lc40] T4] the TEAM bits: the persona copy into .pi/agent/agents/ (regular files only,
+    // rebuilt from the source on every refresh) and the herdr-team symlink into row 13's mount
+    if (i.team === true) {
+      await fs.mkdir(join(tmp, ".pi", "agent", "agents"), { recursive: true, mode: 0o700 });
+      for (const p of personas) {
+        // [secrev m1] the CONTENT was read fd-based at validation time: no path re-open
+        await fs.writeFile(join(tmp, ".pi", "agent", "agents", p.name), p.text, { mode: p.mode & 0o777 });
+      }
+      await fs.symlink(`${TEAM_MOUNT}/herdr-team-full.sh`, join(tmp, ".pi", "agent", "bin", "herdr-team"));
+    }
 
     // --- the kept content, copied OUT of the old home with the no-follow walk ---
     const hst = await fs.lstat(home).catch(() => undefined);

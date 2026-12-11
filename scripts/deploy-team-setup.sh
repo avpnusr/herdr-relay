@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Copy team-setup/ into the read-only deploy dir that the web UI's trust check accepts (the dev
+# checkout is group-writable and refused). Default target = the config key teamSetupDir.
+set -euo pipefail
+src="$(cd "$(dirname "$0")/../team-setup" && pwd)"
+dest="${1:-$HOME/.local/share/herdr-team-setup}"
+rev="$(git -C "$src" rev-parse --short HEAD)"
+tmp="$(mktemp -d "$dest.new.XXXXXX")"
+git -C "$src" ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates | while read -r f; do
+  install -D -m 0644 "$src/$f" "$tmp/$f"
+done
+chmod 0755 "$tmp/herdr-team-full.sh" "$tmp/herdr-team-small.sh"
+echo "from $rev" > "$tmp/DEPLOYED_FROM"
+chmod -R go-w "$tmp"; chmod 0755 "$tmp"
+rm -rf "$dest.old"; [ ! -e "$dest" ] || mv "$dest" "$dest.old"
+mv "$tmp" "$dest"; rm -rf "$dest.old"
+echo "deployed $rev -> $dest"

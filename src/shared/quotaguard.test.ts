@@ -287,15 +287,21 @@ test("pauseSummary: the three texts, a key only for a given source", () => {
 
 // --- source tests -----------------------------------------------------------------------------------
 
-test("source: quotaguard.ts imports only types from usage.ts, has no node:, process, Date.now or Intl", () => {
+const CAP_NUMBERS_IMPORT = 'import { CAP_MS, WINDOW_MS } from "./quotaguard.ts";';
+
+test("source: quotaguard.ts imports only types from usage.ts; usage.ts's ONE value line is quotaguard's numbers; no node:, process, Date.now or Intl", () => {
   const qgSrc = readFileSync(new URL("./quotaguard.ts", import.meta.url), "utf8");
   const usageSrc = readFileSync(new URL("./usage.ts", import.meta.url), "utf8");
   for (const [name, src] of [["quotaguard.ts", qgSrc], ["usage.ts", usageSrc]] as const) {
     assert.equal(/node:/.test(src), false, `${name}: no node: import`);
-    for (const m of src.matchAll(/^[ \t]*import[ \t]+(?!type\b)[^*]/gm)) {
-      assert.fail(`${name}: a value import is banned in src/shared: ${m[0]}`);
+    const valueImports = [...src.matchAll(/^[ \t]*import[ \t]+(?!type\b)[^\n]*/gm)].map((m) => m[0].trim());
+    if (name === "usage.ts") {
+      assert.deepEqual(valueImports, [CAP_NUMBERS_IMPORT], "usage.ts: exactly quotaguard's numbers, nothing else");
+    } else {
+      assert.equal(valueImports.length, 0, `${name}: a value import is banned in src/shared`);
     }
     for (const m of src.matchAll(/\bimport\b[^\n]*/g)) {
+      if (m[0].trim() === CAP_NUMBERS_IMPORT) continue;
       assert.match(m[0], /^import type\b|^import type$/, `${name}: whole-line import type only: ${m[0]}`);
     }
   }

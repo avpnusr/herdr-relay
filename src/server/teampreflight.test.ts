@@ -217,3 +217,16 @@ test("m-a: a non-executable git candidate is SKIPPED like execvp; the real git b
   // a PATH whose ONLY git is the non-executable one: missing (nothing executable to run)
   assert.equal(await noSeam(dir, envOf(bin)), undefined, "a lone non-executable candidate: no git found, skipped");
 });
+
+test("[lc40] T5: teamNamePathWhy - the PURE name/path rules, exported for the container-team path; teamPreflight calls it first (behaviour unchanged)", async () => {
+  const { teamNamePathWhy } = await import("./teampreflight.ts");
+  assert.equal(teamNamePathWhy("webui-test-1", "/home/u/dev"), undefined, "a clean pair");
+  assert.equal(teamNamePathWhy("a".repeat(TEAM_NAME_MAX + 1), "/home/u/dev"), "name", "the 42nd char");
+  assert.equal(teamNamePathWhy("a".repeat(TEAM_NAME_MAX), "/home/u/dev"), undefined, "41 is the cap");
+  assert.equal(teamNamePathWhy("s", "relative"), "path", "a relative dir");
+  assert.equal(teamNamePathWhy("s", "/a b"), "path", "a space (outside TEAM_PATH_RE)");
+  assert.equal(teamNamePathWhy("s", "/a\tb"), "path", "a control char");
+  // and teamPreflight still runs the same rules first (the existing rows pin the rest)
+  assert.equal(await teamPreflight({ name: "a".repeat(TEAM_NAME_MAX + 1), dir: "/home/u/dev", uid: UID, env: {} }), "name");
+  assert.equal(await teamPreflight({ name: "s", dir: "/a b", uid: UID, env: {} }), "path");
+});

@@ -1,7 +1,8 @@
 // [lc35] T9b: the runtime assembly implementing ContainerRuntime. begin runs the PINNED
-// order (pre-flight -> cap -> the mode file -> the dir rules -> the git baseline -> the
-// agent home -> the SESSION DIR FIRST (the ideas rules, the marker) -> the mode entry
-// (new) -> the mounts (dev:ino recorded) -> the proxy DIR -> the spec); the NET unit
+// order (pre-flight -> [a team: the CAPABILITY GATE] -> cap -> the TEAM CAP (a team new) ->
+// the mode file -> the dir rules -> the git baseline -> the agent home -> the SESSION DIR
+// FIRST (the ideas rules, the marker) -> the mode entry (new) -> the mounts (dev:ino
+// recorded) -> the proxy DIR -> the spec); the NET unit
 // starts in afterSpawn - AFTER the container unit is up ([A1-confirmed] BindsTo needs the
 // container unit to EXIST; a pre-start BindsTo on a not-yet-existing unit fails on real
 // systemd). The post-spawn phase (socket()/reach()/owns(), called by the lifecycle AFTER
@@ -24,7 +25,11 @@ import type { ModeEntry, SessionModes } from "./sessionmodes.ts";
 import { modeOf } from "./sessionmodes.ts";
 import { guardStart, guardStop } from "./gitguard.ts";
 import { ensureIdeasDir } from "./ideasfile.ts";
-import { podmanRunArgv } from "./podmanargv.ts";
+import { assertSafeExecArgv, podmanExecArgv, podmanRunArgv } from "./podmanargv.ts";
+import { runExec } from "./teamexec.ts";
+import type { Run } from "./teamrun.ts";
+import { TEAM_MARGIN_MS } from "../shared/team.ts";
+import { pathsOverlap } from "./containerpaths.ts";
 import { createReachRoot, reachDir, removeReachRoot } from "./containerreach.ts";
 import { isSessionName } from "./ids.ts";
 import { containerOwns, containerPaneSize, isPtyMajorDefault, resolveInit, type InspectInfo, type ProcFs } from "./containerproc.ts";
@@ -56,6 +61,18 @@ export interface RuntimeDeps {
   instance: string;
   herdrBin: string;
   usageCacheDir: string;
+  /** [lc40] T4] the configured teamSetupDir: passed to mountInputFor (row 13) only when the entry/new request is a team. */
+  teamSetupDir?: string;
+  /** [lc40] T5] the team capability gate (createTeamCapability.check): awaited by begin BEFORE anything is created; absent = refuse root. */
+  teamCapability?: () => Promise<{ ok: true } | { ok: false; why: ContainerWhy }>;
+  /** [lc40] T5] checkTeamTrust wrapped (execTeam calls it right before the exec); absent = refused trust. */
+  teamTrust?: () => Promise<boolean>;
+  /** [lc40] T5] the exec client's env (childEnv + HOME=podmanHome, built in containers.ts). */
+  execEnv?: NodeJS.ProcessEnv;
+  /** [lc40] T5] the exec client's spawn seam (tests record it). */
+  execSpawn?: typeof import("node:child_process").spawn;
+  /** [lc38] the Claude OAuth credentials file (the usage poller's); its directory joins the read-only-source protected set */
+  claudeCredentialsFile?: string;
   /** The agent-home extras T17 derives (extensions, the signing block, the ssh hosts, the cleanup hooks). */
   assetsOpts: Omit<AssetsIn, "name" | "dataDir" | "creds">;
   /** The podman-unshare fallback runner for the t1 cleanup (T17 wires the real exec). */
@@ -85,6 +102,40 @@ const INSPECT_POLL_MS = 250;
 const SOCKETS = ["herdr.sock", "herdr-client.sock"] as const;
 
 const whyErr = (code: string, why: ContainerWhy): Error => Object.assign(new Error(code), { why });
+
+/** [lc40] T5] the ONE narrow-inspect parse (postSpawn AND execTeam share it): four JSON
+ *  lines -> InspectInfo, every field validated, a malformed output = undefined (fail
+ *  closed, the caller retries). */
+export const parseNarrowInspect = (stdout: string): InspectInfo | undefined => {
+  const lines = stdout.split("\n").filter(Boolean);
+  if (lines.length !== 4) return undefined;
+  try {
+    const id = JSON.parse(lines[0]!);
+    const pid = JSON.parse(lines[1]!);
+    const labels = JSON.parse(lines[2]!);
+    const mountsRaw = JSON.parse(lines[3]!);
+    // [T9-fix m8] every field is validated BEFORE use; a malformed narrow output FAILS CLOSED
+    // [T9-fix M1] podman's {{json .Mounts}} keys are CAPITALISED (Source/Destination)
+    if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) return undefined; // podman prints the FULL id
+    if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+    if (labels === null || typeof labels !== "object" || Array.isArray(labels)) return undefined;
+    if (!Array.isArray(mountsRaw)) return undefined;
+    const mounts = mountsRaw.map((m: unknown) => {
+      if (m === null || typeof m !== "object") throw new Error("mount");
+      const r = m as Record<string, unknown>;
+      if (typeof r.Source !== "string" || typeof r.Destination !== "string") throw new Error("mount");
+      return { source: r.Source, destination: r.Destination };
+    });
+    return { id, pid, labels: labels as Record<string, string>, mounts };
+  } catch {
+    return undefined;
+  }
+};
+
+/** [lc40] T5] the mount-TOCTOU leaf compare, pure (postSpawn, execTeam and T9's
+ *  integration rows all use it): the lstat must not be a symlink and the dev:ino must
+ *  equal the recorded source's. */
+export const sameInode = (rec: { dev: number; ino: number }, st: { dev: number; ino: number; isSymbolicLink(): boolean }): boolean => !st.isSymbolicLink() && st.dev === rec.dev && st.ino === rec.ino;
 
 /** [review 3 nit] the ONE entry-omit helper (the gitUnverified mark is consumed by the
  *  scan, the gitTamper verdict by the earlier refusal: neither may ride a spread back
@@ -120,7 +171,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
   // [BUG #5 fix2] hex-keyed: <dataDir>/container-net/<8 hex> (netDirHex) - the socket path stays ~70 chars for ANY name
   const proxyDirOf = (name: string): string => join(deps.dataDir, "container-net", netDirHex(deps.instance, name));
 
-  const mountInputFor = (name: string, dir: string): MountInput => ({
+  const mountInputFor = (name: string, dir: string, team?: number): MountInput => ({
     name, dir, dataDir: deps.dataDir,
     agentHome: agentHomeDir(deps.dataDir, name),
     herdrBin: deps.herdrBin,
@@ -134,14 +185,28 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     home: deps.dirCtx(name).home,
     keyDir: cfg.credentials.keyDir,
     claudeTokenFile: cfg.credentials.claudeTokenFile,
+    ...(deps.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: deps.claudeCredentialsFile } : {}),
     piAgentFrom: cfg.credentials.piAgentFrom,
+    // [lc40] T4] row 13's source, only for a team entry/request
+    ...(team !== undefined && deps.teamSetupDir !== undefined ? { teamDir: deps.teamSetupDir } : {}),
   });
 
-  const beginInner = async (o: { kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string }): Promise<ContainerStart> => {
+  const beginInner = async (o: { kind: "new" | "start"; name: string; unit: string; cwd?: string; fp: string; team?: number }): Promise<ContainerStart> => {
     const pre = await deps.preflight();
     if (!pre.ok) throw whyErr("bad_request", pre.why);
     if (modes.state() === "corrupt") throw new Error("failed"); // fail closed, before anything else
     const stored = modes.get(o.name);
+    // [lc40] T3] the team profile: set EXPLICITLY, never re-derived from guard's entry
+    // (gitguard's fresh-baseline branch rebuilds the entry WITHOUT unknown keys, and a
+    // restart would silently drop the profile -> the team limits would be solo's)
+    const team = o.kind === "new" ? o.team : stored?.team;
+    // [lc40] T5] the team capability gate: a stale install (old OCI runtime, old image,
+    // missing tree packages, untrusted/misshapen teamSetupDir) refuses BEFORE anything is
+    // created - after the pre-flight, before any state; an absent dep refuses root
+    if (team !== undefined) {
+      const cap = await (deps.teamCapability !== undefined ? deps.teamCapability().catch(() => ({ ok: false as const, why: "root" as ContainerWhy })) : Promise.resolve({ ok: false as const, why: "root" as ContainerWhy }));
+      if (!cap.ok) throw whyErr("bad_request", cap.why);
+    }
     if (stored?.gitTamper === true) throw whyErr("bad_request", "git"); // [secrev t2] the persisted STOP-side verdict
     // [T17-fix M3] the LIVE-unit check, independent of the in-memory state: after a
     // restart (before adopt ran) a still-RUNNING container session must answer exists -
@@ -170,6 +235,12 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     // hub session running under this name but not yet in the file (it counts too)
     const capCount = modes.names().length + (stored === undefined ? 1 : 0) + (stored === undefined && deps.hubRunning(o.name) ? 1 : 0);
     if (capCount > cfg.maxSessions) throw whyErr("limit", "cap");
+    // [lc40] T3] the TEAM container cap: entries with a team key, the own entry excluded
+    // (0 = no team containers; the smaller of maxSessions/maxTeamSessions binds)
+    if (team !== undefined && o.kind === "new") {
+      const teamCount = modes.names().filter((n) => n !== o.name && modes.get(n)?.team !== undefined).length;
+      if (teamCount + 1 > cfg.maxTeamSessions) throw whyErr("limit", "cap");
+    }
     // [BUG #5 fix2] the SAFETY NET: the proxy dir is hex-keyed (netDirHex), so the
     // socket path is constant-length for ANY legal name - the cap can only fire for a
     // pathological dataDir (a genuinely broken net layout), and 'net' is correct for that.
@@ -186,7 +257,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     if (!dirOk.ok) throw whyErr("bad_request", "root"); // a forbidden dir, a changed roots (start), a vanished dir
     const guard = await guardStart(dir, stored, fs);
     if (!guard.ok) throw whyErr("bad_request", "git");
-    const homeOk = await ensureAgentHome({ name: o.name, dataDir: deps.dataDir, creds: cfg.credentials, ...deps.assetsOpts }, assets);
+    const homeOk = await ensureAgentHome({ name: o.name, dataDir: deps.dataDir, creds: cfg.credentials, ...deps.assetsOpts, ...(team !== undefined ? { team: true } : {}) }, assets); // [lc40] T4] the team profile only for a team entry/request
     if (!homeOk.ok) throw new Error("failed");
     // [T9-fix m1] EVERY refusal after the agent home rolls back through ONE kind-aware
     // path. For a NEW: the agent home + the 0600 env file (the TOKEN!) go too - a session
@@ -227,13 +298,13 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
         }
       } else if (ensureIdeasDir(sessionDir) !== "ok") throw new Error("failed");
       await fsAssets.writeFile(join(sessionDir, ".hw-container"), "", { mode: 0o600 }).catch(() => { throw new Error("failed"); });
-      mounts = await containerMounts(mountInputFor(o.name, dir), fs);
+      mounts = await containerMounts(mountInputFor(o.name, dir, team), fs);
       if (!mounts.ok) throw whyErr("bad_request", "root");
       // the mode entry: written BEFORE the spec is returned; a write failure rolls back.
       // [T9-fix2 M1c] the gitUnverified mark is CONSUMED by the scan above and the
       // gitTamper verdict by the earlier refusal: neither may ride guardStart's
       // {...stored} spread back into the fresh entry.
-      const entry: ModeEntry = { ...omit(guard.entry as Record<string, unknown>, "gitUnverified", "gitTamper") as unknown as ModeEntry, unit: o.unit }; // [T9-fix m4] the unit persists: stopUnit/stopped work from the entry alone after a restart
+      const entry: ModeEntry = { ...omit(guard.entry as Record<string, unknown>, "gitUnverified", "gitTamper") as unknown as ModeEntry, unit: o.unit, ...(team !== undefined ? { team } : {}) }; // [T9-fix m4] the unit persists: stopUnit/stopped work from the entry alone after a restart; [lc40] T3] team rides AFTER the omit (set explicitly, see above)
       if (modes.set(o.name, entry) !== "ok") throw new Error("failed");
       // [A1-confirmed] the proxy DIR + config only: the NET unit starts in afterSpawn,
       // AFTER the container unit is up (BindsTo needs the container unit to EXIST - a
@@ -247,7 +318,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       }
       spec = podmanRunArgv({
         name: o.name, unit: o.unit, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0,
-        instance: deps.instance, image: cfg.image, limits: cfg.limits, mounts: mounts.mounts,
+        instance: deps.instance, image: cfg.image, limits: team !== undefined ? cfg.teamLimits : cfg.limits, mounts: mounts.mounts,
         envFile: envFileFor(deps.dataDir, o.name),
         podmanBin: cfg.podmanBin, ...(cfg.podmanHome !== undefined ? { podmanHome: cfg.podmanHome } : {}),
       });
@@ -293,30 +364,11 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       while (info === undefined && deps.now() < deadline) {
         const r = await deps.podman(["inspect", "--format", INSPECT_FMT, ctr]).catch(() => undefined);
         if (r !== undefined && r.code === 0) {
-          const lines = r.stdout.split("\n").filter(Boolean);
-          if (lines.length === 4) {
-            try {
-              const id = JSON.parse(lines[0]);
-              const pid = JSON.parse(lines[1]);
-              const labels = JSON.parse(lines[2]);
-              const mountsRaw = JSON.parse(lines[3]);
-              // [T9-fix m8] every field is validated BEFORE use; a malformed narrow output FAILS CLOSED (the break ends the retry loop - no amount of retrying makes a bad shape good)
-              // [T9-fix M1] podman's {{json .Mounts}} keys are CAPITALISED (Source/Destination):
-              // the real shape is mapped here, once, at the parse boundary
-              if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) break; // [T9-fix nit] podman prints the FULL id
-              if (!Number.isSafeInteger(pid) || pid <= 0) break;
-              if (labels === null || typeof labels !== "object" || Array.isArray(labels)) break;
-              if (!Array.isArray(mountsRaw)) break;
-              const mounts = mountsRaw.map((m: unknown) => {
-                if (m === null || typeof m !== "object") throw new Error("mount");
-                const r = m as Record<string, unknown>;
-                if (typeof r.Source !== "string" || typeof r.Destination !== "string") throw new Error("mount");
-                return { source: r.Source, destination: r.Destination };
-              });
-              const parsed: InspectInfo = { id, pid, labels: labels as Record<string, string>, mounts };
-              const ri = await resolveInit(parsed, { name: o.name, instance: deps.instance, sessionDirSource: sessionDir }, procFs);
-              if (ri !== undefined) info = { ...parsed, scope: ri.scope };
-            } catch { /* a malformed narrow output: retry */ }
+          // [lc40] T5] the parse is the ONE shared helper (postSpawn and execTeam)
+          const parsed = parseNarrowInspect(r.stdout);
+          if (parsed !== undefined) {
+            const ri = await resolveInit(parsed, { name: o.name, instance: deps.instance, sessionDirSource: sessionDir }, procFs);
+            if (ri !== undefined) info = { ...parsed, scope: ri.scope };
           }
         }
         if (info === undefined) await new Promise((res) => setTimeout(res, INSPECT_POLL_MS));
@@ -327,7 +379,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       //  reads as a symlink and the mismatch fires) must equal the recorded src's
       for (const rec of st.mountRecords) {
         const m = await procFs.lstat(`/proc/${info.pid}/root${rec.dst}`).catch(() => undefined);
-        if (m === undefined || m.isSymbolicLink() || m.dev !== rec.dev || m.ino !== rec.ino) {
+        if (m === undefined || !sameInode(rec, m)) {
           audit.log("container_mount_mismatch", { name: o.name });
           await net.stop(o.name).catch(() => {}); // stop-via-unit: BindsTo kills the container
           throw new Error("failed");
@@ -393,8 +445,81 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     };
   };
 
+  /** [lc40] T5] execTeam: the team start's exec runner. Every refusal = undefined + ONE
+   *  audit line container_team_exec_refused {name, code} with the FIXED code words
+   *  (argv|owner|notteam|trust) - never the argv, an id or a path. The container is
+   *  addressed by the 64-hex ID from a FRESH narrow inspect (never the post-spawn cache),
+   *  re-proved (labels, scope, the in-container socket) with the entry's own session dir
+   *  and unit prefix, and the /opt/hw/team dev:ino record is compared right before the
+   *  exec (a deploy swap cannot hide behind the mount). */
+  const execTeam = async (name: string, o: { roles: readonly string[]; deadlineMs: number }): Promise<Run | undefined> => {
+    const refused = (code: "argv" | "owner" | "notteam" | "trust"): undefined => {
+      audit.log("container_team_exec_refused", { name, code });
+      return undefined;
+    };
+    if (!isSessionName(name)) {
+      audit.log("container_team_exec_refused", { name: "invalid", code: "notteam" }); // [secrev m7] the junk never reaches a log line
+      return undefined;
+    }
+    const stored = modes.get(name);
+    if (stored?.team === undefined) return refused("notteam");
+    const s = state.get(name);
+    if (s === undefined || !live.has(name)) return refused("owner"); // the proof never ran or the session is down
+    // the entry's unit names THIS session's container (the same rule as stopUnit)
+    const unit = stored.unit ?? s.unit;
+    const ctr = unit !== undefined ? ctrOf(unit) : undefined;
+    if (ctr === undefined || !ctr.startsWith(`herdr-webui-${name}-`)) return refused("owner");
+    // the FRESH narrow inspect: id, pid, labels, mounts - parsed by the ONE shared helper
+    const r = await deps.podman(["inspect", "--format", INSPECT_FMT, ctr]).catch(() => undefined);
+    if (r === undefined || r.code !== 0) return refused("owner");
+    const parsed = parseNarrowInspect(r.stdout);
+    if (parsed === undefined) return refused("owner"); // a malformed narrow output: fail closed
+    const init = await resolveInit(parsed, { name, instance: deps.instance, sessionDirSource: s.sessionDir }, procFs);
+    if (init === undefined) return refused("owner"); // wrong labels, a stale id, a reused pid/scope
+    const owns = await containerOwns(`/cfg/herdr/sessions/${name}/herdr.sock`, init, procFs);
+    if (!owns) return refused("owner");
+    // the /opt/hw/team dev:ino record (row 13): a missing record or a mismatch refuses
+    const rec = s.mountRecords.find((m) => m.dst === "/opt/hw/team");
+    if (rec === undefined) return refused("owner");
+    const tm = await procFs.lstat(`/proc/${init.pid}/root/opt/hw/team`).catch(() => undefined);
+    if (tm === undefined || !sameInode(rec, tm)) return refused("owner");
+    // [reviewer 1, MAJOR] the bind mount pins the OLD inode: the in-container compare alone
+    // cannot see deploy-team-setup's rename-swap (mv dir dir.old; mv tmp dir; rm -rf
+    // dir.old) - the HOST source must still BE the recorded dev:ino too (no-follow), or
+    // the exec would run on a dir teamTrust never saw
+    const hs = await assets.lstat(rec.src).catch(() => undefined);
+    if (hs === undefined || !sameInode(rec, { dev: hs.dev, ino: hs.ino, isSymbolicLink: () => hs.isSymbolicLink() })) return refused("owner");
+    // the trust chain immediately before the exec
+    const trust = deps.teamTrust !== undefined ? await deps.teamTrust().catch(() => false) : false;
+    if (!trust) return refused("trust");
+    // the INNER deadline: the in-container timeout fires before the host's bound
+    const secs = Math.floor((o.deadlineMs - TEAM_MARGIN_MS) / 1000);
+    if (secs < 1) return refused("argv");
+    const deadlineS = Math.min(secs, 600);
+    // [secrev m5] the entry's team is the AGENT count (lead + workers): the roles are the
+    // workers, so roles.length must stay under team - 1
+    if (o.roles.length > stored.team - 1) return refused("argv");
+    let argv: string[];
+    try {
+      argv = podmanExecArgv({ uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0, id: parsed.id, session: name, roles: [...o.roles], deadlineS, dir: stored.dir });
+      assertSafeExecArgv(argv, { id: parsed.id, dir: stored.dir });
+    } catch {
+      return refused("argv");
+    }
+    return runExec({ bin: cfg.podmanBin, env: deps.execEnv ?? {}, argv, deadlineMs: o.deadlineMs, ...(deps.execSpawn !== undefined ? { spawn: deps.execSpawn } : {}) });
+  };
+
   return {
     mode: (name) => modeOf(modes, name),
+    teamSize: (name: string): number | undefined => modes.get(name)?.team, // [lc40] T3] the entry's value (the entry-based count, never the hostile tree)
+    // [lc40] T5] the host-overlap defence (the lifecycle's refusal is primary; this is
+    //  depth): path-boundary overlap with ANY mode-file entry dir; a corrupt mode file
+    //  answers false (the lifecycle's own mode refusal handles corruption)
+    overlapsDir: (dir: string): boolean => {
+      if (modes.state() === "corrupt") return false;
+      return modes.names().some((n) => { const d = modes.get(n)?.dir; return d !== undefined && pathsOverlap(dir, d); });
+    },
+    execTeam, // [lc40] T5]
     initOf: (name: string) => {
       const s = state.get(name);
       return s !== undefined && s.init !== undefined && live.has(name) ? { pid: s.init.pid, scope: s.init.scope } : undefined;

@@ -114,6 +114,8 @@ The container's file system, in plain words:
 | a small `/tmp` | memory-backed |
 | everything else | **not there**: no `~/.ssh`, no `~/.config`, no `~/.claude`, no other projects, no uploads, no web UI data |
 
+- **The Claude credentials file never enters a container.** With `claudeCredentialsFile` set (the host reads it for the usage poll), the file and its directory are never mounted: a project that contains the file, or that is its directory, is refused, and a read-only mount source that overlaps the file's directory refuses the mounts. Keep the file in its own directory - a file placed directly in the home directory protects the whole home directory, and then the default mounts (the pi install and the node directory, both under the home) are refused: every container session refuses to start.
+
 Everything else about the container: a **read-only root file system**, **all capabilities dropped**, `no-new-privileges`, the host's `catatonit` as
 init, memory, CPU and process limits from `containers.limits` (a fork storm only starves that container), and the cap `containers.maxSessions`.
 The app never lets the web request choose mounts, image, environment or allowlist: those come from your config only.
@@ -144,13 +146,15 @@ Version 1 limits that touch security:
 
 - **A shared read-write project.** The agent can edit every file of the project; that is the point. Treat the project as untrusted for host tools
   afterwards (`npm install`, `make`, `direnv`, editors with project settings, git hooks of *other* repositories) until you reviewed the changes.
+- **Do not use a container session's folder from the host.** Creating a host session in it is refused, but a host session or terminal that already worked there before the container session took the folder is not detected (host shells, git and pi there run on files the container can change).
 - **Allowed hosts are tunnels.** The allowlist limits *where* data can go, not whether a determined agent sends it. A write-capable host (a git
   server) is a way out for data. A `Host:` header *inside* an allowed TLS connection can still reach another site on some shared CDNs, because
   the proxy sees only the TLS server name.
 - **Every mounted token is readable by every process in the container** and can be sent out through the allowlist. Use dedicated, revocable tokens.
 - **A stolen web login** can create container sessions (inside `roots`, within the forbidden-folder rules and the cap) and send traffic to the
   allowlist from inside. It cannot change mounts, the image, limits or the allowlist; those live in `config.json` only.
-- The other version 1 limits (no teams, short names, no Attach picture, host terminal UI) are listed in [Container sessions](Container-sessions.md#good-to-know).
+- **A team in a container is one trust domain**: the workers share the uid, the home, the tokens and the signing agent and can impersonate each other (details in [Container sessions](Container-sessions.md#good-to-know)).
+- The other version 1 limits (short names, no Attach picture, host terminal UI) are listed in [Container sessions](Container-sessions.md#good-to-know).
 
 ## Residual risks
 

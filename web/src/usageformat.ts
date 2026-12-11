@@ -59,6 +59,26 @@ export function windowAt(w: ClaudeWindow | undefined, nowMs: number): WindowNow 
   return { utilization: w.utilization, ...(hasReset ? { resetsAt: w.resetsAt as number } : {}), reset: false };
 }
 
+/** Ms until the earliest FUTURE reset of the 5h/7d windows (+250 ms so the clock is past it), for a one-shot refresh; undefined = nothing to wait for. */
+export function msUntilNextReset(c: ClaudeUsage, nowMs: number): number | undefined {
+  if (c.state === "unconfigured") return undefined;
+  let next: number | undefined;
+  for (const k of WINDOWS) {
+    const r = c.windows[k]?.resetsAt;
+    if (r === undefined || !Number.isFinite(r) || r * 1000 <= nowMs) continue;
+    if (next === undefined || r < next) next = r;
+  }
+  return next === undefined ? undefined : Math.min(Math.max(0, next * 1000 - nowMs) + 250, 2_147_000_000); // a timer over 2^31 ms would fire at once; the 30 s tick covers a reset that far away
+}
+
+/** Arms ONE `setTimeout(refresh)` at the next reset; returns its cleanup (undefined when there is nothing to wait for). */
+export function refreshAtNextReset(c: ClaudeUsage, nowMs: number, refresh: () => void): (() => void) | undefined {
+  const ms = msUntilNextReset(c, nowMs);
+  if (ms === undefined) return undefined;
+  const t = setTimeout(refresh, ms);
+  return () => clearTimeout(t);
+}
+
 export const RESET_NOTE = "Reset; the next reading arrives with the next Claude request.";
 /** A reset time as the device shows times (weekday, its 12/24 h): the chip's aria and the panel rows use this one format. */
 export const localTime = (ms: number): string => new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });

@@ -72,8 +72,8 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 - **Stop kills a starting team.** A Stop before the team step has registered (while the server, the workspace or the agent is still coming up) answers "busy" instead; that window is up to about two and a half minutes.
 - **A restart of the service in the middle of a team** leaves the script's `state.json` behind: finish the team in a terminal, or clean up with `down` there.
 - **A closed dialog** loses the result panel; the tree in the sidebar is the truth.
-- **Where the script comes from.** It runs from your own working copy of `herdr-team-setup` (the `teamSetupDir` setting). Without that setting the **Team** choice is not shown at all.
-- **Teams do not run in containers yet.**
+- **Where the script comes from.** It runs from a read-only copy of the bundled `team-setup/` directory (the `teamSetupDir` setting; create the copy with `scripts/deploy-team-setup.sh`). Without that setting the **Team** choice is not shown at all.
+- **Teams in a container.** With [container sessions](Container-sessions.md) set up you can tick **Run in a container** together with a team: the lead and all workers then run in ONE container (the confirm screen adds *"N agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists."*). They share one Claude token, one Ollama key and one signing agent, can impersonate each other, and a reviewer's verdict is not independent. The server does not look into the project folder before the session exists, so an existing `.herdr-team/state.json` or a tracked `.herdr-team` shows up afterwards as a failed team panel. The container's limits are `containers.teamLimits`, the number of team containers `containers.maxTeamSessions`. Needs a rebuilt image and tree and the exact deployed `teamSetupDir`: [setup](Container-sessions-setup.md#teams-in-a-container-optional).
 
 **Container sessions**
 
@@ -83,9 +83,11 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 
 | Config key | Meaning | Default |
 |---|---|---|
-| `teamSetupDir` | the `herdr-team-setup` checkout; without it, no Team choice | not set |
+| `teamSetupDir` | the deployed copy of `team-setup/`; without it, no Team choice | not set |
 | `teamAgentCap` | most agents on the host with the new team and its lead; 0 = off | 30 |
 | `containers` | the container block; without it, no container choice | not set |
+| `containers.teamLimits` | memory, CPUs and process limit of a team container | 8g / 4 / 4096 |
+| `containers.maxTeamSessions` | most team containers at once; 0 = none | 1 |
 
 All keys are described in the [Configuration reference](Configuration-reference.md).
 

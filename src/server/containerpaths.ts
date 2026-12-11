@@ -34,8 +34,9 @@ export type DirVerdict = { ok: true; dir: string } | { ok: false; why: "root" };
 
 /** Path-boundary containment: `dir` is `base` or lies under it (never a string prefix). */
 const inside = (dir: string, base: string): boolean => dir === base || dir.startsWith(`${base}/`);
-/** Both directions: equal, contains, or lies inside. */
-const overlaps = (a: string, b: string): boolean => inside(a, b) || inside(b, a);
+/** Both directions: equal, contains, or lies inside. [lc40] T5] exported: the runtime's
+ *  overlapsDir and TeamService's containerDirs defence use the same path-boundary rule. */
+export const pathsOverlap = (a: string, b: string): boolean => inside(a, b) || inside(b, a);
 
 /**
  * The project directory rules (the host-escape defence): after realpath the dir must lie
@@ -83,7 +84,7 @@ export async function checkProjectDir(dir: string, ctx: DirCtx, fs: FsSeam): Pro
   if (real.startsWith(`${homeReal}/.`)) return { ok: false, why: "root" };
   for (const f of [...ctx.forbidden, ...homeDerived, ...ctx.otherContainerDirs]) {
     const fr = await realOf(f);
-    if (overlaps(real, fr)) return { ok: false, why: "root" };
+    if (pathsOverlap(real, fr)) return { ok: false, why: "root" };
   }
   for (const root of ctx.roots) {
     let r: string;
@@ -135,7 +136,11 @@ export interface MountInput {
   home: string;
   keyDir: string;
   claudeTokenFile: string;
+  /** [lc38] the Claude OAuth credentials file the usage poller reads; its DIRECTORY is a protected tree too (a non-default path must never be mounted) */
+  claudeCredentialsFile?: string;
   piAgentFrom: string;
+  /** [lc40] T4] the configured teamSetupDir (team entries only): mounts row 13 ro at /opt/hw/team, realpath'd, LAST. */
+  teamDir?: string;
 }
 
 export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: true; mounts: Mount[] } | { ok: false; why: "root" }> {
@@ -172,15 +177,22 @@ export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: 
   // [A3-fix2 m1] the EXACT mount sources, realpath'd: runc resolves symlinks at mount time,
   // so the overlap check and the mount must use the same resolved path
   const bridgeSrc = join(i.bridgeDir, "node_modules");
+  // [lc40] T4] teamDir joins the RO-source overlap loop with the same rules as every
+  // other source (never $HOME, the home-derived trees, the credential/data trees), and
+  // it must be a REAL directory (its realpath is the mount source)
+  const teamReal = i.teamDir !== undefined ? await realOf(i.teamDir) : undefined;
   const roSources = await Promise.all(
-    [i.piInstallDir, i.nodeDir, ...(i.claudeCli !== undefined ? [i.claudeCli] : []), bridgeSrc, i.usageCacheDir].map(async (raw) => ({ raw, real: await realOf(raw) })),
+    [i.piInstallDir, i.nodeDir, ...(i.claudeCli !== undefined ? [i.claudeCli] : []), bridgeSrc, i.usageCacheDir, ...(teamReal !== undefined ? [teamReal] : [])].map(async (raw) => ({ raw, real: await realOf(raw) })),
   );
   for (const { real: src } of roSources) {
     if (src === homeReal || homeReal.startsWith(`${src}/`)) return refuse;
     if (src === piReal || (src.startsWith(`${piReal}/`) && src !== join(piReal, "install"))) return refuse; // piAgentFrom itself, never its whole tree: the install child is the one legitimate mount
-    for (const t of [`${homeReal}/.ssh`, `${homeReal}/.claude`, `${homeReal}/.config`, i.keyDir, join(i.claudeTokenFile, ".."), dataReal]) {
+    const protectedTrees: Array<[string, boolean]> = [`${homeReal}/.ssh`, `${homeReal}/.claude`, `${homeReal}/.config`, i.keyDir, join(i.claudeTokenFile, ".."), dataReal].map((t) => [t, true]);
+    // [lc38] the credentials DIRECTORY never benefits from the product-source exemption: a file configured inside an own source would be mounted into every container
+    if (i.claudeCredentialsFile !== undefined) protectedTrees.push([join(i.claudeCredentialsFile, ".."), false]);
+    for (const [t, mayExempt] of protectedTrees) {
       const tReal = await realOf(t);
-      const exempt = isExempt(src); // the product's own container-assets sources (the exact realpaths above)
+      const exempt = mayExempt && isExempt(src); // the product's own container-assets sources (the exact realpaths above)
       if (src === tReal || (src.startsWith(`${tReal}/`) && !exempt) || (tReal.startsWith(`${src}/`) && !exempt)) return refuse;
     }
   }
@@ -247,6 +259,14 @@ export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: 
     { src: i.signingAgentDir, dst: "/run/hw/agent", ro: true },
     { src: i.proxyDir, dst: "/run/hw/net", ro: true },
   );
+  // [lc40] T4] row 13, LAST, team entries only: the realpath'd team setup dir, read-only
+  // (T5's execTeam dev:ino-compares /opt/hw/team against the recorded source)
+  if (teamReal !== undefined) {
+    let tst;
+    try { tst = await fs.lstat(teamReal); } catch { return refuse; } // a team session NEEDS the mount: a missing source refuses
+    if (tst.isSymbolicLink() || !tst.isDirectory()) return refuse; // a file (or a symlink left after the realpath) is not a mount source
+    mounts.push({ src: teamReal, dst: "/opt/hw/team", ro: true });
+  }
   for (const m of mounts) {
     if (!MOUNT_PATH_RE.test(m.src) || !MOUNT_PATH_RE.test(m.dst)) return refuse;
   }

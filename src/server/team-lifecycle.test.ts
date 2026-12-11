@@ -60,8 +60,9 @@ interface TeamOpts {
   /** when true: start() mirrors the REAL late check (endsAt - now - the post-run budget < TEAM_MIN_MS) */
   lateBelowMin?: boolean;
 }
+let takeId = 0; // [lc40] T5-FIX m4] the fake take tokens
 const fakeTeam = (o: TeamOpts = {}) => {
-  const calls: Array<[string, unknown, unknown?]> = [];
+  const calls: Array<[string, unknown, unknown?, unknown?]> = [];
   let releaseStart!: () => void;
   const startHeld = new Promise<void>((r) => { releaseStart = r; });
   const aborts: number[] = [];
@@ -83,12 +84,13 @@ const fakeTeam = (o: TeamOpts = {}) => {
       if (out.length === 0) return { ok: false, why: "roles" }; // the real service refuses an empty selection
       return { ok: true, roles: out };
     },
-    take: (fp: string) => { calls.push(["take", fp]); return o.takeOk !== false; },
+    take: (fp: string) => { calls.push(["take", fp]); return o.takeOk !== false ? { fp, at: 1, id: ++takeId } : undefined; },
+    refund: (token: { fp: string; at: number; id: number }) => { calls.push(["refund", token.fp]); }, // [lc40] T5-FIX m4] the token API
     async start(x) {
       if (o.settleAtDeadline && wired.now !== undefined) {
-        calls.push(["start", x, x.endsAt - wired.now() - 17_000]); // (the armed deadline, for the rows)
+        calls.push(["start", x, x.endsAt - wired.now() - 17_000, x.runner !== undefined ? "runner" : "host"]); // (the armed deadline, for the rows)
       } else {
-        calls.push(["start", x]);
+        calls.push(["start", x, x.runner !== undefined ? "runner" : "host"]); // [lc40] T6] the runner field is a CONTAINER-only argument
       }
       if (o.startHold) await startHeld; // the catalogue/trust phase: Stop must reach the team
       if (o.lateBelowMin === true && wired.now !== undefined && x.endsAt - wired.now() - 17_000 < 90_000) {
@@ -260,7 +262,10 @@ test("the happy team: leadName <name>.lead, canonical roles, the team step, done
   assert.equal(f.refreshes, 1, "only waitDone's own seed refresh: the team step adds none on success");
   const line = f.auditLines.find((l) => l.event === "team_start")!;
   assert.ok(line.fields.workers === 3 && line.fields.started === 3 && line.fields.failed === 0 && line.fields.reason === "none" && line.fields.roles === "explorer,backend,tests", "the fixed fields");
+  assert.equal("container" in line.fields, false, "[lc40] T6] a HOST team_start has NO container key (byte for byte)");
   assert.equal(line.browser, "fp");
+  const startCall = t.calls.find((c) => c[0] === "start")![2];
+  assert.equal(startCall, "host", "[lc40] T6] a host start carries NO runner");
 });
 
 test("partial: exit 1, refresh + grace, the tally from the tree", async () => {

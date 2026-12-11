@@ -2,7 +2,7 @@
 // dialog is closed; the sidebar's pending row and the list show the outcome.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { sanitizeLabel } from "../../src/shared/text.ts";
-import { containerChoice, containerFlag, containerRefusalText, containersStatus, requestContainersStatus } from "./containers.ts";
+import { containerChoice, containerFlag, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText } from "./containers.ts";
 import { codeText, confirmPath, formProblems, phase, stepText, suggestName, teamRefusalText } from "./lifecycle.ts";
 import { sessionHref } from "./route.ts";
 import { connection, dismissProgress, finished, progress, requestTeamCatalog, teamCatalog, teamResult } from "./store.ts";
@@ -59,8 +59,8 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   const roles = teamOn ? pickedRoles(picker, catalog) : []; // zero picked roles = Solo
   const team = roles.length > 0;
   const problems = formProblems(name, dir, existing, team);
-  const choice = containerChoice(cstatus, team); // picked roles disable the box (the server refuses team + container anyway)
-  const wantContainer = containerFlag(container, cstatus, roles) === true; // the same rule Shell applies
+  const choice = containerChoice(cstatus);
+  const wantContainer = containerFlag(container, cstatus) === true; // the same rule Shell applies
   const send = (n: string, d: string, r?: string[], c?: true) => {
     if ((c === true ? onSubmit(n, d, r, true) : onSubmit(n, d, r)) === false) { setUnsent(true); setSubmitted(undefined); setConfirming(false); return; } // without the tick the call is today's, byte for byte
     setUnsent(false);
@@ -98,10 +98,11 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
         {ph === "form" && view !== undefined ? (
           <div class="dialog-body" data-testid="team-confirm">
             <p role="alert">{view.text}</p>
+            {team && wantContainer && confirming && <p data-testid="team-container-confirm">{teamContainerConfirmText(view.agents)}</p>}
             <p class="hint">Roles: {roles.join(", ")}</p>
             <div class="dialog-actions">
               <button type="button" data-testid="team-confirm-back" onClick={() => setConfirming(false)}>Back</button>
-              <button type="button" class="primary" data-testid="team-confirm-start" disabled={!up} onClick={() => send(name, dir, roles)}>Start {view.agents} agents</button>
+              <button type="button" class="primary" data-testid="team-confirm-start" disabled={!up} onClick={() => send(name, dir, roles, wantContainer ? true : undefined)}>Start {view.agents} agents</button>
             </div>
           </div>
         ) : ph === "form" ? (
@@ -131,7 +132,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
             {teamOn && <TeamPicker catalog={catalog} state={picker} onChange={setPicker} />}
             {choice.show && (
               <label class="container-choice" data-testid="new-container-row">
-                <input type="checkbox" data-testid="new-container" checked={wantContainer} disabled={choice.disabled} aria-describedby={choice.text !== undefined ? "container-hint" : undefined} onChange={(e) => setContainer((e.target as HTMLInputElement).checked)} /> Run in a container
+                <input type="checkbox" data-testid="new-container" checked={wantContainer} aria-describedby={choice.text !== undefined ? "container-hint" : undefined} onChange={(e) => setContainer((e.target as HTMLInputElement).checked)} /> Run in a container
               </label>
             )}
             {choice.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">{choice.text}</p>}

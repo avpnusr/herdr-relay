@@ -42,10 +42,10 @@ test("the catalogue text (key, model, lane) is rendered only as text nodes", () 
 test("the dialog: catalogue requested in the mount effect, Team choice only for an array catalogue, confirm before onSubmit, formProblems gets the team flag", () => {
   assert.match(dialog, /useEffect\(\(\) => \{[^}]*requestTeamCatalog\(\)/);
   assert.match(dialog, /Array\.isArray\(catalog\) && \(\s*<fieldset/);
-  assert.ok(dialog.indexOf("team-confirm") < dialog.indexOf("onSubmit(n, d, r)") || dialog.indexOf("setConfirming(true)") < dialog.indexOf("send(name, dir, roles)"));
+  assert.ok(dialog.indexOf("team-confirm") < dialog.indexOf("onSubmit(n, d, r)") || dialog.indexOf("setConfirming(true)") < dialog.indexOf("send(name, dir, roles, wantContainer"));
   assert.match(dialog, /if \(team\) setConfirming\(true\)/);
   assert.match(dialog, /formProblems\(name, dir, existing, team\)/);
-  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles\)\}/, "only the confirm button sends a team");
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined\)\}/, "only the confirm button sends a team (with the container choice)");
   assert.match(dialog, /ph === "done" && submitted !== undefined && closeOnDone\(submitted\.roles\)/);
   assert.match(dialog, /location\.hash = sessionHref\(submitted\.name\); onCancel\(\)/, "Solo still navigates and closes");
 });

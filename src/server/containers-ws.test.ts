@@ -31,7 +31,7 @@ test("T18 parse rows: containers.status strict; session.new container ONLY the l
     assert.equal(parseClientMsg(`{"t":"session.new","name":"webui-test-1","cwd":"/home/u/dev","container":${bad}}`), undefined, `container:${bad} refuses the WHOLE message`);
   }
   assert.deepEqual(parseClientMsg('{"t":"session.new","name":"webui-test-1","cwd":"/home/u/dev"}'), { t: "session.new", name: "webui-test-1", cwd: "/home/u/dev" }, "the GUARD: a solo new without the key is byte-identical to today's parse");
-  // container:true AND team -> parsed (the lifecycle refuses it: T7)
+  // container:true AND team -> parsed ([lc40] T6] the lifecycle runs the team IN the container)
   const m = parseClientMsg('{"t":"session.new","name":"webui-test-1","cwd":"/home/u/dev","container":true,"team":{"roles":["lead"]}}');
   assert.ok(m !== undefined && m.t === "session.new" && (m as { container?: true }).container === true && (m as { team?: unknown }).team !== undefined);
 });

@@ -31,7 +31,7 @@ user service, including herdr-webui and the sessions started from the browser). 
 deploy/containers/build.sh
 ```
 
-It builds `localhost/herdr-webui-agent` (Debian 13 slim plus bash, git, openssh-client, ca-certificates, curl, procps and socat) with **your** user and
+It builds `localhost/herdr-webui-agent` (Debian 13 slim plus bash, git, openssh-client, ca-certificates, curl, procps, socat and jq, the team start script `team-run.sh` and the label `herdr-webui.image-rev`) with **your** user and
 group id, and prints the image id, the digest and the package list. It needs the network once. It refuses to run as root or with an id below 1000.
 `--tag NAME[:TAG]` builds under another name (then set `containers.image` to match). Containers always start with `--pull=never`: a missing image
 refuses the start, and nothing is ever downloaded at run time.
@@ -72,9 +72,9 @@ can use this one key, and every process of your user can read the private key fi
 deploy/containers/bridge.sh
 ```
 
-It builds a read-only copy of the `pi-claude-bridge` package and its dependencies in `~/.local/share/herdr-webui/container-assets/bridge` (about
-360 MiB), from your installed version. This **downloads code from the public npm registry** that then runs in the container next to the Claude token:
-compare the printed checksum with the last run and review what changed before you trust an update. Re-run it to update.
+It builds a read-only copy of the `pi-claude-bridge`, `pi-ollama-cloud` and `pi-intercom` packages (and `tsx`, esbuild and the other dependencies) as ONE tree in `~/.local/share/herdr-webui/container-assets/bridge` (about
+370 MiB), from your installed versions (all three must be installed; the script says which one is missing). This **downloads code from the public npm registry** that then runs in the container next to the Claude token:
+compare the printed checksum with the last run and review what changed before you trust an update. Re-run it to update. It installs **only from your own `package-lock.json`** (the exact versions and hashes you already run) and **stops with a message** when that lock is missing or unusable; the old tree stays. `bridge.sh --unlocked` installs from the registry without your lock (dependency versions are chosen at that moment): use it only if you accept that.
 
 ### 6. The `claude` command (only if you use the bridge)
 
@@ -131,6 +131,22 @@ or a new one; for a new tag set `containers.image`). The base image in `deploy/c
 build, change the digest there, rebuild and read the printed package list. Security updates of the packages inside the image arrive only with a
 rebuild.
 
+**After an update with container teams** run `build.sh` AND `bridge.sh` again: the team start needs the image label `herdr-webui.image-rev=2` and a tree that contains `pi-intercom`, `pi-ollama-cloud` and `tsx`. Existing solo container sessions keep working on the old image and tree.
+
+### Teams in a container (optional)
+
+A team (lead + workers) can run inside one container. In addition to the steps above you need:
+
+- the image and the tree **rebuilt** (see above);
+- `teamSetupDir` set in `config.json` and its copy refreshed with `scripts/deploy-team-setup.sh`. The copy must have **exactly** the deployed shape (`DEPLOYED_FROM`, `herdr-team-full.sh`, `herdr-team-small.sh`, `lib/` with `herdr-team-lib.sh`, `templates/`); an extra file refuses the team start. It is mounted read-only into the container;
+- an OCI runtime of at least **runc 1.2.8, 1.3.3 or 1.4.x** (`podman info --format '{{.Host.OCIRuntime.Version}}'`). **crun is refused** (no safe version is known) and so is a pre-release or distro-suffixed runc: starting a team uses `podman exec`, which puts a host-side runtime process into the container's namespaces;
+- the persona files of your pi (`~/.pi/agent/agents/*.md`) are copied into the container; the `agents` folder and the files must be yours and not writable by group or others (`chmod 0755 ~/.pi/agent/agents`; otherwise the team start fails with a generic failure), and a team home with no valid persona is refused;
+- if you refresh the team scripts with `scripts/deploy-team-setup.sh` while a team container is running, the container still sees the old, emptied folder: the lead's `herdr-team status|relaunch|down` fails there until you **Stop and Start** the session (Start mounts the new copy; no delete needed). A refresh in the few seconds while a team is being started makes that start fail with a failed-team panel.
+
+Two optional keys in the `containers` block: `teamLimits` (default 8g memory, 4 CPUs, 4096 processes for the **whole** team; one team container can take half the RAM of a 16 GB machine) and `maxTeamSessions` (default 1; 0 = no team containers). Every container now also gets a **swap limit equal to its memory limit**.
+
+Only a team start refuses on these checks, before anything is created, with a fixed text (*image missing or too old*, *Podman or its OCI runtime too old*, *folder not allowed*). **Before you downgrade** to a version without container teams, delete the team container sessions first: the old version cannot read the new `team` entry and would refuse every container session.
+
 ### Uninstall container sessions
 
 1. Delete the container sessions in the UI.
@@ -148,10 +164,10 @@ this order, and the first failure wins:
 | Reason | Message in the dialog | Cause and fix |
 |---|---|---|
 | `off` | Container sessions are not enabled on this server. | no `containers` block, or `enabled` is not `true`. Nothing is shown at all in that case |
-| `podman` | Podman is not installed on the server. | the binary at `containers.podmanBin` (default `/usr/bin/podman`) is missing, or `podman info` fails or hangs. Fix the path or Podman itself |
+| `podman` | Podman (or its OCI runtime) is missing or too old on the server. | the binary at `containers.podmanBin` (default `/usr/bin/podman`) is missing, or `podman info` fails or hangs. Fix the path or Podman itself |
 | `rootless` | Podman on the server is not running rootless. | `podman info --format '{{.Host.Security.Rootless}}'` must print `true`; do not run the web UI as root |
 | `cgroup` | The server's user may not limit container resources (cgroup delegation is missing). | `cpu memory pids` are not delegated to your user manager (check above). The check reads the cgroup of the running web UI: a web UI started by hand from a login terminal **always** gets `cgroup` (it lives in a session scope, not under your user manager), even when delegation is fine. Run it as your systemd **user service** |
-| `image` | The container image is not built yet. Build it on the server first. | run `deploy/containers/build.sh`, or set `containers.image` to the name you built |
+| `image` | The container image is missing or too old for this feature. Rebuild it on the server. | run `deploy/containers/build.sh` (a team also needs the current image and `bridge.sh` tree), or set `containers.image` to the name you built |
 | `uidmap` | The server is missing newuidmap, which rootless containers need. | install the `uidmap` package (both `newuidmap` and `newgidmap`); the service's `PATH` must contain their directory |
 | `net` | The network proxy is not ready. | the proxy script or the node binary is missing or not readable (the app runs the proxy with the same node that runs the web UI). Right after a restart it can also show for a moment while the app re-adopts running proxies: ask again |
 

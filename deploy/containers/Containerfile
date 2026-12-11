@@ -18,17 +18,23 @@ ARG UID=1000
 ARG GID=1000
 
 # socat: the in-container forwarder 127.0.0.1:3128 -> the proxy's unix socket and the ssh ProxyCommand helper;
-# git + openssh-client + ca-certificates + curl: what an agent working on a repository needs; procps: ps/pkill for humans.
+# git + openssh-client + ca-certificates + curl: what an agent working on a repository needs; procps: ps/pkill for humans;
+# jq: the team scripts parse herdr's JSON with it.
 RUN apt-get update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      bash git openssh-client ca-certificates curl procps socat \
+      bash git openssh-client ca-certificates curl procps socat jq \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g "${GID}" agent \
  && useradd -u "${UID}" -g "${GID}" -m -d /home/agent -s /bin/bash agent \
  && mkdir -p /cfg /opt/hw /usr/local/bin
 
 COPY entry.sh /usr/local/bin/entry.sh
-RUN chmod 0755 /usr/local/bin/entry.sh
+COPY team-run.sh /usr/local/bin/team-run.sh
+RUN chmod 0755 /usr/local/bin/entry.sh /usr/local/bin/team-run.sh
+
+# the team entry's exec contract ([lc40]): the app compares this label with the revision it requires (a lower or missing label
+# means the image predates team-run.sh + jq and a container team is refused); bump it when team-run.sh's contract changes
+LABEL herdr-webui.image-rev="2"
 
 # HOME, XDG_CONFIG_HOME, the proxy variables and SSH_AUTH_SOCK come from the run template (podmanargv.ts ENV_CONSTANTS); the
 # PATH finds the pi launcher and node that the host-side agent home links into /home/agent

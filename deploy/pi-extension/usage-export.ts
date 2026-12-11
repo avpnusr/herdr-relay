@@ -16,8 +16,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { readBounded } from "../lib/readbounded.ts";
-import { CAP_MS, WINDOW_MS } from "../../src/shared/quotaguard.ts";
-import { parseClaudeUsage } from "../../src/shared/usage.ts";
+import { mergeWindows, parseClaudeUsage } from "../../src/shared/usage.ts";
 import type { ClaudeFile, ClaudeWindow } from "../../src/shared/usage.ts";
 import { PATHS } from "./paths.ts";
 
@@ -29,11 +28,6 @@ export interface PiLike {
 const WRITE_SPACING_MS = 10_000;
 const FILE_MAX_BYTES = 8 * 1024;
 const WORD_RE = /^[a-z_]{1,32}$/;
-/** per window: how far ahead a reset may plausibly be and the window's length, seconds: the guard's own numbers (one source) */
-const CAP_S = { "5h": CAP_MS["5h"] / 1000, "7d": CAP_MS["7d"] / 1000 } as const;
-const LENGTH_S = { "5h": WINDOW_MS["5h"] / 1000, "7d": WINDOW_MS["7d"] / 1000 } as const;
-/** a reading dated further ahead than this is planted or from a broken clock (the guard rejects it the same way) */
-const FUTURE_S = 300;
 
 interface Event {
   headers?: Record<string, unknown>;
@@ -86,29 +80,6 @@ export function readHeaders(headers: Record<string, unknown> | undefined): Readi
     ...(statusResetsAt !== undefined ? { statusResetsAt } : {}),
     windows: { ...(five !== undefined ? { "5h": five } : {}), ...(seven !== undefined ? { "7d": seven } : {}) },
   };
-}
-
-/**
- * The windows to write: the event's windows (readAt = now), plus every window the event lacks from the
- * current file, kept only while its reset is in (now, now + cap] and its reading belongs to that window
- * (resetsAt - windowLength <= readAt <= now + 5 min). A kept window keeps its own readAt (the file's updatedAt when it had none).
- */
-export function mergeWindows(prev: ClaudeFile | undefined, next: Reading | undefined, nowS: number): Windows {
-  const out: Windows = {};
-  for (const k of ["5h", "7d"] as const) {
-    const fresh = next?.windows[k];
-    if (fresh !== undefined) {
-      out[k] = { ...fresh, readAt: nowS };
-      continue;
-    }
-    const old = prev?.windows[k];
-    if (old === undefined || old.resetsAt === undefined) continue;
-    if (!(old.resetsAt > nowS && old.resetsAt <= nowS + CAP_S[k])) continue;
-    const readAt = old.readAt ?? prev!.updatedAt;
-    if (!(readAt >= old.resetsAt - LENGTH_S[k] && readAt <= nowS + FUTURE_S)) continue; // belongs to the window, and is not from the future
-    out[k] = { utilization: old.utilization, resetsAt: old.resetsAt, readAt };
-  }
-  return out;
 }
 
 const pct = (w: ClaudeWindow | undefined): string => (w === undefined ? "-" : String(Math.floor(w.utilization * 100)));

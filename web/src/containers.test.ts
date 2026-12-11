@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { CONTAINER_WHY, type ContainersStatus } from "../../src/shared/containers.ts";
-import { containerChoice, containerFlag, containerRefusalText, containersStatus, isContainerSession, requestContainersStatus, validContainersStatus, WHY_TEXT } from "./containers.ts";
+import { containerChoice, containerFlag, containerRefusalText, containersStatus, isContainerSession, requestContainersStatus, teamContainerConfirmText, validContainersStatus, WHY_TEXT } from "./containers.ts";
 import { GIT_TAMPER_TEXT } from "../../src/server/gitguard.ts";
 import { applyServerMsg, containersHooks, lastError, progress, resetOnLogout, sendNewSession, setTransport } from "./store.ts";
 
@@ -10,22 +10,20 @@ const st = (over: Partial<ContainersStatus> = {}): ContainersStatus => ({ enable
 beforeEach(() => resetOnLogout());
 afterEach(() => resetOnLogout());
 
-test("containerChoice: undefined -> hidden; enabled:false -> hidden and no text; enabled + ok -> shown, enabled; Team mode -> shown, disabled, the fixed team text", () => {
-  assert.deepEqual(containerChoice(undefined, false), { show: false, disabled: false });
-  assert.deepEqual(containerChoice(st({ enabled: false, ok: false, why: "off" }), false), { show: false, disabled: false });
-  assert.deepEqual(containerChoice(st(), false), { show: true, disabled: false });
-  assert.deepEqual(containerChoice(st(), true), { show: true, disabled: true, text: WHY_TEXT.team_container });
-  assert.equal(WHY_TEXT.team_container, "Teams do not run in containers yet.");
+test("containerChoice: undefined -> hidden; enabled:false -> hidden and no text; enabled + ok -> shown and enabled (no Team case: a team may run in a container)", () => {
+  assert.deepEqual(containerChoice(undefined), { show: false, disabled: false });
+  assert.deepEqual(containerChoice(st({ enabled: false, ok: false, why: "off" })), { show: false, disabled: false });
+  assert.deepEqual(containerChoice(st()), { show: true, disabled: false });
 });
 
 test("containerChoice: enabled but NOT ok -> no checkbox, a one-line hint with the fixed text of the reason; `net` (no proxy) hides the option", () => {
   for (const why of CONTAINER_WHY) {
-    const c = containerChoice(st({ ok: false, why }), false);
+    const c = containerChoice(st({ ok: false, why }));
     assert.equal(c.show, false, why);
     assert.equal(c.text, WHY_TEXT[why], why);
   }
-  assert.equal(containerChoice(st({ ok: false, why: "net" }), true).show, false, "the option is unreachable without the proxy, in Team mode too");
-  assert.equal(containerChoice(st({ ok: false }), false).text, WHY_TEXT.off, "no why: the generic reason");
+  assert.equal(containerChoice(st({ ok: false, why: "net" })).show, false, "the option is unreachable without the proxy");
+  assert.equal(containerChoice(st({ ok: false })).text, WHY_TEXT.off, "no why: the generic reason");
 });
 
 test("WHY_TEXT: a non-empty fixed text for EVERY token of CONTAINER_WHY and no other key (guard against drift); no paths or separators in the texts", () => {
@@ -39,11 +37,13 @@ test("WHY_TEXT: a non-empty fixed text for EVERY token of CONTAINER_WHY and no o
   assert.equal(WHY_TEXT.git.replace(/^T/, "t").replace(/\.$/, ""), GIT_TAMPER_TEXT, "the dialog and the server say the same");
   assert.match(WHY_TEXT.mode, /Check the server log\.$/, "an unreadable mode file names the next step");
   assert.equal(WHY_TEXT.root, "This folder is not allowed for container sessions.");
+  assert.equal(WHY_TEXT.image, "The container image is missing or too old for this feature. Rebuild it on the server.");
+  assert.equal(WHY_TEXT.podman, "Podman (or its OCI runtime) is missing or too old on the server.");
 });
 
-test("containerRefusalText: a known token -> its text; anything else (a team token, undefined, a prototype name) -> undefined so the generic code text applies", () => {
+test("containerRefusalText: a known token -> its text; anything else (a retired team token, undefined, a prototype name) -> undefined so the generic code text applies", () => {
   assert.equal(containerRefusalText("root"), WHY_TEXT.root);
-  for (const bad of [undefined, "", "coord", "constructor", "toString", "__proto__"]) assert.equal(containerRefusalText(bad), undefined, String(bad));
+  for (const bad of [undefined, "", "team", "team container", "coord", "constructor", "toString", "__proto__"]) assert.equal(containerRefusalText(bad), undefined, String(bad));
 });
 
 test("isContainerSession: an array membership (a session called `constructor` is not a prototype member); undefined status -> false", () => {
@@ -122,18 +122,21 @@ test("an error with ref `containers` goes to the containers hook: it never ends 
   assert.equal(progress.get().get("hostone")?.step, "failed", "the bare error path is unchanged (GUARD)");
 });
 
-test("containerFlag: ONE rule for the literal true (the dialog and Shell use it): ticked AND offered AND enabled; picked roles (Team) disable it; no status / not ok / no proxy / not ticked -> undefined", () => {
+test("containerFlag: ONE rule for the literal true (the dialog and Shell use it): ticked AND offered AND enabled; no status / not ok / no proxy / not ticked -> undefined (a team no longer matters)", () => {
   const ok = st();
-  const table: [string, boolean, ContainersStatus | undefined, string[] | undefined, true | undefined][] = [
-    ["ticked, ok, solo (roles undefined)", true, ok, undefined, true],
-    ["ticked, ok, zero roles (a Solo start)", true, ok, [], true],
-    ["unticked, ok", false, ok, undefined, undefined],
-    ["ticked, picked roles = Team", true, ok, ["r1"], undefined],
-    ["ticked, status undefined", true, undefined, undefined, undefined],
-    ["ticked, not enabled", true, st({ enabled: false, ok: false, why: "off" }), undefined, undefined],
-    ["ticked, enabled but not ok (net: no proxy)", true, st({ ok: false, why: "net" }), undefined, undefined],
-    ["ticked, enabled but not ok (root)", true, st({ ok: false, why: "root" }), [], undefined],
-    ["unticked, not ok", false, st({ ok: false, why: "net" }), undefined, undefined],
+  const table: [string, boolean, ContainersStatus | undefined, true | undefined][] = [
+    ["ticked, ok", true, ok, true],
+    ["unticked, ok", false, ok, undefined],
+    ["ticked, status undefined", true, undefined, undefined],
+    ["ticked, not enabled", true, st({ enabled: false, ok: false, why: "off" }), undefined],
+    ["ticked, enabled but not ok (net: no proxy)", true, st({ ok: false, why: "net" }), undefined],
+    ["ticked, enabled but not ok (root)", true, st({ ok: false, why: "root" }), undefined],
+    ["unticked, not ok", false, st({ ok: false, why: "net" }), undefined],
   ];
-  for (const [name, ticked, s, roles, want] of table) assert.equal(containerFlag(ticked, s, roles), want, name);
+  for (const [name, ticked, s, want] of table) assert.equal(containerFlag(ticked, s), want, name);
+});
+
+test("teamContainerConfirmText: the exact fixed sentence with the agent count", () => {
+  assert.equal(teamContainerConfirmText(5), "5 agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists.");
+  assert.equal(teamContainerConfirmText(2), "2 agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists.");
 });

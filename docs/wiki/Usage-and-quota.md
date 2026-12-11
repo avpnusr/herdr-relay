@@ -24,6 +24,16 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It copies the guard and the usage exporter into `~/.pi/agent/extensions/`. Details and removal: [deploy/README.md](../../deploy/README.md).
 2. Restart your pi sessions so they load the extensions. Without them there is no Claude reading and no guard.
 
+**Turn on the Claude usage poll (optional)**
+
+The poll makes the Claude numbers fresh **without** waiting for a reply: the service asks Anthropic's own usage endpoint for the 5-hour and 7-day windows and writes the result into the same file the extension writes.
+
+1. Check that Claude Code's credentials file exists and is readable by you alone: `ls -l ~/.claude/.credentials.json` should show mode `-rw-------`. If it does not, `chmod 600 ~/.claude/.credentials.json`.
+2. In `config.json` set `"claudeCredentialsFile"` to the absolute path of that file, for example `/home/<user>/.claude/.credentials.json`. Unset means the poll is off and the service never calls Anthropic.
+3. Restart the service: `systemctl --user restart herdr-webui`.
+
+The service only **reads** that file (never writes to `~/.claude`, never refreshes the token) and reads it again on every poll, so a token that Claude Code renews is picked up without a restart. The token goes only to `https://api.anthropic.com/api/oauth/usage` and never into a log line, an error or the browser.
+
 **Set up the Ollama meter (optional)**
 
 1. Create a file that holds only your Ollama API key, readable by you alone, for example `(umask 077; jq -r '."ollama-cloud".key' ~/.pi/agent/auth.json > ~/.config/herdr-webui/ollama.key)`. It must be a regular file (not a symlink), up to 4 KiB of printable characters without spaces.
@@ -51,9 +61,15 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 
 **Why the meter can be late or old**
 
-- **Claude has no official polling API.** A small pi extension (`deploy/pi-extension/usage-export.ts`) writes the usage numbers that the Claude bridge reports to a cache file. The meter therefore updates **when some pi session gets a Claude reply**, not on a clock. No Claude login token is touched.
+- **The Claude numbers come from two paths.** The **header path**: a small pi extension (`deploy/pi-extension/usage-export.ts`) writes the usage numbers that the Claude bridge reports into a cache file, so the meter updates **when some pi session gets a Claude reply**. The **poll** (optional, `claudeCredentialsFile`): the service asks Anthropic's usage endpoint itself, every 5 minutes, so the numbers are fresh even while no agent runs.
+- **The poll reads your Claude Code token, read-only.** The service reads `~/.claude/.credentials.json` (your own file, mode `0600`) on every poll and sends the token to `https://api.anthropic.com/api/oauth/usage` and nowhere else. It never refreshes the token, never writes to `~/.claude` and never puts the token into a log line, an error or the browser. Without the key the poll is off and nothing is sent to Anthropic.
+- **The poll is gentle.** The first poll goes out 5 to 30 s after a start (and waits until the newest reading in the file is 5 minutes old), then every 5 minutes with a small random spread, plus one right after a known reset (+5 s, with retries at +35 s and +65 s). Never more than one request per 30 s. A rate limit (429), a server error (5xx) or any other client error backs the poll off (1, 2, 4 ... minutes, at most 30 minutes, a `Retry-After` capped at 10 minutes); each 401 or 403 in a row pauses the poll longer: 30 minutes, then 2 hours, then 6 hours for the third and every later one. A successful poll resets that escalation, and a renewed credentials file ends the current pause early once (until the next successful poll).
+- **The state of the poll is visible.** The journal has one `claude_poll_state` line per change, with the state (`ok`, `no_credentials`, `token_expired`, `unauthorized`, `rate_limited`, `unavailable`) and nothing else about the token. The same state travels in the usage payload the server sends to the browser (`claudePoll.state`), so a client can tell why the numbers are old. A repeated identical failure is logged **once** (`claude_poll_failed` appears when the reason or the status changes), so a quiet journal does not mean a healthy poll: look at the `claude_poll_state` line and at the state in the usage payload.
+- **The endpoint is not documented.** Anthropic may change it, throttle it or remove it, and using your subscription token outside Claude Code for a read-only call may not be what Anthropic intends. If the poll stops working, unset `claudeCredentialsFile`: the header path keeps working exactly as before. On a host where Claude Code has not run for a long time the token is not renewed, the poll stops with the state `token_expired`, and the header path keeps working.
 - An old reading is **dimmed** and shows its age. Without any reading the panel says "No reading yet: install the usage-export pi extension".
-- **`0% · reset`.** Once the reset time of a window has passed, the meter shows `0% · reset` until the next Claude reply brings a new reading. The old percent is gone because a new window starts empty.
+- **`0% · reset`.** Once the reset time of a window has passed, the meter shows `0% · reset` until the next reading arrives (a Claude reply, or the next poll). The old percent is gone because a new window starts empty.
+- **The meter flips at the reset itself.** The status bar refreshes once at the next known reset time (plus a moment), so `0% · reset` appears when the window really resets instead of at the next 30 s tick.
+- **The meters use the server's clock.** The server sends its own time with every usage update, and the browser computes the "as of" age, the reset countdowns and the `0% · reset` flip against that clock: a phone whose clock is minutes off still flips a window at the right moment. The correction is learned from the first usage update after connecting; until then, and for up to 30 s after it, the device clock is shown. A device clock off by more than 24 hours is treated as garbage and ignored, and an older server that sends no such field changes nothing.
 - **Pace** exists for Claude only. There is no verdict in the first 5 % of a window, for an old reading or without a reset time. Ollama has no tick because its legacy session length is not published.
 - **Ollama** needs an API key in a file that only the server reads (`ollamaKeyFile`). The server asks `https://ollama.com/api/balance` every 5 minutes, and once a minute while an Ollama window is within 10 points of the quota-guard threshold; never more than once a minute, and it honors `Retry-After` (capped at 10 minutes). The key goes only to that address, never into a log, an error or a message to the browser. A refused key, a rate limit or an unreachable API shows a short text instead of a bar. Without the key file the panel says "Not configured: set `ollamaKeyFile` in config.json".
 
@@ -85,6 +101,7 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 | Quota guard threshold | same row | 97 % (choices 90, 95, 97, 99) | server, all devices |
 | Usage alert on/off | Settings > Notifications | on | server, all devices |
 | `ollamaKeyFile` | `config.json` | not set | server only |
+| `claudeCredentialsFile` | `config.json` | not set | server only |
 
 ## See also
 

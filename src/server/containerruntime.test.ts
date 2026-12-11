@@ -6,10 +6,12 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
+import { EventEmitter } from "node:events";
+import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { realpath } from "node:fs/promises";
 import { createContainerRuntime, type RuntimeDeps } from "./containerruntime.ts";
 import { setReachDataDir } from "./herdr/cli.ts";
@@ -19,6 +21,7 @@ import { realFsAssets } from "./containerassets.ts";
 import { reachDir } from "./containerreach.ts";
 import type { FsSeam } from "./containerpaths.ts";
 import type { NetUnits } from "./containerruntime.types.ts";
+import type { ContainerWhy } from "../shared/containers.ts";
 import type { PreflightResult } from "./containerpreflight.ts";
 
 // ONE shared data dir per file: setReachDataDir is set-once-trusted (T17 wires it at startup)
@@ -44,6 +47,10 @@ const mkSources = (): string => {
   mkdirSync(join(srcRoot, "pi-agent", "extensions", "quota-guard"), { recursive: true });
   for (const b of ["pi", "fd", "rg"]) writeFileSync(join(srcRoot, "pi-agent", "bin", b), b, { mode: 0o755 });
   writeFileSync(join(srcRoot, "pi-agent", "extensions", "quota-guard", "index.ts"), "q");
+  // [lc40] T4] the persona source: a real dir with one valid persona (copied only for team homes)
+  mkdirSync(join(srcRoot, "pi-agent", "agents"), { recursive: true });
+  chmodSync(join(srcRoot, "pi-agent", "agents"), 0o755); // [secrev m1] a compliant source dir (this env's umask 002 leaves a fresh mkdir 0775)
+  writeFileSync(join(srcRoot, "pi-agent", "agents", "backend-developer.md"), "fixture-persona\n", { mode: 0o600 });
   writeFileSync(join(srcRoot, "pi-agent", "auth.json"), JSON.stringify({ "ollama-cloud": { key: "fake-ollama-0000" } }));
   for (const d of ["pi-dirs/pi-install", "pi-dirs/node/current", "assets/bridge/node_modules", "assets/usage-cache", "run/sig-agent", "keys-root/keys"]) mkdirSync(join(srcRoot, d), { recursive: true });
   const cfgRoot = join(shared, "cfgroot");
@@ -72,6 +79,8 @@ const cfgFor = (over: Record<string, unknown> = {}) => ({
   roots: [join(shared, "proj-root")],
   limits: { memory: "2g", cpus: 2, pids: 256 },
   maxSessions: 4,
+  teamLimits: { memory: "8g", cpus: 4, pids: 4096 },
+  maxTeamSessions: 2,
   credentials: {
     piAgentFrom: join(srcRoot, "pi-agent"),
     piInstallDir,
@@ -157,6 +166,11 @@ const fixture = (name: string, o: {
   podmanUnshare?: (argv: string[]) => Promise<void>;
   stopBoundMs?: number;
   record?: (d: { kind: "git_unverified" | "git_tamper"; session: string; outcome: "pushed" }) => number | undefined;
+  teamSetupDir?: string; // [lc40] T4] RuntimeDeps.teamSetupDir (the /opt/hw/team mount source)
+  teamCap?: () => Promise<{ ok: true } | { ok: false; why: ContainerWhy }>; // [lc40] T5] the capability seam
+  teamTrust?: () => Promise<boolean>; // [lc40] T5] execTeam's trust seam
+  execEnv?: NodeJS.ProcessEnv; // [lc40] T5] the exec client's env
+  execSpawn?: typeof nodeSpawn; // [lc40] T5] the exec client's spawn seam
 } = {}): Fixture => {
   const cfg = cfgFor(o.cfg);
   // each fixture gets its OWN modes home: the set-once dataDir is shared, but the mode
@@ -189,9 +203,12 @@ const fixture = (name: string, o: {
     if (dst === "/opt/hw/usage-cache") return usageCacheDir;
     if (dst === "/run/hw/agent") return signingAgentDir;
     if (dst === "/run/hw/net") return join(dataDir, "container-net", createHash("sha256").update("cafe1234" + name).digest("hex").slice(0, 8)); // [BUG #5 fix2] hex-keyed
+    if (dst === "/opt/hw/team") return teamSetup; // [lc40] T4] the dev:ino record's source
     return undefined;
   };
   let procCgroup = `0::${SCOPE}\n`;
+  const teamSetup = o.teamSetupDir !== undefined ? join(shared, "team-setup", name) : undefined;
+  if (teamSetup !== undefined) mkdirSync(teamSetup, { recursive: true, mode: 0o700 });
   const proc = {
     readFile: async (p: string) => {
       if (p === `/proc/${PID}/cgroup`) return procCgroup;
@@ -239,6 +256,11 @@ const fixture = (name: string, o: {
     ...(o.podmanUnshare !== undefined ? { podmanUnshare: o.podmanUnshare } : {}),
     ...(o.stopBoundMs !== undefined ? { stopBoundMs: o.stopBoundMs } : {}),
     ...(o.record !== undefined ? { record: o.record } : {}),
+    ...(teamSetup !== undefined ? { teamSetupDir: teamSetup } : {}), // [lc40] T4] mounts row 13 + the persona/herdr-team home bits
+    ...(o.teamCap !== undefined ? { teamCapability: o.teamCap } : {}), // [lc40] T5]
+    ...(o.teamTrust !== undefined ? { teamTrust: o.teamTrust } : {}),
+    ...(o.execEnv !== undefined ? { execEnv: o.execEnv } : {}),
+    ...(o.execSpawn !== undefined ? { execSpawn: o.execSpawn } : {}),
   };
   const rt = createContainerRuntime(deps);
   return {
@@ -788,4 +810,327 @@ test("T9b list/reachOf/stopUnit/forget: the surface pieces", async () => {
   // an unknown name: a harmless no-op everywhere
   await f.rt.stopUnit("none");
   assert.equal(f.rt.reachOf("none"), undefined);
+});
+
+test("[lc40] T3: a team begin carries team in the entry and teamLimits in the argv; a solo is today's argv plus the swap; a gitSha-less START keeps team (the gitguard fresh-baseline branch); the team cap; teamSize", async () => {
+  // a NEW with team: the entry carries team, the spec uses teamLimits + the swap
+  const f = fixture("s-team", { teamCap: capOk });
+  const c = await f.rt.begin({ kind: "new", name: "s-team", unit: f.unit, cwd: f.projectDir, fp: "fp-1", team: 5 });
+  assert.equal(f.modes.get("s-team")?.team, 5, "team: 5 is in the mode entry");
+  const mi = c.spec.argv.indexOf("--memory");
+  assert.deepEqual(c.spec.argv.slice(mi, mi + 8), ["--memory", "8g", "--memory-swap", "8g", "--cpus", "4", "--pids-limit", "4096"], "teamLimits + the swap");
+  assertSafePodmanArgv(c.spec.argv, f.envFile, f.unit);
+  assert.equal(f.rt.teamSize?.("s-team"), 5, "teamSize reads the entry");
+  // a SOLO new: byte for byte today's argv (cfg.limits) except the swap
+  const f2 = fixture("s-solo3");
+  const c2 = await f2.rt.begin({ kind: "new", name: "s-solo3", unit: f2.unit, cwd: f2.projectDir, fp: "fp-1" });
+  const mi2 = c2.spec.argv.indexOf("--memory");
+  assert.deepEqual(c2.spec.argv.slice(mi2, mi2 + 8), ["--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "256"], "solo: cfg.limits, only the swap is new");
+  assert.equal(f2.modes.get("s-solo3")?.team, undefined, "no team key for a solo");
+  assert.equal(f2.rt.teamSize?.("s-solo3"), undefined, "teamSize: undefined for a solo entry");
+  // [Review Focus 2] a START of a team entry WITHOUT gitSha (gitguard's fresh-baseline
+  // branch rebuilds the entry from scratch, dropping unknown keys) still carries team
+  // and the team limits
+  const f3 = fixture("s-teamstart", { teamCap: capOk });
+  f3.modes.set("s-teamstart", { backend: "podman", dir: f3.projectDir, team: 5 }); // no gitSha, no hadGit: the fresh-baseline branch
+  const c3 = await f3.rt.begin({ kind: "start", name: "s-teamstart", unit: f3.unit, fp: "fp-1" });
+  assert.equal(f3.modes.get("s-teamstart")?.team, 5, "the restart KEEPS team (set explicitly, never re-derived from guard's entry)");
+  const mi3 = c3.spec.argv.indexOf("--memory");
+  assert.deepEqual(c3.spec.argv.slice(mi3, mi3 + 4), ["--memory", "8g", "--memory-swap", "8g"], "the team limits on the restart");
+  // the team cap: counted from entries with team, own entry excluded, why cap
+  const modesCap = createSessionModes({ home: join(shared, "uhome", "s-teamcap"), log: () => {} });
+  mkdirSync(join(shared, "uhome", "s-teamcap"), { recursive: true });
+  modesCap.set("s-held", { backend: "podman", dir: "/nonexistent-root-x", team: 3 });
+  const f4 = fixture("s-teamcap", { cfg: { maxTeamSessions: 1, maxSessions: 4 }, modes: modesCap, teamCap: capOk });
+  await assert.rejects(f4.rt.begin({ kind: "new", name: "s-teamcap", unit: f4.unit, cwd: f4.projectDir, fp: "fp-1", team: 4 }), (e: Error) => /limit/.test(e.message) && (e as { why?: string }).why === "cap", "a second team container refuses cap (maxTeamSessions 1)");
+  assert.equal(f4.modes.get("s-teamcap"), undefined, "refused before any state");
+  assert.equal(f4.rt.teamSize?.("s-held"), 3, "teamSize from another runtime's entry");
+  // a SOLO new is NOT the team cap's business (maxSessions permitting)
+  const c4 = await f4.rt.begin({ kind: "new", name: "s-teamcap", unit: f4.unit, cwd: f4.projectDir, fp: "fp-1" });
+  assert.equal(f4.modes.get("s-teamcap")?.team, undefined, "the solo new passes");
+  void c4;
+  // and maxTeamSessions 2 with one held team entry passes
+  const f5 = fixture("s-teamok", { cfg: { maxTeamSessions: 2, maxSessions: 4 }, modes: modesCap, teamCap: capOk });
+  const c5 = await f5.rt.begin({ kind: "new", name: "s-teamok", unit: f5.unit, cwd: f5.projectDir, fp: "fp-1", team: 4 });
+  assert.equal(f5.modes.get("s-teamok")?.team, 4, "within the cap");
+  void c5;
+  // maxTeamSessions 0 = no team containers at all
+  const f6 = fixture("s-teamzero", { cfg: { maxTeamSessions: 0, maxSessions: 4 }, teamCap: capOk });
+  await assert.rejects(f6.rt.begin({ kind: "new", name: "s-teamzero", unit: f6.unit, cwd: f6.projectDir, fp: "fp-1", team: 2 }), (e: Error) => (e as { why?: string }).why === "cap", "maxTeamSessions 0 refuses every team new");
+  // maxSessions counting is UNCHANGED: a team new counts 1 toward maxSessions
+  const modesSolo = createSessionModes({ home: join(shared, "uhome", "s-teammaxs"), log: () => {} });
+  mkdirSync(join(shared, "uhome", "s-teammaxs"), { recursive: true });
+  modesSolo.set("s-hel", { backend: "podman", dir: "/nonexistent-root-x" });
+  const f7 = fixture("s-teammaxs", { cfg: { maxSessions: 1, maxTeamSessions: 16 }, modes: modesSolo, teamCap: capOk });
+  await assert.rejects(f7.rt.begin({ kind: "new", name: "s-teammaxs", unit: f7.unit, cwd: f7.projectDir, fp: "fp-1", team: 2 }), (e: Error) => (e as { why?: string }).why === "cap", "the ordinary maxSessions cap still binds a team new (counts 1)");
+});
+
+test("[lc40] T4: a team begin passes teamDir (row 13) and team: true (personas, herdr-team, the intercom package); a solo begin passes neither; the /opt/hw/team dev:ino record aborts on a replaced source", async () => {
+  // a TEAM begin: the spec carries row 13, the home carries the team profile
+  const f = fixture("s-t4team", { teamSetupDir: "yes", teamCap: capOk });
+  const c = await f.rt.begin({ kind: "new", name: "s-t4team", unit: f.unit, cwd: f.projectDir, fp: "fp-1", team: 5 });
+  const teamMount = `type=bind,src=${join(shared, "team-setup", "s-t4team")},dst=/opt/hw/team,ro`;
+  assert.ok(c.spec.argv.includes("--mount") && c.spec.argv.includes(teamMount), "row 13 in the spec");
+  const home = join(dataDir, "container-agents", "s-t4team");
+  assert.deepEqual(JSON.parse(readFileSync(join(home, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud", "/opt/hw/bridge/node_modules/pi-intercom"], "the team packages");
+  assert.equal(readFileSync(join(home, ".pi", "agent", "agents", "backend-developer.md"), "utf8"), "fixture-persona\n", "the persona was copied (team: true reached ensureAgentHome)");
+  assert.equal(readlinkSync(join(home, ".pi", "agent", "bin", "herdr-team")), "/opt/hw/team/herdr-team-full.sh", "the herdr-team symlink");
+  // the /opt/hw/team dev:ino record exists: a REPLACED source aborts through the TOCTOU path
+  await bootSockets(f);
+  try {
+    f.poison("/opt/hw/team");
+    await assert.rejects(c.socket(), /failed/, "a replaced team source aborts (the record exists)");
+    assert.ok(f.audits.some((a) => a.event === "container_mount_mismatch"), "container_mount_mismatch");
+    assert.ok(f.net.calls.includes("stop:s-t4team"), "the unit stop was requested");
+  } finally {
+    await closeSockets(f);
+    await f.rt.stopped("s-t4team").catch(() => {});
+  }
+  // a SOLO begin with the same deps: no row 13, no personas, no symlink, no intercom
+  const f2 = fixture("s-t4solo", { teamSetupDir: "yes", teamCap: capOk });
+  const c2 = await f2.rt.begin({ kind: "new", name: "s-t4solo", unit: f2.unit, cwd: f2.projectDir, fp: "fp-1" });
+  assert.ok(!c2.spec.argv.some((a) => a.includes("/opt/hw/team")), "solo: no row 13");
+  const home2 = join(dataDir, "container-agents", "s-t4solo");
+  assert.ok(!existsSync(join(home2, ".pi", "agent", "agents")), "solo: no personas");
+  assert.ok(!existsSync(join(home2, ".pi", "agent", "bin", "herdr-team")), "solo: no herdr-team symlink");
+  assert.deepEqual(JSON.parse(readFileSync(join(home2, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud"], "solo packages");
+  // a team START of an entry with team keeps the profile bits (stored.team is read)
+  const f3 = fixture("s-t4start", { teamSetupDir: "yes", teamCap: capOk });
+  f3.modes.set("s-t4start", { backend: "podman", dir: f3.projectDir, team: 5 });
+  const c3 = await f3.rt.begin({ kind: "start", name: "s-t4start", unit: f3.unit, fp: "fp-1" });
+  assert.ok(c3.spec.argv.some((a) => a.includes("dst=/opt/hw/team")), "the restart keeps row 13");
+  const home3 = join(dataDir, "container-agents", "s-t4start");
+  assert.equal(readFileSync(join(home3, ".pi", "agent", "agents", "backend-developer.md"), "utf8"), "fixture-persona\n", "the restart rebuilds the team home");
+});
+
+// --- [lc40] T5: the capability gate in begin, execTeam, overlapsDir ---
+const whyCap = (why: ContainerWhy): (() => Promise<{ ok: true } | { ok: false; why: ContainerWhy }>) => async () => ({ ok: false, why });
+const capOk: () => Promise<{ ok: true }> = async () => ({ ok: true }); // [lc40] T5] the healthy capability seam for the T3/T4 rows
+
+test("[lc40] T5: a team begin awaits teamCapability() BEFORE anything is created (each why, new AND start); an absent dep refuses root", async () => {
+  for (const why of ["podman", "image", "root"] as ContainerWhy[]) {
+    const f = fixture(`s-cap-${why}`, { teamSetupDir: "yes", teamCap: whyCap(why) });
+    await assert.rejects(f.rt.begin({ kind: "new", name: `s-cap-${why}`, unit: f.unit, cwd: f.projectDir, fp: "fp-1", team: 5 }), (e: Error) => /bad_request/.test(e.message) && (e as { why?: string }).why === why, `why ${why}`);
+    assert.ok(!existsSync(f.sessionDir), "no session dir");
+    assert.ok(!existsSync(f.agentHome), "no agent home");
+    assert.equal(f.modes.get(`s-cap-${why}`), undefined, "no entry");
+    assert.equal(f.net.calls.length, 0, "no net unit");
+    assert.ok(!existsSync(f.envFile), "no env file");
+    // and for a START of a team entry
+    const f2 = fixture(`s-capstart-${why}`, { teamSetupDir: "yes", teamCap: whyCap(why) });
+    f2.modes.set(`s-capstart-${why}`, { backend: "podman", dir: f2.projectDir, team: 5 });
+    await assert.rejects(f2.rt.begin({ kind: "start", name: `s-capstart-${why}`, unit: f2.unit, fp: "fp-1" }), (e: Error) => (e as { why?: string }).why === why, `start why ${why}`);
+    assert.equal(f2.net.calls.length, 0, "no net unit on the start refusal either");
+  }
+  // an absent dep refuses root (the wiring must never be forgotten)
+  const f3 = fixture("s-capabsent", { teamSetupDir: "yes" });
+  await assert.rejects(f3.rt.begin({ kind: "new", name: "s-capabsent", unit: f3.unit, cwd: f3.projectDir, fp: "fp-1", team: 5 }), (e: Error) => (e as { why?: string }).why === "root", "absent teamCapability dep");
+  assert.equal(f3.modes.get("s-capabsent"), undefined, "nothing created");
+  // a healthy capability lets the begin through; a SOLO begin never asks
+  const f4 = fixture("s-capok", { teamSetupDir: "yes", teamCap: async () => ({ ok: true }) });
+  const c4 = await f4.rt.begin({ kind: "new", name: "s-capok", unit: f4.unit, cwd: f4.projectDir, fp: "fp-1", team: 5 });
+  assert.ok(c4.spec.argv.length > 0, "the begin proceeds");
+  let asked = 0;
+  const f5 = fixture("s-capno", { teamCap: async () => { asked += 1; return { ok: false, why: "root" }; } });
+  await f5.rt.begin({ kind: "new", name: "s-capno", unit: f5.unit, cwd: f5.projectDir, fp: "fp-1" });
+  assert.equal(asked, 0, "solo: the capability seam is never consulted");
+});
+
+// the fake exec client: records bin/argv/env, emits 'exit' after delayMs
+const execRecorder = (o: { exitCode?: number; delayMs?: number } = {}): { calls: Array<{ bin: string; argv: readonly string[]; env: NodeJS.ProcessEnv }>; spawn: typeof nodeSpawn } => {
+  const calls: Array<{ bin: string; argv: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  class C extends EventEmitter { public pid = 4242; }
+  const spawn = ((bin: string, argv: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+    calls.push({ bin, argv: [...argv], env: opts.env ?? {} });
+    const c = new C();
+    setTimeout(() => c.emit("exit", o.exitCode ?? 0, null), o.delayMs ?? 0);
+    return c;
+  }) as unknown as typeof nodeSpawn;
+  return { calls, spawn };
+};
+
+/** A LIVE team session: begin (capability ok) + bootSockets + the post-spawn proof. */
+const teamLive = async (name: string, o: Parameters<typeof fixture>[1] = {}): Promise<Fixture> => {
+  const f = fixture(name, { teamSetupDir: "yes", teamCap: async () => ({ ok: true }), teamTrust: async () => true, ...(o as Record<string, unknown>) });
+  const c = await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1", team: 5 });
+  await bootSockets(f);
+  try {
+    const sock = await c.socket();
+    assert.ok(sock !== undefined, "the row's premise: the session is live");
+  } catch (e) {
+    await closeSockets(f);
+    
+    throw e;
+  }
+  return f;
+};
+const refusalOf = (f: Fixture, event = "container_team_exec_refused"): Array<Record<string, string | number>> => f.audits.filter((a) => a.event === event).map((a) => a.fields);
+
+test("[lc40] T5: execTeam happy path - the FRESH inspect id, --user = process uid:gid, env HOME, the byte-exact template argv, code 0", async () => {
+  const rec = execRecorder({ exitCode: 0 });
+  const f = await teamLive("s-exec1", { execEnv: { HOME: "/home/podman", PATH: "/usr/bin" }, execSpawn: rec.spawn });
+  try {
+    const run = await f.rt.execTeam!("s-exec1", { roles: ["backend", "tests"], deadlineMs: 60_000 });
+    assert.ok(run !== undefined, "the run");
+    const r = await run.result;
+    assert.deepEqual([r.code, r.signal, r.timedOut, r.aborted, r.stdout, r.truncated], [0, null, false, false, "", false]);
+    assert.equal(rec.calls.length, 1, "one exec client");
+    const call = rec.calls[0]!;
+    assert.equal(call.bin, "/usr/bin/podman", "cfg.podmanBin");
+    const { TEAM_MARGIN_MS } = await import("../shared/team.ts");
+    const deadlineS = Math.floor((60_000 - TEAM_MARGIN_MS) / 1000);
+    assert.deepEqual(call.argv, ["exec", "--user", `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, CTR_ID, "/usr/local/bin/team-run.sh", "s-exec1", "backend,tests", String(deadlineS), f.projectDir], "the byte-exact template with the entry's dir and the fresh inspect id");
+    assert.equal((call.env as Record<string, string>).HOME, "/home/podman", "execEnv rides the client");
+    assert.deepEqual(refusalOf(f), [], "no refusal audit on the happy path");
+  } finally {
+    await closeSockets(f);
+    await f.rt.stopped("s-exec1").catch(() => {});
+  }
+});
+
+test("[lc40] T5: execTeam refusals, one row per code: notteam, owner (label, scope, unit prefix, stale id, dev:ino, missing record, not live), trust, argv; the audit fields are exactly {name, code}", async () => {
+  // notteam: no entry at all, and a SOLO entry
+  const f0 = fixture("s-exec-none");
+  assert.equal(await f0.rt.execTeam!("s-exec-none", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "no entry");
+  assert.deepEqual(refusalOf(f0), [{ name: "s-exec-none", code: "notteam" }], "audit {name, code: notteam}");
+  const fs1 = fixture("s-excsolo", { teamCap: capOk, teamTrust: async () => true });
+  const cs1 = await fs1.rt.begin({ kind: "new", name: "s-excsolo", unit: fs1.unit, cwd: fs1.projectDir, fp: "fp-1" }); // a SOLO begin: no team key
+  await bootSockets(fs1);
+  try {
+    assert.ok((await cs1.socket()) !== undefined, "the row's premise: live");
+    assert.equal(await fs1.rt.execTeam!("s-excsolo", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "a solo entry is not a team");
+    assert.deepEqual(refusalOf(fs1), [{ name: "s-excsolo", code: "notteam" }]);
+  } finally { await closeSockets(fs1); }
+  // owner: a WRONG LABEL in the fresh inspect (the first inspect served the post-spawn)
+  const wrongLabel = await teamLive("s-exclabel", { inspect: (sd) => [{ code: 0, stdout: inspectStdout("s-exclabel", sd) }, { code: 0, stdout: [JSON.stringify(CTR_ID), JSON.stringify(PID), JSON.stringify({ "herdr-webui.session": "OTHER", "herdr-webui.instance": "cafe1234" }), JSON.stringify([{ Source: sd, Destination: "/cfg/herdr/sessions/s-exclabel" }])].join("\n") + "\n" }] });
+  try {
+    assert.equal(await wrongLabel.rt.execTeam!("s-exclabel", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "a wrong label refuses");
+    assert.deepEqual(refusalOf(wrongLabel).at(-1), { name: "s-exclabel", code: "owner" });
+  } finally { await closeSockets(wrongLabel); }
+  // owner: a changed scope (the cgroup no longer names this container)
+  const wrongScope = await teamLive("s-excscope");
+  try {
+    wrongScope.setProcCgroup("0::/user.slice/user-999.slice/libpod-other.scope\n");
+    assert.equal(await wrongScope.rt.execTeam!("s-excscope", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "a wrong scope refuses");
+    assert.deepEqual(refusalOf(wrongScope).at(-1), { name: "s-excscope", code: "owner" });
+  } finally { await closeSockets(wrongScope); }
+  // owner: the entry's unit prefix must be THIS session
+  const wrongUnit = await teamLive("s-excunit");
+  try {
+    const e0 = wrongUnit.modes.get("s-excunit")!;
+    wrongUnit.modes.set("s-excunit", { ...e0, unit: "herdr-webui-OTHER-0123abcd.service" });
+    assert.equal(await wrongUnit.rt.execTeam!("s-excunit", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "another session's unit refuses");
+    assert.deepEqual(refusalOf(wrongUnit).at(-1), { name: "s-excunit", code: "owner" });
+  } finally { await closeSockets(wrongUnit); }
+  // owner: a STALE id (the fresh inspect answers another container's id -> the scope compare fails)
+  const staleId = await teamLive("s-excstale", { inspect: (sd) => [{ code: 0, stdout: inspectStdout("s-excstale", sd) }, { code: 0, stdout: inspectStdout("s-excstale", sd).replace(CTR_ID, "f".repeat(64)) }] });
+  try {
+    assert.equal(await staleId.rt.execTeam!("s-excstale", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "a stale/different id refuses");
+    assert.deepEqual(refusalOf(staleId).at(-1), { name: "s-excstale", code: "owner" });
+  } finally { await closeSockets(staleId); }
+  // owner: the /opt/hw/team dev:ino record mismatch (a replaced source), and a MISSING record (no teamDir)
+  const poisonedTeam = await teamLive("s-excpoison");
+  try {
+    poisonedTeam.poison("/opt/hw/team");
+    assert.equal(await poisonedTeam.rt.execTeam!("s-excpoison", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "a replaced team source refuses");
+    assert.deepEqual(refusalOf(poisonedTeam).at(-1), { name: "s-excpoison", code: "owner" });
+  } finally { await closeSockets(poisonedTeam); }
+  const noRecord = await teamLive("s-excnorec", { teamSetupDir: undefined });
+  try {
+    assert.equal(await noRecord.rt.execTeam!("s-excnorec", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "no row-13 record refuses");
+    assert.deepEqual(refusalOf(noRecord).at(-1), { name: "s-excnorec", code: "owner" });
+  } finally { await closeSockets(noRecord); }
+  // owner: not live (the session exists but the proof never ran)
+  const fNotLive = fixture("s-exec-notlive", { teamSetupDir: "yes", teamCap: async () => ({ ok: true }), teamTrust: async () => true });
+  await fNotLive.rt.begin({ kind: "new", name: "s-exec-notlive", unit: fNotLive.unit, cwd: fNotLive.projectDir, fp: "fp-1", team: 5 });
+  assert.equal(await fNotLive.rt.execTeam!("s-exec-notlive", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "not live refuses");
+  assert.deepEqual(refusalOf(fNotLive).at(-1), { name: "s-exec-notlive", code: "owner" });
+  // trust: the seam refuses
+  const noTrust = await teamLive("s-exctrust", { teamTrust: async () => false });
+  try {
+    assert.equal(await noTrust.rt.execTeam!("s-exctrust", { roles: ["backend"], deadlineMs: 60_000 }), undefined, "trust refused");
+    assert.deepEqual(refusalOf(noTrust).at(-1), { name: "s-exctrust", code: "trust" });
+  } finally { await closeSockets(noTrust); }
+  // argv: below the margin the inner deadline cannot be >= 1 s
+  const tooShort = await teamLive("s-excshort", { execSpawn: execRecorder().spawn });
+  try {
+    assert.equal(await tooShort.rt.execTeam!("s-excshort", { roles: ["backend"], deadlineMs: 5_500 }), undefined, "deadline < 6 s refuses argv");
+    assert.deepEqual(refusalOf(tooShort).at(-1), { name: "s-excshort", code: "argv" });
+  } finally { await closeSockets(tooShort); }
+  // the audit fields are EXACTLY {name, code}: no argv, no paths, no ids
+  for (const a of refusalOf(fNotLive)) assert.deepEqual(Object.keys(a).sort(), ["code", "name"]);
+});
+
+test("[lc40] T5: overlapsDir - equal, parent, child on path boundaries; a sibling prefix is NOT an overlap; a corrupt mode file is false", async () => {
+  const f = fixture("s-overlap");
+  await f.rt.begin({ kind: "new", name: "s-overlap", unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  assert.equal(f.rt.overlapsDir?.(f.projectDir), true, "equal");
+  assert.equal(f.rt.overlapsDir?.(join(f.projectDir, "sub")), true, "child");
+  assert.equal(f.rt.overlapsDir?.(dirname(f.projectDir)), true, "parent");
+  assert.equal(f.rt.overlapsDir?.(`${f.projectDir}x`), false, "a sibling prefix is not an overlap");
+  assert.equal(f.rt.overlapsDir?.("/elsewhere"), false);
+  // a corrupt mode file: false (the lifecycle's own mode refusal handles corruption)
+  mkdirSync(join(dirname(f.modesFile)), { recursive: true });
+  writeFileSync(f.modesFile, "{corrupt", { mode: 0o600 });
+  f.modes.reload();
+  assert.equal(f.modes.state(), "corrupt");
+  assert.equal(f.rt.overlapsDir?.(f.projectDir), false, "corrupt: no overlap answer, the mode refusal wins");
+});
+
+// --- [lc40] T5-FIX (secrev m5/m7): the roles bound, the invalid-name audit ---
+
+test("m5: execTeam refuses argv when the roles outnumber the entry's team (team = agents incl. the lead; roles = workers)", async () => {
+  const f = await teamLive("s-m5team"); // team: 5 -> at most 4 workers
+  try {
+    const ok = await f.rt.execTeam!("s-m5team", { roles: ["a", "b", "c", "d"], deadlineMs: 60_000 });
+    assert.ok(ok !== undefined, "4 workers under a team of 5: fine");
+    assert.equal(await f.rt.execTeam!("s-m5team", { roles: ["a", "b", "c", "d", "e"], deadlineMs: 60_000 }), undefined, "5 workers over the bound: refused");
+    assert.deepEqual(refusalOf(f).at(-1), { name: "s-m5team", code: "argv" }, "the argv code");
+  } finally { await closeSockets(f); }
+});
+
+test("m7: an INVALID session name audits name 'invalid' (the junk never reaches a log line)", async () => {
+  const f = fixture("s-m7");
+  assert.equal(await f.rt.execTeam!("a..b", { roles: ["backend"], deadlineMs: 60_000 }), undefined);
+  assert.deepEqual(refusalOf(f).at(-1), { name: "invalid", code: "notteam" }, "the fixed word, never the raw name");
+  assert.equal(await f.rt.execTeam!("x/y", { roles: ["backend"], deadlineMs: 60_000 }), undefined);
+  assert.equal(refusalOf(f).length, 2, "one line per refusal");
+  for (const a of refusalOf(f)) assert.equal(a.name, "invalid");
+});
+
+// --- [lc40] T6-FIX (reviewer 1): the row-13 HOST source must also match the record ---
+
+test("reviewer 1: a deploy RENAME-SWAP of teamSetupDir refuses owner even though the bind mount still shows the OLD inode; the unchanged dir passes; a missing host source refuses", async () => {
+  // (b) the control: the unchanged dir passes
+  const f = await teamLive("s-swap1");
+  try {
+    const okRun = await f.rt.execTeam!("s-swap1", { roles: ["a", "b", "c", "d"], deadlineMs: 60_000 });
+    assert.ok(okRun !== undefined, "(b) the unchanged host source passes");
+    assert.deepEqual(refusalOf(f), [], "no refusal");
+    // (a) the rename-swap: mv dir dir.old; mkdir dir - the in-container lstat is POISONED to
+    // the OLD dir (the bind mount pins the old inode), so ONLY the host compare can catch it
+    const dir = join(shared, "team-setup", "s-swap1");
+    const old = `${dir}.old`;
+    renameSync(dir, old);
+    mkdirSync(dir, { mode: 0o700 }); // a FRESH inode at the recorded source path
+    f.poison("/opt/hw/team", old);
+    assert.equal(await f.rt.execTeam!("s-swap1", { roles: ["a", "b", "c", "d"], deadlineMs: 60_000 }), undefined, "(a) the swapped source refuses owner");
+    assert.deepEqual(refusalOf(f).at(-1), { name: "s-swap1", code: "owner" }, "the owner audit");
+  } finally {
+    await closeSockets(f);
+    rmSync(join(shared, "team-setup", "s-swap1.old"), { recursive: true, force: true, maxRetries: 5 });
+  }
+  // (c) the host source GONE (the mv without the recreate): the in-container half still
+  // answers the OLD inode, the HOST lstat of the recorded source throws -> owner
+  const f2 = await teamLive("s-swap2");
+  try {
+    const dir2 = join(shared, "team-setup", "s-swap2");
+    renameSync(dir2, `${dir2}.old`);
+    f2.poison("/opt/hw/team", `${dir2}.old`);
+    assert.equal(await f2.rt.execTeam!("s-swap2", { roles: ["a", "b"], deadlineMs: 60_000 }), undefined, "(c) the missing host source refuses owner");
+    assert.deepEqual(refusalOf(f2).at(-1), { name: "s-swap2", code: "owner" });
+  } finally {
+    await closeSockets(f2);
+    rmSync(join(shared, "team-setup", "s-swap2.old"), { recursive: true, force: true, maxRetries: 5 });
+  }
 });

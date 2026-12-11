@@ -1,7 +1,7 @@
 # Quota guard: agents wait for a refilled quota instead of failing (design, rev 2)
 
 Status: rev 2, folded with a builder check, an Opus design review and an Opus security review (all "OK with notes"). The owner approved the idea, chose approach A and the "wait, even for days" answer, and then delegated the
-remaining decisions to the lead ("make the best possible choices"); every call of the lead is marked "(lead's call)" so the owner can overrule it. Idea `02d10b18` in the Ideas list. Facts: `docs/spike-quota-guard.md` (086a9d5).
+remaining decisions to the lead ("make the best possible choices"); every call of the lead is marked "(lead's call)" so the owner can overrule it. Facts: `docs/spike-quota-guard.md`.
 
 ## Intent and why
 The team's agents (the lead and the workers) run on two subscriptions: Claude (5-hour and 7-day windows) and Ollama (credits, or session/week windows). Nothing in an agent knows about them. When a window is used up the provider answers with an error, the turn

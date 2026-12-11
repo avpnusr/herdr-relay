@@ -8,7 +8,8 @@
     "test": "node --test \"src/**/*.test.ts\" \"deploy/**/*.test.ts\" \"web/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "e2e": "node --test --test-concurrency=1 --test-timeout=240000 \"tests/e2e/*.test.ts\"",
     "dev": "vite --config web/vite.config.ts",
-    "build": "vite build --config web/vite.config.ts"
+    "build": "vite build --config web/vite.config.ts",
+    "test:team": "bash team-setup/tests/test-plan.sh"
   },
   "dependencies": {
     "@xterm/xterm": "6.0.0",

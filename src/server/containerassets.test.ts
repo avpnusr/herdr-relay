@@ -158,7 +158,7 @@ test("T8: a second ensureAgentHome (a start-kind refresh) rewrites extensions an
     assert.equal(readFileSync(join(r2.home, ".pi", "agent", "extensions", "quota-guard", "index.ts"), "utf8"), "export const q = 2;\n", "the extension is rewritten (under .pi/agent, T8-compat)");
     assert.equal(readFileSync(join(r2.home, ".pi", "agent", "sessions", "hist.json"), "utf8"), '{"v":1}', "pi's history is KEPT");
     assert.equal(readFileSync(join(r2.home, ".claude", "settings.json"), "utf8"), '{"x":1}', ".claude's contents are KEPT");
-    assert.equal(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "settings.json"), "utf8")).packages[0], "file:/opt/hw/bridge/node_modules/pi-claude-bridge");
+    assert.deepEqual(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud"], "[lc40] T4] the solo profile: bridge + ollama, plain absolute paths");
     assert.equal(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "claude-bridge.json"), "utf8")).provider.pathToClaudeCodeExecutable, "/opt/hw/claude/claude");
     // the launcher farm: the copied launcher + the two fixed in-container symlinks
     assert.ok(readFileSync(join(r2.home, ".pi", "agent", "bin", "pi"), "utf8").includes("pi-real"), "the launcher is refreshed from the source (under .pi/agent/bin, T8-compat)");
@@ -607,6 +607,192 @@ test("T8: a fake fs seam with a foreign-uid stat refuses the token (the uid chec
     const r = await ensureAgentHome(i, fake);
     assert.ok(r.ok && r.token === false);
     assert.equal(readFileSync(r.envFile, "utf8"), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+// --- [lc40] T4: the team profile (settings packages, persona copy, the herdr-team symlink) ---
+
+const mkPersonas = (agent: string): void => {
+  mkdirSync(join(agent, "agents"), { recursive: true });
+  chmodSync(join(agent, "agents"), 0o755); // [secrev m1] the source dir must not be group/world-writable: this env's umask 002 leaves a fresh mkdir 0775 (the owner's real dir is 0755)
+  writeFileSync(join(agent, "agents", "backend-developer.md"), "backend-persona-src\n", { mode: 0o600 });
+  writeFileSync(join(agent, "agents", "reviewer.md"), "reviewer-persona-src\n", { mode: 0o600 });
+};
+
+test("[lc40] T4: the SOLO home is unchanged by the profile split: no agents dir, no herdr-team symlink, packages = [bridge, ollama]", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4-solo-"));
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    assert.ok(!existsSync(join(r.home, ".pi", "agent", "agents")), "no personas for a solo home");
+    assert.ok(!existsSync(join(r.home, ".pi", "agent", "bin", "herdr-team")), "no herdr-team symlink for a solo home");
+    assert.deepEqual(JSON.parse(readFileSync(join(r.home, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud"], "the exact two solo strings");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[lc40] T4: the TEAM home - packages [bridge, ollama, intercom], the persona copy with every decoy skipped, the herdr-team symlink byte-exact, sessions/.claude kept", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4-team-"));
+  try {
+    const i = assetsIn({ team: true });
+    mkPersonas(i.creds.piAgentFrom);
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const settings = JSON.parse(readFileSync(join(r.home, ".pi", "agent", "settings.json"), "utf8"));
+    assert.deepEqual(settings.packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud", "/opt/hw/bridge/node_modules/pi-intercom"], "intercom LAST");
+    assert.equal(readFileSync(join(r.home, ".pi", "agent", "agents", "backend-developer.md"), "utf8"), "backend-persona-src\n", "the persona is copied");
+    assert.equal(readFileSync(join(r.home, ".pi", "agent", "agents", "reviewer.md"), "utf8"), "reviewer-persona-src\n");
+    assert.equal(readlinkSync(join(r.home, ".pi", "agent", "bin", "herdr-team")), "/opt/hw/team/herdr-team-full.sh", "the byte-exact target");
+    // a refresh drops an agent-edited persona (rebuilt from the source)
+    writeFileSync(join(r.home, ".pi", "agent", "agents", "backend-developer.md"), "TAMPERED-BY-AGENT\n");
+    mkdirSync(join(r.home, ".pi", "agent", "sessions"), { recursive: true });
+    writeFileSync(join(r.home, ".pi", "agent", "sessions", "hist.jsonl"), '{"v":1}\n');
+    writeFileSync(join(r.home, ".claude", "settings.json"), '{"x":1}');
+    const r2 = await ensureAgentHome(i, fs);
+    assert.ok(r2.ok);
+    assert.equal(readFileSync(join(r2.home, ".pi", "agent", "agents", "backend-developer.md"), "utf8"), "backend-persona-src\n", "rebuilt from the source");
+    assert.equal(readFileSync(join(r2.home, ".pi", "agent", "sessions", "hist.jsonl"), "utf8"), '{"v":1}\n', "sessions kept");
+    assert.equal(readFileSync(join(r2.home, ".claude", "settings.json"), "utf8"), '{"x":1}', ".claude kept");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[lc40] T4: the persona copy skips every decoy - name regex, a symlink, a FIFO, a group-writable file, a foreign-uid file, 65 KiB, the 33rd file", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4-decoys-"));
+  try {
+    const i = assetsIn({ team: true });
+    const agents = join(i.creds.piAgentFrom, "agents");
+    mkdirSync(agents, { recursive: true });
+    chmodSync(agents, 0o755); // [secrev m1] a compliant source dir (the umask would leave it 0775)
+    const ok = (n: string): void => writeFileSync(join(agents, n), `persona ${n}\n`, { mode: 0o600 });
+    ok("a.md"); // 1 valid
+    ok("B-2_3.x-y.md"); // the full charset
+    // the decoys
+    writeFileSync(join(agents, "-bad.md"), "x\n", { mode: 0o600 }); // does not start [A-Za-z0-9]
+    writeFileSync(join(agents, "bad name.md"), "x\n", { mode: 0o600 }); // a space
+    writeFileSync(join(agents, `${"a".repeat(42)}.md`), "x\n", { mode: 0o600 }); // a 42-char stem: the regex allows at most 1 + 40
+    writeFileSync(join(agents, "notes.txt"), "x\n", { mode: 0o600 }); // not .md
+    writeFileSync(join(agents, "link-target.md"), "link-target persona\n", { mode: 0o600 }); // the symlink's target: a VALID persona in its own right
+    symlinkSync(join(agents, "link-target.md"), join(agents, "symlink.md")); // a symlink: skipped even though valid-shaped
+    execFileSync("mkfifo", [join(agents, "fifo.md")]);
+    writeFileSync(join(agents, "groupw.md"), "x\n", { mode: 0o600 });
+    chmodSync(join(agents, "groupw.md"), 0o660); // group-writable (chmod: the umask would eat the write bits)
+    writeFileSync(join(agents, "worldw.md"), "x\n", { mode: 0o600 });
+    chmodSync(join(agents, "worldw.md"), 0o602); // world-writable
+    writeFileSync(join(agents, "big.md"), "x".repeat(65 * 1024), { mode: 0o600 }); // 65 KiB
+    writeFileSync(join(agents, "foreign.md"), "x\n", { mode: 0o600 });
+    for (let n = 1; n <= 33; n++) ok(`z${String(n).padStart(3, "0")}.md`); // 33 more valid: the 33rd is skipped
+    const foreignFs: FsAssets = { ...fs, lstat: async (p: string) => { const st = await fs.lstat(p); return p === join(agents, "foreign.md") ? { ...st, uid: 424242 } : st; } };
+    const r = await ensureAgentHome(i, foreignFs);
+    assert.ok(r.ok, "the team home builds over the decoys");
+    const copied = readdirSync(join(r.home, ".pi", "agent", "agents")).sort();
+    const expect = ["B-2_3.x-y.md", "a.md", "link-target.md", ...Array.from({ length: 29 }, (_, k) => `z${String(k + 1).padStart(3, "0")}.md`)].sort();
+    assert.deepEqual(copied, expect, `exactly the valid personas, at most 32 (three singles + z001..z029 = 32): ${copied.join(",")}`);
+    assert.ok(!copied.includes("z030.md") && !copied.includes("z033.md"), "the 33rd+ is skipped");
+    for (const bad of ["-bad.md", "bad name.md", `${"a".repeat(42)}.md`, "notes.txt", "symlink.md", "fifo.md", "groupw.md", "worldw.md", "big.md", "foreign.md"]) {
+      assert.ok(!copied.includes(bad), `${bad} is skipped`);
+    }
+    // a group-writable SOURCE file that was copied must not arrive group-writable in the home
+    assert.equal(statSync(join(r.home, ".pi", "agent", "agents", "a.md")).mode & 0o022, 0, "no group/world write on the copies");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[lc40] T4: a TEAM home with zero valid personas fails closed (decision 6): a missing or symlinked agents/ source refuses, nothing is created", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4-zero-"));
+  try {
+    const i = assetsIn({ team: true });
+    // missing agents/ dir
+    assert.deepEqual(await ensureAgentHome(i, fs), { ok: false }, "a missing source = zero personas = refused");
+    assert.ok(!existsSync(join(i.dataDir, "container-agents", i.name)), "nothing created");
+    assert.ok(!existsSync(join(i.dataDir, "container-env", `${i.name}.env`)), "no env file either");
+    // a symlinked agents/ dir = zero personas
+    const i2 = assetsIn({ team: true });
+    const real = join(i2.creds.piAgentFrom, "agents-real");
+    mkdirSync(real, { recursive: true });
+    writeFileSync(join(real, "x.md"), "x\n", { mode: 0o600 });
+    symlinkSync(real, join(i2.creds.piAgentFrom, "agents"));
+    assert.deepEqual(await ensureAgentHome(i2, fs), { ok: false }, "a symlinked source dir is zero personas (never followed)");
+    assert.ok(!existsSync(join(i2.dataDir, "container-agents", i2.name)), "nothing created");
+    // a decoy file INSIDE agents/ only: still zero valid personas
+    const i3 = assetsIn({ team: true });
+    const agents3 = join(i3.creds.piAgentFrom, "agents");
+    mkdirSync(agents3, { recursive: true });
+    chmodSync(agents3, 0o755);
+    writeFileSync(join(agents3, "not-md.txt"), "x\n", { mode: 0o600 });
+    assert.deepEqual(await ensureAgentHome(i3, fs), { ok: false }, "one decoy file = zero valid personas = refused");
+    // and a solo home with NO agents dir at all still builds (the profile split)
+    const i4 = assetsIn();
+    const r4 = await ensureAgentHome(i4, fs);
+    assert.ok(r4.ok, "solo: the agents dir is not even consulted");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+// --- [lc40] secrev final m1: the persona copy is fd-based; the SOURCE DIR is checked ---
+
+test("[secrev m1] a group/world-writable or foreign-uid <piAgentFrom>/agents dir = zero personas: {ok:false}, nothing created", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4m1-dir-"));
+  try {
+    const mk = (mode: number): AssetsIn => {
+      const i = assetsIn({ team: true, name: `s-dirmode-${mode.toString(8)}` }); // distinct names: the control's artifacts must not trip the "nothing created" rows
+      mkPersonas(i.creds.piAgentFrom);
+      chmodSync(join(i.creds.piAgentFrom, "agents"), mode); // AFTER the mkdir: the umask would eat the bits on write
+      return i;
+    };
+    // a healthy 0700 dir builds (the control)
+    const okI = mk(0o700);
+    const r0 = await ensureAgentHome(okI, fs);
+    assert.ok(r0.ok, "the control: a 0700 agents dir builds");
+    // group-writable and world-writable dirs refuse
+    for (const mode of [0o770, 0o775, 0o702]) {
+      const i = mk(mode);
+      assert.deepEqual(await ensureAgentHome(i, fs), { ok: false }, `mode 0${mode.toString(8)}: refused`);
+      assert.ok(!existsSync(join(i.dataDir, "container-agents", i.name)), "nothing created");
+      assert.ok(!existsSync(join(i.dataDir, "container-env", `${i.name}.env`)), "no env file either");
+    }
+    // a foreign-uid dir (via the injected fs: the lstat answers another uid)
+    const i2 = assetsIn({ team: true, name: "s-diruid" });
+    mkPersonas(i2.creds.piAgentFrom);
+    const agentsDir = join(i2.creds.piAgentFrom, "agents");
+    const foreignFs: FsAssets = { ...fs, lstat: async (p: string) => { const st = await fs.lstat(p); return p === agentsDir ? { ...st, uid: 424242 } : st; } };
+    assert.deepEqual(await ensureAgentHome(i2, foreignFs), { ok: false }, "a foreign-uid agents dir: refused");
+    assert.ok(!existsSync(join(i2.dataDir, "container-agents", i2.name)), "nothing created");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[secrev m1] a persona SWAPPED for a symlink after the dirent scan is skipped (the fd-based read refuses): the target's bytes never land in the home", async () => {
+  root = mkdtempSync(join(tmpdir(), "hw-t4m1-swap-"));
+  try {
+    const i = assetsIn({ team: true });
+    mkPersonas(i.creds.piAgentFrom);
+    // the SECRET the swap would leak
+    writeFileSync(join(root, "the-secret"), "TOP-SECRET-CONTENT\n", { mode: 0o600 });
+    // the fs whose readPrivate refuses ONE file (the scan sees a healthy regular file, the
+    // fd-based read catches the swap: O_NOFOLLOW sees a symlink / a foreign inode)
+    const swapped = join(i.creds.piAgentFrom, "agents", "backend-developer.md");
+    const swapFs: FsAssets = {
+      ...fs,
+      readPrivate: async (p: string, maxBytes: number, o?: { requireMode?: number; skipUid?: boolean }) =>
+        p === swapped ? { ok: false as const, reason: "nofollow" } : fs.readPrivate(p, maxBytes, o),
+    };
+    const r = await ensureAgentHome(i, swapFs);
+    assert.ok(r.ok, "the team home still builds (the swapped file is SKIPPED, not a wedge)");
+    const copied = readdirSync(join(r.home, ".pi", "agent", "agents")).sort();
+    assert.deepEqual(copied, ["reviewer.md"], "only the healthy persona is copied");
+    // and the leak probe: the secret's bytes appear NOWHERE in the home
+    for (const f of walk(r.home)) {
+      assert.ok(!readFileSync(f, "utf8").includes("TOP-SECRET-CONTENT"), `${f} never carries the target's bytes`);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }

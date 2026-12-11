@@ -1,5 +1,6 @@
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { nowMs, setServerNow } from "./clock.ts";
 import {
   applyServerMsg, ideasHooks, settingsHooks, tabHooks, promptHooks, pushHooks, replayHooks, dismissProgress, finished, progress, sendDeleteSession, sendNewSession, sendStartSession, markStreamClosed, liveStreams, viewState, diffFollow, followable, setTransport, connection, lastError, nextSid, registerTerminal, resetOnLogout, sessions, sessionsLoaded, setConnection,
   teamResult, teamCatalog, requestTeamCatalog, trees, unregisterTerminal, usage, UNKNOWN_USAGE, unwantTree, wantedSubs, wantTree, type TerminalHandle,
@@ -251,6 +252,17 @@ test("SPIKE usage: a usage message feeds the signal, a malformed one is ignored,
   resetOnLogout();
   assert.deepEqual(usage.get(), UNKNOWN_USAGE);
   assert.equal(UNKNOWN_USAGE.ollama.state, "unconfigured");
+});
+
+test("[lc39] a usage frame's serverNow sets the clock offset; a malformed usage frame or a missing serverNow leaves it", () => {
+  const u = { ollama: { state: "unconfigured" }, claude: { state: "unconfigured" } } as never;
+  const skew = () => nowMs() - Date.now();
+  applyServerMsg({ t: "usage", usage: u, serverNow: Date.now() + 600_000 });
+  assert.ok(Math.abs(skew() - 600_000) < 50);
+  applyServerMsg({ t: "usage", usage: undefined as never, serverNow: Date.now() + 5_000 }); // rejected frame: its clock is not trusted either
+  applyServerMsg({ t: "usage", usage: u }); // an older server without serverNow
+  assert.ok(Math.abs(skew() - 600_000) < 50);
+  setServerNow(5_000, 5_000);
 });
 
 test("push.state and ref:push errors go to pushHooks, never to the page banner; logout resets the push client", () => {

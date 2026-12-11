@@ -471,8 +471,8 @@ export function runConnection(ws: WebSocket, ctx: {
       case "usage.sub": // SPIKE usage meters: answered at once, ONE subscription, dropped on close
         if (usageUnsub === undefined) ctx.usage.poke(); // the first subscription wants fresh data
         usageUnsub?.();
-        usageUnsub = ctx.usage.onChange((u) => send({ t: "usage", usage: u }));
-        send({ t: "usage", usage: ctx.usage.get() });
+        usageUnsub = ctx.usage.onChange((u) => send({ t: "usage", usage: u, serverNow: ctx.now() })); // [lc39] the clock is read at SEND time, never part of the change test
+        send({ t: "usage", usage: ctx.usage.get(), serverNow: ctx.now() });
         return;
       case "settings.set": {
         const t = ctx.now();

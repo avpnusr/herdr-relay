@@ -329,7 +329,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
   // the reply-picture store: the same wiring main.ts uses (the fixture's temp home and clock)
   const uploads = over.uploads ?? uploadStoreFor(dir, () => clock.t);
   // the team service: a disabled fake unless a test injects one
-  const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => false, start: async () => undefined };
+  const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => undefined, refund: () => {}, start: async () => undefined };
   const push = over.push ?? createPushService({
     store: pushStore,
     sender: fakePushSender,

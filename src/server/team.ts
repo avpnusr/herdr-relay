@@ -21,6 +21,12 @@ export const TEAM_STARTS_OVERALL = 6;
 const PERSONA_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const THINKINGS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
+/** [lc40] T4] The ONE derivation of a persona file's path (<home>/.pi/agent/agents/<persona>.md):
+ *  used by prepare and start, and cross-checked against the default config's piAgentFrom
+ *  (decision 7: the catalogue's persona dir IS piAgentFrom + "/agents", pinned by a unit
+ *  test, never a runtime refusal - the e2e uses a temp piAgentFrom). */
+export const personaFileOf = (home: string, persona: string): string => `${home}/.pi/agent/agents/${persona}.md`;
+
 /** Parse the script's roles --json answer: anything off rejects the WHOLE answer. */
 export function parseRolesJson(stdout: string): CatalogRole[] | undefined {
   let j: unknown;
@@ -53,14 +59,30 @@ export function teamEnv(env: NodeJS.ProcessEnv, cfg: Pick<Config, "sessionPath" 
   return { ...childEnv(env), PATH: cfg.sessionPath, HERDR_BIN: cfg.herdrBin };
 }
 
+/** [secrev m4] the take TOKEN: refund removes exactly THIS entry (by identity) once
+ *  from the login list and the global list; a second refund, a forged object and a token
+ *  already pruned by the 1 h window are all no-ops. */
+export interface TakeToken {
+  fp: string;
+  at: number;
+  id: number;
+}
+
 export interface TeamService {
   enabled(): boolean;
   catalog(): Promise<CatalogRole[] | null>;
   prepare(roles: readonly string[]): Promise<{ ok: true; roles: string[] } | { ok: false; why: "off" | "roles" }>;
-  /** The start budget: 3 per hour per login AND 6 per hour overall; nothing consumed on a refusal. */
-  take(fp: string): boolean;
-  /** 'too late after prep': the marker is DISTINCT from undefined (a trust/refusal never reports timeout). */
-  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number }): Promise<Run | { late: true } | undefined>;
+  /** [secrev m4] the start budget: 3 per hour per login AND 6 per hour overall; nothing
+   *  consumed on a refusal. Returns a TOKEN on success, undefined when refused. */
+  take(fp: string): TakeToken | undefined;
+  /** [secrev m4] undoes exactly THAT take (once, by identity); a no-op for an unknown,
+   *  forged or already-refunded/pruned token. */
+  refund(token: TakeToken): void;
+  /** 'too late after prep': the marker is DISTINCT from undefined (a trust/refusal never reports timeout).
+   *  [lc40] T5] `runner`: a CONTAINER session's exec runner - with it the prep (catalogue,
+   *  persona trust, the late marker, the deadline arithmetic) runs the same and the run
+   *  itself is the runner's; the host `up` spawn is never made. */
+  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number; runner?: (o: { roles: readonly string[]; deadlineMs: number }) => Promise<Run | undefined> }): Promise<Run | { late: true } | undefined>;
 }
 
 // a PATH lookup without exec: pi and jq must be findable, else the catalogue is null
@@ -84,6 +106,10 @@ export function createTeamService(d: {
   uid?: number;
   fs?: TrustFs;
   spawn?: typeof nodeSpawn;
+  /** [lc40] T6-FIX 6] the host-overlap predicate (the runtime's overlapsDir: defence in
+   *  depth - a HOST run on an overlapping dir answers undefined, like the lifecycle's
+   *  own refusal). */
+  overlaps?: (dir: string) => boolean;
 }): TeamService {
   const now = d.now ?? Date.now;
   const env = d.env ?? process.env;
@@ -164,20 +190,33 @@ export function createTeamService(d: {
   };
 
   const perLoginBudget = (() => { // 3 per hour per login (browserFp), 6 overall: Amendment resource guard
-    const takenPer = new Map<string, number[]>();
-    let global: number[] = [];
+    const takenPer = new Map<string, TakeToken[]>();
+    let global: TakeToken[] = [];
+    let nextId = 0;
     return {
-      takeLogin(fp: string): boolean {
+      takeLogin(fp: string): TakeToken | undefined {
         const t = now();
-        const prune = (a: number[]): number[] => a.filter((x) => t - x < 3_600_000);
+        const prune = (a: TakeToken[]): TakeToken[] => a.filter((x) => t - x.at < 3_600_000);
         const per = prune(takenPer.get(fp) ?? []);
         const all = prune(global);
-        if (per.length >= TEAM_STARTS_PER_HOUR || all.length >= TEAM_STARTS_OVERALL) { takenPer.set(fp, per); global = all; return false; }
-        per.push(t);
-        all.push(t);
+        if (per.length >= TEAM_STARTS_PER_HOUR || all.length >= TEAM_STARTS_OVERALL) { takenPer.set(fp, per); global = all; return undefined; }
+        const tok: TakeToken = { fp, at: t, id: ++nextId }; // the ONE entry object, in both lists
+        per.push(tok);
+        all.push(tok);
         takenPer.set(fp, per);
         global = all;
-        return true;
+        return tok;
+      },
+      // [secrev m4] by IDENTITY: the stored entry IS the token; an unknown, forged,
+      // refunded-again or window-pruned token is simply not in the lists any more
+      refundLogin(tok: TakeToken): void {
+        const per = takenPer.get(tok.fp);
+        if (per !== undefined) {
+          const i = per.indexOf(tok);
+          if (i !== -1) per.splice(i, 1);
+        }
+        const gi = global.indexOf(tok);
+        if (gi !== -1) global.splice(gi, 1);
       },
     };
   })();
@@ -196,7 +235,7 @@ export function createTeamService(d: {
         picked.push(key);
       }
       if (picked.length === 0) return { ok: false, why: "roles" };
-      const personaFiles = picked.map((key) => `${env.HOME ?? ""}/.pi/agent/agents/${byKey.get(key)!.persona}.md`);
+      const personaFiles = picked.map((key) => personaFileOf(env.HOME ?? "", byKey.get(key)!.persona));
       const trust = await trustWith(personaFiles);
       if (!trust.ok) {
         unavailable(trust.reason);
@@ -205,9 +244,13 @@ export function createTeamService(d: {
       return { ok: true, roles: cat.filter((r) => picked.includes(r.key)).map((r) => r.key) }; // table order
     },
     take: (fp: string) => perLoginBudget.takeLogin(fp),
+    refund: (token: TakeToken) => perLoginBudget.refundLogin(token),
     async start(o) {
       const make = async (): Promise<Run | { late: true } | undefined> => {
         if (script === undefined) return undefined;
+        // [lc40] T6-FIX 6] defence in depth: a HOST run (no runner) on a dir the runtime's
+        //  overlapsDir predicate refuses answers undefined (the lifecycle's refusal is primary)
+        if (o.runner === undefined && d.overlaps !== undefined && d.overlaps(o.dir)) return undefined;
         // the persona files are the CATALOGUE's persona names (backend-developer.md), never the
         // role keys (M1): a wrong file would pass a hostile check and fail a healthy team
         const cat = await catalog(); // a null catalogue already logged its own team_unavailable
@@ -217,7 +260,7 @@ export function createTeamService(d: {
         for (const k of o.roles) {
           const r = byKey.get(k);
           if (r === undefined) return undefined; // the lifecycle's prepare already validated this
-          personas.push(`${env.HOME ?? ""}/.pi/agent/agents/${r.persona}.md`);
+          personas.push(personaFileOf(env.HOME ?? "", r.persona));
         }
         const trust = await trustWith(personas);
         if (!trust.ok) { unavailable(trust.reason); return undefined; }
@@ -228,6 +271,8 @@ export function createTeamService(d: {
         // reason timeout for it, script_failed only for undefined (a trust refusal).
         const deadlineMs = o.endsAt - now() - TEAM_POST_RUN_MS;
         if (deadlineMs < TEAM_MIN_MS) return { late: true };
+        // [lc40] T5] a container session hands the run to the exec runner (same prep, no host up)
+        if (o.runner !== undefined) return o.runner({ roles: o.roles, deadlineMs });
         return run(["up", "--session", o.name, "--dir", o.dir, "--roles", o.roles.join(",")], deadlineMs);
       };
       return make();

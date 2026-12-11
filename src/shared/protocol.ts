@@ -137,7 +137,7 @@ export type ServerMsg =
   | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
   | { t: "activity"; events: ActivityEvent[]; newest: number }
   | { t: "containers"; status: ContainersStatus } // [lc35 T18] the status answer + the push // the last ACTIVITY_LIST events ascending, built from memory
-  | { t: "usage"; usage: Usage }
+  | { t: "usage"; usage: Usage; serverNow?: number } // [lc39] serverNow = the server clock (epoch ms) at send time, so a client with a wrong device clock can correct itself
   | { t: "push.state"; available: boolean; publicKey?: string; subscribed: boolean }
   | { t: "prompt.result"; session: string; pane: string }
   | { t: "tab.rename.result"; session: string; tab: string }
@@ -237,7 +237,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
         if (roles === undefined) return undefined;
         if (teamRequestProblem(m.name, m.cwd) !== undefined) return undefined; // the team-only name/path rule
         return container === true
-          ? { t: "session.new", name: m.name, cwd: m.cwd, team: { roles }, container: true } // parsed: the lifecycle refuses it (T7)
+          ? { t: "session.new", name: m.name, cwd: m.cwd, team: { roles }, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
           : { t: "session.new", name: m.name, cwd: m.cwd, team: { roles } };
       }
     case "team.catalog":

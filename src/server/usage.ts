@@ -7,7 +7,9 @@
 import { closeSync, fchmodSync, fstatSync, openSync, readSync, constants as fsConstants } from "node:fs";
 import { basename, dirname } from "node:path";
 import { parseClaudeUsage, parseOllamaBalance, toOllamaFile, type ClaudeUsage, type OllamaUsage, type Usage } from "../shared/usage.ts";
+import { createClaudePoller, type ClaudePoller } from "./claudepoll.ts";
 import { ollamaNear } from "../shared/quotaguard.ts";
+import { boundedFetch, tlsVerificationDisabled, type BoundedResponse } from "./boundedfetch.ts";
 import { writePrivateFile } from "./privatefile.ts";
 
 const OLLAMA_BASE = "https://ollama.com"; // hardcoded: the key must never be sent anywhere else
@@ -26,7 +28,7 @@ const RETRY_AFTER_CAP_S = 600; // a hostile Retry-After cannot silence us for lo
 export interface UsageService {
   get(): Usage;
   onChange(cb: (u: Usage) => void): () => void;
-  start(): void; // the Ollama poll tick (15 s: 60 s near the guard threshold, else 5 min) and the 10 s Claude mtime check, unref'd
+  start(): void; // the Ollama poll tick (15 s: 60 s near the guard threshold, else 5 min), the 10 s Claude mtime check and, when claudeCredentialsFile is set, the Claude poller tick, unref'd
   stop(): void;
   /** A subscription or the timer wants fresh data; respects the floor and Retry-After. */
   poke(): void;
@@ -42,6 +44,8 @@ export function createUsageService(o: {
   ollamaUsageFile: string | undefined; // REQUIRED: where an ok reading is written for the guard; undefined = nothing is written
   guardPercent?: () => number | undefined; // the quota guard percent while it is on; undefined = the far cadence
   tickMs?: number; // the poll tick; tests inject, production 15 s
+  claudeCredentialsFile?: string; // [lc38] unset = no Claude poller at all (no request, no read, no log)
+  claudePollSeams?: { url?: string; fetchFn?: typeof fetch; random?: () => number; tickMs?: number; timeoutMs?: number }; // TEST ONLY: never fed from config
 }): UsageService {
   const now = o.now ?? Date.now;
   const base = o.ollamaBaseUrl ?? OLLAMA_BASE;
@@ -49,8 +53,10 @@ export function createUsageService(o: {
   const subs = new Set<(u: Usage) => void>();
   let ollama: OllamaUsage = { state: "unconfigured" };
   let claude: ClaudeUsage = { state: "unconfigured" };
+  let claudePoll: Usage["claudePoll"]; // undefined while the poll is off (or has not reported yet)
+  // checkedAt stays out of the change test (like Ollama's): a repeated state must not push to every client
   const payloadOf = (u: Usage): string =>
-    JSON.stringify({ ollama: { ...u.ollama, checkedAt: undefined }, claude: u.claude.state === "unconfigured" ? u.claude : { ...u.claude, updatedAt: undefined } });
+    JSON.stringify({ ollama: { ...u.ollama, checkedAt: undefined }, claude: u.claude.state === "unconfigured" ? u.claude : { ...u.claude, updatedAt: undefined }, claudePoll: u.claudePoll === undefined ? undefined : { state: u.claudePoll.state } });
   // the initial state is "already known": the first push is the first real reading
   let lastPush = payloadOf({ ollama, claude });
   let inFlight = false;
@@ -58,6 +64,7 @@ export function createUsageService(o: {
   let looseModeWarned = false;
   const keyReasons = new Set<string>(); // one journal line per fixed reason per process
   let claudeMtime: number | undefined;
+  let claudeIno: number | undefined; // a rename (the writers' atomic write) is a new inode even inside one mtime granule
   let ollamaTimer: NodeJS.Timeout | undefined;
   let claudeTimer: NodeJS.Timeout | undefined;
   let lastAttemptAt = 0; // epoch ms of the last fetch attempt (poke, tick or the start() fetch)
@@ -65,7 +72,7 @@ export function createUsageService(o: {
   let cacheDirModeFixed = false; // the 0700 fix runs once, after the first successful write
 
   const maybePush = (): void => {
-    const u: Usage = { ollama, claude };
+    const u: Usage = { ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}) };
     const p = payloadOf(u);
     if (p === lastPush) return;
     lastPush = p;
@@ -158,8 +165,8 @@ export function createUsageService(o: {
     const t = now();
     if (inFlight || t < nextAllowedAt) return;
     lastAttemptAt = t; // every real attempt (poke, tick, start) resets the cadence clock
-    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
-      // the key would travel with TLS verification off: never send it
+    if (tlsVerificationDisabled()) {
+      // the key would travel with TLS verification off: never send it (checked BEFORE the key is read)
       if (!tlsRefusalLogged) {
         tlsRefusalLogged = true;
         o.log("ollama_fetch_failed", { reason: "tls-verification-disabled" });
@@ -177,20 +184,16 @@ export function createUsageService(o: {
       }
       return done({ state: "unconfigured", checkedAt: t });
     }
-    let res: Response;
+    let res: BoundedResponse;
     try {
-      res = await fetch(`${base}/api/balance`, {
-        headers: { Authorization: `Bearer ${k.key}` },
-        redirect: "error", // the key never goes to another host
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      res = await boundedFetch(`${base}/api/balance`, { headers: { Authorization: `Bearer ${k.key}` }, timeoutMs, maxBytes: BODY_CAP });
     } catch {
       o.log("ollama_fetch_failed", { reason: "network" }); // timeout, DNS, a redirect: fixed reason only
       return done({ state: "unavailable", checkedAt: t });
     }
     if (res.status === 401 || res.status === 403) return done({ state: "unauthorized", checkedAt: t });
     if (res.status === 429) {
-      const ra = Number(res.headers.get("retry-after") ?? "");
+      const ra = Number(res.retryAfter ?? "");
       const delayMs = Number.isFinite(ra) && ra > 0 ? Math.min(ra, RETRY_AFTER_CAP_S) * 1000 : 0;
       o.log("ollama_fetch_failed", { status: 429 });
       nextAllowedAt = Math.max(nextAllowedAt, now() + Math.max(FETCH_FLOOR_MS, delayMs));
@@ -200,25 +203,7 @@ export function createUsageService(o: {
       o.log("ollama_fetch_failed", { status: res.status });
       return done({ state: "unavailable", checkedAt: t });
     }
-    let text: string | undefined;
-    try {
-      const reader = res.body!.getReader();
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const r = await reader.read();
-        if (r.done) break;
-        chunks.push(r.value);
-        total += r.value.byteLength;
-        if (total > BODY_CAP) {
-          try { await reader.cancel(); } catch { /* already gone */ }
-          break;
-        }
-      }
-      if (total <= BODY_CAP) text = Buffer.concat(chunks).toString("utf8");
-    } catch {
-      text = undefined;
-    }
+    const text = res.body;
     if (text === undefined) return done({ state: "unavailable", checkedAt: t }); // oversize or a broken stream
     let raw: unknown;
     try {
@@ -251,8 +236,9 @@ export function createUsageService(o: {
     try {
       const st = fstatSync(fd);
       if (!st.isFile() || st.size > CLAUDE_MAX) return; // an unusable file keeps the last state
-      if (st.mtimeMs === claudeMtime) return; // nothing new since the last read
+      if (st.mtimeMs === claudeMtime && st.ino === claudeIno) return; // nothing new since the last read
       claudeMtime = st.mtimeMs;
+      claudeIno = st.ino;
       let raw: unknown;
       try {
         raw = JSON.parse(readAll(fd, st.size));
@@ -276,8 +262,30 @@ export function createUsageService(o: {
     }
   };
 
+  // The Claude poller: its own timer and limits; poke(), get() and onChange never start a request. A fresh write is
+  // picked up at once by safeCheckClaude (NEVER poke(): that also fires an Ollama fetch).
+  const sm = o.claudePollSeams;
+  const seams = {
+    ...(sm?.url !== undefined ? { url: sm.url } : {}),
+    ...(sm?.fetchFn !== undefined ? { fetchFn: sm.fetchFn } : {}),
+    ...(sm?.random !== undefined ? { random: sm.random } : {}),
+    ...(sm?.tickMs !== undefined ? { tickMs: sm.tickMs } : {}),
+    ...(sm?.timeoutMs !== undefined ? { timeoutMs: sm.timeoutMs } : {}),
+  };
+  const claudePoller: ClaudePoller | undefined = o.claudeCredentialsFile === undefined ? undefined : createClaudePoller({
+    credentialsFile: o.claudeCredentialsFile,
+    claudeFile: o.claudeFile,
+    log: o.log,
+    now,
+    onState: (state, checkedAt) => { claudePoll = { state, checkedAt }; maybePush(); },
+    onWritten: safeCheckClaude,
+    knownResets: () => { const c = claude; return c.state === "unconfigured" ? [] : (["5h", "7d"] as const).flatMap((window) => { const r = c.windows[window]?.resetsAt; return r === undefined ? [] : [{ window, resetsAt: r }]; }); },
+    freshestReadAt: () => { const c = claude; return c.state === "unconfigured" ? undefined : Math.max(c.updatedAt, c.windows["5h"]?.readAt ?? 0, c.windows["7d"]?.readAt ?? 0); },
+    ...seams, // exactly the five test seams: a wider object can never override the poller's wiring
+  });
+
   return {
-    get: () => ({ ollama, claude }),
+    get: () => ({ ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}) }),
     onChange(cb: (u: Usage) => void): () => void {
       subs.add(cb);
       return () => void subs.delete(cb);
@@ -297,6 +305,7 @@ export function createUsageService(o: {
       claudeTimer = setInterval(safeCheckClaude, CLAUDE_POLL_MS);
       claudeTimer.unref();
       safeCheckClaude();
+      claudePoller?.start();
       if (o.ollamaUsageFile !== undefined) {
         fetchOllama().catch(() => { inFlight = false; }); // a fresh server gives the guard a file within seconds, not 5 min
       }
@@ -306,6 +315,7 @@ export function createUsageService(o: {
       if (claudeTimer !== undefined) clearInterval(claudeTimer);
       ollamaTimer = undefined;
       claudeTimer = undefined;
+      claudePoller?.stop();
     },
     poke(): void {
       safeCheckClaude();

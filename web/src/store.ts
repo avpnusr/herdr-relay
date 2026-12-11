@@ -9,6 +9,7 @@ import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import type { Connection } from "./ws.ts";
+import { setServerNow } from "./clock.ts";
 
 export interface Signal<T> {
   get(): T;
@@ -95,7 +96,9 @@ export const dismissProgress = (name: string): void => {
 export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true): boolean => {
   const team = roles !== undefined && roles.length > 0;
   // a request without the container flag is byte-identical to before: the literal has NO `container` key
-  const msg: ClientMsg = team ? { t: "session.new", name, cwd, team: { roles: [...roles] } } : container === true ? { t: "session.new", name, cwd, container: true } : { t: "session.new", name, cwd };
+  const msg: ClientMsg = team
+    ? (container === true ? { t: "session.new", name, cwd, team: { roles: [...roles] }, container: true } : { t: "session.new", name, cwd, team: { roles: [...roles] } })
+    : container === true ? { t: "session.new", name, cwd, container: true } : { t: "session.new", name, cwd };
   if (!send(msg)) return false;
   finished.set(undefined);
   teamResult.set(undefined);
@@ -285,7 +288,7 @@ export function applyServerMsg(m: ServerMsg): void {
       pushHooks.state?.({ available: m.available, subscribed: m.subscribed, ...(m.publicKey !== undefined ? { publicKey: m.publicKey } : {}) });
       return;
     case "usage":
-      if (isUsage(m.usage)) usage.set(m.usage); // a malformed push (version skew) leaves the last reading
+      if (isUsage(m.usage)) { setServerNow(m.serverNow); usage.set(m.usage); } // a malformed push (version skew) leaves the last reading; serverNow first, so the render that follows already uses the corrected clock
       return;
     case "containers":
       containersHooks.status?.(m.status); // validated by containers.ts: a malformed push keeps the last good status

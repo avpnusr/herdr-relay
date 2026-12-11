@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "fake pi must never be started by plan" >&2; exit 98

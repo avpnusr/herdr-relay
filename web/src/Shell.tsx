@@ -237,7 +237,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
         />
       )}
       {newOpen && (
-        <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c) => sendNewSession(n, d, r, containerFlag(c === true, cstatus, r))} onCancel={() => setNewOpen(false)} />
+        <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c) => sendNewSession(n, d, r, containerFlag(c === true, cstatus))} onCancel={() => setNewOpen(false)} />
       )}
     </div>
     {open && <SettingsPanel />}

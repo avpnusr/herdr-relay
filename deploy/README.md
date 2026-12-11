@@ -72,6 +72,19 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
   without a restart. Regular file only (a symlink or FIFO is refused); the app warns once if group/other can read it. Create it without
   printing the key: `(umask 077; jq -r '."ollama-cloud".key' ~/.pi/agent/auth.json > ~/.config/herdr-webui/ollama.key)`. The server sends the key
   only to `https://ollama.com` (redirects refused, and not at all if `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment).
+- `claudeCredentialsFile` (default unset = **no Claude usage poll, no network call to Anthropic, ever**): absolute path of Claude Code's own
+  OAuth credentials file (on this host `~/.claude/.credentials.json`). The service only **reads** it: your own file, mode **exactly `0600`**,
+  a regular file (a symlink or FIFO is refused), at most 64 KiB. It never refreshes the token, never writes to `~/.claude` and never logs it;
+  the token goes only to `https://api.anthropic.com/api/oauth/usage` (redirects refused, a 10 s timeout, and nothing at all if
+  `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment). The file is read again on every poll, so a token Claude Code renews works
+  without a restart. The poll is gentle: the first one 5 to 30 s after a start (and not before the newest reading in `claudeUsageFile` is
+  5 minutes old), then every 5 minutes (+-10 %), plus one right after a known reset (+5 s, retries at +35 s and +65 s), never more than one
+  request per 30 s. A 429, a 5xx or any other 4xx backs it off (1, 2, 4 ... minutes, at most 30 minutes, a `Retry-After` capped at 10
+  minutes); each 401 or 403 in a row pauses the poll longer: 30 minutes, then 2 hours, then 6 hours for the third and every later one. A
+  successful poll resets that escalation, and a renewed credentials file ends the current pause early once (until the next successful poll).
+  The journal gets
+  `claude_poll_state` with the state (`ok`, `no_credentials`, `token_expired`, `unauthorized`, `rate_limited`, `unavailable`),
+  `claude_poll_failed` and `claude_creds_unusable` with fixed reasons only - never the token.
 - `claudeUsageFile` (default `~/.cache/herdr-webui/claude-usage.json`): absolute path of the Claude usage cache the pi extension
   `deploy/pi-extension/usage-export.ts` writes. The extension takes the path from its own installation (baked by
   `deploy/quota-guard/install.sh`); the `HERDR_WEBUI_CLAUDE_USAGE_FILE` override is **gone**. The exporter is installed as a **copy**
@@ -85,7 +98,7 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
   rows (the web UI's throwaway `webui-test-*` sessions must not buzz the phone during test runs). Each entry must match
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$` (like `sessionNamePrefix`), at most 20 entries; `[]` watches every session. No restart-sensitive
   interplay: the list is read once at startup like every other config key.
-- `teamSetupDir` (default unset): absolute, normalised path of a `herdr-team-setup` checkout (a separate project, not included here and not published yet). Without it the **Start a team** feature is off
+- `teamSetupDir` (default unset): absolute, normalised path of a read-only copy of the bundled `team-setup/` directory (make it with `scripts/deploy-team-setup.sh`; the group-writable dev checkout itself is refused by the checks below). Without it the **Start a team** feature is off
   (the dialog shows no Team choice and a team start is refused with `bad_request`). With it, the service runs
   `<dir>/herdr-team-full.sh roles --json` for the role catalogue and `<dir>/herdr-team-full.sh up --session <name> --dir <dir> --roles <list>`
   for a start, always through `/usr/bin/bash` with an argument array. The directory is checked before **every** run (the catalogue call
@@ -152,6 +165,10 @@ disable the guard's input. The paths are **baked at install time** from the serv
 - `settings.json` next to the config file (`<dirname(config path)>/settings.json`): the `quotaGuard` key the guard reads.
 
 Because the paths are baked, **re-run the installer after you change `claudeUsageFile`** (or the config path).
+
+**Re-run the installer after an update of the repository.** The `usage-export` extension imports `mergeWindows` from `src/shared/usage.ts`, and
+the installer copies that file into both installations (the guard needs `parseClaudeUsage` from it): an update of the repository leaves the
+installed copies stale. Re-running the installer refreshes them (the old copies keep working in the meantime).
 
 **Restart every pi.** A pi loads the extensions when it starts, so the pis that are already running keep the old exporter in memory. Restart them (or
 `/reload` them) after the install. **Do not start a pi while the installer runs**: it swaps the two directories within milliseconds, and a pi that
@@ -235,18 +252,21 @@ The order matters (every step is run by you, as your user, no `sudo`):
 1. **Prerequisites:** Podman 5 rootless, `newuidmap` (package `uidmap`), a rootless network helper (`passt`/`pasta` or `slirp4netns`), and cgroup v2 with
    `cpu memory pids` delegated to your user manager:
    `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`.
-2. **The image:** `deploy/containers/build.sh` (needs the network once; prints the digest and the installed package list). Containers always run with `--pull=never`.
+2. **The image:** `deploy/containers/build.sh` (needs the network once; prints the digest and the installed package list). Containers always run with `--pull=never`. The image carries `jq`, `/usr/local/bin/team-run.sh` and the label `herdr-webui.image-rev="2"`: **re-run `build.sh` after updating to a build with container teams** (a team refuses with the image text until the label is there; solo sessions keep working on the old image).
 3. **The Claude token** (optional): `claude setup-token`, stored one line, mode `0600`, at `~/.config/herdr-webui/container-claude-token`. It expires: run
    `claude setup-token` again and overwrite the file.
 4. **The key and the signing agent:** `deploy/containers/install-keys.sh` (creates the dedicated key pair, installs and starts
    `herdr-webui-signing-agent.service`, a sandboxed user unit), then register the printed **public** key at your Git host (`git.example.internal`) as a signing key and as a
    deploy key. **The key and the agent are shared by every container session**: register it only where you accept that, read-only deploy keys where no push is needed.
-5. **The bridge tree** (optional, Claude through pi): `deploy/containers/bridge.sh` (about 360 MiB under `~/.local/share/herdr-webui/container-assets/bridge`;
-   supply-chain note in the README).
+5. **The package tree** (optional, Claude and Ollama through pi): `deploy/containers/bridge.sh` (about 370 MiB under `~/.local/share/herdr-webui/container-assets/bridge`;
+   supply-chain note in the README). It now builds **one tree** with `pi-claude-bridge`, `pi-ollama-cloud` and `pi-intercom` (with its `tsx` and esbuild's linux-x64 binary), read from your installed versions (`--from` is still the `pi-claude-bridge` dir; the other two are its sibling dirs). **Re-run it after updating to a build with container teams**; the config key stays `containers.credentials.bridgeDir`. **It fails closed:** it installs only from your `package-lock.json` (`npm ci`; every kept entry must be a registry tarball with an integrity hash) and **stops** when the lock is missing, cannot be used or `npm ci` fails (the old tree stays). Run `bridge.sh --unlocked` only if you accept dependency ranges resolved from the registry right now (it prints `UNLOCKED`); this replaces the earlier automatic fallback, because a silent fallback would put unpinned code next to the Claude token. A team refuses with the image text while `pi-intercom`, `pi-ollama-cloud` or `tsx` is missing from the tree.
 6. **The config:** the `containers` block of `config.json` (the README has a worked example with `roots`, limits, the allowlist and a Git server on
    `git.example.internal:2222` with `allowPrivate`), then `systemctl --user restart herdr-webui`.
 7. **Check:** `podman info --format '{{.Host.Security.Rootless}}'` (`true`), `podman image exists localhost/herdr-webui-agent && echo ok`, then the new session
-   dialog offers **Run in a container**. `deploy/containers/smoke.sh` is an optional check of the image in a throwaway container.
+   dialog offers **Run in a container**. `deploy/containers/smoke.sh` is an optional check of the image in a throwaway container (it also checks `jq`, `team-run.sh` and the image label).
+8. **Teams in a container** (optional): needs steps 2 and 5 re-run as above, `teamSetupDir` set in `config.json` and the copy refreshed with `scripts/deploy-team-setup.sh`, and an OCI runtime of at least **runc 1.2.8 / 1.3.3 / 1.4.x** (`podman info --format '{{.Host.OCIRuntime.Version}}'`; **crun is refused**: no fixed version is known; a pre-release or distro-suffixed runc is refused too). `teamSetupDir` must have **exactly the deployed shape**: `DEPLOYED_FROM`, `herdr-team-full.sh`, `herdr-team-small.sh`, `lib/` (with exactly `herdr-team-lib.sh`) and `templates/`: any extra entry refuses the team start (the dir is mounted read-only at `/opt/hw/team` and checked before every exec). The persona folder `~/.pi/agent/agents` (the files are copied into the team's home) must be owned by the service user and **not group/world-writable**: a folder created under `umask 002` (`0775`) makes the team container start fail with the journal line `container_refused` code `failed` and no reason; fix with `chmod 0755 ~/.pi/agent/agents`. Every refusal happens before anything is created and shows a fixed text (image/podman/root); the journal has `container_team_unavailable {what: oci|image|tree|teamdir}`.
+
+   Config for team containers (inside `containers`, both optional): `teamLimits` `{ "memory": "8g", "cpus": 4, "pids": 4096 }` (defaults shown; same validator as `limits`; the lead and all workers share it) and `maxTeamSessions` (default `1`, integer 0 to 16, 0 = no team containers; the smaller of it and `maxSessions` binds). One team container can hold half the RAM of a 16 GB host: the app logs `container_team_ram_warning` once when the configured team and solo memory limits together may exceed the host RAM. **`--memory-swap` is now set equal to the memory limit on EVERY container (solo too)**: before, podman allowed as much swap again. The team's trust domain and residuals: [architecture note, section 12](../docs/container-sessions-architecture.md).
 
 What you will see in `systemctl --user list-units 'herdr-webui-*'`: per container session the **container unit** `herdr-webui-<name>-<8 hex>.service`
 (a transient unit that runs `podman run --rm ...` in the foreground, so stopping the unit stops and removes the container) and the **proxy unit**
@@ -256,9 +276,15 @@ is removed by the app's startup reconcile. The proxy's refusal lines are in `jou
 
 Data the feature keeps under `~/.local/share/herdr-webui/` (all 0700 parents, host-owned): `session-backends.json` (which sessions are container sessions;
 outside every mount), `container-sessions/<name>/` (the session dir the container writes), `container-agents/<name>/` (the agent home), `container-env/<name>.env`
-(the token, 0600), `container-assets/bridge/`, `signing-agent/` (the agent socket). **Uninstall:** delete the sessions in the UI, remove the `containers`
+(the token, 0600), `container-assets/bridge/` (the package tree), `signing-agent/` (the agent socket). **Uninstall:** delete the sessions in the UI, remove the `containers`
 block and restart the service, `systemctl --user disable --now herdr-webui-signing-agent.service`, delete the unit file and the directories above,
 `podman rmi localhost/herdr-webui-agent`, remove the public key at your Git host.
+
+**Before you downgrade** to a build from before container teams: delete every **team** container session in the UI first (or stop the service and remove the `team` keys from `session-backends.json`). The old build does not know the `team` key, treats the file as **corrupt** and refuses **EVERY** container session (solo ones too) until the file is fixed.
+
+**Redeploying `team-setup/` while a team container exists:** `scripts/deploy-team-setup.sh` swaps the directory by rename and removes the old one, but a running container's `/opt/hw/team` mount still pins the OLD (now emptied) inode. There is exactly **one** exec per container, at session creation (a Start never execs), so two things can happen: (a) a redeploy in the few seconds between the container's `begin` and that exec makes **that start refuse** (the app compares the recorded dev:ino of the mount and of the host path right before the exec: `owner`, journal `container_team_exec_refused`, shown as a failed-team panel; fail-closed); (b) in a **running** team container the lead's `herdr-team status|relaunch|down` (`bin/herdr-team -> /opt/hw/team/herdr-team-full.sh`) finds the emptied old directory and fails until you **Stop and Start** the session: Start re-mounts the new directory and records it again (no delete needed). An already built team keeps running.
+
+**Changelog (container teams):** the solo container home's `settings.json` now lists `pi-claude-bridge` **and** `pi-ollama-cloud` as plain absolute paths under `/opt/hw/bridge/node_modules/` (a team home adds `pi-intercom`); pi ignores a `file:` source (fixed in this release), and before this change solo Ollama models were missing in a container. The wire tokens `team` and `team_container` are retired: a team and a container can be requested together.
 
 **If the mode file is corrupt** the app refuses to start container sessions; a running container is stopped with
 `systemctl --user stop herdr-webui-<name>-<hex>.service` (fix or remove `session-backends.json` first). **Never attach a host terminal TUI** to a container session
@@ -374,7 +400,7 @@ with the fixed reason `dir`, `script`, `lib`, `templates`, `path`, `persona`, `t
 before anything started (a name over 41 characters, a path outside the allowed characters, an existing `.herdr-team/state.json`, a tracked
 `.herdr-team`, a foreign-owned entry, a git error, the agent cap or the hourly limit) leaves **no unit, no session and no budget spent**: it
 is refused with `bad_request` (or `limit` for the cap and the rate) and the reason reaches the browser as a fixed token. The team start adds
-**no new file in the config dir** and **no new config key** beyond `teamSetupDir` and `teamAgentCap`; the script writes its own
+**no new file in the config dir** and, for a host team, **no new config key** beyond `teamSetupDir` and `teamAgentCap` (a team in a container adds `containers.teamLimits` and `containers.maxTeamSessions`, see "Container sessions" above); the script writes its own
 `.herdr-team/` into the **project** directory.
 
 The **ideas list** (one list per session, see the README) logs one `idea_add` line with the fields `session` and `kind`, one `idea_set`

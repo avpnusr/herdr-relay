@@ -10,10 +10,15 @@
 // CONTENT is read by entry.sh, its path is argv).
 import { isSessionName, isUnitName } from "./ids.ts";
 import { MOUNT_PATH_RE } from "./sessionmodes.ts";
+import { TEAM_PATH_RE } from "../shared/team.ts";
 
 const INSTANCE_RE = /^[0-9a-f]{8}$/;
 const IMAGE_RE = /^[a-z0-9./:_@-]{1,128}$/;
 const MEMORY_RE = /^\d{1,5}[mg]$/;
+const EXEC_ROLE_RE = /^[a-z][a-z0-9]{0,19}$/; // the exec roles csv element (the spec template)
+const EXEC_ROLES_RE = /^[a-z][a-z0-9]{0,19}(,[a-z][a-z0-9]{0,19}){0,15}$/;
+const EXEC_DEADLINE_RE = /^(?:[1-9]|[1-9][0-9]{1,2})$/; // 1..600 as a plain integer, no sign, no padding
+const TEAM_RUN_SH = "/usr/local/bin/team-run.sh";
 
 /** The ssh-over-proxy command (S2-pending): one clearly named constant, adjusted when the spike result lands. */
 export const GIT_SSH_COMMAND = 'ssh -o ProxyCommand="socat - PROXY:127.0.0.1:%h:%p,proxyport=3128"';
@@ -102,6 +107,7 @@ export function podmanRunArgv(i: RunInput & { podmanBin: string; podmanHome?: st
     "--tmpfs", "/tmp:rw,nosuid,nodev",
     "--stop-timeout=10",
     "--memory", i.limits.memory,
+    "--memory-swap", i.limits.memory, // [lc40] T3] pinned to memory on EVERY container: podman's default would add as much swap again
     "--cpus", String(i.limits.cpus),
     "--pids-limit", String(i.limits.pids),
     "--ulimit", "nofile=4096:4096", // [T9-fix m3] bounds containerOwns' fd walk; matches the proof caps
@@ -120,6 +126,63 @@ export function podmanRunArgv(i: RunInput & { podmanBin: string; podmanHome?: st
     unitProps: ["--property=StandardError=journal", "--property=TimeoutStopSec=20"],
     envFile: i.envFile,
   };
+}
+
+/** [lc40] T5] The exec argv template inputs: the 64-hex container ID (never the name),
+ *  OUR uid:gid, the session name, the roles csv, the INNER deadline seconds and the
+ *  project dir (the mode entry's dir). */
+export interface ExecInput {
+  uid: number;
+  gid: number;
+  id: string;
+  session: string;
+  roles: readonly string[];
+  deadlineS: number;
+  dir: string;
+}
+
+/** [lc40] T5] The CONSTANT exec template:
+ *  exec --user <uid>:<gid> <64-hex id> /usr/local/bin/team-run.sh <session> <roles-csv> <deadline-s> <project dir>
+ *  Every input is validated FIRST (throws Error("failed")); the builder's own output must
+ *  always pass assertSafeExecArgv. */
+export function podmanExecArgv(i: ExecInput): string[] {
+  const fail = (): never => {
+    throw new Error("failed");
+  };
+  if (typeof i.uid !== "number" || !Number.isSafeInteger(i.uid) || i.uid < 1) fail(); // never 0
+  if (typeof i.gid !== "number" || !Number.isSafeInteger(i.gid) || i.gid < 1) fail();
+  if (typeof i.id !== "string" || !/^[0-9a-f]{64}$/.test(i.id)) fail();
+  if (!isSessionName(i.session)) fail();
+  if (!Array.isArray(i.roles) || i.roles.length < 1 || i.roles.length > 16 || i.roles.some((r) => typeof r !== "string" || !EXEC_ROLE_RE.test(r))) fail();
+  if (typeof i.deadlineS !== "number" || !Number.isSafeInteger(i.deadlineS) || i.deadlineS < 1 || i.deadlineS > 600) fail();
+  // the dir: the team path charset AND the mount charset (the entry's dir always passed
+  // MOUNT_PATH_RE; a ".." or a space can never ride the exec argv)
+  if (typeof i.dir !== "string" || !TEAM_PATH_RE.test(i.dir) || !MOUNT_PATH_RE.test(i.dir)) fail();
+  const argv = ["exec", "--user", `${i.uid}:${i.gid}`, i.id, TEAM_RUN_SH, i.session, i.roles.join(","), String(i.deadlineS), i.dir];
+  assertSafeExecArgv(argv, { id: i.id, dir: i.dir }); // the builder's own output always passes
+  return argv;
+}
+
+/** [lc40] T5] The STRUCTURAL exec scan, positional like the run scan: exactly nine
+ *  tokens in this exact order - any extra flag (--env, --env-file, --privileged, -d, -i,
+ *  -t, --workdir, ...) shifts a position and fails. The id and the dir are pinned
+ *  byte-exact against the caller's freshly-proved values. Throws Error("failed"). */
+export function assertSafeExecArgv(argv: readonly string[], expect: { id: string; dir: string }): void {
+  const fail = (): never => {
+    throw new Error("failed");
+  };
+  if (!Array.isArray(argv) || argv.length !== 9) fail();
+  if (argv[0] !== "exec" || argv[1] !== "--user") fail();
+  if (!/^[1-9]\d*:[1-9]\d*$/.test(argv[2]!)) fail(); // OUR uid:gid, never 0:0
+  if (argv[3] !== expect.id || !/^[0-9a-f]{64}$/.test(argv[3]!)) fail(); // the fresh 64-hex id, byte-exact
+  if (argv[4] !== TEAM_RUN_SH) fail();
+  if (argv[5] === undefined || !isSessionName(argv[5])) fail();
+  if (argv[6] === undefined || !EXEC_ROLES_RE.test(argv[6])) fail(); // the roles csv
+  if (argv[7] === undefined || !EXEC_DEADLINE_RE.test(argv[7]) || Number(argv[7]) > 600) fail();
+  if (argv[8] !== expect.dir || !TEAM_PATH_RE.test(argv[8]) || !MOUNT_PATH_RE.test(argv[8])) fail(); // the entry's dir, byte-exact
+  for (const a of argv) {
+    if (typeof a !== "string" || a.length === 0 || a.includes("\0") || a.includes("\n")) fail();
+  }
 }
 
 const DENYLIST_SECURITY = new Set(["label=disable", "seccomp=unconfined", "apparmor=unconfined"]);
@@ -174,6 +237,10 @@ export function assertSafePodmanArgv(argv: readonly string[], allowedEnvFile?: s
   k += 1;
   expect(k, "--memory");
   if (argv[k + 1] === undefined || !/^\d{1,5}[mg]$/.test(argv[k + 1])) fail();
+  const mem = argv[k + 1];
+  k += 2;
+  expect(k, "--memory-swap");
+  if (argv[k + 1] !== mem) fail(); // [lc40] T3] exactly the memory value, right after it, on EVERY container
   k += 2;
   expect(k, "--cpus");
   if (argv[k + 1] === undefined || !/^\d+(\.\d+)?$/.test(argv[k + 1])) fail();

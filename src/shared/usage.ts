@@ -8,6 +8,8 @@
 // - Ollama `from`/`until` and the legacy `resetsAt` are ISO 8601 strings (as the API returns them).
 // - `utilization` is a FRACTION 0..1 (verified 2026-12-05 against the real cache file: a fraction 0..1).
 
+import { CAP_MS, WINDOW_MS } from "./quotaguard.ts";
+
 export type OllamaUsage =
   | { state: "unconfigured" | "unauthorized" | "rate_limited" | "unavailable"; checkedAt?: number }
   | { state: "ok"; plan: "credits"; checkedAt: number; balanceUsd: number; allowanceUsd: number; purchasedUsd: number; from: string; until: string }
@@ -32,9 +34,14 @@ export type ClaudeUsage =
   | { state: "unconfigured" }
   | { state: "ok" | "stale" } & ClaudeFile;
 
+/** The non-secret state of the server's Claude usage poller (why the numbers may be old). */
+export type ClaudePollState = "ok" | "no_credentials" | "token_expired" | "unauthorized" | "rate_limited" | "unavailable";
+
 export interface Usage {
   ollama: OllamaUsage;
   claude: ClaudeUsage;
+  /** present when the poll is on; `checkedAt` is epoch MILLISECONDS, like the Ollama one */
+  claudePoll?: { state: ClaudePollState; checkedAt: number };
 }
 
 // --- strict parsing helpers ---------------------------------------------------------------------
@@ -85,6 +92,40 @@ export function parseOllamaBalance(raw: unknown): { plan: "credits"; balanceUsd:
 }
 
 /**
+ * The strict parse of the OAuth usage endpoint's answer. Both windows absent (or a wrong raw
+ * shape) = undefined, a failed poll; nothing is thrown, hostile input included. Per window:
+ * `utilization_precise` (finite) wins over `utilization` (finite), a percent -> a fraction
+ * clamped to 0..1, else the window is absent. A null or absent `resets_at` keeps the window
+ * without `resetsAt`; a PRESENT `resets_at` is kept only as a strict ISO string that lies in
+ * (now, now + cap of that window] -- a stale pre-reset answer never looks fresh. The windows
+ * carry no `readAt`; the writer adds it.
+ */
+export function parseClaudeOauthUsage(raw: unknown, nowMs: number): { windows: ClaudeWindows } | undefined {
+  try {
+    if (typeof raw !== "object" || raw === null) return undefined;
+    const r = raw as Record<string, unknown>;
+    const win = (src: unknown, capMs: number): ClaudeWindow | undefined => {
+      if (typeof src !== "object" || src === null) return undefined;
+      const w = src as Record<string, unknown>;
+      const percent = isNum(w.utilization_precise) ? w.utilization_precise : isNum(w.utilization) ? w.utilization : undefined;
+      if (percent === undefined) return undefined;
+      const utilization = Math.min(1, Math.max(0, percent / 100));
+      if (w.resets_at === undefined || w.resets_at === null) return { utilization };
+      if (!isIso(w.resets_at)) return undefined;
+      const ms = Date.parse(w.resets_at);
+      if (!(ms > nowMs && ms <= nowMs + capMs)) return undefined;
+      return { utilization, resetsAt: Math.floor(ms / 1000) };
+    };
+    const five = win(r.five_hour, CAP_MS["5h"]);
+    const seven = win(r.seven_day, CAP_MS["7d"]);
+    if (five === undefined && seven === undefined) return undefined;
+    return { windows: { ...(five !== undefined ? { "5h": five } : {}), ...(seven !== undefined ? { "7d": seven } : {}) } };
+  } catch {
+    return undefined; // hostile input (e.g. a throwing getter): a failed poll, never a throw
+  }
+}
+
+/**
  * The strict parse of the Claude usage cache file the pi extension writes. Returns undefined
  * on wrong shapes; `windows` entries with a non-finite utilization are dropped, not fatal.
  * `updatedAt` is epoch seconds. `overageStatus` (a `[a-z_]{1,32}` token) and `statusResetsAt`
@@ -118,6 +159,39 @@ export function parseClaudeUsage(raw: unknown): ClaudeFile | undefined {
     ...(resetsAtOk ? { statusResetsAt: r.statusResetsAt as number } : {}),
     windows: out,
   };
+}
+
+/** The windows block of a `ClaudeFile` (both windows are optional). */
+export type ClaudeWindows = ClaudeFile["windows"];
+
+/** per window: how far ahead a reset may plausibly be and the window's length, seconds: the guard's own numbers (one source) */
+const CAP_S = { "5h": CAP_MS["5h"] / 1000, "7d": CAP_MS["7d"] / 1000 } as const;
+const LENGTH_S = { "5h": WINDOW_MS["5h"] / 1000, "7d": WINDOW_MS["7d"] / 1000 } as const;
+/** a reading dated further ahead than this is planted or from a broken clock (the guard rejects it the same way) */
+const FUTURE_S = 300;
+
+/**
+ * The windows to write: the fresh reading's windows (readAt = now), plus every window the reading lacks
+ * from the current file, kept only while its reset is in (now, now + cap] and its reading belongs to that
+ * window (resetsAt - windowLength <= readAt <= now + 5 min). A kept window keeps its own readAt (the
+ * file's updatedAt when it had none). Shared by the pi extension and the server's Claude usage poller.
+ */
+export function mergeWindows(prev: ClaudeFile | undefined, next: { windows: ClaudeWindows } | undefined, nowS: number): ClaudeWindows {
+  const out: ClaudeWindows = {};
+  for (const k of ["5h", "7d"] as const) {
+    const fresh = next?.windows[k];
+    if (fresh !== undefined) {
+      out[k] = { ...fresh, readAt: nowS };
+      continue;
+    }
+    const old = prev?.windows[k];
+    if (old === undefined || old.resetsAt === undefined) continue;
+    if (!(old.resetsAt > nowS && old.resetsAt <= nowS + CAP_S[k])) continue;
+    const readAt = old.readAt ?? prev!.updatedAt;
+    if (!(readAt >= old.resetsAt - LENGTH_S[k] && readAt <= nowS + FUTURE_S)) continue; // belongs to the window, and is not from the future
+    out[k] = { utilization: old.utilization, resetsAt: old.resetsAt, readAt };
+  }
+  return out;
 }
 
 /** The shape of `ollama-usage.json`, the file the web server writes for the guard. */

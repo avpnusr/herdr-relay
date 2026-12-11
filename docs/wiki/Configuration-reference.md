@@ -9,7 +9,7 @@ The file must exist (it may be just `{}`), it must be valid JSON, and **an unkno
 names the key instead of being ignored. The service prints the reason (it shows up in the journal) and exits.
 
 The environment variable `HERDR_WEBUI_CONFIG` overrides the path of the file (the systemd unit sets it to `~/.config/herdr-webui/config.json`). One more
-variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch refuses to run). The
+variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch and the Claude usage poll both refuse to run). The
 login token hash, the settings file and the push files live in the **same directory** as the config file.
 
 Examples use placeholders: replace `/home/<user>`, hosts and origins with your own.
@@ -30,7 +30,8 @@ A typical file for a phone behind an HTTPS proxy (see [Install](Install.md)):
   "allowExternalBind": true,
   "allowedOrigins": ["https://webui.example.lan"],
   "cookieSecure": true,
-  "ollamaKeyFile": "/home/<user>/.config/herdr-webui/ollama.key"
+  "ollamaKeyFile": "/home/<user>/.config/herdr-webui/ollama.key",
+  "claudeCredentialsFile": "/home/<user>/.claude/.credentials.json"
 }
 ```
 
@@ -65,6 +66,7 @@ The service always accepts the loopback names and its own bind address on its po
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `ollamaKeyFile` | absolute path | unset | a file that holds only your Ollama API key (up to 4 KiB, no whitespace inside). Unset means no Ollama meter and **no network call to Ollama, ever**. The file is read again on every fetch, so a rotated key works without a restart. It must be a regular file (not a link) and should not be readable by others (a warning is logged once if it is) |
+| `claudeCredentialsFile` | absolute path | unset | the Claude Code OAuth credentials file the **Claude usage poll** reads. Unset means **no poll and no network call to Anthropic, ever**. On this host it is `~/.claude/.credentials.json`. It must be a regular file (not a link, not a FIFO) of your own user, mode **exactly `0600`**, at most 64 KiB. The service only reads it, **never** writes to `~/.claude` and **never** refreshes the token; it reads it again on every poll, so a token that Claude Code renews works without a restart. The token goes only to `https://api.anthropic.com/api/oauth/usage` (TLS verification must be on) and never into a log line, an audit line, an error or the browser |
 | `claudeUsageFile` | absolute path | `~/.cache/herdr-webui/claude-usage.json` | the Claude usage cache that the `usage-export` pi extension writes and the service reads. The extension learns this path at install time, so re-run the quota-guard installer after you change it |
 | `pushSubject` | `https://` URL (no user or password) or `mailto:` address, at most 256 characters | the first `https:` entry of `allowedOrigins` | the VAPID `sub` claim sent with push notifications. It goes to Apple and Google, so it is never your personal mail address by default. Without an `https:` origin and without this key the service starts and serves the app, but push is off |
 
@@ -74,7 +76,7 @@ More: [Usage and quota](Usage-and-quota.md), [Notifications and activity](Notifi
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `teamSetupDir` | absolute, normalized path (at most 1024 characters) | unset | a checkout of `herdr-team-setup`. Without it the **Team** choice is not shown and a team start is refused |
+| `teamSetupDir` | absolute, normalized path (at most 1024 characters) | unset | a read-only copy of the bundled `team-setup/` directory (`scripts/deploy-team-setup.sh`). Without it the **Team** choice is not shown and a team start is refused. For a team in a container the copy must have exactly the deployed shape (see [Container sessions: setup](Container-sessions-setup.md#teams-in-a-container-optional)) |
 | `teamAgentCap` | integer 0 to 200 | `30` | how many agents may run on the host, counted with the new team and its lead. `0` turns the guard off. The count is approximate |
 
 With `teamSetupDir` set, the directory is checked before **every** run (owners, write permissions, no symlinks); a failed check turns the feature
@@ -93,15 +95,19 @@ characters: **no spaces, no colons**, because such a path cannot be mounted. Gui
 | `podmanHome` | absolute path | unset | an alternative `HOME` for every Podman call. Leave it unset in normal use |
 | `image` | image name, `^[a-z0-9./:_@-]{1,128}$` | `localhost/herdr-webui-agent` | the image; it must exist locally (the app never pulls) |
 | `roots` | list of up to 10 absolute paths | `[]` | a container session's project must lie inside one of them. A root may not be, or contain, your home directory (a root inside it is fine) |
-| `limits.memory` | `"512m"` or `"2g"` style, 64m to 256g | `"2g"` | memory limit per container |
+| `limits.memory` | `"512m"` or `"2g"` style, 64m to 256g | `"2g"` | memory limit per container. The swap limit is set **equal to it on every container** (no extra swap) |
 | `limits.cpus` | number 0.5 to 64 | `2` | CPU limit per container |
 | `limits.pids` | integer 64 to 32768 | `4096` | process limit per container |
 | `maxSessions` | integer 1 to 16 | `2` | how many container sessions may exist at once (running or stopped) |
+| `teamLimits.memory` | `"512m"` or `"2g"` style, 64m to 256g | `"8g"` | memory limit of a **team** container (the lead and all workers together) |
+| `teamLimits.cpus` | number 0.5 to 64 | `4` | CPU limit of a team container |
+| `teamLimits.pids` | integer 64 to 32768 | `4096` | process limit of a team container |
+| `maxTeamSessions` | integer 0 to 16 | `1` | how many **team** containers may exist at once; `0` = no team containers. The smaller of this and `maxSessions` binds. The app logs `container_team_ram_warning` once when the configured team and solo memory limits together may exceed the host RAM |
 | `credentials.piAgentFrom` | absolute path | `~/.pi/agent` | where the pi extensions, `fd`/`rg` and the `ollama-cloud` key are taken from (read, never mounted as a whole) |
 | `credentials.piInstallDir` | absolute path | `~/.pi/agent/install` | the pi install, mounted read-only |
 | `credentials.nodeDir` | absolute path | `~/.local/share/pi-node` | the node install (its `current` link is resolved), mounted read-only |
 | `credentials.claudeCli` | absolute path to a **file** | unset | the resolved `claude` executable; unset means no `claude` in the container |
-| `credentials.bridgeDir` | absolute path | `~/.local/share/herdr-webui/container-assets/bridge` | the tree `bridge.sh` builds |
+| `credentials.bridgeDir` | absolute path | `~/.local/share/herdr-webui/container-assets/bridge` | the tree `bridge.sh` builds (pi-claude-bridge, pi-ollama-cloud, pi-intercom and their dependencies) |
 | `credentials.claudeTokenFile` | absolute path | `~/.config/herdr-webui/container-claude-token` | the Claude token file (mode `0600`) |
 | `credentials.keyDir` | absolute path | `~/.config/herdr-webui/container-keys` | the dedicated key pair directory |
 | `signingAgentDir` | absolute path | `~/.local/share/herdr-webui/signing-agent` | the signing agent's socket **directory**, mounted read-only |

@@ -25,6 +25,10 @@ export interface ContainersConfig {
   roots: string[];
   limits: { memory: string; cpus: number; pids: number };
   maxSessions: number;
+  /** [lc40] T3] the TEAM container limits (default 8g / 4 CPUs / 4096 pids), chosen by begin when the entry has `team`. */
+  teamLimits: { memory: string; cpus: number; pids: number };
+  /** [lc40] T3] the team container cap, integer 0..16 (0 = no team containers); > maxSessions is accepted (the smaller binds). */
+  maxTeamSessions: number;
   credentials: {
     piAgentFrom: string;
     piInstallDir: string;
@@ -73,6 +77,36 @@ const memoryMiB = (m: string): number => {
   const n = Number(m.slice(0, -1));
   return m.endsWith("g") ? n * 1024 : n;
 };
+
+/** [lc40] T3] The ONE shared limits validator (`limits` and `teamLimits`): a strict
+ *  {memory, cpus, pids} object, unknown keys refused, a partial shape fills the passed
+ *  defaults. Pure: no disk. */
+const validLimits = (key: "limits" | "teamLimits", raw: unknown, defaults: { memory: string; cpus: number; pids: number }): { memory: string; cpus: number; pids: number } => {
+  if (raw === undefined) return defaults;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail(key, "must be an object");
+  const l = raw as Record<string, unknown>;
+  for (const k of Object.keys(l)) if (!["memory", "cpus", "pids"].includes(k)) fail(`${key}.${k}`, "unknown key");
+  const memory = l.memory ?? defaults.memory;
+  if (typeof memory !== "string" || !MEMORY_RE.test(memory)) fail(`${key}.memory`, 'must be like "2g" or "512m" (^[0-9]{1,5}[mg]$)');
+  if (memoryMiB(memory) < 64 || memoryMiB(memory) > 256 * 1024) fail(`${key}.memory`, "must be from 64m to 256g");
+  const cpus = l.cpus ?? defaults.cpus;
+  if (typeof cpus !== "number" || !Number.isFinite(cpus) || cpus < 0.5 || cpus > 64) fail(`${key}.cpus`, "must be a number from 0.5 to 64");
+  const pids = l.pids ?? defaults.pids;
+  if (typeof pids !== "number" || !Number.isSafeInteger(pids) || pids < 64 || pids > 32768) fail(`${key}.pids`, "must be an integer from 64 to 32768");
+  return { memory, cpus, pids };
+};
+
+/** [lc40] T6-FIX 3] The RAM warning: `t = min(maxSessions, maxTeamSessions)` team
+ *  containers at teamLimits.memory plus `(maxSessions - t)` solo containers at
+ *  limits.memory (the smaller binds, decision 9) against the host RAM - a pure WARNING,
+ *  never a refusal. Logged once at assembly (audit container_team_ram_warning, fixed
+ *  fields: none). */
+export function teamRamWarning(cfg: ContainersConfig, totalMemBytes: number): string | undefined {
+  const t = Math.min(cfg.maxSessions, cfg.maxTeamSessions);
+  const bytes = t * memoryMiB(cfg.teamLimits.memory) * 1024 * 1024 + (cfg.maxSessions - t) * memoryMiB(cfg.limits.memory) * 1024 * 1024;
+  if (bytes <= totalMemBytes) return undefined;
+  return "the configured container memory (team + solo limits at maxSessions) may exceed the host RAM";
+}
 const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const NUMERIC_LABEL_RE = /^(\d+|0x[0-9a-f]+)$/; // 127.1, 0177.0.0.1, 0x7f.1, 1.123456, x.0x7fffffff: a TLD always contains a letter
 const EXACT_HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -161,7 +195,7 @@ export function validateContainers(raw: unknown, home: string): ContainersConfig
   if (raw === undefined) return undefined;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("config: containers must be an object");
   const r = raw as Record<string, unknown>;
-  const known = new Set(["enabled", "podmanBin", "podmanHome", "image", "roots", "limits", "maxSessions", "credentials", "signingAgentDir", "allow"]);
+  const known = new Set(["enabled", "podmanBin", "podmanHome", "image", "roots", "limits", "teamLimits", "maxSessions", "maxTeamSessions", "credentials", "signingAgentDir", "allow"]);
   for (const k of Object.keys(r)) if (!known.has(k)) fail(k, "unknown key");
 
   const enabled = r.enabled ?? false;
@@ -185,23 +219,15 @@ export function validateContainers(raw: unknown, home: string): ContainersConfig
     });
   }
 
-  let limits = { memory: "2g", cpus: 2, pids: 4096 };
-  if (r.limits !== undefined) {
-    if (typeof r.limits !== "object" || r.limits === null || Array.isArray(r.limits)) fail("limits", "must be an object");
-    const l = r.limits as Record<string, unknown>;
-    for (const k of Object.keys(l)) if (!["memory", "cpus", "pids"].includes(k)) fail(`limits.${k}`, "unknown key");
-    const memory = l.memory ?? limits.memory;
-    if (typeof memory !== "string" || !MEMORY_RE.test(memory)) fail("limits.memory", 'must be like "2g" or "512m" (^[0-9]{1,5}[mg]$)');
-    if (memoryMiB(memory) < 64 || memoryMiB(memory) > 256 * 1024) fail("limits.memory", "must be from 64m to 256g");
-    const cpus = l.cpus ?? limits.cpus;
-    if (typeof cpus !== "number" || !Number.isFinite(cpus) || cpus < 0.5 || cpus > 64) fail("limits.cpus", "must be a number from 0.5 to 64");
-    const pids = l.pids ?? limits.pids;
-    if (typeof pids !== "number" || !Number.isSafeInteger(pids) || pids < 64 || pids > 32768) fail("limits.pids", "must be an integer from 64 to 32768");
-    limits = { memory, cpus, pids };
-  }
+  const limits = validLimits("limits", r.limits, { memory: "2g", cpus: 2, pids: 4096 });
 
   const maxSessions = r.maxSessions ?? 2;
   if (typeof maxSessions !== "number" || !Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 16) fail("maxSessions", "must be an integer from 1 to 16");
+
+  // [lc40] T3] the TEAM limits (one shared validator) and the team container cap
+  const teamLimits = validLimits("teamLimits", r.teamLimits, { memory: "8g", cpus: 4, pids: 4096 });
+  const maxTeamSessions = r.maxTeamSessions ?? 1;
+  if (typeof maxTeamSessions !== "number" || !Number.isSafeInteger(maxTeamSessions) || maxTeamSessions < 0 || maxTeamSessions > 16) fail("maxTeamSessions", "must be an integer from 0 to 16"); // 0 = no team containers; > maxSessions accepted (the smaller binds)
 
   const credsRaw = r.credentials ?? {};
   if (typeof credsRaw !== "object" || credsRaw === null || Array.isArray(credsRaw)) fail("credentials", "must be an object");
@@ -239,5 +265,5 @@ export function validateContainers(raw: unknown, home: string): ContainersConfig
     allow = r.allow.map((e, i) => validEntry(`allow[${i}]`, e));
   }
 
-  return { enabled, podmanBin, ...(podmanHome !== undefined ? { podmanHome } : {}), image, roots, limits, maxSessions, credentials, signingAgentDir, allow };
+  return { enabled, podmanBin, ...(podmanHome !== undefined ? { podmanHome } : {}), image, roots, limits, teamLimits, maxSessions, maxTeamSessions, credentials, signingAgentDir, allow };
 }

@@ -454,7 +454,7 @@ test("Delete: the session dir, the mode entry (last), the agent home, the env fi
   k.send({ t: "session.delete", name, typedName: name });
   await waitUntil("the mode entry to be gone", () => { try { return !(name in (JSON.parse(readFileSync(modeFile(), "utf8")) as { sessions: object }).sessions); } catch { return true; } }, 60_000);
   const d = dataDir();
-  for (const p of [join(d, "container-sessions", name), join(d, "container-agents", name), join(d, "container-env", `${name}.env`), join(d, "container-net", name)]) assert.equal(existsSync(p), false, `${p} is gone`);
+  for (const p of [join(d, "container-sessions", name), join(d, "container-agents", name), join(d, "container-env", `${name}.env`)]) assert.equal(existsSync(p), false, `${p} is gone`); assert.deepEqual(existsSync(join(d, "container-net")) ? readdirSync(join(d, "container-net")).filter((e) => !e.startsWith(".")) : [], [], "container-net (hex-keyed proxy dirs) holds no entries");
   assert.equal(ctrOf(), "", "no container left");
   const units = run("systemctl", ["--user", "list-units", "--all", "--plain", "--no-legend", `herdr-webui-${name}-*`]).stdout.trim();
   assert.equal(units, "", `no unit left: ${units}`);

@@ -256,16 +256,17 @@ test("prepare: table-order canonicalisation, unknown/unavailable/duplicate-free-
 test("take(fp): 3/hour per login AND 6/hour overall; nothing consumed on a refusal", async () => {
   const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
   const m = make({ spawn: spawn as never });
-  assert.equal(m.svc.take("a"), true);
-  assert.equal(m.svc.take("a"), true);
-  assert.equal(m.svc.take("a"), true);
-  assert.equal(m.svc.take("a"), false, "login a used 3: the 4th refused");
-  assert.equal(m.svc.take("b"), true, "login b still can (and the overall budget only counts 3)");
-  assert.equal(m.svc.take("c"), true, "the 5th overall");
-  assert.equal(m.svc.take("d"), true, "the 6th overall");
-  assert.equal(m.svc.take("e"), false, "the 7th overall refused");
+  const ok = (fp: string): boolean => m.svc.take(fp) !== undefined;
+  assert.equal(ok("a"), true);
+  assert.equal(ok("a"), true);
+  assert.equal(ok("a"), true);
+  assert.equal(ok("a"), false, "login a used 3: the 4th refused");
+  assert.equal(ok("b"), true, "login b still can (and the overall budget only counts 3)");
+  assert.equal(ok("c"), true, "the 5th overall");
+  assert.equal(ok("d"), true, "the 6th overall");
+  assert.equal(ok("e"), false, "the 7th overall refused");
   m.tick(3600_000);
-  assert.equal(m.svc.take("a"), true, "the windows slid");
+  assert.equal(ok("a"), true, "the windows slid");
 });
 
 test("start: the exact argv, roles joined and never starting with -, the trust re-check, the deadline passes through", async () => {
@@ -339,4 +340,135 @@ test("start returns { late: true } below TEAM_MIN_MS (never undefined): a refusa
   const m2 = make({ fs: fsBad });
   await m2.svc.catalog();
   assert.equal(await m2.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_200_000 }), undefined, "a trust refusal is undefined");
+});
+
+test("[lc40] T4: personaFileOf - the one derivation, and the decision-7 cross-check (the default piAgentFrom equals the persona dir's parent)", async () => {
+  const { personaFileOf } = await import("./team.ts");
+  const { validateContainers } = await import("./containersconfig.ts");
+  const { dirname } = await import("node:path");
+  assert.equal(personaFileOf("/home/u", "backend-developer"), "/home/u/.pi/agent/agents/backend-developer.md", "the pin");
+  // decision 7: the catalogue's persona dir (dirname of personaFileOf) IS the default
+  // config's piAgentFrom + "/agents" - pinned, never a runtime refusal (the e2e uses a
+  // temp piAgentFrom)
+  const cfg = validateContainers({ enabled: false }, "/home/u")!;
+  assert.equal(cfg.credentials.piAgentFrom, "/home/u/.pi/agent", "the default piAgentFrom");
+  assert.equal(cfg.credentials.piAgentFrom + "/agents", dirname(personaFileOf("/home/u", "x")), "the persona source dir matches");
+});
+
+// --- [lc40] T5: the runner parameter, the overlap defence, refund(fp) ---
+
+const make5 = (o: { spawn?: typeof import("node:child_process").spawn; overlaps?: (dir: string) => boolean } = {}) => {
+  let t = 1_000_000;
+  const { spawn, calls } = fakeSpawn((call) => (call.argv[1] === "roles" ? { code: 0, stdout: catalogueJson(), truncated: false } : { code: 0, stdout: "", truncated: false }));
+  const svc = createTeamService({
+    cfg: { teamSetupDir: DIR, sessionPath: REAL_PATH, herdrBin: "/usr/local/bin/herdr" },
+    env: { HOME: "/home/u" },
+    now: () => t,
+    audit: { log: () => {} },
+    uid: UID,
+    fs: goodFs(),
+    spawn: (o.spawn ?? spawn) as never,
+    ...(o.overlaps !== undefined ? { overlaps: o.overlaps } : {}), // [lc40] T6-FIX 6] the predicate dep (the runtime's overlapsDir)
+  });
+  return { svc, calls, tick: (ms: number) => { t += ms; } };
+};
+const fakeRun = (): { run: import("./teamrun.ts").Run } => {
+  let settled: ((r: import("./teamrun.ts").RunResult) => void) | undefined;
+  const result = new Promise<import("./teamrun.ts").RunResult>((res) => { settled = res; });
+  setTimeout(() => settled!({ code: 0, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false }), 1);
+  return { run: { result, abort: async () => {} } };
+};
+
+test("[lc40] T5: start with a runner - the same prep, the late marker, deadlineMs = endsAt - now - TEAM_POST_RUN_MS, the runner's answer passes through", async () => {
+  const { TEAM_POST_RUN_MS, TEAM_MIN_MS } = await import("../shared/team.ts");
+  const m = make5();
+  await m.svc.catalog();
+  const runnerCalls: Array<{ roles: readonly string[]; deadlineMs: number }> = [];
+  const run = await m.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["explorer", "backend"], endsAt: 1_000_000 + 300_000, runner: async (ro) => { runnerCalls.push({ ...ro }); return fakeRun().run; } });
+  assert.ok(run, "a runner run");
+  assert.equal(runnerCalls.length, 1, "the runner was used INSTEAD of the host spawn");
+  assert.equal(m.calls.filter((x) => x.argv[1] === "up").length, 0, "no host up spawn");
+  assert.deepEqual(runnerCalls[0]!.roles, ["explorer", "backend"], "the roles pass through");
+  assert.equal(runnerCalls[0]!.deadlineMs, 1_000_000 + 300_000 - 1_000_000 - TEAM_POST_RUN_MS, "deadlineMs = endsAt - now - TEAM_POST_RUN_MS");
+  // a runner returning undefined passes through (the lifecycle tallies script_failed)
+  const none = await m.svc.start({ name: "s", dir: "/d", roles: ["backend"], endsAt: 1_000_000 + 300_000, runner: async () => undefined });
+  assert.equal(none, undefined, "undefined passes through");
+  // the late marker still wins below TEAM_MIN_MS (the runner is never called)
+  let lateRunner = 0;
+  const late = await m.svc.start({ name: "s", dir: "/d", roles: ["backend"], endsAt: 1_000_000 + TEAM_MIN_MS - 1, runner: async () => { lateRunner += 1; return fakeRun().run; } });
+  assert.deepEqual(late, { late: true }, "the late marker wins");
+  assert.equal(lateRunner, 0, "the runner is not called below the minimum");
+});
+
+test("[lc40] T6-FIX 6] a HOST run (no runner) on a dir the OVERLAPS predicate refuses returns undefined; a non-overlapping host run and a runner run are unaffected", async () => {
+  const { pathsOverlap } = await import("./containerpaths.ts");
+  const mkO = (dir: string) => (x: string): boolean => pathsOverlap(x, dir);
+  const m = make5({ overlaps: mkO("/home/u/dev/proj-a") });
+  await m.svc.catalog();
+  assert.equal(await m.svc.start({ name: "s", dir: "/home/u/dev/proj-a", roles: ["backend"], endsAt: 1_000_000 + 300_000 }), undefined, "equal");
+  assert.equal(await m.svc.start({ name: "s", dir: "/home/u/dev/proj-a/sub", roles: ["backend"], endsAt: 1_000_000 + 300_000 }), undefined, "a child of the container dir");
+  assert.equal(await m.svc.start({ name: "s", dir: "/home/u/dev", roles: ["backend"], endsAt: 1_000_000 + 300_000 }), undefined, "a parent of the container dir");
+  assert.ok(await m.svc.start({ name: "s", dir: "/home/u/dev/proj-b", roles: ["backend"], endsAt: 1_000_000 + 300_000 }), "a sibling prefix (proj-b vs proj-a) is NOT an overlap: the host run proceeds");
+  const okHost = await m.svc.start({ name: "s2", dir: "/home/u/dev/proj-c", roles: ["backend"], endsAt: 1_000_000 + 300_000 });
+  assert.ok(okHost, "a non-overlapping host run proceeds (the host spawn)");
+  // a runner run on an overlapping dir is FINE (a container team runs on its own entry dir)
+  const m2 = make5({ overlaps: mkO("/home/u/dev/proj-a") });
+  await m2.svc.catalog();
+  let called = 0;
+  const r = await m2.svc.start({ name: "s", dir: "/home/u/dev/proj-a", roles: ["backend"], endsAt: 1_000_000 + 300_000, runner: async () => { called += 1; return fakeRun().run; } });
+  assert.ok(r && called === 1, "the runner run is never refused by the overlaps predicate");
+});
+
+test("[lc40] T5-FIX m4: the token API - take/refund across logins (the base rows on the new interface)", async () => {
+  const m = make5();
+  const a1 = m.svc.take("a");
+  const a2 = m.svc.take("a");
+  const a3 = m.svc.take("a");
+  assert.ok(a1 !== undefined && a2 !== undefined && a3 !== undefined, "three tokens");
+  assert.equal(m.svc.take("a"), undefined, "the 4th refused");
+  m.svc.refund(a3); // the latest take of a
+  assert.ok(m.svc.take("a") !== undefined, "the refunded slot is back");
+  // the global list is refunded too: 3 for a + 3 for b = 6 (full), refund one of a's -> the 7th fits
+  const m2 = make5();
+  const ax = m2.svc.take("a"); m2.svc.take("a"); m2.svc.take("a");
+  m2.svc.take("b"); m2.svc.take("b"); m2.svc.take("b");
+  assert.equal(m2.svc.take("c"), undefined, "the 7th overall refused (6 full)");
+  assert.ok(ax !== undefined);
+  m2.svc.refund(ax);
+  assert.ok(m2.svc.take("c") !== undefined, "the global slot came back with the login's");
+  // b is unaffected by a's refund
+  assert.equal(m2.svc.take("b"), undefined, "b is full (3) and unaffected");
+});
+
+test("m4: take returns a token; refund(token) removes exactly THAT entry once, a second refund is a no-op, a pruned token refunds nothing", async () => {
+  const m0 = make5();
+  m0.svc.take("a"); m0.svc.take("a"); m0.svc.take("a");
+  assert.equal(m0.svc.take("a"), undefined, "a refused take returns undefined (no token)");
+  const m = make5();
+  const tA = m.svc.take("a");
+  assert.ok(tA !== undefined && typeof tA === "object", "take returns a token object");
+  const tB = m.svc.take("a");
+  assert.ok(tB !== undefined && tB !== tA, "a unique token per take");
+  m.svc.refund(tB);
+  m.svc.refund(tB); // the second refund is a no-op
+  assert.equal(m.svc.take("a") !== undefined, true, "a is back to 2 in-window (B refunded once, A kept)");
+  assert.equal(m.svc.take("a") !== undefined, true, "3");
+  assert.equal(m.svc.take("a"), undefined, "the 4th refused");
+  // a FORGED token object is a no-op (the refund removes by identity)
+  const m2 = make5();
+  m2.svc.take("a"); m2.svc.take("a"); m2.svc.take("a");
+  m2.svc.take("b"); m2.svc.take("b"); m2.svc.take("b"); // 6 overall: full
+  m2.svc.refund({ fp: "b", at: 1, id: 1 } as never);
+  assert.equal(m2.svc.take("c"), undefined, "the forged token refunds nothing: the global budget stays full");
+  // refund after the 1 h window prune: the OLD token is gone, a refund of it must not remove a NEWER take
+  const m3 = make5();
+  const old = m3.svc.take("a");
+  m3.tick(3_600_000 + 1); // the window slid: the entry is pruned on the next take
+  m3.svc.take("a"); // a fresh take (the lists pruned the old one)
+  m3.svc.take("a");
+  m3.svc.take("a"); // a full (3 in-window)
+  assert.ok(old !== undefined);
+  m3.svc.refund(old); // the pruned token: a NO-OP
+  assert.equal(m3.svc.take("a"), undefined, "the pruned token's refund removed no newer take: a is still full");
+  assert.equal(m3.svc.take("b") !== undefined, true, "and the global list kept all of a's takes (no forged refund)");
 });

@@ -308,3 +308,60 @@ test("gitIno and hadGit: strict shapes, fail closed on load AND on set", () => {
     assert.equal(fl.filter((l) => l.event === "container_modes_corrupt").length, 1, `${note}: one line`);
   }
 });
+
+// --- [lc40] T3: the team key (integer 2..17, lead + workers) ---
+
+test("[lc40] T3: the team key round-trips, rides with the other keys, and reloads (a restart keeps the profile)", () => {
+  const h = home();
+  const { log } = logs();
+  const m = createSessionModes({ home: h, now: () => 1_000_000, log });
+  assert.equal(m.set("sess-a", { backend: "podman", dir: "/r/p", team: 5 }), "ok", "set with team");
+  assert.deepEqual(m.get("sess-a"), { backend: "podman", dir: "/r/p", team: 5 });
+  assert.equal(JSON.parse(readFileSync(fileOf(h), "utf8")).sessions["sess-a"]!.team, 5, "in the file");
+  // a fresh store over the same home (a restart) reads it back
+  const m2 = createSessionModes({ home: h, now: () => 1_000_000, log });
+  assert.deepEqual(m2.get("sess-a"), { backend: "podman", dir: "/r/p", team: 5 }, "reload keeps it");
+  // it rides with the other strict keys (unit, gitSha)
+  const sha = "b".repeat(64);
+  assert.equal(m.set("sess-b", { backend: "podman", dir: "/r/q", gitSha: sha, unit: "herdr-webui-sess-b-0123abcd.service", team: 17 }), "ok", "team 17 is the maximum");
+  assert.deepEqual(m.get("sess-b"), { backend: "podman", dir: "/r/q", gitSha: sha, unit: "herdr-webui-sess-b-0123abcd.service", team: 17 });
+  assert.equal(m.set("sess-c", { backend: "podman", dir: "/r/q", team: 2 }), "ok", "team 2 is the minimum");
+  // the pre-T3 style entry (no team) still sets and loads
+  assert.equal(m.set("sess-old", { backend: "podman", dir: "/r/o" }), "ok", "an entry without team still sets");
+  assert.deepEqual(m.get("sess-old"), { backend: "podman", dir: "/r/o" });
+  // set refusals: everything outside integer 2..17
+  for (const bad of [1, 18, 0, -3, 2.5, 100]) assert.equal(m.set("x", { backend: "podman", dir: "/r/q", team: bad }), "failed", `team ${bad} refuses on set`);
+  assert.equal(m.set("x", { backend: "podman", dir: "/r/q", team: "5" as never }), "failed", "a string");
+  assert.equal(m.set("x", { backend: "podman", dir: "/r/q", team: true as never }), "failed", "a boolean");
+  assert.equal(m.set("x", { backend: "podman", dir: "/r/q", team: null as never }), "failed", "null");
+});
+
+test("[lc40] T3: a bad team value in the FILE is corrupt (fail closed, one line); the bounds load", () => {
+  const t = { v: 1_000_000 };
+  for (const [note, team] of [
+    ["team 1", 1],
+    ["team 18", 18],
+    ["team 2.5", 2.5],
+    ["a string", "5"],
+    ["a boolean", true],
+    ["null", null],
+  ] as Array<[string, unknown]>) {
+    const h = home();
+    mkdirSync(join(h, ".local", "share", "herdr-webui"), { recursive: true, mode: 0o700 });
+    writeFileSync(fileOf(h), JSON.stringify({ v: 1, sessions: { s: { backend: "podman", dir: "/r", team } } }), { mode: 0o600 });
+    const { lines, log } = logs();
+    const m = createSessionModes({ home: h, now: () => t.v, log });
+    assert.equal(m.state(), "corrupt", `${note}: corrupt on load`);
+    assert.equal(modeOf(m, "s"), "refused", `${note}: refuses every container session`);
+    assert.equal(lines.filter((l) => l.event === "container_modes_corrupt").length, 1, `${note}: one line`);
+  }
+  // the bounds and the pre-T3 style entry load
+  const h = home();
+  mkdirSync(join(h, ".local", "share", "herdr-webui"), { recursive: true, mode: 0o700 });
+  writeFileSync(fileOf(h), JSON.stringify({ v: 1, sessions: { lo: { backend: "podman", dir: "/r", team: 2 }, hi: { backend: "podman", dir: "/r", team: 17 }, old: { backend: "podman", dir: "/r" } } }), { mode: 0o600 });
+  const m = createSessionModes({ home: h, now: () => t.v, log: () => {} });
+  assert.equal(m.state(), "ok", "2, 17 and a team-less entry all load");
+  assert.equal(m.get("lo")?.team, 2);
+  assert.equal(m.get("hi")?.team, 17);
+  assert.equal(m.get("old")?.team, undefined);
+});
