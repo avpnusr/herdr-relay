@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright-core";
-import { configRoot, noFill, openPage, pgrep, PREFIX, rawClient, sleep, startHarness, tabUrl, throwawayName, trackWs, waitTabKnown, waitUntil, type Harness, type RawClient, type Throwaway } from "./harness.ts";
+import { configRoot, noFill, openPage, openPaneMenu, pgrep, PREFIX, rawClient, sleep, startHarness, tabUrl, throwawayName, trackWs, waitTabKnown, waitUntil, type Harness, type RawClient, type Throwaway } from "./harness.ts";
 
 let h: Harness;
 const contexts: BrowserContext[] = [];
@@ -523,12 +523,14 @@ test("grid 2x2 at 1400 with a 250-column pane: its buttons stay inside its cell,
     assert.ok(r.w > 0 && r.h > 0, `${what} has no size`);
     assert.ok(r.x >= c.x - 1 && r.right <= c.right + 1 && r.y >= c.y - 1 && r.bottom <= c.bottom + 1, `${what} ${JSON.stringify(r)} lies outside its cell ${JSON.stringify(c)}`);
   };
+  await openPaneMenu(cell); // Zoom lives in the "⋯" pane menu [lc46]
   await inside("Zoom", cell.getByTestId("pane-zoom"));
   await inside("Take control", cell.getByTestId("take-control"));
   await inside("title bar", cell.locator(".cell-head"));
   await cell.getByTestId("take-control").click();
   await cell.locator('.term-frame[data-mode="control"]').waitFor();
   await inside("Release", cell.getByTestId("release"));
+  await openPaneMenu(cell);
   await inside("Zoom while controlled", cell.getByTestId("pane-zoom"));
   const pill = cell.locator(".pill-control");
   await pill.waitFor({ state: "visible" });

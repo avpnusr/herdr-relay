@@ -19,6 +19,8 @@ import { palette } from "./settingsstore.ts";
 import { termFont, termText, uiScale, uiText } from "./textsize.ts";
 import { ScrollHistory } from "./ScrollHistory.tsx";
 import { closeScroll, closeScrollFor, openScroll, scrollState } from "./scrollstate.ts";
+import { defaultView } from "./scrollhistory.ts";
+import { containersStatus, isContainerSession } from "./containers.ts";
 import { closeComposerFor, composerSlot, openComposer, terminalMayFocus } from "./composer.ts";
 import { ReplyDialog } from "./ReplyDialog.tsx";
 import { PaneHeader } from "./PaneHeader.tsx";
@@ -132,6 +134,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const offscreenRef = useRef(offscreen);
   offscreenRef.current = offscreen;
   const scroll = useSignal(scrollState); // the history overlay
+  const containers = useSignal(containersStatus); // which sessions are container sessions (their conversation stays on the screen view)
   const slot = useSignal(composerSlot); // the one reply dialog, shown inside the pane it belongs to
   const host = useRef<HTMLDivElement>(null);
   const desk = useRef<HTMLDivElement>(null);
@@ -474,7 +477,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const openHistory = () => {
     if (scrollOpen) { closeScroll(); return; }
     if (instance === undefined || instance === "") return;
-    openScroll(session, pane, instance);
+    openScroll(session, pane, instance, defaultView(node?.agent, isContainerSession(containers, session)));
   };
   const release = () => { const sid = live.current.sid; if (sid !== undefined) send({ t: "term.release", sid }); };
   const fitPane = () => {

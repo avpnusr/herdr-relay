@@ -15,7 +15,7 @@ import { accessSync, constants as fsConstants, chmodSync, copyFileSync, cpSync, 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
-import { openPage, PREFIX, rawClient, sleep, startHarness, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
+import { chooseTeam, openPage, openRolesFold, PREFIX, rawClient, sleep, startHarness, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
 import { makeTeamStub, REAL_ROLES, type TeamStub } from "./teamstub.ts";
 
 const IMAGE = process.env.TEST_CONTAINER_IMAGE ?? "localhost/herdr-webui-agent";
@@ -173,7 +173,8 @@ async function fillTeamContainerDialog(page: Page, dir: string, name: string) {
   await dlg.waitFor();
   await dlg.getByLabel("Start directory").fill(dir);
   await dlg.getByLabel("Session name").fill(name);
-  await dlg.getByTestId("team-mode-team").check();
+  await chooseTeam(dlg, "team-mode-team");
+  await openRolesFold(dlg); // the role chips sit in a fold [lc46]
   for (const k of SMALL) await dlg.getByTestId(`team-role-${k}`).click();
   await dlg.getByTestId("new-container").waitFor({ timeout: 30_000 }); // the box appears only when the pre-flight passes
   await dlg.getByTestId("new-container").check();

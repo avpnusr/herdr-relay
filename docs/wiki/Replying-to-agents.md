@@ -14,7 +14,7 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 
 **Send a reply**
 
-1. Tap **Reply** in the header of the agent's pane, or press **`r`** on a keyboard (see below).
+1. Tap **Reply** in the header of the agent's pane, or press **`r`** on a keyboard (see below). Reply is the one bright button of a pane header, and it is bright only while the agent is `blocked` or `done`; Take control stays a quiet button next to it.
 2. Type the answer. The counter shows its length (at most 4000 characters).
 3. Tap **Send**, or press **Ctrl/Cmd+Enter**. **Esc** closes the dialog.
 4. The dialog closes when the text was typed into the agent. That means "typed", not "the agent accepted it".
@@ -28,7 +28,7 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 
 1. Open the reply dialog. A row of chips sits above the text field.
 2. Tap a chip. Its text goes to the agent **at once**, through the same checks as a typed reply. The dialog closes and your own text stays for next time.
-3. To edit the chips open **Settings > Quick replies**: add (**Add reply**), change, delete and reorder. The four starters are "continue", "yes", "no" and "run the tests".
+3. To edit the chips open **Settings > Replies**: add (**Add reply**), change, delete and reorder. The four starters are "continue", "yes", "no" and "run the tests".
 
 **Attach a picture**
 

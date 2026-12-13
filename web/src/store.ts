@@ -225,8 +225,14 @@ export const pushHooks: { state?(s: { available: boolean; publicKey?: string; su
 /** composer.ts registers its handlers here (same reason as settingsHooks). */
 export const promptHooks: { result?(m: { session: string; pane: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
-/** scrollstate.ts registers here: it takes the history replies and errors of its own requests. */
-export const scrollHooks: { answer?(m: { session: string; pane: string; text: string; truncated: boolean }): boolean; error?(ref: string | undefined, code: ErrorCode): boolean; closeAll?(): void; down?(): void } = {};
+/** scrollstate.ts registers here: it takes the history and conversation replies and errors of its own requests. */
+export const scrollHooks: {
+  answer?(m: { session: string; pane: string; text: string; truncated: boolean; note?: "text" }): boolean;
+  conversation?(m: { session: string; pane: string; version: string } & ({ same: true } | { text: string; truncated: boolean })): boolean;
+  error?(ref: string | undefined, code: ErrorCode): boolean;
+  closeAll?(): void;
+  down?(): void;
+} = {};
 
 export function applyServerMsg(m: ServerMsg): void {
   switch (m.t) {
@@ -243,6 +249,9 @@ export function applyServerMsg(m: ServerMsg): void {
       return;
     case "pane.history":
       scrollHooks.answer?.(m); // the history overlay's own reply (anything else is a late answer and dropped)
+      return;
+    case "pane.conversation":
+      scrollHooks.conversation?.(m); // same: the overlay's own reply, anything else is dropped
       return;
     case "team.catalog":
       catalogDone();
@@ -269,7 +278,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "activity") { activityHooks.error?.(m.code); return; } // belongs to the Activity view (a refused list): never the banner, never lastError
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
-      if (m.ref?.startsWith("history:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
+      if (m.ref?.startsWith("history:") || m.ref?.startsWith("conversation:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
       const h = m.ref !== undefined && /^\d+$/.test(m.ref) ? terminals.get(Number(m.ref)) : undefined;
       if (h?.onError) { h.onError(m.code); return; } // belongs to a stream: not a page-level error
       lastError.set({ code: m.code, ...(m.ref !== undefined ? { ref: m.ref } : {}) });

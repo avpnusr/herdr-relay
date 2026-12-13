@@ -16,6 +16,7 @@ import { useDismiss } from "./useDismiss.ts";
 import { focusAfterMove, movedText, orderRowView } from "./orderview.ts";
 import { beginEdit, doneEdit, moveSession, orderDraft, orderStatus, resetOrder, settingsLoaded } from "./sessionorder.ts";
 import { useSignal } from "./useSignal.ts";
+import { agentLine, groupHeadShown, showSpaces } from "./sidebarview.ts";
 
 export interface SidebarProps {
   sessions: SessionSummary[];
@@ -74,14 +75,14 @@ function SessionRow({ s, container, selected, starting, onNavigate, onStop, onSt
         {(s.state === "running" || canStart(s) || canDelete(s)) && !starting && (
           <button type="button" class="row-menu" ref={toggle} data-testid="session-menu" aria-label={`Menu of ${name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>⋯</button>
         )}
-      </div>
-      {menu && (
+        {menu && (
         <div class="row-menu-body">
           {s.state === "running" && <button type="button" class="danger" data-testid="session-stop" onClick={() => { setMenu(false); onStop(); }}>Stop {name}…</button>}
           {canStart(s) && <button type="button" data-testid="session-start" onClick={() => { setMenu(false); onStart(); }}>Start {name}</button>}
           {canDelete(s) && <button type="button" class="danger" data-testid="session-delete" onClick={() => { setMenu(false); onDelete(); }}>Delete {name}…</button>}
         </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -130,21 +131,20 @@ export function Sidebar(p: SidebarProps) {
   const editRows = (draft ?? []).flatMap((n) => { const x = byName.get(n); return x === undefined ? [] : [x]; });
   const spaces = spaceRows(p.tree, p.sel);
   const rows = p.tree !== undefined && p.tree.instance !== "" && p.tree.name === p.sel.session ? agentRows(p.tree, { grouped, items: p.items }) : [];
+  const sname = p.sel.session === undefined ? undefined : sanitizeLabel(p.sel.session); // the labels are sanitized: compare like with like
   const groups = grouped ? groupAgentRows(rows) : [{ workspaceId: "", space: "", rows }];
 
   const agent = (r: (typeof rows)[number]) => {
     const selected = p.sel.pane === r.pane.paneId;
     const st = r.pane.status ?? "unknown";
+    const line = agentLine(r, grouped);
     return (
       <a
         key={r.pane.paneId} class={`row${selected ? " selected" : ""}${st === "blocked" ? " st-blocked" : ""}`} data-testid="agent-row" data-pane={r.pane.paneId}
         href={tabHref(r.session, r.pane.tabId, r.pane.paneId)} aria-current={selected ? "true" : undefined} onClick={p.onNavigate}
       >
         <Dot state={st} />
-        <span class="row-main">
-          <span class="row-title">{grouped ? r.tab : `${r.space} · ${r.tab}`}</span>
-          <span class="row-sub">{r.label}</span>
-        </span>
+        <span class="row-main"><span class="row-dim">{line.dim}</span> <span class="row-title">{line.main}</span></span>
       </a>
     );
   };
@@ -185,7 +185,7 @@ export function Sidebar(p: SidebarProps) {
           </div>
         ))}
       </section>
-      {spaces.length > 0 && (
+      {showSpaces(spaces, sname) && (
         <section class="sidebar-section" aria-label="spaces">
           <h2 class="section-head">spaces</h2>
           {spaces.map((w) => (
@@ -209,7 +209,7 @@ export function Sidebar(p: SidebarProps) {
           {rows.length === 0 && <p class="hint sidebar-hint">no agents</p>}
           {groups.map((g) => (
             <div key={g.workspaceId} class="agent-group">
-              {grouped && <h3 class="group-head">{g.space}</h3>}
+              {groupHeadShown(grouped, groups.length, g.space, sname) && <h3 class="group-head">{g.space}</h3>}
               {g.rows.map(agent)}
             </div>
           ))}

@@ -6,9 +6,9 @@
 
 herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user, built for working from machines that have no terminal, above all a phone. You see every session, tab and pane with the state of the agent in it, read the live terminals, answer an agent with one tap, and get a push alert when it needs you.
 
-| On the phone | Settings: notifications and limits |
+| On the phone | Settings: the alerts tab |
 |---|---|
-| ![A single pane on a phone with the Claude and Ollama meters in the status bar](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone: the alerts switch, the wait before alerting chips, the usage alert switch, the snooze buttons and the quiet hours row](docs/screenshots/phone-settings.png) |
+| ![A single pane on a phone: a one-line status bar with the connection dot, the two usage meters below it, and the pane header lowered to its buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the four tabs Look, Alerts, Quota and Replies: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
 
 > **Naming:** the project is called **herdr-relay**; the app, its systemd unit, its directories (`~/.config/herdr-webui`, `~/.local/share/herdr-webui`) and its
 > browser storage keys still carry the historical name **herdr-webui**. They are not renamed so existing installs keep working.
@@ -16,7 +16,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 ## What you get
 
 - **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
-- **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. [Terminals](docs/wiki/Terminals-fill-and-control.md)
+- **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** three questions and a suggestion, and the app starts a lead plus the workers you pick. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
@@ -25,6 +25,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
 - **Backup and restore:** one encrypted file with the configuration, the login and the settings, to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)
+- **A quiet header:** one bright button per pane (Reply, only while the agent waits), everything you read once (directory, size, Zoom) in a **⋯** menu. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Safe by default:** loopback bind, a login token, Host and Origin checks, read-only terminals enforced on the server. [Security model](docs/wiki/Security-model.md)
 
 ## Quick start

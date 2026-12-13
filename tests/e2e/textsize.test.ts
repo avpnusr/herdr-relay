@@ -6,7 +6,7 @@ import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type { BrowserContext, Page } from "playwright-core";
 import { TEXT_NOTES } from "../../web/src/textview.ts";
-import { guardStreams, openPage, openPane, ptySize, sleep, startHarness, tabUrl, trackWs, waitUntil, type Harness, type Throwaway } from "./harness.ts";
+import { guardStreams, openPage, openPane, ptySize, sleep, startHarness, tabUrl, takeControl, trackWs, waitUntil, type Harness, type Throwaway } from "./harness.ts";
 
 let h: Harness;
 before(async () => { h = await startHarness(); });
@@ -153,9 +153,13 @@ test("text size (d): terminal 16 on a 390 px touch phone scrolls sideways, shows
   assert.ok(m.lastBottom <= m.deskBottom + 1 && m.lastTop >= m.deskTop - 1, `the last row is inside the desk (row ${m.lastTop}-${m.lastBottom}, desk ${m.deskTop}-${m.deskBottom})`);
   assert.ok(m.font >= 15.5 && m.font <= 16.5, `the font is the chosen 16 px (${m.font})`);
   assert.equal(log.sent.filter((x) => x.t === "term.resize").length, 0, "a touch context sends no term.resize");
-  // the extra keys stay usable
+  // the extra keys stay usable: they render only while the pane is under control [lc46], so take control first
+  assert.equal(await page.locator(".extra-keys").count(), 0, "no extra keys while the pane is only observed");
+  await takeControl(page);
+  await page.locator(".extra-keys").waitFor({ timeout: 10_000 });
   const keys = await page.evaluate(() => [...document.querySelectorAll(".extra-keys button")].map((b) => b.getBoundingClientRect().width));
-  assert.ok(keys.length === 0 || keys.every((w) => w >= 44), `every extra key is at least 44 px wide (${keys.map((w) => Math.round(w)).join(",")})`);
+  assert.equal(keys.length, 7, `six keys and Ctrl are shown (${keys.length})`);
+  assert.ok(keys.every((w) => w >= 44), `every extra key is at least 44 px wide (${keys.map((w) => Math.round(w)).join(",")})`);
 });
 
 // ---- e: Extra large never breaks the layout ---------------------------------------------------------------------------------------------

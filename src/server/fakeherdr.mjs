@@ -84,7 +84,7 @@ function defaultSnapshot() {
     focused_workspace_id: "w1", focused_tab_id: "w1:t1", focused_pane_id: "w1:p1",
     workspaces: [{ workspace_id: "w1", number: 1, label: "main", focused: true, pane_count: 1, tab_count: 1, active_tab_id: "w1:t1", agent_status: "idle" }],
     tabs: [{ tab_id: "w1:t1", workspace_id: "w1", number: 1, label: "tab 1", focused: true, pane_count: 1, agent_status: "idle" }],
-    panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_0123456789abcd", cwd: "/home/u/dev", foreground_cwd: "/home/u/dev", focused: true, agent_status: "idle", revision: 1, scroll: { offset_from_bottom: 0, max_offset_from_bottom: 0, viewport_rows: 24 }, terminal_title: "pi", terminal_title_stripped: "pi" }],
+    panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_0123456789abcd", cwd: "/home/u/dev", foreground_cwd: "/home/u/dev", focused: true, agent_status: "idle", revision: 1, scroll: { offset_from_bottom: 0, max_offset_from_bottom: 100, viewport_rows: 24 }, terminal_title: "pi", terminal_title_stripped: "pi" }],
     agents: [],
     layouts: [{ workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 80, height: 24 }, panes: [{ pane_id: "w1:p1", focused: true, rect: { x: 0, y: 0, width: 80, height: 24 } }], splits: [] }],
   };

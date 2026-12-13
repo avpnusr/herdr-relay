@@ -26,13 +26,13 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 **Start a team**
 
 1. Open **new**. If the server has a team script set up, the dialog has a **Team** choice with **Solo** and **Team**.
-2. Choose **Team**. The app asks three questions: what the job is, what it touches and how long it takes.
-3. It proposes roles as chips, each with the reason it was suggested. Tap a chip to add or remove a role. **Reset to suggestion** puts the proposal back.
+2. Choose **Team**. The app asks three questions, each as one compact row of chips: what the job is, what it touches and how long it takes.
+3. It proposes roles, each with the reason it was suggested, in a **Roles (n): ...** fold under the questions. The fold is closed until you tap a role chip; from then on it stays open. Tap a chip to add or remove a role. **Reset to suggestion** puts the proposal back.
 4. Tap **Review team**. A confirm screen names the number of agents (the workers **plus the lead**) and the models they use. Tap **Start N agents** or **Back**.
 5. The dialog shows the steps, now with **starting the team**. When it finishes a result panel says what happened. **Open session** takes you there.
 6. Ask the lead to read `.herdr-team/lead-guidelines.md`; the result panel says so. Nothing is typed into the lead for you. The workers get their task from the team script.
 
-![The new session dialog with the Team choice: the three questions, the suggested roles with their reasons and the chips to change them](../screenshots/team-dialog.png)
+![The new session dialog with the Team choice: the three questions as chip rows, the suggestion line and the closed Roles fold](../screenshots/team-dialog.png)
 
 ![The confirm screen: the number of agents, the model tally, the role list and the Back and Start buttons](../screenshots/team-confirm.png)
 

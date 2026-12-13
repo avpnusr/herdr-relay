@@ -81,3 +81,27 @@ test("team CSS: a role chip never shrinks when the scrolling list is taller than
   const rules = rawCss.slice(rawCss.indexOf("/* team */"));
   assert.match(rules, /\.team-chip\s*{[^}]*flex:\s*none|\.team-chip\s*{[^}]*flex-shrink:\s*0/);
 });
+
+test("[lc46 U5] the roles sit in a controlled details fold (open once touched), with a summary; the questions stay fieldsets with the same ids", () => {
+  assert.match(picker, /<details class="team-roles-fold" data-testid="team-roles-fold" open=\{open\} onToggle=\{/);
+  assert.match(picker, /<summary>\{rolesSummary\(pickedRoles\(state, catalog\)\)\}<\/summary>/);
+  assert.match(picker, /const open = manual \?\? state\.touched;/, "the owner's own toggle wins over the default, so a re-render never snaps it shut");
+  assert.equal(picker.match(/<fieldset class="team-group">/g)?.length, 3);
+  assert.equal(picker.match(/<legend>/g)?.length, 3);
+  assert.match(picker, /data-testid="team-reset"/);
+  assert.match(picker, /data-testid=\{`team-role-\$\{r\.key\}`\}/);
+});
+
+test("[lc46 U5] CSS: the three questions are chip rows (input hidden but focusable), roles fold, history note on its own line on a phone", () => {
+  const css = rawCss;
+  assert.match(css, /\.team-group\s*{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /\.team-choice\s*{[^}]*border-radius:\s*var\(--radius-pill\)/);
+  assert.match(css, /\.team-choice input\s*{[^}]*position:\s*absolute[^}]*opacity:\s*0/);
+  assert.doesNotMatch(css.match(/\.team-choice input\s*{[^}]*}/)?.[0] ?? "", /display:\s*none|visibility:\s*hidden/, "still focusable");
+  assert.match(css, /\.team-choice:has\(input:checked\)\s*{[^}]*background:\s*var\(--sel\)/);
+  assert.match(css, /\.team-choice:has\(input:focus-visible\)\s*{[^}]*outline/);
+  assert.match(css, /\.team-roles-fold summary\s*{[^}]*cursor:\s*pointer/);
+  const phone = css.slice(css.lastIndexOf("@media (max-width: 719px) {\n  .scroll-bar"));
+  assert.match(phone, /\.scroll-bar\s*{[^}]*flex-wrap:\s*wrap/);
+  assert.match(phone, /\.scroll-note\s*{[^}]*flex:\s*1 0 100%[^}]*order:\s*1[^}]*white-space:\s*normal/);
+});

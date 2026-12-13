@@ -12,7 +12,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { BrowserContext, Locator, Page } from "playwright-core";
-import { openPage, pgrep, rawClient, sleep, startHarness, throwawayName, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
+import { chooseTeam, openPage, openRolesFold, pgrep, rawClient, sleep, startHarness, throwawayName, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
 import { makeTeamStub, type TeamStub } from "./teamstub.ts";
 
 const contexts: BrowserContext[] = [];
@@ -51,7 +51,8 @@ async function fillTeamDialog(page: Page, o: { dir: string; name: string; picks?
   await dlg.waitFor();
   await dlg.getByLabel("Start directory").fill(o.dir);
   await dlg.getByLabel("Session name").fill(o.name);
-  await dlg.getByTestId("team-mode-team").check(); // appears once the server's catalogue arrived
+  await chooseTeam(dlg, "team-mode-team"); // appears once the server's catalogue arrived
+  if ((o.picks ?? []).length > 0) await openRolesFold(dlg); // the role chips sit in a fold, closed until a role was touched [lc46]
   for (const k of o.picks ?? []) await dlg.getByTestId(`team-role-${k}`).click();
   return dlg;
 }
@@ -113,14 +114,15 @@ describe("team e2e, group 2: the stub script", () => {
     const soloName = throwawayName("tbs");
     await dlg.getByLabel("Session name").fill(soloName);
     await dlg.getByTestId("team-mode-team").waitFor({ state: "visible" }); // the Team choice appears with the catalogue
-    await dlg.getByTestId("team-mode-team").check();
+    await chooseTeam(dlg, "team-mode-team");
     await dlg.getByTestId("team-picker").waitFor();
     // feature / backend + UI + data + security / a day or two
-    await dlg.getByTestId("team-job-feature").check();
-    for (const t of ["backend", "ui", "data", "security"]) await dlg.getByTestId(`team-touch-${t}`).check();
-    await dlg.getByTestId("team-length-days").check();
+    await chooseTeam(dlg, "team-job-feature");
+    for (const t of ["backend", "ui", "data", "security"]) await chooseTeam(dlg, `team-touch-${t}`);
+    await chooseTeam(dlg, "team-length-days");
     const label = dlg.getByTestId("team-label");
     await waitUntil("the suggestion label", async () => (await lines(label)) === "Suggested: Custom (8 workers)", 5000);
+    await openRolesFold(dlg);
     const pressed = async (k: string) => (await dlg.getByTestId(`team-role-${k}`).getAttribute("aria-pressed")) === "true";
     for (const k of ["explorer", "planner", "architect", "frontend", "backend", "tests", "reviewer", "secrev"]) assert.equal(await pressed(k), true, `${k} is suggested`);
     assert.equal(await pressed("debugger"), false, "a fix-only role is not suggested");
@@ -132,7 +134,7 @@ describe("team e2e, group 2: the stub script", () => {
     await dlg.getByTestId("team-role-debugger").click();
     assert.equal(await pressed("debugger"), true);
     assert.match(await lines(label), /Your pick: Full/, "the pick is labelled");
-    await dlg.getByTestId("team-length-hours").check(); // planner would drop out of the suggestion
+    await chooseTeam(dlg, "team-length-hours"); // planner would drop out of the suggestion
     assert.equal(await pressed("planner"), true, "the owner's selection did not move");
     assert.equal(await pressed("debugger"), true);
     assert.match(await lines(label), /Suggested: Custom \(7 workers\)/, "the suggestion itself follows the answers");
@@ -142,7 +144,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.equal(await pressed("debugger"), false);
     assert.doesNotMatch(await lines(label), /Your pick/);
     // back to the first answers: the (untouched) selection follows again, then the confirm screen
-    await dlg.getByTestId("team-length-days").check();
+    await chooseTeam(dlg, "team-length-days");
     await waitUntil("8 workers again", async () => (await lines(label)) === "Suggested: Custom (8 workers)", 5000);
     await dlg.getByTestId("new-session-submit").click();
     const confirm = dlg.getByTestId("team-confirm");
@@ -154,7 +156,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.equal(stub.calls().length, 0, "nothing ran");
 
     // Solo still works and sends no `team` key
-    await dlg.getByTestId("team-mode-solo").check();
+    await chooseTeam(dlg, "team-mode-solo");
     await dlg.getByTestId("new-session-submit").click();
     await waitUntil("the Solo session", () => h.sessionList()[soloName]?.running === true, 90_000);
     await waitUntil("the Solo operation to end (done)", () => stepsOf(log, soloName).includes("done"), 90_000); // the next test must not meet the lifecycle's busy window

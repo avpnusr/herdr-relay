@@ -137,7 +137,7 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
   if (tabNode === undefined) return <div class="main-area"><p class="empty" role="status">This tab no longer exists.</p></div>;
 
   return (
-    <div class="main-area" data-testid="main-area" data-zoomed={plan.zoomed ?? ""}>
+    <div class={`main-area${plan.switcher.length > 0 ? " has-switcher" : ""}`} data-testid="main-area" data-zoomed={plan.zoomed ?? ""}>
       {plan.switcher.length > 0 && (
         <div class="pane-switcher" role="group" aria-label="Panes">
           {plan.switcher.map((id) => {

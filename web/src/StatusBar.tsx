@@ -52,7 +52,7 @@ export function StatusBar({ where }: { where: string }) {
   return (
     <div class="statusbar" data-testid="status-bar" role="contentinfo">
       <span class="sb-sel">{where || "herdr-webui"}</span>
-      <span role="status">{conn === "up" ? "connected" : "disconnected"}</span> {/* the only live region: stream counts do not chatter */}
+      <span role="status" class="sb-conn" data-conn={conn}><span class="sb-dot" aria-hidden="true" /><span class="sb-conn-text">{conn === "up" ? "connected" : "disconnected"}</span></span> {/* the only live region: stream counts do not chatter; on a phone the text is for screen readers and a dot shows it */}
       <span>streams {live}/{STREAM_CAP}</span>
       {(alert || claude || ollama || radius) && (
         <span class="sb-usage">

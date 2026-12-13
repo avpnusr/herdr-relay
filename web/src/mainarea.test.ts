@@ -260,7 +260,7 @@ test("source: the r handler runs in the CAPTURE phase, preventDefault + stopProp
 
 test("source: the Reply button advertises the shortcut", () => {
   const src = readFileSync(new URL("PaneHeader.tsx", import.meta.url), "utf8");
-  assert.match(src, /class="reply-btn" data-testid="pane-reply" title="Reply \(r\)" aria-keyshortcuts="r"/);
+  assert.match(src, /class=\{`reply-btn\$\{replyIsPrimary\(p\.status\) \? " primary" : ""\}`\} data-testid="pane-reply" title="Reply \(r\)" aria-keyshortcuts="r"/);
 });
 
 test("swallowOpenRepeat: a held r (repeat) with an EMPTY draft is swallowed; a fresh press, other keys, modifiers and a non-empty draft type normally", () => {
@@ -294,4 +294,26 @@ test("source: data-pending exposes only the USER's control request, never the au
   assert.ok(body.indexOf("live.current.fillAsk = false;") > 0 && body.indexOf("live.current.fillAsk = false;") < body.indexOf("setPending(true);"), "the user's take clears fillAsk BEFORE it exposes the pending state");
   const ask = src.indexOf("L.fillAsk = true;");
   assert.ok(ask > 0 && src.indexOf("setPending(true);", ask) > ask, "the fill ask sets fillAsk first, so its pending is not exposed");
+});
+
+// --- phone chrome [lc46 U2] ---
+test("source: the main area carries has-switcher when the pane switcher shows; the extra keys render nothing without control", () => {
+  const main = readFileSync(new URL("MainArea.tsx", import.meta.url), "utf8");
+  assert.match(main, /class=\{`main-area\$\{plan\.switcher\.length > 0 \? " has-switcher" : ""\}`\} data-testid="main-area"/);
+  assert.match(main, /enabled=\{keyTarget !== undefined\}/);
+  const keys = readFileSync(new URL("ExtraKeys.tsx", import.meta.url), "utf8");
+  assert.match(keys, /if \(!enabled\) return null;/);
+  assert.doesNotMatch(keys, /disabled=\{!enabled\}/, "no disabled keys are left: the bar is not there while read-only");
+});
+
+test("source: the status bar keeps the connection text for assistive tech and shows a dot on a phone", () => {
+  const bar = readFileSync(new URL("StatusBar.tsx", import.meta.url), "utf8");
+  assert.match(bar, /<span role="status" class="sb-conn" data-conn=\{conn\}><span class="sb-dot" aria-hidden="true" \/><span class="sb-conn-text">\{conn === "up" \? "connected" : "disconnected"\}<\/span><\/span>/);
+  const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
+  assert.match(css, /\.sb-dot\s*{[^}]*display:\s*none/, "desktop: text only");
+  const phone = css.slice(css.indexOf("@media (max-width: 719px) {\n  .shell"));
+  assert.match(phone, /\.sb-dot\s*{[^}]*display:\s*inline-block/);
+  assert.match(phone, /\.sb-conn-text\s*{[^}]*clip-path:\s*inset\(50%\)/, "the text stays for screen readers");
+  assert.match(phone, /\.has-switcher \.cell-head-single \.dot, \.has-switcher \.cell-head-single \.cell-title, \.has-switcher \.cell-head-single \.pill:not\(\.pill-control\)\s*{\s*display:\s*none/);
+  assert.doesNotMatch(css.match(/\.sb-dot[^{]*{[^}]*}/g)?.join("") ?? "", /#[0-9a-fA-F]{3,8}\b|rgb\(/);
 });

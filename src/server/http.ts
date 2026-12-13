@@ -53,6 +53,8 @@ export interface ServerDeps {
   /** [lc35 T17] the container feature: OPTIONAL (the host-only app passes nothing).
    *  T18 USES it (the containers.* ws surface); here it is only carried. */
   containers?: import("./containers.ts").Containers;
+  /** [lc44 P2d] the Conversation view: OPTIONAL; passed to every ws connection. */
+  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -459,6 +461,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ideasLimiter,
         activity: deps.activity,
         ...(deps.containers !== undefined ? { containers: deps.containers } : {}), // [T18] the containers.* surface
+        ...(deps.conversation !== undefined ? { conversation: deps.conversation } : {}), // [lc44] the pane.conversation surface
         prompts,
         settingsLimiter,
         tabRenames,

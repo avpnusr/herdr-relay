@@ -28,15 +28,16 @@ On a phone you can install the app: it then opens full screen, without the brows
 1. Open the address in Chrome.
 2. Use the browser menu and choose to install or add the app to the Home Screen.
 
-![A single pane on a phone with the Claude and Ollama meters in the status bar](../screenshots/phone-terminal.png)
+![A single pane on a phone: a one-line status bar with the connection dot and the two usage meters below it](../screenshots/phone-terminal.png)
 
 **Find your way around on a phone**
 
 1. The sidebar is a drawer: tap the **☰** button in the tab strip to open it and pick a [session](Home.md#session), a [space](Home.md#space) or an agent.
-2. A tab with several [panes](Home.md#pane) shows **one pane per screen**. Chips above the terminal switch between the panes of the tab.
-3. A touch keyboard row (**Esc**, **Tab**, **Ctrl**, the arrow keys) appears under a terminal. It works only while you control that pane (see [Terminals: reading, control and history](Terminals-fill-and-control.md)).
-4. To answer an agent without a terminal keyboard, tap **Reply** on its pane (see [Replying to agents](Replying-to-agents.md)).
-5. The **Paste** button of a controlled pane sends the clipboard text to the terminal.
+2. A tab with several [panes](Home.md#pane) shows **one pane per screen**. Chips above the terminal switch between the panes of the tab, and the pane header below then drops the name and state it would only repeat.
+3. A touch keyboard row (**Esc**, **Tab**, **Ctrl**, the arrow keys) appears under a terminal **only while you control that pane**; read-only it takes no room (see [Terminals: reading, control and history](Terminals-fill-and-control.md)). The **⋯** menu for the directory, the rows chip and Zoom sits in that same pane header.
+4. The status bar is one line on a phone: where you are, the connection (a small dot), `streams n/4` and the control state. The usage meters keep their own line when there are any.
+5. To answer an agent without a terminal keyboard, tap **Reply** on its pane (see [Replying to agents](Replying-to-agents.md)).
+6. The **Paste** button of a controlled pane sends the clipboard text to the terminal.
 
 ## Good to know
 

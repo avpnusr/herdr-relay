@@ -1,0 +1,86 @@
+// The four settings tabs [lc46 U4]: where every row lives, and which tab a section request opens.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { TABS, layoutTab, rowTab, tabFor, nextTab } from "./settingstabs.ts";
+
+const src = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
+
+/** The real section list, read from the source of SettingsPanel.tsx (it holds components, which node cannot import). */
+function realSections(): { id: string; title: string; rows: { id: string }[] }[] {
+  const block = src.slice(src.indexOf("const SECTIONS"), src.indexOf("export function SettingsPanel"));
+  return block.split("\n").filter((l) => /^  \{ id: "/.test(l)).map((l) => ({
+    id: /^  \{ id: "([^"]+)"/.exec(l)![1]!, title: /title: "([^"]+)"/.exec(l)![1]!,
+    rows: [...l.matchAll(/\{ id: "([\w-]+)", title: "[^"]*", Control/g)].map((m) => ({ id: m[1]! })),
+  }));
+}
+
+test("the four tabs, in order, with test ids", () => {
+  assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies"]);
+  assert.deepEqual(TABS.map((t) => t.title), ["Look", "Alerts", "Quota", "Replies"]);
+});
+
+test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
+  const sections = realSections();
+  assert.equal(sections.length, 6);
+  const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
+  assert.equal(all.length, 14);
+  const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
+  assert.deepEqual([...placed].sort(), sections.flatMap((s) => s.rows.map((r) => r.id)).sort());
+  assert.equal(new Set(placed).size, placed.length, "no row twice");
+  for (const s of sections) for (const r of s.rows) assert.ok(TABS.some((t) => t.id === rowTab(s.id, r.id)), `${s.id}/${r.id}`);
+});
+
+test("the quota tab holds the readouts and the two quota rows; the alerts tab keeps the rest of notifications", () => {
+  const sections = realSections();
+  assert.equal(rowTab("notifications", "usage-alert"), "quota");
+  assert.equal(rowTab("notifications", "quota-guard"), "quota");
+  assert.equal(rowTab("notifications", "push"), "alerts");
+  const q = layoutTab("quota", sections);
+  assert.deepEqual(q.map((s) => s.id), ["usage"]);
+  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["claude", "ollama", "radius", "usage-alert", "quota-guard"]);
+  const a = layoutTab("alerts", sections);
+  assert.deepEqual(a.map((s) => s.id), ["notifications"]);
+  assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet"], "Alerts, Snooze, Wait before alerting, Quiet hours");
+  assert.deepEqual(layoutTab("look", sections).map((s) => s.id), ["appearance", "text", "background"]);
+  assert.deepEqual(layoutTab("replies", sections).map((s) => s.id), ["quickreplies"]);
+});
+
+test("tabFor: a section request picks its tab; anything else is Look", () => {
+  assert.equal(tabFor("usage"), "quota");
+  assert.equal(tabFor("quota"), "quota");
+  assert.equal(tabFor("notifications"), "alerts");
+  assert.equal(tabFor("quickreplies"), "replies");
+  assert.equal(tabFor("background"), "look");
+  assert.equal(tabFor("text"), "look");
+  assert.equal(tabFor("nope"), "look");
+  assert.equal(tabFor(undefined), "look");
+  assert.equal(tabFor("__proto__"), "look");
+});
+
+test("nextTab: arrows wrap, Home/End jump, other keys do nothing", () => {
+  assert.equal(nextTab("look", "ArrowRight"), "alerts");
+  assert.equal(nextTab("replies", "ArrowRight"), "look");
+  assert.equal(nextTab("look", "ArrowLeft"), "replies");
+  assert.equal(nextTab("quota", "Home"), "look");
+  assert.equal(nextTab("quota", "End"), "replies");
+  assert.equal(nextTab("quota", "x"), undefined);
+});
+
+test("SettingsPanel.tsx: tablist with tabs and a tabpanel; only the active tab renders; every section keeps its data-section", () => {
+  assert.match(src, /role="tablist"/);
+  assert.match(src, /role="tab"[^>]*data-testid=\{`settings-tab-\$\{t\.id\}`\}|data-testid=\{`settings-tab-\$\{t\.id\}`\}[^>]*role="tab"/);
+  assert.match(src, /aria-selected=\{/);
+  assert.match(src, /aria-controls="settings-tabpanel"/);
+  assert.match(src, /role="tabpanel"/);
+  assert.match(src, /layoutTab\(tab, SECTIONS\)\.map/);
+  assert.match(src, /data-section=\{s\.id\}/);
+  assert.match(src, /tabFor\(want\)/);
+  assert.doesNotMatch(src, /\sstyle=/);
+});
+
+test("app.css: the tab bar is one flex row of equal buttons", () => {
+  const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
+  assert.match(css, /\.settings-tabs\s*{[^}]*display:\s*flex/);
+  assert.match(css, /\.settings-tabs button\s*{[^}]*flex:\s*1[^}]*min-width:\s*0/);
+});

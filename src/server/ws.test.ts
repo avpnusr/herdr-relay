@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cookieOf, login, req, start, until, wsOpen, type Client, type Frame } from "./http-fixture.ts";
 import { DEFAULT_SETTINGS } from "../shared/settings.ts";
@@ -775,6 +776,303 @@ test("at most 4 concurrent ansi history reads server-wide; the cap frees on sett
   read(c, "w1:p1");
   await c.waitFor((x: Frame) => x.t === "pane.history");
   assert.equal(f.hubF.historyCalls.length, 5, "the cap freed after the four settled");
+});
+
+test("pane.history with ansi and NO scrollback falls back to the text read and says so with note:text", async () => {
+  const f = await start();
+  f.hubF.hasScrollback = false;
+  f.hubF.paneReadText = "line\u001b[31m1\u001b[0m\n\u0007bell\u009d52;c;?";
+  const c = await wsOpen(f);
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", ansi: true });
+  const fr = await c.waitFor((x) => x.t === "pane.history");
+  assert.equal(fr.text, "line[31m1[0m\nbell52;c;?", "the fallback text is stripHistory-sanitized, not SGR-sanitized");
+  assert.equal(fr.note, "text");
+  assert.equal(f.hubF.historyCalls.at(-1)!.opts, undefined, "the fallback read is the plain text read");
+});
+
+test("pane.history with ansi and scrollback (true or unknown) keeps the ansi read and has no note", async () => {
+  const f = await start();
+  f.hubF.paneReadAnsiText = "plain \u001b[31mred\u001b[0m\n";
+  const c = await wsOpen(f);
+  f.hubF.hasScrollback = true;
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", ansi: true });
+  const fr = await c.waitFor((x) => x.t === "pane.history");
+  assert.deepEqual(f.hubF.historyCalls.at(-1)!.opts, { ansi: true });
+  assert.equal(fr.text, "plain \u001b[31mred\u001b[0m\n");
+  assert.equal("note" in fr, false);
+  f.clock.t += 2000;
+  f.hubF.hasScrollback = undefined;
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", ansi: true });
+  const fr2 = await c.waitFor((x) => x.t === "pane.history" && c.frames.filter((y) => y.t === "pane.history").length >= 2);
+  assert.deepEqual(f.hubF.historyCalls.at(-1)!.opts, { ansi: true });
+  assert.equal("note" in fr2, false);
+});
+
+test("a history request without ansi ignores hasScrollback entirely", async () => {
+  const f = await start();
+  f.hubF.hasScrollback = false;
+  const c = await wsOpen(f);
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p1", instance: "inst-1" });
+  const fr = await c.waitFor((x) => x.t === "pane.history");
+  assert.deepEqual(f.hubF.historyCalls.at(-1)!.opts, undefined);
+  assert.equal("note" in fr, false);
+});
+
+test("a fallback read does not use an ansi concurrency slot", async () => {
+  const f = await start();
+  let release: () => void = () => {};
+  f.hubF.historyHold = new Promise<void>((r) => { release = r; });
+  f.hubF.hasScrollback = true;
+  const b = await wsOpen(f);
+  const cc = await wsOpen(f);
+  const ansi = (cl: typeof b, pane: string) => cl.send({ t: "pane.history", session: "webui-test-1", pane, instance: "inst-1", ansi: true });
+  ansi(b, "w1:p1");
+  ansi(b, "w1:p2");
+  ansi(cc, "w1:p1");
+  ansi(cc, "w1:p2");
+  await until(() => f.hubF.historyCalls.length === 4, "four ansi reads held");
+  ansi(b, "w1:p3"); // the 5th: over the ansi cap
+  await b.waitFor((x: Frame) => x.t === "error" && x.code === "limit" && x.ref === "history:webui-test-1/w1:p3");
+  assert.equal(f.hubF.historyCalls.length, 4);
+  // the fallback: a fresh connection (p3's cooldown is per connection), hasScrollback now false
+  f.hubF.hasScrollback = false;
+  const d = await wsOpen(f);
+  d.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p3", instance: "inst-1", ansi: true });
+  await until(() => f.hubF.historyCalls.length === 5, "the fallback read reached the hub despite the full ansi cap");
+  release();
+  const fr = await d.waitFor((x: Frame) => x.t === "pane.history");
+  assert.equal(fr.note, "text");
+});
+
+// --- pane.conversation (deep history [lc44] P2d): wiring -------------------------------------
+
+import type { ConversationReader, ConversationResult } from "./conversation.ts";
+import { createConversationReader } from "./conversation.ts";
+
+/** A reader fake that records calls and answers with a programmed result. */
+const fakeReader = (): ConversationReader & {
+  calls: Array<{ path: string; root: string }>;
+  hold?: Promise<void>;
+  result: ConversationResult;
+} => {
+  const r = {
+    calls: [] as Array<{ path: string; root: string }>,
+    hold: undefined as Promise<void> | undefined,
+    result: { ok: true, text: "conv text", truncated: false, version: "a".repeat(32), cached: false } as ConversationResult,
+    read(path: string, root: string): Promise<ConversationResult> {
+      r.calls.push({ path, root });
+      const hold = r.hold;
+      const result = r.result;
+      return (hold ? hold.then(() => result) : Promise.resolve(result)) as Promise<ConversationResult>;
+    },
+  };
+  return r as never;
+};
+
+const convReq = (c: Client, over: Record<string, unknown> = {}): void =>
+  c.send({ t: "pane.conversation", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", ...over });
+
+const conversationCount = (c: Client): number => c.frames.filter((x) => x.t === "pane.conversation").length;
+
+test("pane.conversation: ok reply with text/truncated/version; the reader gets the hub path and the server root", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/tmp/fixture-root/sessions/abc.jsonl";
+  const c = await wsOpen(f);
+  convReq(c);
+  const fr = await c.waitFor((x) => x.t === "pane.conversation", "ok reply");
+  assert.equal(fr.text, "conv text");
+  assert.equal(fr.truncated, false);
+  assert.equal(fr.version, "a".repeat(32));
+  assert.deepEqual(reader.calls, [{ path: "/tmp/fixture-root/sessions/abc.jsonl", root: "/tmp/fixture-root" }]);
+  assert.deepEqual(f.hubF.agentSessionPathCalls, [["webui-test-1", "w1:p1", "inst-1"]], "the handler asks with exactly (session, pane, instance)");
+});
+
+test("pane.conversation: the same version gets same:true and no text; a STALE version gets text and no same", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  const c = await wsOpen(f);
+  convReq(c, { version: "a".repeat(32) });
+  const fr = await c.waitFor((x) => x.t === "pane.conversation", "same reply");
+  assert.equal(fr.same, true);
+  assert.equal(fr.version, "a".repeat(32));
+  assert.equal("text" in fr, false);
+  assert.equal(reader.calls.length, 1, "the version compare needs the fresh read");
+  f.clock.t += 2000; // past the cooldown for a second round
+  convReq(c, { version: "b".repeat(32) }); // STALE: not the version the reader returns
+  await c.waitFor((x) => x.t === "pane.conversation" && c.frames.filter((y) => y.t === "pane.conversation").length >= 2, "stale version reply");
+  const fr2 = c.frames.filter((x) => x.t === "pane.conversation").at(-1)!;
+  assert.equal(fr2.text, "conv text");
+  assert.equal("same" in fr2, false, "a stale version never answers same:true");
+});
+
+test("pane.conversation: {ok:false} -> no_conversation; a rejected read -> failed", async () => {
+  const reader = fakeReader();
+  reader.result = { ok: false };
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  const c = await wsOpen(f);
+  convReq(c);
+  await c.waitFor((x) => x.t === "error" && x.code === "no_conversation" && x.ref === "conversation:webui-test-1/w1:p1", "reader refusal -> no_conversation");
+  // a REJECTED read (should not happen) answers failed, still with no detail
+  const boom = fakeReader();
+  (boom as unknown as { read: () => Promise<ConversationResult> }).read = () => Promise.reject(new Error("boom"));
+  const f2 = await start({ conversation: { reader: boom, root: "/tmp/fixture-root" } });
+  f2.hubF.agentSessionPath = "/x.jsonl";
+  const c2 = await wsOpen(f2);
+  convReq(c2);
+  await c2.waitFor((x) => x.t === "error" && x.code === "failed" && x.ref === "conversation:webui-test-1/w1:p1", "a rejected read -> failed");
+});
+
+test("pane.conversation: the server-wide slot is released on {ok:false} and on a rejected read", async () => {
+  // after a reader refusal, two further reads on other panes are accepted and a third is
+  // refused: the failed read must not have kept its slot
+  const reader = fakeReader();
+  reader.result = { ok: false };
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  const c = await wsOpen(f);
+  convReq(c, { pane: "w1:p1" });
+  await c.waitFor((x) => x.t === "error" && x.code === "no_conversation", "the refused read");
+  reader.result = { ok: true, text: "t", truncated: false, version: "a".repeat(32), cached: false };
+  let release!: () => void;
+  reader.hold = new Promise<void>((r) => (release = r));
+  convReq(c, { pane: "w1:p2" });
+  convReq(c, { pane: "w1:p3" });
+  await until(() => reader.calls.length === 3, "two reads accepted after the refusal (the slot was released)");
+  convReq(c, { pane: "w1:p4" });
+  await c.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "conversation:webui-test-1/w1:p4", "the cap is full again");
+  release();
+
+  // same pinning for the rejected-read path: a reader that rejects exactly once, then holds
+  const boom = fakeReader();
+  let rejected = false;
+  const boomRead = boom.read.bind(boom);
+  boom.read = (path: string, root: string): Promise<ConversationResult> => {
+    if (!rejected) {
+      rejected = true;
+      return Promise.reject(new Error("boom"));
+    }
+    return boomRead(path, root);
+  };
+  const f2 = await start({ conversation: { reader: boom, root: "/tmp/fixture-root" } });
+  f2.hubF.agentSessionPath = "/x.jsonl";
+  const c2 = await wsOpen(f2);
+  convReq(c2, { pane: "w1:p1" });
+  await c2.waitFor((x) => x.t === "error" && x.code === "failed", "the rejected read");
+  boom.result = { ok: true, text: "t", truncated: false, version: "a".repeat(32), cached: false };
+  let release2!: () => void;
+  boom.hold = new Promise<void>((r) => (release2 = r));
+  convReq(c2, { pane: "w1:p2" });
+  convReq(c2, { pane: "w1:p3" });
+  // the rejected read never reached the reader, so two ACCEPTED reads = calls.length 2
+  await until(() => boom.calls.length === 2, "two reads accepted after the rejection (the slot was released)");
+  convReq(c2, { pane: "w1:p4" });
+  await c2.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "conversation:webui-test-1/w1:p4", "the cap is full again");
+  release2();
+});
+
+test("pane.conversation: no hub path or no conversation dep is no_conversation and the reader is NOT called", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = undefined;
+  const c = await wsOpen(f);
+  convReq(c);
+  await c.waitFor((x) => x.t === "error" && x.code === "no_conversation", "no path -> no_conversation");
+  assert.equal(reader.calls.length, 0);
+  const f2 = await start(); // no conversation dep
+  f2.hubF.agentSessionPath = "/x.jsonl";
+  const c2 = await wsOpen(f2);
+  convReq(c2);
+  await c2.waitFor((x) => x.t === "error" && x.code === "no_conversation", "no dep -> no_conversation");
+});
+
+test("pane.conversation: cooldown per pane; another pane is not blocked", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  const c = await wsOpen(f);
+  convReq(c);
+  await c.waitFor((x) => x.t === "pane.conversation", "first read");
+  convReq(c);
+  await c.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "conversation:webui-test-1/w1:p1", "same pane within 2 s -> limit");
+  convReq(c, { pane: "w1:p2" });
+  const fr = await c.waitFor((x) => x.t === "pane.conversation" && x.pane === "w1:p2", "another pane is not blocked");
+  assert.equal(fr.text, "conv text");
+});
+
+test("pane.conversation: the server-wide cap is 2; the slot is free again after they settle", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  let release!: () => void;
+  reader.hold = new Promise<void>((r) => (release = r));
+  const b = await wsOpen(f);
+  const cc = await wsOpen(f);
+  convReq(b, { pane: "w1:p1" });
+  convReq(b, { pane: "w1:p2" });
+  await until(() => reader.calls.length === 2, "two reads held");
+  convReq(cc, { pane: "w1:p3" }); // a different connection: not the per-connection cap
+  await cc.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "conversation:webui-test-1/w1:p3", "server-wide cap");
+  assert.equal(reader.calls.length, 2, "the third never reached the reader");
+  release();
+  await b.waitFor((x) => x.t === "pane.conversation" && x.pane === "w1:p1", "first settles");
+  await b.waitFor((x) => x.t === "pane.conversation" && x.pane === "w1:p2", "second settles");
+  // no clock bump: cc's first p3 request was refused by the CAP, so no cooldown was set;
+  // the retry must succeed as-is (pinning that refusals do not arm the cooldown)
+  convReq(cc, { pane: "w1:p3" });
+  await cc.waitFor((x) => x.t === "pane.conversation" && x.pane === "w1:p3", "the slot is free again");
+});
+
+test("pane.conversation shares the per-connection in-flight cap with pane.history", async () => {
+  const reader = fakeReader();
+  const f = await start({ conversation: { reader, root: "/tmp/fixture-root" } });
+  f.hubF.agentSessionPath = "/x.jsonl";
+  let release!: () => void;
+  f.hubF.historyHold = new Promise<void>((r) => (release = r)); // two history reads hang
+  const c = await wsOpen(f);
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p1", instance: "inst-1" });
+  c.send({ t: "pane.history", session: "webui-test-1", pane: "w1:p2", instance: "inst-1" });
+  await until(() => f.hubF.historyCalls.length === 2, "two history reads in flight");
+  convReq(c, { pane: "w1:p3" });
+  await c.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "conversation:webui-test-1/w1:p3", "the shared cap refuses the conversation read");
+  assert.equal(reader.calls.length, 0);
+  release();
+});
+
+test("pane.conversation end to end with the REAL reader over a temp sessions dir", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "conv-ws-")));
+  const root = join(base, ".pi", "agent", "sessions");
+  mkdirSync(root, { recursive: true });
+  chmodSync(root, 0o700);
+  chmodSync(base, 0o700); // the host umask is 0002: the reader refuses group-writable
+  const file = join(root, "s1.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "message", message: { role: "user", content: "hello conv" } })}\n${JSON.stringify({ type: "custom_message", display: true, content: "custom note" })}\n`);
+  chmodSync(file, 0o600);
+  try {
+    const f = await start({ conversation: { reader: createConversationReader({ home: base }), root } });
+    f.hubF.agentSessionPath = file;
+    const c = await wsOpen(f);
+    convReq(c);
+    const fr = await c.waitFor((x) => x.t === "pane.conversation", "first read");
+    assert.ok(fr.text.includes("hello conv"));
+    assert.ok(fr.text.includes("custom note"), "a display:true custom_message renders");
+    assert.equal(fr.truncated, false);
+    f.clock.t += 2000; // the cooldown is per pane: the version compare needs a real second read
+    convReq(c, { version: fr.version });
+    await c.waitFor((x) => x.t === "pane.conversation" && x.same === true && conversationCount(c) >= 2, "same:true on the second read");
+    appendFileSync(file, `${JSON.stringify({ type: "message", message: { role: "user", content: "appended line" } })}\n`);
+    chmodSync(file, 0o600);
+    f.clock.t += 2000;
+    convReq(c);
+    await c.waitFor((x) => x.t === "pane.conversation" && conversationCount(c) >= 3, "the third read after the append");
+    const fr3 = c.frames.filter((x) => x.t === "pane.conversation").at(-1)!;
+    assert.ok(fr3.text.includes("appended line"));
+    assert.notEqual(fr3.version, fr.version, "a changed file gets a new version");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 // --- team start wiring (start team spec, B5b) ----------------------------------------------------

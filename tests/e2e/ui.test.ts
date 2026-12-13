@@ -6,7 +6,7 @@
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type { BrowserContext, Locator, Page } from "playwright-core";
-import { noFill, openPage, PREFIX, sleep, startHarness, tabUrl, termChildren, trackWs, waitTabKnown, waitUntil, typeIn, type Fixture, type Harness, type Throwaway, type WsLog } from "./harness.ts";
+import { closePaneMenu, noFill, openPage, openPaneMenu, PREFIX, sleep, startHarness, tabUrl, termChildren, trackWs, waitTabKnown, waitUntil, typeIn, type Fixture, type Harness, type Throwaway, type WsLog } from "./harness.ts";
 
 let h: Harness;
 const contexts: BrowserContext[] = [];
@@ -78,6 +78,7 @@ test("single-pane tab shows one full-size framed cell with ONE title bar (size c
   await waitUntil("one cell", async () => (await cells(page).count()) === 1, 15_000);
   // the frames spec overrides the redesign: every pane has a title bar, the single pane's carries the size chip and has no Zoom button
   assert.equal(await cells(page).locator(".cell-head").count(), 1, "a single-pane tab has exactly one title bar");
+  await openPaneMenu(cells(page)); // the size chip lives in the "⋯" pane menu [lc46]
   await cells(page).locator(".cell-head .chip-size").waitFor();
   assert.match(await cells(page).locator(".cell-head .chip-size").innerText(), /^\d+ rows$/);
   assert.equal(await cells(page).locator('[data-testid="pane-zoom"]').count(), 0, "a single pane has no Zoom button");
@@ -98,6 +99,7 @@ test("clicking an agent row zooms that exact pane and back restores the grid", a
   await waitUntil("the zoom route", async () => decodeURIComponent(await hashOf(page)).endsWith(`/t/${f.tab}/p/${f.panes[2]}`), 10_000);
   await waitUntil("only the zoomed pane", async () => (await main(page).locator("[data-pane]").count()) === 1, 10_000);
   assert.equal(await main(page).locator(`[data-pane="${f.panes[2]}"]`).count(), 1, "the zoomed pane is exactly the clicked agent's pane");
+  await openPaneMenu(main(page).locator("[data-pane]").first());
   await page.getByRole("button", { name: /back to tab layout/i }).click();
   await waitUntil("the grid again", async () => (await cells(page).count()) === 4, 10_000);
   assert.ok(!decodeURIComponent(await hashOf(page)).includes("/p/"), "back leaves the zoom route");
@@ -114,6 +116,7 @@ test("zoom keeps control: take control, press zoom, type echo z-$((6*7)), see z-
   const before = opened(log).filter((o) => o.pane === target);
   assert.equal(before.length, 1, "one stream for the pane before zoom");
 
+  await openPaneMenu(cell);
   await cell.getByRole("button", { name: /zoom/i }).click();
   await waitUntil("zoom route", async () => decodeURIComponent(await hashOf(page)).endsWith(`/p/${target}`), 10_000);
   const zoomed = paneEl(page, target);
@@ -413,7 +416,8 @@ type CellMetrics = {
   desk: { w: number; h: number }; frame: { w: number; h: number };
   buttons: Record<string, { x: number; y: number; r: number; b: number } | null>;
 };
-const cellMetrics = (cell: Locator): Promise<CellMetrics> => cell.evaluate((el) => {
+const cellMetrics = async (cell: Locator): Promise<CellMetrics> => { await openPaneMenu(cell); const m = await cellMetricsNow(cell); await closePaneMenu(cell); return m; }; // pane-zoom lives in the "⋯" menu [lc46]
+const cellMetricsNow = (cell: Locator): Promise<CellMetrics> => cell.evaluate((el) => {
   const box = (e: Element | null) => { if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
   const rows = el.querySelector(".xterm-rows") as HTMLElement;
   const c = box(el)!, d = box(el.querySelector(".desk"))!, f = box(el.querySelector(".term-frame"))!;
@@ -453,13 +457,18 @@ const frameHeightVar = (cell: Locator): Promise<string> =>
   cell.evaluate((el) => getComputedStyle(el.querySelector(".term-frame")!).getPropertyValue("--fh").trim());
 
 /** The row count the app shows in a cell's size chip. */
-const cellRows = async (page: Page, pane: string): Promise<number> =>
-  chipRows((await main(page).locator(`.cell[data-pane="${pane}"] .chip-size`).innerText().catch(() => "")).trim())?.rows ?? 0;
+const cellRows = async (page: Page, pane: string): Promise<number> => {
+  const cell = main(page).locator(`.cell[data-pane="${pane}"]`);
+  if (!(await openPaneMenu(cell).then(() => true, () => false))) return 0; // the size chip lives in the "⋯" pane menu [lc46]
+  const rows = chipRows((await cell.locator(".chip-size").innerText().catch(() => "")).trim())?.rows ?? 0;
+  await closePaneMenu(cell);
+  return rows;
+};
 
 /** Waits until the cells really show the fixture's row count (the app's tree is the source of the pane's size). */
 const waitCellRows = async (page: Page, panes: string[], rows: number, tries = 5): Promise<void> => {
   for (let i = 0; i < tries; i++) {
-    const got = await Promise.all(panes.map((p) => cellRows(page, p)));
+    const got: number[] = []; for (const p of panes) got.push(await cellRows(page, p)); // one menu at a time
     if (got.every((r) => r === rows)) return;
     await sleep(3000);
     await page.reload(); // a reload respawns the streams with the app's current tree
@@ -495,9 +504,9 @@ test("2x2 grid at 1715x660 with ~105x23 panes: every cell's frame fills its stag
   // the fit settles: two samples 700 ms apart agree
   let m: CellMetrics[] = [];
   for (let i = 0; i < 20; i++) {
-    const a = await Promise.all(f.panes.map((p) => cellMetrics(cell(p))));
+    const a: CellMetrics[] = []; for (const p of f.panes) a.push(await cellMetrics(cell(p))); // one menu at a time: a press outside closes the other
     await sleep(700);
-    m = await Promise.all(f.panes.map((p) => cellMetrics(cell(p))));
+    m = []; for (const p of f.panes) m.push(await cellMetrics(cell(p)));
     if (a.every((x, j) => x.font === m[j].font && Math.abs(x.frame.w - m[j].frame.w) < 1 && Math.abs(x.frame.h - m[j].frame.h) < 1)) break;
   }
   const report = m.map((x, i) => `${f.panes[i]}: font ${x.font}px rowH ${x.rowH.toFixed(1)} frame ${x.frame.w.toFixed(0)}x${x.frame.h.toFixed(0)} desk ${x.desk.w.toFixed(0)}x${x.desk.h.toFixed(0)}`).join(" | ");
@@ -551,6 +560,7 @@ test("single and zoomed views keep their frame (no fill-the-cell change): frame 
   assert.ok(ms.font >= 8 && ms.font <= 18, `single font ${ms.font}px is within the normal range`);
   assert.ok(ms.frame.w <= ms.desk.w + 1 && ms.frame.h <= ms.desk.h + 1, "the single frame lies inside its stage");
   assert.equal(await main(page).locator(".cell[data-pane] .cell-head").count(), 1, "one title bar in the single view");
+  await openPaneMenu(main(page).locator(".cell[data-pane]").first());
   assert.equal(await main(page).locator('[data-testid="pane-zoom"]').count(), 0, "a single pane has no Zoom button");
 });
 
@@ -572,7 +582,8 @@ type TailCell = {
 };
 
 /** Everything the tail view claims, measured in the DOM of one grid cell. */
-const tailCell = async (cell: Locator): Promise<TailCell> => cell.evaluate((el): TailCell => {
+const tailCell = async (cell: Locator): Promise<TailCell> => { await openPaneMenu(cell); const m = await tailCellNow(cell); await closePaneMenu(cell); return m; }; // reads, then closes: a menu left open swallows the next header click (a press outside closes it) // the size chip lives in the "⋯" pane menu [lc46]
+const tailCellNow = (cell: Locator): Promise<TailCell> => cell.evaluate((el): TailCell => {
   const q = <T extends Element>(s: string) => el.querySelector(s) as T | null;
   const wrap = q<HTMLElement>(".term-wrap")!;
   const rows = q<HTMLElement>(".xterm-rows")!;
@@ -752,7 +763,7 @@ test("grid cells show the bottom of the pane: the cut is whole rows, the chip ag
   console.log("GRID-TAIL", report.join(" | "));
   for (const [i, m] of measured.entries()) assertTailCell(m, `cell ${f.panes[i]}`);
   // the two 105-column panes cut rows, the width-limited 150-column pane has nothing to cut
-  const cuts = await Promise.all(f.panes.map(async (p) => (await tailCell(cell(p))).cutAttr ?? 0));
+  const cuts: number[] = []; for (const p of f.panes) cuts.push((await tailCell(cell(p))).cutAttr ?? 0); // one pane menu at a time
   assert.ok(cuts[0]! > 0 && cuts[2]! > 0, `the 105-column panes cut rows above (${cuts.join(",")})`);
   assert.ok(cuts[0]! <= 6 && cuts[2]! <= 6, `the cut stays inside the 25 % rule (${cuts.join(",")} of 23 rows)`);
 });
@@ -767,8 +778,10 @@ test("the size chip toggles the whole pane and back, the choice survives zoom an
   await cell.locator(".xterm-rows").waitFor();
   await waitUntil("the line in the cell", async () => /x{96}/.test(await cell.locator(".xterm-rows").innerText().catch(() => "")), 20_000);
   const chip = cell.locator('[data-testid="pane-size"]');
+  await openPaneMenu(cell); // the size chip lives in the "⋯" pane menu [lc46]
   await chip.waitFor();
   const tail = await settleTail(cell);
+  await openPaneMenu(cell); // the measuring helpers close the menu again
   const cut = tail.cutAttr ?? 0;
   assert.ok(cut > 0, "the cell cuts rows at the top (tail mode)");
   const parsed = chipRows(tail.chip!.text);
@@ -783,6 +796,7 @@ test("the size chip toggles the whole pane and back, the choice survives zoom an
   await waitUntil("the whole pane", async () => (await chip.getAttribute("aria-pressed")) === "true", 10_000);
   await waitUntil("the whole chip", async () => /^\d+ rows$/.test((await chip.innerText()).trim()), 10_000);
   const whole = await settleTail(cell);
+  await openPaneMenu(cell);
   assert.equal(whole.cutAttr ?? 0, 0, "nothing is cut in whole mode");
   assert.equal(whole.chip!.tag, "button", "the chip stays a button in whole mode");
   assert.equal(whole.chip!.pressed, "true", "the chip is pressed in whole mode");
@@ -794,6 +808,7 @@ test("the size chip toggles the whole pane and back, the choice survives zoom an
   const again = await tailCell(cell);
   assert.equal(again.font, whole.font, "the font rests in whole mode");
   assert.ok(Math.abs(again.wrap.h - whole.wrap.h) < 1, "the clip rests in whole mode");
+  await openPaneMenu(cell);
 
   // zoom and back: the choice survives (it lives in memory, keyed by the pane)
   await cell.getByRole("button", { name: /zoom/i }).click();
@@ -803,8 +818,10 @@ test("the size chip toggles the whole pane and back, the choice survives zoom an
   await sleep(1200);
   assert.equal(await zoomed.locator(".term-wrap").getAttribute("data-cut"), null, "the zoomed pane has no cut");
   assert.equal(await zoomed.locator('button[data-testid="pane-size"]').count(), 0, "the zoomed pane has no toggle button");
+  await openPaneMenu(zoomed);
   await page.getByRole("button", { name: /back to tab layout/i }).click();
   await waitUntil("the grid again", async () => (await cells(page).count()) === 4, 10_000);
+  await openPaneMenu(cell);
   await waitUntil("the choice is still whole", async () => (await chip.getAttribute("aria-pressed")) === "true", 10_000);
   assert.match((await chip.innerText()).trim(), /^\d+ rows$/, "the cell is still in whole mode after the zoom round trip");
 
@@ -812,6 +829,7 @@ test("the size chip toggles the whole pane and back, the choice survives zoom an
   await chip.click();
   await waitUntil("the tail view again", async () => (await chip.innerText()).trim() === `${rows - cut} of ${rows} rows`, 10_000);
   const back = await settleTail(cell);
+  await openPaneMenu(cell);
   assert.equal(back.cutAttr, cut, "the same rows are cut again");
   assert.equal(back.chip!.pressed, "false", "the chip is not pressed in tail mode");
 
@@ -889,6 +907,7 @@ test("single and zoom have no cut and no toggle chip (the tail view belongs to t
   await single.locator(".xterm-rows").waitFor();
   await waitUntil("the single frame to be sized", async () => (await frameHeightVar(single)) !== "", 15_000);
   assert.equal(await single.locator(".term-wrap").getAttribute("data-cut"), null, "the single pane has no cut");
+  await openPaneMenu(single);
   assert.equal(await single.locator('button[data-testid="pane-size"]').count(), 0, "the single pane has no toggle button");
   assert.equal(await single.locator(".chip-size").evaluate((el) => el.tagName.toLowerCase()), "span", "the single pane's chip is a plain span");
   assert.match((await single.locator(".chip-size").innerText()).trim(), /^\d+ rows$/, "the single pane's chip is a plain row count");
@@ -899,6 +918,7 @@ test("single and zoom have no cut and no toggle chip (the tail view belongs to t
   await zoom.locator(".xterm-rows").waitFor();
   await waitUntil("the zoomed frame to be sized", async () => (await frameHeightVar(zoom)) !== "", 15_000);
   assert.equal(await zoom.locator(".term-wrap").getAttribute("data-cut"), null, "the zoomed pane has no cut");
+  await openPaneMenu(zoom);
   assert.equal(await zoom.locator('button[data-testid="pane-size"]').count(), 0, "the zoomed pane has no toggle button");
   assert.equal(await zoom.locator(".chip-size").evaluate((el) => el.tagName.toLowerCase()), "span", "the zoomed pane's chip is a plain span");
   assert.match((await zoom.locator(".chip-size").innerText()).trim(), /^\d+ rows$/, "the zoomed pane's chip is a plain row count");

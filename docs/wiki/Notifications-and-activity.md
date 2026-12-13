@@ -10,31 +10,31 @@ Only the [lead agent](Home.md#agent-lead-and-worker) alerts. A lead [pane](Home.
 
 There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). The **Activity** feed is the memory of these alerts, with the ones that were held back.
 
-![The settings panel on a phone: the alerts switch, the wait before alerting chips, the usage alert switch, the snooze buttons and the quiet hours row](../screenshots/phone-settings.png)
+![The settings panel on a phone with the four tabs Look, Alerts, Quota and Replies: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
 
 ## How to use it
 
 **Switch alerts on (per device)**
 
 1. Open the app on the phone. On an iPhone it must be the Home Screen app (see [First login and the phone app](First-login-and-phone.md)).
-2. Open **Settings > Notifications**, row **Alerts for the lead agent**, and tap **Alerts**. Allow the permission prompt.
+2. Open **Settings > Alerts**, row **Alerts for the lead agent**, and tap **Alerts**. Allow the permission prompt.
 3. The row now says "On" and shows **Send test notification**. Tap it: a real push goes to this device.
 4. Tapping an alert opens the app at that session and [tab](Home.md#tab).
 
 **Choose how long to wait before an alert**
 
-1. In the same section, row **Wait before alerting**, pick **Right away**, **1 min**, **2 min** (default), **5 min**, **10 min** or **15 min**.
+1. On the same **Alerts** tab, row **Wait before alerting**, pick **Right away**, **1 min**, **2 min** (default), **5 min**, **10 min** or **15 min**.
 2. This is one server setting for all your devices.
 
 **Snooze alerts**
 
-1. Row **Snooze alerts**: tap **1 h** or **Until 07:00** (the next 07:00 in your own local time). **Cancel** ends it.
+1. Row **Snooze alerts**, right under the alerts switch (the one you want quickly): tap **1 h** or **Until 07:00** (the next 07:00 in your own local time). **Cancel** ends it.
 2. The status bar of **every** device shows "Alerts snoozed until 14:32".
 
 **Set quiet hours**
 
-1. Row **Quiet hours**: turn the switch on and set **From** and **To**. The window can be at most **16 hours** long. The default is 22:00 to 07:00, off.
-2. While it applies the status bar shows "Quiet hours now". A tap on either indicator opens the settings.
+1. On the same tab, row **Quiet hours**: turn the switch on and set **From** and **To**. The window can be at most **16 hours** long. The default is 22:00 to 07:00, off.
+2. While it applies the status bar shows "Quiet hours now". A tap on either indicator opens **Settings > Alerts**.
 
 **Read the Activity feed**
 
@@ -93,10 +93,10 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 
 | Setting | Where | Default |
 |---|---|---|
-| Alerts for the lead agent | Settings > Notifications | off, per device |
-| Wait before alerting | same section | 2 min |
-| Snooze alerts | same section | none |
-| Quiet hours | same section | off, 22:00 to 07:00, at most 16 h |
+| Alerts for the lead agent | Settings > Alerts | off, per device |
+| Wait before alerting | same tab | 2 min |
+| Snooze alerts | same tab | none |
+| Quiet hours | same tab | off, 22:00 to 07:00, at most 16 h |
 | `alertIgnoreSessions` | `config.json` | `["webui-test-"]` |
 | `pushSubject` | `config.json` | the first `https:` entry of `allowedOrigins` |
 

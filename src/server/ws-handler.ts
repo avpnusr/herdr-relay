@@ -110,6 +110,8 @@ const MAX_INPUT_SIDS = 64; // only open sids have budget entries; far above the 
 // one state per server, never shared between test servers in one process)
 const ANSI_HISTORY_MAX_CONCURRENT = 4;
 const ansiReads = new WeakMap<object, number>();
+const CONVERSATION_MAX_CONCURRENT = 2; // server-wide pane.conversation reads (each can render up to ~768 KiB)
+const conversationReads = new WeakMap<object, number>();
 const HISTORY_IN_FLIGHT_MAX = 2; // concurrent pane.read replies per connection (each can be ~2 MB raw)
 const IDEA_MAX_SUBS = 4; // ideas subscriptions per connection (ideas view spec)
 const IDEA_SUB_PER_SEC = 4; // ideas.sub per connection per second: a sub FOLDS a list, so a flood must not (M2b)
@@ -162,6 +164,8 @@ export function runConnection(ws: WebSocket, ctx: {
   ideas: IdeasStore; // the ideas store (ideas view spec)
   /** [lc35 T18] the container feature: absent = every containers.* answer says why 'off' */
   containers?: import("./containers.ts").Containers;
+  /** [lc44 P2d] the Conversation view: absent = pane.conversation answers no_conversation */
+  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
   activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
@@ -178,6 +182,8 @@ export function runConnection(ws: WebSocket, ctx: {
   let limitErrSent = false;
   // history cooldown per (session, pane); stale entries are pruned on each request
   const lastHistoryBy = new Map<string, number>();
+  // pane.conversation cooldown per (session, pane), same rules as history (a big text payload)
+  const lastConversationBy = new Map<string, number>();
   // per-connection in-flight pane.read cap: each reply can be ~2 MB before capping
   let historyInFlight = 0;
   // per-sid term.input budget (only sids the stream manager has open; entries are
@@ -360,7 +366,10 @@ export function runConnection(ws: WebSocket, ctx: {
         const done = () => {
           historyInFlight--;
         };
-        const ansi = m.ansi === true; // scroll spike: coloured history, SGR-only sanitized
+        const wantAnsi = m.ansi === true; // scroll spike: coloured history, SGR-only sanitized
+        // no scrollback for colours: fall back to the plain text read (design section 1) and say so
+        const fallback = wantAnsi && ctx.hub.hasScrollback(m.session, m.pane, m.instance) === false;
+        const ansi = wantAnsi && !fallback;
         if (ansi) {
           const inFlight = ansiReads.get(ctx.hub) ?? 0;
           if (inFlight >= ANSI_HISTORY_MAX_CONCURRENT) {
@@ -375,12 +384,50 @@ export function runConnection(ws: WebSocket, ctx: {
             done();
             releaseAnsi();
             const { text, truncated } = ansi ? capAnsiTail(sanitizeSgr(raw)) : capHistoryTail(stripHistory(raw));
-            send({ t: "pane.history", session: m.session, pane: m.pane, text, truncated });
+            send({ t: "pane.history", session: m.session, pane: m.pane, text, truncated, ...(fallback ? { note: "text" as const } : {}) });
           },
           (err) => {
             done();
             releaseAnsi();
             send({ t: "error", code: classify(err), ref: `history:${m.session}/${m.pane}` });
+          },
+        );
+        return;
+      }
+      case "pane.conversation": {
+        // the Conversation view [lc44]: the reader enforces every file rule; this handler
+        // only limits and relays. Never audited, never logged (text and path).
+        const ckey = `${m.session}\u0000${m.pane}`;
+        const cref = `conversation:${m.session}/${m.pane}`;
+        for (const [k, at] of [...lastConversationBy]) if (ctx.now() - at >= HISTORY_COOLDOWN_MS) lastConversationBy.delete(k);
+        const clast = lastConversationBy.get(ckey);
+        if (clast !== undefined && ctx.now() - clast < HISTORY_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: cref });
+        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: cref });
+        const convInFlight = conversationReads.get(ctx.hub) ?? 0;
+        if (convInFlight >= CONVERSATION_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: cref });
+        if (ctx.conversation === undefined) return send({ t: "error", code: "no_conversation", ref: cref });
+        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
+        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: cref });
+        lastConversationBy.set(ckey, ctx.now());
+        historyInFlight++;
+        conversationReads.set(ctx.hub, convInFlight + 1);
+        const doneConv = (): void => {
+          historyInFlight--;
+          conversationReads.set(ctx.hub, Math.max(0, (conversationReads.get(ctx.hub) ?? 1) - 1));
+        };
+        void ctx.conversation.reader.read(path, ctx.conversation.root).then(
+          (r) => {
+            doneConv();
+            if (!r.ok) return send({ t: "error", code: "no_conversation", ref: cref }); // never any detail
+            if (m.version !== undefined && m.version === r.version) {
+              send({ t: "pane.conversation", session: m.session, pane: m.pane, same: true, version: r.version });
+            } else {
+              send({ t: "pane.conversation", session: m.session, pane: m.pane, text: r.text, truncated: r.truncated, version: r.version });
+            }
+          },
+          () => {
+            doneConv();
+            send({ t: "error", code: "failed", ref: cref }); // should not happen: the reader never rejects
           },
         );
         return;

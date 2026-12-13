@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TeamRole } from "../../src/shared/team.ts";
 import {
-  closeOnDone, confirmView, labelLines, resendArgs, modelFamily, modelLabel, pickedRoles, pickerInit, resetToSuggestion, setAnswers, teamResultText, toggleRole,
+  closeOnDone, confirmView, labelLines, resendArgs, modelFamily, modelLabel, pickedRoles, pickerInit, resetToSuggestion, rolesSummary, setAnswers, teamResultText, toggleRole,
 } from "./team.ts";
 
 const role = (key: string, model: string, available = true): TeamRole => ({ key, model, lane: `${key} lane`, available });
@@ -167,4 +167,10 @@ test("resendArgs re-checks the TEAM path rule on the resolved path: a space is r
   const r = resendArgs({ name: "crew", cwd: "/link", roles: ["backend"] }, "/real/my dir");
   assert.deepEqual(r, { ok: false, problems: { dir: "With a team the path may only contain letters, digits and . _ / @ + : = , -" } });
   assert.deepEqual(resendArgs({ name: "solo", cwd: "/link" }, "/real/my dir"), { ok: true, name: "solo", cwd: "/real/my dir" });
+});
+
+test("rolesSummary: the closed fold's one line [lc46 U5]", () => {
+  assert.equal(rolesSummary([]), "Roles (0)");
+  assert.equal(rolesSummary(["lead"]), "Roles (1): lead");
+  assert.equal(rolesSummary(["lead", "backend", "tests"]), "Roles (3): lead, backend, tests");
 });

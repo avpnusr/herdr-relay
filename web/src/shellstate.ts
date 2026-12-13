@@ -66,7 +66,9 @@ export const blockedBadge = (s: SessionSummary): number => s.counts.blocked;
 export function statusBarText(tree: SessionTree | undefined, sel: Selection): string {
   const ws = real(tree) ? tree.workspaces.find((w) => w.workspaceId === sel.workspaceId) : undefined;
   const tab = ws?.tabs.find((t) => t.tabId === sel.tab);
-  return [sel.session === undefined ? "" : sanitizeLabel(sel.session), ws ? text(ws.label, ws.workspaceId) : "", tab ? text(tab.label, tab.tabId) : "", sel.ideas ? "Ideas" : ""].filter(Boolean).join(" · ");
+  const session = sel.session === undefined ? "" : sanitizeLabel(sel.session);
+  const space = ws ? text(ws.label, ws.workspaceId) : "";
+  return [session, space === session ? "" : space, tab ? text(tab.label, tab.tabId) : "", sel.ideas ? "Ideas" : ""].filter(Boolean).join(" · "); // a space named like its session adds nothing
 }
 
 /** The hash to `location.replace` to, or undefined: a redirect is applied once per hash and never to itself. */

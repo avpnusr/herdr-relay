@@ -34,6 +34,10 @@ export interface Hub {
   instanceOf(name: string): string | undefined;
   paneExists(name: string, pane: string, instance: string): boolean;
   paneSize(name: string, pane: string): { cols: number; rows: number } | undefined;
+  /** Whether the snapshot reports scrollback for the pane (max_offset_from_bottom > 0); undefined when unknown (H1 gate fails, no snapshot pane, bad value). Sync, no herdr call. */
+  hasScrollback(name: string, pane: string, instance: string): boolean | undefined;
+  /** The pane's pi session file path (host sessions only; a container's herdr server is adversarial). Sync, no herdr call; undefined when any gate fails. */
+  agentSessionPath(name: string, pane: string, instance: string): string | undefined;
   /** Scrollback text (pane.read, source recent). Gates paneExists/instance; throws code errors. With {ansi:true}: recent-unwrapped, format ansi, 3000 lines (scroll spike). */
   history(name: string, pane: string, instance: string, opts?: { ansi?: boolean }): Promise<string>;
   /** The reply-box gate (sync, from the cached tree): may this pane be prompted right now? */
@@ -898,6 +902,35 @@ export function createHub(deps: {
       }
       if (cols === undefined || !Number.isFinite(cols) || !Number.isFinite(rows)) return undefined;
       return { cols: clampSize(cols), rows: clampSize(rows) };
+    },
+    hasScrollback(name, pane, instance) {
+      // the same H1 gate as history; a raw-snapshot lookup only, never a herdr call
+      if (!paneExistsImpl(name, pane, instance)) return undefined;
+      const w = watchers.get(name);
+      if (!w || !w.raw) return undefined;
+      const p = (Array.isArray(w.raw.panes) ? w.raw.panes : []).find((x: any) => x?.pane_id === pane);
+      if (!p) return undefined;
+      const m = Number(p?.scroll?.max_offset_from_bottom);
+      if (!Number.isFinite(m)) return undefined; // missing or garbage: unknown
+      return m > 0;
+    },
+    agentSessionPath(name, pane, instance) {
+      const SESSION_PATH_MAX = 4096;
+      // (a) the same H1 gate as every pane-addressing op
+      if (!paneExistsImpl(name, pane, instance)) return undefined;
+      const w = watchers.get(name);
+      // (b) host sessions only: a container's herdr server is adversarial, so ANY doubt
+      // (reach configured, env set) is refused before one byte of the snapshot is read
+      if (!w || w.env !== undefined || deps.reachOf?.(name) !== undefined) return undefined;
+      // (c) a stale agent_session on a pane that no longer runs pi is refused
+      const a = (Array.isArray(w.raw?.agents) ? w.raw.agents : []).find((x: any) => x?.pane_id === pane);
+      if (!a || a.agent !== "pi") return undefined;
+      // (d) the session shape; `source` is NOT checked (the pane controls it — the reader's path rules are the only trust)
+      const s = a.agent_session;
+      if (s === null || typeof s !== "object" || (s as any).kind !== "path") return undefined;
+      const v = (s as any).value;
+      if (typeof v !== "string" || v.length < 1 || v.length > SESSION_PATH_MAX || v.includes("\0")) return undefined;
+      return v;
     },
     async history(name: string, pane: string, instance: string, opts?: { ansi?: boolean }): Promise<string> {
       // the same H1 gate as every terminal spawn; then one request per connection

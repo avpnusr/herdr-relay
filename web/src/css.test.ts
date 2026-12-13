@@ -116,14 +116,13 @@ test("every pane variant renders the title bar (single no longer has a bare tool
   assert.doesNotMatch(readFileSync(new URL("PaneTerminal.tsx", dir), "utf8"), /FitAddon|proposeDimensions/); // the fit comes from the stage's pixels, never a font-dependent parent
 });
 
-test("grid cells show the state pill like single and zoom (only the cwd chip is hidden there); the Controlling pill is untouched", () => {
-  assert.match(css, /\.cell-head-cell \.chip-dir\s*{[^}]*display:\s*none/); // the user asked for the badge only: the directory chip stays hidden in a narrow cell
+test("grid cells show the state pill like single and zoom (the directory moved into the pane menu); the Controlling pill is untouched", () => {
+  assert.doesNotMatch(css, /\.chip-dir/); // [lc46 U1] the directory is a line of the pane menu now, not a header chip
   const wide = css.replace(/@container \(max-width:\s*28\.75rem\)\s*{[\s\S]*?}\s*}/g, ""); // a frame under 460 px (28.75rem: it follows the interface text size) has no room for the badge: the dot carries the state again
   assert.doesNotMatch(wide, /\.cell-head-cell[^{]*\.pill[^{]*{[^}]*display:\s*none/, "nothing hides a pill in a cell on a desktop window");
   assert.match(css, /@container \(max-width:\s*28\.75rem\)\s*{[^}]*\.cell-head-cell \.pill:not\(\.pill-control\)\s*{\s*display:\s*none/);
   assert.match(css, /\.pane-cell \.term-frame\s*{[^}]*container-type:\s*inline-size/);
-  assert.match(css, /@container \(max-width:\s*23\.75rem\)\s*{[^}]*\.cell-head-cell \.chip-size\s*{\s*display:\s*none/);
-  assert.doesNotMatch(css, /\.cell-head-single[^{]*\.pill[^{]*{[^}]*display:\s*none/);
+  assert.doesNotMatch(css.replace(/\.has-switcher \.cell-head-single[^{]*{[^}]*}/g, ""), /\.cell-head-single[^{]*\.pill[^{]*{[^}]*display:\s*none/); // [lc46 U2] only a phone with a pane switcher hides it (the chip shows the state)
   assert.match(css, /\.cell-head-cell \.pill\s*{[^}]*flex:\s*none[^}]*white-space:\s*nowrap/); // one line: the pill never wraps
   const head = readFileSync(new URL("PaneHeader.tsx", dir), "utf8");
   assert.match(head, /p\.status !== undefined && <StatusPill state=\{p\.status\} \/>/); // rendered for every variant
@@ -133,10 +132,13 @@ test("grid cells show the state pill like single and zoom (only the cwd chip is 
 test("a grid cell header is ONE line whatever the frame width (a wrapped first frame would make holdTitle keep a taller header and the font ratchet down)", () => {
   assert.match(css, /\.cell-head-cell\s*{[^}]*flex-wrap:\s*nowrap/);
   assert.match(css, /\.cell-head-cell \.cell-actions\s*{[^}]*flex-wrap:\s*nowrap/);
+  // [lc46 fix2] where the actions may wrap they must also be able to SHRINK (flex: none kept one 464 px row and pushed the "⋯" menu and Release out of a 400 px frame)
+  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(5\)\) \.cell-actions\s*{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /\.term-frame\[data-mode="control"\] > \.cell-head-cell \.cell-actions\s*{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*flex-wrap:\s*wrap/);
   assert.match(css, /\.term-frame\[data-mode="control"\] > \.cell-head-cell\s*{[^}]*flex-wrap:\s*wrap/);
   // extra buttons (Take over while another browser holds the pane, Copy) may wrap the header instead of clipping Zoom/History
-  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(4\):not\(\.reply-btn\)\)\s*{[^}]*flex-wrap:\s*wrap[^}]*overflow:\s*visible/); // the last, always-present Reply button is not the 4th button that triggers it
-  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(4\):not\(\.reply-btn\)\) \.cell-actions\s*{[^}]*flex-wrap:\s*wrap/); // controlling adds buttons: they may wrap (the title hold key includes the mode)
+  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(5\)\)\s*{[^}]*flex-wrap:\s*wrap[^}]*overflow:\s*visible/); // the always-present Take control, History, Reply and menu button are four: a 5th triggers it
+  assert.match(css, /\.cell-head-cell:has\(\.cell-actions > :nth-child\(5\)\) \.cell-actions\s*{[^}]*flex-wrap:\s*wrap/); // controlling adds buttons: they may wrap (the title hold key includes the mode)
   assert.match(css, /\.cell-head-cell \.cell-title\s*{[^}]*flex-basis:\s*0[^}]*min-width:\s*3ch/); // the title gives way first (ellipsis)
 });
 
@@ -328,7 +330,6 @@ test("text size: --tap and --row-h follow the scale in the fine AND the coarse r
 
 test("text size: the cell-header container queries are in rem (they shift with the bigger header); no inline style, no raw colour in the new rules", () => {
   assert.match(css, /@container \(max-width: 28\.75rem\) \{ \.cell-head-cell \.pill:not\(\.pill-control\)/);
-  assert.match(css, /@container \(max-width: 23\.75rem\) \{ \.cell-head-cell \.chip-size/);
   assert.doesNotMatch(css, /@container \(max-width: \d+px\)/);
   const rules = [...css.matchAll(/(?:^|\n)(\[data-ui-text[^{\n]*|html)\s*{([^}]*)}/g)].map((m) => m[0]).join("\n");
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(/);

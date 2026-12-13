@@ -20,7 +20,7 @@ import type { BrowserContext, Page } from "playwright-core";
 import type { ActivityEvent } from "../../src/shared/activity.ts";
 import { pushRowView } from "../../web/src/pushview.ts";
 import {
-  openPage, rawClient, sleep, startHarness, trackWs, waitUntil,
+  openPage, openSettingsTab, rawClient, sleep, startHarness, trackWs, waitUntil,
   type E2EPage, type Harness, type Throwaway, type WsLog,
 } from "./harness.ts";
 
@@ -432,6 +432,7 @@ test("activity (e): under snooze the row is held back and no push goes out", asy
   // the fake device: without a subscriber the server never audits a push (and "no push_sent" would mean nothing)
   await p.page.getByTestId("settings-open").click();
   await p.page.getByTestId("settings-panel").waitFor();
+  await openSettingsTab(p.page, "alerts"); // the push row is on the Alerts tab [lc46]
   await p.page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await waitUntil("the push row to ask the server", () => sent(p.log, "push.sub").length >= 1 && received(p.log, "push.state").length >= 1, 20_000);
   await p.page.getByTestId("push-toggle").click();
@@ -557,6 +558,7 @@ test("activity (h): without push there is no feed, no crash and no count", async
     // the app only asks the server for the push state when the Settings row does it: then the empty text names it
     await page.getByTestId("settings-open").click();
     await page.getByTestId("settings-panel").waitFor();
+    await openSettingsTab(page, "alerts"); // the push row is on the Alerts tab [lc46]
     await waitUntil("the push row to say unavailable", async () => (await page.getByTestId("push-status").innerText().catch(() => "")) === pushRowView("unavailable").text, 20_000);
     await page.getByTestId("settings-close").click();
     await page.getByTestId("settings-panel").waitFor({ state: "detached" });

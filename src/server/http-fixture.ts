@@ -66,6 +66,9 @@ export interface FakeHub {
   historyHold?: Promise<void>; // when set, hub.history waits for this before resolving
   paneReadText?: string; // what hub.history returns without ansi
   paneReadAnsiText?: string; // what hub.history returns with {ansi:true} (scroll spike)
+  hasScrollback?: boolean | undefined; // what hub.hasScrollback reports; undefined = as today (ansi reads proceed)
+  agentSessionPath?: string; // what hub.agentSessionPath reports; undefined = no session file for the pane
+  agentSessionPathCalls: Array<[string, string, string]>; // every agentSessionPath(name, pane, instance) call, in order
   historyCalls: Array<{ name: string; pane: string; instance: string; opts: { ansi?: boolean } | undefined }>; // scroll spike: what the handler asked for
   /** reply-box T4: every promptGate/prompt call, args included (the text too, so tests can assert what arrived) */
   calls: { gate: Array<[string, string, string, string]>; prompt: Array<{ name: string; pane: string; instance: string; gen: string; text: string }> };
@@ -91,6 +94,7 @@ export function fakeHub(): FakeHub {
     ],
     trees: { "webui-test-1": TREE },
     historyCalls: [],
+    agentSessionPathCalls: [],
     calls: { gate: [], prompt: [] },
     tabCalls: { gate: [], rename: [] },
     fireList() {
@@ -145,6 +149,11 @@ export function fakeHub(): FakeHub {
         await f.historyHold;
         if (opts?.ansi) return f.paneReadAnsiText ?? f.paneReadText ?? "canned history\n";
         return f.paneReadText ?? "canned history\n";
+      },
+      hasScrollback: () => f.hasScrollback,
+      agentSessionPath: (name: string, pane: string, instance: string) => {
+        f.agentSessionPathCalls.push([name, pane, instance]);
+        return f.agentSessionPath;
       },
       close: () => {},
     } as unknown as Hub,
@@ -274,7 +283,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers } = {}) {
+export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string } } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
   const token = initToken(authDir).plaintext!;
@@ -343,6 +352,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     cookieSecure: over.cookieSecure, limits: over.limits, now: () => clock.t,
     push, views, team, ideas, backgrounds, activity, uploads,
     ...(over.containers !== undefined ? { containers: over.containers } : {}), // [T17] the pass-through
+    ...(over.conversation !== undefined ? { conversation: over.conversation } : {}), // [lc44] the pane.conversation pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

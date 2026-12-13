@@ -27,7 +27,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { cleanEnv, sleep, waitUntil } from "../tests/e2e/harness.ts";
+import { chooseTeam, cleanEnv, openSettingsTab, sleep, waitUntil } from "../tests/e2e/harness.ts";
 import { makeTeamStub, type TeamStub } from "../tests/e2e/teamstub.ts";
 import { appendIdeaLine, ensureIdeasDir, ideasDir } from "../src/server/ideasfile.ts";
 import { encodeEvent, type IdeaBy, type IdeaKind, type IdeaStatus } from "../src/shared/ideas.ts";
@@ -296,10 +296,11 @@ try {
     return buf;
   };
   const tabHash = (s: string, tab: string, pane?: string) => `${url}/#/s/${s}/t/${encodeURIComponent(tab)}${pane ? `/p/${encodeURIComponent(pane)}` : ""}`;
-  const openSettings = async (page: Page) => {
+  const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies") => { // the panel opens on Look; the push, snooze and quiet rows are on Alerts
     if (await page.getByTestId("drawer-toggle").isVisible()) await page.getByTestId("drawer-toggle").click();
     await page.getByTestId("settings-open").click();
     await page.getByTestId("settings-panel").waitFor();
+    if (tab !== undefined) await openSettingsTab(page, tab);
   };
   const setPalette = async (page: Page, id: string) => {
     await openSettings(page);
@@ -333,6 +334,17 @@ try {
   await d.page.locator('[data-testid="session-row"][data-session="docs"]').waitFor();
   await d.page.locator('[data-testid="session-menu"][aria-label="Menu of docs"]').click(); // the session's lifecycle menu
   await shot(d.page, "sessions-desktop");
+  // the "⋯" pane menu of the blocked cell, open (the directory, the rows chip in the tail view, Zoom), cropped to that cell
+  await d.page.goto(tabHash("shop", shop.tab).replace(`${url}/`, `${url}/?fill=off`));
+  await cells(d.page, 4);
+  const pmCell = d.page.locator('.main .cell[data-pane]:visible:has([data-testid="pane-reply"].primary)').first();
+  await pmCell.locator('[data-testid="pane-menu"]').click();
+  await d.page.getByTestId("pane-menu-body").waitFor();
+  await d.page.getByTestId("pane-size").waitFor();
+  const pm = (await pmCell.boundingBox())!;
+  const pmPad = 16;
+  await shot(d.page, "pane-menu", { clip: { x: Math.max(0, pm.x - pmPad), y: Math.max(0, pm.y - pmPad), width: Math.min(1280 - Math.max(0, pm.x - pmPad), pm.width + 2 * pmPad), height: Math.min(800 - Math.max(0, pm.y - pmPad), pm.height + 2 * pmPad) } });
+  await d.page.keyboard.press("Escape");
   await d.ctx.close();
 
   // 2) phone: one pane (the lead) with the usage meters in the status bar
@@ -349,7 +361,7 @@ try {
   const p2 = ps;
   await p2.page.goto(tabHash("shop", shop.tab, tl));
   await p2.page.getByTestId("drawer-toggle").waitFor();
-  await openSettings(p2.page);
+  await openSettings(p2.page, "alerts");
   await p2.page.getByTestId("push-toggle").waitFor();
   await waitUntil("push row ready", async () => !(await p2.page.getByTestId("push-toggle").isDisabled()));
   await p2.page.getByTestId("push-toggle").click();
@@ -404,11 +416,12 @@ try {
   await dlg.waitFor();
   await dlg.getByLabel("Start directory").fill("/home/demo/projects/webshop");
   await dlg.getByLabel("Session name").fill("webshop");
-  await dlg.getByTestId("team-mode-team").check();
-  await dlg.getByTestId("team-job-feature").check();
-  for (const x of ["backend", "ui", "data", "security"]) await dlg.getByTestId(`team-touch-${x}`).check();
-  await dlg.getByTestId("team-length-days").check();
+  await chooseTeam(dlg, "team-mode-team");
+  await chooseTeam(dlg, "team-job-feature");
+  for (const x of ["backend", "ui", "data", "security"]) await chooseTeam(dlg, `team-touch-${x}`);
+  await chooseTeam(dlg, "team-length-days");
   await waitUntil("the suggestion", async () => /Suggested: Custom \(8 workers\)/.test(await dlg.getByTestId("team-label").innerText()));
+  // the role chips sit in a fold that is closed until a role is touched: the shot shows it closed (Roles (8): ...)
   const tb = (await dlg.boundingBox())!;
   await shot(t.page, "team-dialog", { clip: { x: Math.max(0, tb.x - 32), y: Math.max(0, tb.y - 32), width: tb.width + 64, height: tb.height + 64 } });
   await dlg.getByTestId("new-session-submit").click(); // "Review team": the confirm screen. Start is never pressed.
@@ -423,7 +436,7 @@ try {
   await sn.page.goto(tabHash("shop", shop.tab, tl));
   await sn.page.getByTestId("drawer-toggle").waitFor();
   await waitUntil("one pane", async () => (await sn.page.locator(".main [data-pane]:visible").count()) === 1);
-  await openSettings(sn.page);
+  await openSettings(sn.page, "alerts");
   await sn.page.getByTestId("snooze-1h").click();
   await waitUntil("the snooze", async () => /snoozed until/.test(await sn.page.getByTestId("snooze-status").innerText()));
   await sn.page.evaluate(() => (document.querySelector(".snooze-control") as HTMLElement).closest(".settings-row")!.scrollIntoView({ block: "start" }));
@@ -441,7 +454,7 @@ try {
   const snoozeShot = await bp.screenshot({ path: join(OUT, "phone-snooze.png") });
   console.log(`phone-snooze.png ${(snoozeShot.length / 1024).toFixed(0)} KB`);
   await both.close();
-  await openSettings(sn.page); // the demo leaves no snooze behind
+  await openSettings(sn.page, "alerts"); // the demo leaves no snooze behind
   await sn.page.getByTestId("snooze-cancel").click();
   await waitUntil("the snooze is off", async () => (await sn.page.getByTestId("snooze-status").innerText()).includes("not snoozed"));
   await sn.ctx.close();

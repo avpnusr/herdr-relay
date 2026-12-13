@@ -9,6 +9,7 @@ import { initToken, rotateToken } from "./auth.ts";
 import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
+import { createConversationReader } from "./conversation.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { collisionEpisodeAudit, containersFor, mergeSessionLists } from "./containers.ts";
 import { listSessions, paneProcessInfo } from "./herdr/cli.ts";
@@ -184,7 +185,7 @@ async function serve(): Promise<void> {
   const { allowedHosts, allowedOrigins } = accessLists(cfg);
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, ...(containers !== undefined ? { containers } : {}) });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: join(homedir(), ".pi", "agent", "sessions") } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }

@@ -89,6 +89,7 @@ export type ClientMsg =
   | { t: "session.start"; name: string }
   | { t: "session.delete"; name: string; typedName: string }
   | { t: "pane.history"; session: string; pane: string; instance: string; ansi?: boolean }
+  | { t: "pane.conversation"; session: string; pane: string; instance: string; version?: string } // deep history [lc44]
   | { t: "settings.sub" }
   | { t: "settings.set"; key: string; value: string }
   | { t: "settings.order"; order: string[] }
@@ -122,7 +123,8 @@ export type ErrorCode =
   | "timeout"
   | "blocked" // reply box: the agent pane is blocked (answer in the terminal instead)
   | "unconfirmed"
-  | "full"; // ideas: the append-only log hit the add cap or the hard cap
+  | "full" // ideas: the append-only log hit the add cap or the hard cap
+  | "no_conversation"; // deep history [lc44]: the pane has no readable pi conversation
 
 export type ServerMsg =
   | { t: "list"; sessions: SessionSummary[] }
@@ -130,7 +132,9 @@ export type ServerMsg =
   | { t: "term.frame"; sid: number; seq: number; full: boolean; width: number; height: number; bytes: string }
   | { t: "term.mode"; sid: number; mode: "observe" | "control"; lease?: number }
   | { t: "term.resync" | "term.closed"; sid: number; reason?: string }
-  | { t: "pane.history"; session: string; pane: string; text: string; truncated: boolean }
+  | { t: "pane.history"; session: string; pane: string; text: string; truncated: boolean; note?: "text" } // [lc44] note: the text fallback answered
+  | { t: "pane.conversation"; session: string; pane: string; text: string; truncated: boolean; version: string } // deep history [lc44]
+  | { t: "pane.conversation"; session: string; pane: string; same: true; version: string }
   | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
   | { t: "team.catalog"; roles: TeamRole[] | null }
   | { t: "settings"; settings: Settings }
@@ -147,7 +151,7 @@ export type ServerMsg =
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
 // Every error code the app can produce, one list for server and client (final wave dedup).
-export const ERROR_CODES: ErrorCode[] = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full"];
+export const ERROR_CODES: ErrorCode[] = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full", "no_conversation"];
 // herdr's API protocol version: the hub refuses others, the lifecycle ping gates on it.
 export const PROTOCOL = 22;
 // A session's start directory: absolute, at most 4096 UTF-8 bytes, no C0 controls (lifecycle spec).
@@ -260,6 +264,14 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       return m.ansi === undefined
         ? { t: "pane.history", session: m.session, pane: m.pane, instance: m.instance }
         : { t: "pane.history", session: m.session, pane: m.pane, instance: m.instance, ansi: m.ansi };
+    case "pane.conversation": // deep history [lc44]
+      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "version"])) return undefined;
+      if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
+      if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined; // like pane.history
+      if (m.version !== undefined && (!isStr(m.version) || m.version.length === 0 || m.version.length > 64 || !/^[0-9a-f]+$/.test(m.version))) return undefined;
+      return m.version === undefined
+        ? { t: "pane.conversation", session: m.session, pane: m.pane, instance: m.instance }
+        : { t: "pane.conversation", session: m.session, pane: m.pane, instance: m.instance, version: m.version };
     case "settings.sub":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "settings.sub" };

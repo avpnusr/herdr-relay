@@ -43,6 +43,9 @@ export function resetToSuggestion(s: PickerState, catalog: readonly TeamRole[]):
 export const pickedRoles = (s: PickerState, catalog: readonly TeamRole[]): string[] =>
   catalog.filter((r) => r.available && s.selected.includes(r.key)).map((r) => r.key);
 
+/** The one line of the closed roles fold: how many roles and which. */
+export const rolesSummary = (picked: readonly string[]): string => (picked.length === 0 ? "Roles (0)" : `Roles (${picked.length}): ${picked.join(", ")}`);
+
 /** `Suggested: <label>` once there is a suggestion, `Your pick: <label>` once a chip was touched. */
 export function labelLines(s: PickerState, catalog: readonly TeamRole[]): string[] {
   const lines: string[] = [];

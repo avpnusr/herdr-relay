@@ -1,7 +1,7 @@
 // The settings panel: a fixed overlay over the current view (a side panel on a desktop, a full-screen sheet on a phone), rendered OUTSIDE .shell, which is
 // inert while the panel is open. It is not a route; terminals, streams and control leases underneath stay as they are. A list of settings, so a later
 // setting is one more row. A palette choice applies at once (optimistic) and is saved on the server; the status line says "Saved" or why not.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ALERT_DELAY_IDS, PALETTE_IDS, PALETTES, type AlertDelayId, type PaletteId } from "../../src/shared/settings.ts";
 import { closePanel, handlePanelKey, takePanelSection } from "./panelstate.ts";
 import { alertDelay, palette, setAlertDelay, setPalette, settingsStatus } from "./settingsstore.ts";
@@ -18,6 +18,7 @@ import { flushQuick } from "./quickreplies.ts";
 import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl, QuotaSummaryLine } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
+import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
@@ -193,7 +194,7 @@ function NotificationsControl() {
 const SECTIONS: { id: string; title: string; rows: { id: string; title: string; Control(): preact.JSX.Element }[] }[] = [
   { id: "appearance", title: "Appearance", rows: [{ id: "palette", title: "Color palette", Control: PaletteControl }] },
   { id: "text", title: "Text size", rows: [{ id: "ui", title: "Interface text", Control: InterfaceTextControl }, { id: "term", title: "Terminal text (single and zoom view)", Control: TerminalTextControl }] },
-  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
+  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
   { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }, { id: "radius", title: "Radius", Control: RadiusUsageControl }] },
@@ -202,9 +203,13 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
 export function SettingsPanel() {
   const status = useSignal(settingsStatus);
   const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { // focus moves into the panel; a usage chip asked for its section: scroll there (the focus must not scroll away again)
-    const want = takePanelSection();
-    root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: want !== undefined });
+  const tabBtns = useRef(new Map<TabId, HTMLButtonElement>());
+  const [first] = useState(() => { const want = takePanelSection(); return { want, tab: tabFor(want) }; }); // a status-bar chip may ask for a section: its tab opens
+  const [tab, setTab] = useState<TabId>(first.tab);
+  const pick = (id: TabId) => { setTab(id); tabBtns.current.get(id)?.focus(); };
+  useLayoutEffect(() => { // focus moves into the panel (the tab button when the active tab has no radio); a usage chip asked for its section: scroll there (the focus must not scroll away again)
+    const want = first.want;
+    (root.current?.querySelector<HTMLElement>('[role="tabpanel"] [role="radio"][aria-checked="true"]') ?? tabBtns.current.get(first.tab))?.focus({ preventScroll: want !== undefined });
     if (want !== undefined) root.current?.querySelector<HTMLElement>(`[data-section="${want}"]`)?.scrollIntoView({ block: "start" });
   }, []);
   useLayoutEffect(() => () => flushQuick(), []); // the panel closing (Esc, Close, navigation alike) sends a pending quick-reply change at once
@@ -219,8 +224,17 @@ export function SettingsPanel() {
         <h2>Settings</h2>
         <button type="button" data-testid="settings-close" onClick={closePanel}>Close</button>
       </header>
-      <div class="settings-body">
-        {SECTIONS.map((s) => (
+      <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        {TABS.map((t) => (
+          <button
+            key={t.id} type="button" role="tab" id={`settings-tab-${t.id}`} data-testid={`settings-tab-${t.id}`} aria-selected={tab === t.id ? "true" : "false"} aria-controls="settings-tabpanel" tabIndex={tab === t.id ? 0 : -1}
+            ref={(el) => { if (el) tabBtns.current.set(t.id, el); else tabBtns.current.delete(t.id); }}
+            onClick={() => pick(t.id)} onKeyDown={(e) => { const n = nextTab(tab, e.key); if (n !== undefined) { e.preventDefault(); pick(n); } }}
+          >{t.title}</button>
+        ))}
+      </div>
+      <div class="settings-body" id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
+        {layoutTab(tab, SECTIONS).map((s) => (
           <section key={s.id} class="settings-section" aria-label={s.title} data-section={s.id}>
             <h3 class="section-head">{s.title}</h3>
             {s.rows.map((r) => (

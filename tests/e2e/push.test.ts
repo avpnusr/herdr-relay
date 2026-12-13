@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { pushRowView } from "../../web/src/pushview.ts";
-import { cspViolations, login, openPage, openPane, rawClient, sleep, startHarness, trackWs, waitUntil, type Harness, type WsLog } from "./harness.ts";
+import { cspViolations, login, openPage, openPane, openSettingsTab, rawClient, sleep, startHarness, trackWs, waitUntil, type Harness, type WsLog } from "./harness.ts";
 
 const contexts: BrowserContext[] = [];
 let h2: Harness | undefined;
@@ -108,6 +108,7 @@ const status = (page: Page) => page.getByTestId("push-status");
 const openSettings = async (page: Page): Promise<void> => {
   await page.getByTestId("settings-open").click();
   await panel(page).waitFor({ state: "visible" });
+  await openSettingsTab(page, "alerts"); // the push row is on the Alerts tab (the panel opens on Look) [lc46]
 };
 const closeSettings = async (page: Page): Promise<void> => {
   await page.getByTestId("settings-close").click();

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { PALETTES, type PaletteId } from "../../src/shared/settings.ts";
 import {
-  cspViolations, guardStreams, guardStreamsDroppable, openPage, openPane, ptySize, rawClient, screenText, sleep, startHarness, tabUrl,
+  cspViolations, guardStreams, guardStreamsDroppable, openPage, openPane, openSettingsTab, ptySize, rawClient, screenText, sleep, startHarness, tabUrl,
   takeControl, trackWs, waitTabKnown, waitUntil, type Harness, type Throwaway, type WsLog,
 } from "./harness.ts";
 
@@ -80,9 +80,10 @@ const storedPalette = (): string | undefined => {
   try { return (JSON.parse(readFileSync(file, "utf8")) as { palette?: string }).palette; } catch { return "corrupt"; }
 };
 
-const openSettings = async (page: Page): Promise<void> => {
+const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies"): Promise<void> => {
   await page.getByTestId("settings-open").click();
   await panel(page).waitFor({ state: "visible" });
+  if (tab !== undefined) await openSettingsTab(page, tab); // the panel opens on Look [lc46]
 };
 /** The focus moves into the panel (the entry button stays inside the inert .shell until the panel takes the focus). */
 const waitFocusInPanel = (page: Page) => waitUntil("the focus to be in the panel", async () =>
@@ -283,8 +284,8 @@ test("c2: the alert delay (Notifications > Wait before alerting) persists across
   try {
     await h.openWorkspace(a.page);
     await h.openWorkspace(b.page);
-    await openSettings(a.page);
-    await openSettings(b.page);
+    await openSettings(a.page, "alerts");
+    await openSettings(b.page, "alerts");
     assert.equal(await checked(a.page, "2"), "true", "the default is 2 min");
     await a.page.getByTestId("delay-5").click();
     await waitSaved(a.page);
@@ -305,7 +306,7 @@ test("c2: the alert delay (Notifications > Wait before alerting) persists across
     // a reload keeps it
     await a.page.reload();
     await a.page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
-    await openSettings(a.page);
+    await openSettings(a.page, "alerts");
     await waitUntil("the reloaded page to show 5 min", async () => (await checked(a.page, "5")) === "true", 15_000);
     assert.deepEqual(await cspViolations(a.page), [], "the row needs no inline style");
   } finally {

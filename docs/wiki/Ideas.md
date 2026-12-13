@@ -8,7 +8,7 @@ Every [session](Home.md#session) can keep a list of **ideas, tasks, feature wish
 
 Only **running or disconnected** sessions have a list; a stopped session's list is not shown.
 
-![The Ideas view on a phone: the chip "Ideas 6 ▶2", the groups Doing, Planned and Open with the items marked "agent" or "you", one row open with the status chips and the Edit text, Clear note and Remove buttons, the collapsed Done (3) and the two usage meters in the status bar](../screenshots/phone-ideas.png)
+![The Ideas view on a phone: the chip "Ideas 6 ▶2", the groups Doing, Planned and Open with the items marked "agent" or "you", one row open with the status chips and the Edit text, Clear note and Remove buttons, the collapsed Done (3), the one-line status bar and the two usage meters below it](../screenshots/phone-ideas.png)
 
 ## How to use it
 

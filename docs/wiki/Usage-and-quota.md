@@ -4,13 +4,13 @@
 
 ## What it is
 
-Up to three small **meters** sit in the status bar (the bottom line; on a phone the line under the status texts): one for **Claude**, one for **Ollama** and, with a Radius key, one for **Radius**. A tap opens **Settings** at its **Usage** section, which shows them in full. A meter turns **amber from 80 % used** and **red from 95 %**. A source that is not configured is hidden.
+Up to three small **meters** sit in the status bar (the bottom line; on a phone the line under the status texts): one for **Claude**, one for **Ollama** and, with a Radius key, one for **Radius**. A tap opens **Settings** on its **Quota** tab, which shows them in full. A meter turns **amber from 80 % used** and **red from 95 %**. A source that is not configured is hidden.
 
-The **Radius** block in the same section shows the plan credit you used and what is left, in dollars, and when the billing period ends; its status-bar meter shows the share of the plan credit used. With that key the guard can also **move an agent to Radius** when its provider is used up (see **Provider failover** below).
+The **Radius** block on the same tab shows the plan credit you used and what is left, in dollars, and when the billing period ends; its status-bar meter shows the share of the plan credit used. With that key the guard can also **move an agent to Radius** when its provider is used up (see **Provider failover** below).
 
 Two extras build on the meters: the **quota guard** makes agents wait when a window is nearly used up, and **usage alerts** send a push when a limit passes 90 %.
 
-![The Usage panel: the Claude 5-hour and 7-day windows with their pace ticks and the Ollama session and week bars](../screenshots/usage-limits-desktop.png)
+![The Quota tab: the Claude 5-hour and 7-day windows with their pace ticks and the Ollama session and week bars](../screenshots/usage-limits-desktop.png)
 
 ## How to use it
 
@@ -20,7 +20,7 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 2. A thin **tick** on the bar marks how much of the window has passed. A tick **behind** the fill means you are using the window faster than the clock. A **▲** after the percent means that at this rate the limit is reached before the reset.
 3. The **Ollama** meter shows the percent used of the session limit on a legacy plan. On a credits plan it shows the dollars left, with the bar showing the share used.
 4. The **Radius** meter shows the percent of the monthly plan credit used (for example 19 % for 21.64 of 114 USD). It is dimmed when its reading is older than 15 minutes, shows "radius key rejected", "radius busy" or "radius unavailable" when the poll has a problem, and is hidden while no Radius key is configured.
-5. Tap a meter to open **Settings > Usage**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
+5. Tap a meter to open **Settings > Quota**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
 
 **Install the pi extensions (once, for Claude meter and guard)**
 
@@ -49,11 +49,11 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 2. In `config.json` set `"radiusKeyFile"` to the absolute path of that file, for example `/home/<user>/.config/herdr-webui/radius.key`. Unset means: no Radius meter, no poll, and **no failover** at all.
 3. Restart the service: `systemctl --user restart herdr-webui`.
 4. Re-run `bash deploy/quota-guard/install.sh` (it bakes the path of the Radius reading into the guard) and restart your pi sessions.
-5. The service writes `radius-usage.json` next to `claude-usage.json` (usually `~/.cache/herdr-webui/`). **Settings > Usage** shows the **Radius** block: the dollars used and left, and the end of the billing period.
+5. The service writes `radius-usage.json` next to `claude-usage.json` (usually `~/.cache/herdr-webui/`). **Settings > Quota** shows the **Radius** block: the dollars used and left, and the end of the billing period.
 
 **Turn on the quota guard**
 
-1. Open **Settings > Notifications**, row **Pause agents near the quota limit**.
+1. Open **Settings > Quota**, row **Pause agents near the quota limit**.
 2. The guard is **on** by default. Pick the threshold: **90 %**, **95 %**, **97 %** (default) or **99 %**.
 3. The row shows one line per source, for example "Claude agents pause at 97 % (7 day: 99 %). Now: paused until Sun 06 Dec 14:02."
 
@@ -64,7 +64,7 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 
 **Turn on usage alerts**
 
-1. Open **Settings > Notifications**, row **Alert when a usage limit is nearly used up**.
+1. Open **Settings > Quota**, row **Alert when a usage limit is nearly used up**.
 2. Press the switch (**On**/**Off**). It is on by default. You need push alerts set up on your device (see [Notifications and activity](Notifications-and-activity.md)).
 
 **Let a waiting agent continue**
@@ -129,10 +129,10 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 
 | Setting | Where | Default | Stored |
 |---|---|---|---|
-| Quota guard on/off | Settings > Notifications | on | server, all devices |
+| Quota guard on/off | Settings > Quota | on | server, all devices |
 | Quota guard threshold | same row | 97 % (choices 90, 95, 97, 99) | server, all devices |
 | Provider failover | same row, under the percent chips | Switch back when the quota resets (choices: Do not switch, Switch back when the quota resets, Stay on the other provider) | server, all devices |
-| Usage alert on/off | Settings > Notifications | on | server, all devices |
+| Usage alert on/off | Settings > Quota | on | server, all devices |
 | `ollamaKeyFile` | `config.json` | not set | server only |
 | `claudeCredentialsFile` | `config.json` | not set | server only |
 | `radiusKeyFile` | `config.json` | not set | server only |

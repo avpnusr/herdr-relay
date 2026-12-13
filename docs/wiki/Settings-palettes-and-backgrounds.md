@@ -6,7 +6,18 @@
 
 The **settings** button in the sidebar footer (in the drawer on a phone) opens a **panel over the current view**: a right-hand panel on a desktop, a full-screen sheet on a phone. It is not a page: every terminal and control underneath stays alive, and a change shows live on the real terminals.
 
-The panel has these sections: **Appearance** (**Color palette**), **Text size**, **Notifications**, **Background**, **Quick replies** and **Usage**. This page covers the palette, the text size and the backgrounds. The other sections are on their own pages (see below).
+The panel has **four tabs** along the top:
+
+| Tab | Sections |
+|---|---|
+| **Look** | **Appearance** (**Color palette**), **Text size**, **Background** |
+| **Alerts** | **Alerts for the lead agent**, **Snooze alerts**, **Wait before alerting**, **Quiet hours** |
+| **Quota** | the usage readouts (Claude, Ollama, Radius), **Alert when a usage limit is nearly used up**, **Pause agents near the quota limit** |
+| **Replies** | **Quick replies** |
+
+Only the chosen tab is drawn. **Look** is the first tab; the choice is not kept, so the panel always opens on **Look**. A control that lives in another tab takes you there: a tap on a usage meter in the status bar opens **Quota**, a tap on the alert chip opens **Alerts**.
+
+This page covers the palette, the text size and the backgrounds, all on **Look**. The other tabs are on their own pages (see below).
 
 ![The three color palettes](../screenshots/palettes.png)
 
@@ -14,14 +25,14 @@ The panel has these sections: **Appearance** (**Color palette**), **Text size**,
 
 **Pick a color palette**
 
-1. Open **Settings > Appearance**, row **Color palette**.
+1. Open **Settings > Look**, row **Color palette**.
 2. Choose **Herdr Teal** (the default), **Graphite** or **High contrast**. The whole interface and every open terminal follow at once; there is no save button.
 3. With the keyboard, the arrow keys move and select in the group; Enter and Space select the focused card.
 4. The status line says `Saved` when the server accepted the change and pushed it to every open browser.
 
 **Put a picture behind the terminals**
 
-1. Open **Settings > Background**.
+1. Open **Settings > Look**, section **Background**.
 2. Choose the scope: **This session: <name>** or **Default**. A [session](Home.md#session) without a choice of its own shows the default.
 3. Choose **Use default** (session scope only), **None**, **Preset** or **My picture**.
 4. For a preset tap one of the four swatches: **Aurora**, **Dusk**, **Dots** or **Waves**.
@@ -45,7 +56,7 @@ The quick answer to "is this setting shared by my devices?":
 
 ## Text size
 
-Two controls in **Settings > Text size**, both per device and kept in your browser:
+Two controls in **Settings > Look**, section **Text size**, both per device and kept in your browser:
 
 1. **Interface text**: **Default**, **Large** or **Extra large** (100 %, 115 %, 130 %). The whole interface grows with it. Touch targets stay at least 44 px.
 2. **Terminal text**: **Auto**, **12 px**, **14 px**, **16 px** or **18 px**. It applies to the single view and the zoom view only.
@@ -76,11 +87,11 @@ Two controls in **Settings > Text size**, both per device and kept in your brows
 - **A stolen login can** fill the picture store (uploads then answer "The picture store is full" for as long as it keeps uploading, and up to 10 minutes after), download your uploaded pictures (`/api/bg?v=...` serves every picture of the instance to a logged-in browser), and show a picture or preset on all your devices. All of that is cosmetic: pictures are served as `image/jpeg` with `nosniff` and a sandbox policy and never run. The setting can refer to 65 pictures at most (64 sessions plus the default), the store holds 66 files, so one upload still fits once old orphans have aged out. The remedy is **Log out all browsers**, then change the token.
 - A browser that cannot decode your file says "This browser cannot read that picture. Try a JPEG or PNG."
 
-**Other panel sections**
+**The other tabs**
 
-- **Notifications** (alerts, wait, snooze, quiet hours, usage alert, quota guard): see [Notifications and activity](Notifications-and-activity.md) and [Usage and quota](Usage-and-quota.md).
-- **Quick replies:** see [Replying to agents](Replying-to-agents.md).
-- **Usage:** see [Usage and quota](Usage-and-quota.md).
+- **Alerts** (alerts for the lead agent, snooze, wait before alerting, quiet hours): see [Notifications and activity](Notifications-and-activity.md). Snooze sits right under the alerts switch, because it is the one you want quickly.
+- **Quota** (the Claude, Ollama and Radius readouts, the usage alert and the quota guard): see [Usage and quota](Usage-and-quota.md).
+- **Replies** (quick replies): see [Replying to agents](Replying-to-agents.md).
 
 ## Settings
 

@@ -7,7 +7,7 @@
 // The palette is a server setting: the script puts it back to teal before it stops.
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { login, noFill, openPage, PREFIX, sleep, startHarness, tabUrl, waitTabKnown, waitUntil } from "../tests/e2e/harness.ts";
+import { login, noFill, openPage, openPaneMenu, PREFIX, sleep, startHarness, tabUrl, waitTabKnown, waitUntil } from "../tests/e2e/harness.ts";
 
 const outArg = process.argv[2];
 if (!outArg) { console.error("usage: node scripts/shoot-ui.mts <outdir>"); process.exit(2); }
@@ -88,6 +88,7 @@ try {
   tail.page.setDefaultTimeout(20_000);
   await tail.page.goto(noFill(tabUrl(h, t, f.tab)));
   await waitUntil("four cells", async () => (await tail.page.locator(".main .cell[data-pane]").count()) === 4, 20_000);
+  await openPaneMenu(tail.page.locator(".main .cell[data-pane]").first()); // the size chip lives in the "⋯" pane menu
   await tail.page.locator('.main .cell[data-pane] [data-testid="pane-size"]').first().click();
   await sleep(1500);
   await shot(tail.page, "grid-tail");

@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { STARTER_QUICK_REPLIES } from "../../src/shared/quickreplies.ts";
-import { openPage, openPane, rawClient, sleep, startHarness, trackWs, waitMode, waitScreen, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
+import { openPage, openPane, openSettingsTab, rawClient, sleep, startHarness, trackWs, waitMode, waitScreen, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
 
 let h: Harness;
@@ -80,7 +80,7 @@ const chip = (page: Page, text: string) => chips(page).filter({ hasText: new Reg
 const paneText = (pane: string): string => h.session.read(pane, 30);
 const openDialog = async (page: Page): Promise<void> => { await replyBtn(page).click(); await dialog(page).waitFor({ state: "visible" }); };
 const panel = (page: Page) => page.getByTestId("settings-panel");
-const openSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-open").click(); await panel(page).waitFor({ state: "visible" }); };
+const openSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-open").click(); await panel(page).waitFor({ state: "visible" }); await openSettingsTab(page, "replies"); }; // the quick replies are on the Replies tab [lc46]
 const closeSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-close").click(); await panel(page).waitFor({ state: "detached" }); };
 const rows = (page: Page) => page.getByTestId("quick-row");
 const rowValues = (page: Page): Promise<string[]> => rows(page).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));

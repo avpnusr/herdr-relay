@@ -330,6 +330,93 @@ test("paneSize estimates cols from the layout and rows from viewport_rows (M0)",
   assert.equal(hub.paneSize("webui-test-2", "w1:p1"), undefined);
 });
 
+test("hasScrollback: false at 0, true at 500, undefined for missing/garbage scroll, an unknown pane and a stale instance (H1)", async () => {
+  await startServer({
+    snapshot: snap({
+      panes: [
+        P("w1:p1", { scroll: { offset_from_bottom: 0, max_offset_from_bottom: 0, viewport_rows: 24 } }),
+        P("w1:p2", { scroll: { offset_from_bottom: 0, max_offset_from_bottom: 500, viewport_rows: 24 } }),
+        P("w1:p3", { scroll: { offset_from_bottom: 0, viewport_rows: 24 } }), // no max_offset_from_bottom
+        P("w1:p4", { scroll: { offset_from_bottom: 0, max_offset_from_bottom: "many", viewport_rows: 24 } }),
+      ],
+      layouts: [
+        { workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 160, height: 50 }, panes: [
+          { pane_id: "w1:p1", focused: true, rect: { x: 0, y: 0, width: 80, height: 24 } },
+          { pane_id: "w1:p2", focused: false, rect: { x: 80, y: 0, width: 80, height: 24 } },
+          { pane_id: "w1:p3", focused: false, rect: { x: 0, y: 24, width: 80, height: 24 } },
+          { pane_id: "w1:p4", focused: false, rect: { x: 80, y: 24, width: 80, height: 24 } },
+        ] },
+      ],
+    }),
+  });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "tree");
+  const inst = hub.instanceOf("webui-test-1")!;
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:p1", inst), false, "max_offset_from_bottom 0: the screen only");
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:p2", inst), true, "500: real scrollback");
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:p3", inst), undefined, "missing scroll.max_offset_from_bottom");
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:p4", inst), undefined, "a non-numeric value");
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:pZ", inst), undefined, "an unknown pane");
+  assert.equal(hub.hasScrollback("webui-test-1", "w1:p1", "stale"), undefined, "the H1 gate");
+});
+
+test("agentSessionPath: host pi pane with a path session; refusals per rule; containers refused even with a valid path", async () => {
+  // a pi agent entry with a valid agent_session, and one bad shape per refusal rule
+  const S = "/home/u/.pi/agent/sessions/abc123.jsonl";
+  const sess = (value: unknown, kind: unknown = "path") => ({ kind, source: "flag", value });
+  const piAgent = (pane: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
+    agent: "pi", agent_status: "idle", pane_id: pane, tab_id: "w1:t1", workspace_id: "w1",
+    terminal_id: `term_${pane}`, cwd: "/x", foreground_cwd: "/x", focused: false, revision: 1,
+    state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a", agent_session: sess(S), ...o,
+  });
+  await startServer({
+    snapshot: snap({
+      panes: [P("w1:p1"), P("w1:p2"), P("w1:p3"), P("w1:p4"), P("w1:p5"), P("w1:p6"), P("w1:p7"), P("w1:p8"), P("w1:p9"), P("w1:p10")],
+      agents: [
+        piAgent("w1:p1"), // the positive control
+        piAgent("w1:p2", { agent: "claude" }), // agent not pi
+        piAgent("w1:p3", { agent_session: sess(S, "builtin") }), // kind not "path"
+        piAgent("w1:p4", { agent_session: sess(42) }), // value not a string
+        piAgent("w1:p5", { agent_session: sess("") }), // empty value
+        piAgent("w1:p6", { agent_session: sess("/" + "a".repeat(4096)) }), // 4097 chars
+        piAgent("w1:p7", { agent_session: sess("/x\u0000y.jsonl") }), // NUL
+        // p8: in the tree with NO agent entry at all (only the !a rule refuses it)
+        piAgent("w1:p9", { agent_session: null }), // agent_session null (not an object)
+        piAgent("w1:p10", { agent_session: "x" }), // agent_session a string (not an object)
+      ],
+    }),
+  });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "tree");
+  const inst = hub.instanceOf("webui-test-1")!;
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p1", inst), S, "the positive control: a host session returns the path");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p1", "stale"), undefined, "stale instance (H1)");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:pZ", inst), undefined, "unknown pane");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p8", inst), undefined, "pane in the tree but NO agent entry");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p2", inst), undefined, "agent not pi");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p3", inst), undefined, "kind not path");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p4", inst), undefined, "value not a string");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p5", inst), undefined, "empty value");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p6", inst), undefined, "4097 chars");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p7", inst), undefined, "NUL in the value");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p9", inst), undefined, "agent_session null (not an object)");
+  assert.equal(hub.agentSessionPath("webui-test-1", "w1:p10", inst), undefined, "agent_session a string (not an object)");
+
+  // a container session is refused even when its snapshot has a perfectly valid pi path
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "beef0001");
+  const cSock = join(reachRoot, "herdr", "sessions", "c-conv", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  await startServer({ snapshot: snap({ agents: [piAgent("w1:p1")] }) }, cSock);
+  writeState({ sessions: [{ ...listed("c-conv", true), socket_path: cSock }], snapshot: snap({ agents: [piAgent("w1:p1")] }), reqLog: reqLogPath() });
+  const chub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c-conv" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(chub);
+  await until(() => chub.tree("c-conv") !== undefined, 3000, "container tree");
+  const cinst = chub.instanceOf("c-conv")!;
+  assert.ok(cinst, "the container session is running (the refusal below is the host gate, not a dead session)");
+  assert.equal(chub.agentSessionPath("c-conv", "w1:p1", cinst), undefined, "a container session is refused before the snapshot is read");
+});
+
 test("paneExists is false during the reconnect window before the fresh snapshot (H1)", async () => {
   await startServer({ snapshot: snap() });
   const hub = newHub([listed("webui-test-1", true)]);

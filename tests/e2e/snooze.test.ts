@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { DEFAULT_QUIET } from "../../src/shared/quiet.ts";
-import { login, openPage, rawClient, sleep, startHarness, tabUrl, trackWs, waitUntil, type Harness, type RawClient } from "./harness.ts";
+import { login, openPage, openSettingsTab, rawClient, sleep, startHarness, tabUrl, trackWs, waitUntil, type Harness, type RawClient } from "./harness.ts";
 
 const ZERO_POINT = Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString("base64url"); // 87 chars, not a curve point
 const AUTH = Buffer.alloc(16, 9).toString("base64url"); // 22 chars
@@ -101,7 +101,7 @@ async function open(url = tabUrl(h, h.session, h.session.tab)) {
 const chip = (page: Page) => page.getByTestId("alert-chip");
 const chipText = (page: Page): Promise<string> => chip(page).innerText().catch(() => "");
 const panel = (page: Page) => page.getByTestId("settings-panel");
-const openSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-open").click(); await panel(page).waitFor({ state: "visible" }); };
+const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies"): Promise<void> => { await page.getByTestId("settings-open").click(); await panel(page).waitFor({ state: "visible" }); if (tab !== undefined) await openSettingsTab(page, tab); }; // the panel opens on Look [lc46]
 const closeSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-close").click(); await panel(page).waitFor({ state: "detached" }); };
 const SNOOZED = /^Alerts snoozed until (\w{3} )?\d\d:\d\d$/;
 
@@ -117,7 +117,7 @@ test("snooze (a): 1 h shows the chip on both pages, a tap opens Settings, Cancel
   const one = await open();
   const two = await open();
   assert.equal(await chip(one.page).count(), 0, "no chip before");
-  await openSettings(one.page);
+  await openSettings(one.page, "alerts");
   await putPace();
   await one.page.getByTestId("snooze-1h").click();
   await waitUntil("the chip on page one", async () => SNOOZED.test(await chipText(one.page)), 10_000);
@@ -170,7 +170,7 @@ test("snooze (c): quiet hours covering now show the chip, drop the alert (quiet)
   await sleep(6000);
   assert.equal(finishedSent(), sentBefore, "nothing sent during quiet hours");
   // switch off through the page's own switch
-  await openSettings(page);
+  await openSettings(page, "alerts");
   assert.equal(await page.getByTestId("quiet-switch").getAttribute("aria-pressed"), "true");
   await putPace();
   await page.getByTestId("quiet-switch").click();

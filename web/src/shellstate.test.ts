@@ -77,6 +77,17 @@ test("status bar text is \"session · space · tab\"", () => {
   assert.equal(statusBarText(hostile, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · main · w1:t1");
 });
 
+test("status bar text: a space named like the session is not repeated [lc46 U2]", () => {
+  const same = tree("a", { workspaces: [{ workspaceId: "w1", label: "a", tabs: [{ tabId: "w1:t1", label: "build", paneIds: [] }] }] });
+  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · build");
+  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1" }), "a", "the space alone: only the session");
+  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1", ideas: true }), "a · Ideas");
+  const other = tree("a", { workspaces: [{ workspaceId: "w1", label: "main", tabs: [{ tabId: "w1:t1", label: "build", paneIds: [] }] }] });
+  assert.equal(statusBarText(other, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · main · build", "a different space is kept");
+  const hostile = tree("a", { workspaces: [{ workspaceId: "w1", label: "a\u202e", tabs: [] }] });
+  assert.equal(statusBarText(hostile, { session: "a", workspaceId: "w1" }), "a", "compared after sanitizing");
+});
+
 test("a redirect is applied once per hash", () => {
   const r = { kind: "redirect" as const, hash: "#/s/a/t/w1%3At1" };
   assert.equal(shouldApplyRedirect(undefined, "#/s/a", r), "#/s/a/t/w1%3At1");

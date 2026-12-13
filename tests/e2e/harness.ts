@@ -20,7 +20,7 @@ import { connect as netConnect, createServer as netServer } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page, type WebSocketRoute } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page, type WebSocketRoute } from "playwright-core";
 import WebSocket from "ws";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
@@ -687,4 +687,41 @@ export async function waitTabKnown(h: Harness, session: string, tab: string, tim
   } finally {
     c.close();
   }
+}
+
+/** Opens the "⋯" pane menu of the pane header inside `scope` (a cell, or the page when one pane shows); idempotent. Returns the menu body. The menu holds the zoom button, the size chip and the directory line [lc46]. */
+export async function openPaneMenu(scope: Locator | Page): Promise<Locator> {
+  const body = scope.getByTestId("pane-menu-body");
+  if ((await body.count()) === 0) await scope.getByTestId("pane-menu").click();
+  await body.waitFor({ state: "visible" });
+  return body;
+}
+
+/** Closes the pane menu inside `scope` when it is open (the "⋯" button toggles it; no key is sent, so nothing can reach a controlled terminal) [lc46]. */
+export async function closePaneMenu(scope: Locator | Page): Promise<void> {
+  const body = scope.getByTestId("pane-menu-body");
+  if ((await body.count()) === 0) return;
+  await scope.getByTestId("pane-menu").click();
+  await body.waitFor({ state: "detached" });
+}
+
+/** Opens one tab of the settings panel (settings-tab-look|alerts|quota|replies) and waits until it is selected [lc46]. */
+export async function openSettingsTab(page: Page, id: "look" | "alerts" | "quota" | "replies"): Promise<void> {
+  const tab = page.getByTestId(`settings-tab-${id}`);
+  await tab.click();
+  await waitUntil(`the ${id} settings tab`, async () => (await tab.getAttribute("aria-selected")) === "true", 10_000);
+}
+
+/** A team picker / new-session choice (radio or checkbox): the input is visually hidden, the user taps its label chip; throws when the input is not checked afterwards [lc46]. */
+export async function chooseTeam(scope: Locator | Page, testId: string): Promise<void> {
+  await scope.locator(`label.team-choice:has([data-testid="${testId}"])`).click();
+  if (!(await scope.getByTestId(testId).isChecked())) throw new Error(`${testId} is not checked after tapping its chip`);
+}
+
+/** Opens the "Roles (n): ..." fold of the team picker when it is closed (it opens by itself only after a role was touched); returns the fold [lc46]. */
+export async function openRolesFold(scope: Locator | Page): Promise<Locator> {
+  const fold = scope.getByTestId("team-roles-fold");
+  if ((await fold.getAttribute("open")) === null) await fold.locator("summary").click();
+  await waitUntil("the roles fold to open", async () => (await fold.getAttribute("open")) !== null, 5000);
+  return fold;
 }

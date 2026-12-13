@@ -233,7 +233,7 @@ test("ERROR_CODES contains blocked and unconfirmed; the ErrorCode union is exact
   assert.ok(ERROR_CODES.includes("blocked"));
   assert.ok(ERROR_CODES.includes("unconfirmed"));
   // compile-time: every ErrorCode literal is in this list (add one there -> tsc fails here)
-  const all = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full"] as const;
+  const all = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full", "no_conversation"] as const;
   type Missing = Exclude<ErrorCode, (typeof all)[number]>;
   const _missing: Missing extends never ? true : never = true;
   assert.ok(_missing);
@@ -400,6 +400,43 @@ test("ERROR_CODES gains full; ideas and a full error compile as ServerMsg", () =
   assert.equal(tooLarge.state, "too_large");
   const kind: ClientMsg = { t: "ideas.add", session: "webui-test-1", kind: "later", text: "x" };
   assert.equal(kind.t, "ideas.add");
+});
+
+// --- pane.conversation (deep history [lc44]) -------------------------------------------------------
+
+const CONV_BASE: { t: "pane.conversation"; session: string; pane: string; instance: string } = { t: "pane.conversation", session: "webui-test-1", pane: "w1:p1", instance: "boot-1-1" };
+
+test("parseClientMsg: pane.conversation parses with and without version; version is only present when sent", () => {
+  ok(JSON.stringify(CONV_BASE), { ...CONV_BASE });
+  ok(JSON.stringify({ ...CONV_BASE, version: "abc123" }), { ...CONV_BASE, version: "abc123" });
+  const bare = parseClientMsg(JSON.stringify(CONV_BASE)) as Record<string, unknown>;
+  assert.equal("version" in bare, false, "no version key when absent");
+});
+
+test("parseClientMsg: pane.conversation refusals (strict keys, shapes, version rules)", () => {
+  bad(JSON.stringify({ ...CONV_BASE, extra: 1 })); // extra key
+  bad(JSON.stringify({ t: "pane.conversation", session: "webui-test-1", pane: "w1:p1" })); // missing instance
+  bad(JSON.stringify({ ...CONV_BASE, instance: "" }));
+  bad(JSON.stringify({ ...CONV_BASE, instance: "i".repeat(129) }));
+  bad(JSON.stringify({ ...CONV_BASE, session: "../x" })); // bad session name
+  bad(JSON.stringify({ ...CONV_BASE, pane: "-x" })); // bad pane id
+  for (const v of ["", "a".repeat(65), "ABC", "abcg", 5, null]) { // empty, 65 chars, uppercase, non-hex, a number
+    bad(JSON.stringify({ ...CONV_BASE, version: v }));
+  }
+});
+
+test("pane.conversation shapes, the history note and no_conversation compile as ServerMsg", () => {
+  assert.ok(ERROR_CODES.includes("no_conversation"), "the new code exists");
+  const reply: ServerMsg = { t: "pane.conversation", session: "webui-test-1", pane: "w1:p1", text: "x", truncated: false, version: "abc" };
+  assert.equal(reply.t, "pane.conversation");
+  const same: ServerMsg = { t: "pane.conversation", session: "webui-test-1", pane: "w1:p1", same: true, version: "abc" };
+  assert.equal(same.t, "pane.conversation");
+  const hist: ServerMsg = { t: "pane.history", session: "webui-test-1", pane: "w1:p1", text: "x", truncated: true, note: "text" };
+  assert.equal(hist.note, "text");
+  const err: ServerMsg = { t: "error", code: "no_conversation", ref: "conversation:webui-test-1/w1:p1" };
+  assert.equal(err.code, "no_conversation");
+  const ask: ClientMsg = { t: "pane.conversation", session: "webui-test-1", pane: "w1:p1", instance: "i" };
+  assert.equal(ask.t, "pane.conversation");
 });
 
 // --- activity (activity feed spec, T4): read-only, no write message exists -------------------------
