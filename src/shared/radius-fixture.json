@@ -1,0 +1,167 @@
+{
+ "context": {
+  "ok": true,
+  "actor": {
+   "principal_id": "usr_REDACTED",
+   "principal_kind": "user",
+   "features": []
+  },
+  "organization": {
+   "id": "org_REDACTED",
+   "name": "Personal",
+   "slug": null,
+   "role": "owner",
+   "two_factor_required": false,
+   "artifact_default_ttl_seconds": 7776000,
+   "artifact_max_ttl_seconds": 7776000,
+   "features": []
+  },
+  "scopes": [
+   "gateway"
+  ]
+ },
+ "membership": {
+  "ok": true,
+  "currency": "USD",
+  "plan_overflow_enabled": false,
+  "tiers": [
+   {
+    "id": "tier_1",
+    "label": "Light",
+    "monthly_price": 15,
+    "monthly_allowance": 18,
+    "model_ids": [
+     "deepseek-v4.1-flash",
+     "glm-5.3",
+     "glm-5.3-flash",
+     "kimi-k3.1-pro",
+     "mistral-large-4",
+     "gpt-6-luna",
+     "gpt-6.1-terra",
+     "gpt-6.2-sol",
+     "claude-sonnet-5-5",
+     "gemini-4-hydrogen",
+     "gpt-image-2.6-sunburst",
+     "gpt-image-2.6-flare",
+     "gemini-nano-banana-3",
+     "jev",
+     "gpt-6-luna-decisions"
+    ],
+    "purchasable": true
+   },
+   {
+    "id": "tier_2",
+    "label": "Pro",
+    "monthly_price": 35,
+    "monthly_allowance": 42,
+    "model_ids": [
+     "deepseek-v4.1-flash",
+     "glm-5.3",
+     "glm-5.3-flash",
+     "kimi-k3.1-pro",
+     "mistral-large-4",
+     "gpt-6-luna",
+     "gpt-6.1-terra",
+     "gpt-6.2-sol",
+     "claude-sonnet-5-5",
+     "gemini-4-hydrogen",
+     "gpt-image-2.6-sunburst",
+     "gpt-image-2.6-flare",
+     "gemini-nano-banana-3",
+     "jev",
+     "gpt-6-luna-decisions",
+     "claude-opus-5-5",
+     "gemini-4-neon"
+    ],
+    "purchasable": true
+   },
+   {
+    "id": "tier_3",
+    "label": "Heavy",
+    "monthly_price": 95,
+    "monthly_allowance": 114,
+    "model_ids": [
+     "deepseek-v4.1-flash",
+     "glm-5.3",
+     "glm-5.3-flash",
+     "kimi-k3.1-pro",
+     "mistral-large-4",
+     "gpt-6-luna",
+     "gpt-6.1-terra",
+     "gpt-6.2-sol",
+     "claude-sonnet-5-5",
+     "gemini-4-hydrogen",
+     "gpt-image-2.6-sunburst",
+     "gpt-image-2.6-flare",
+     "gemini-nano-banana-3",
+     "jev",
+     "gpt-6-luna-decisions",
+     "claude-opus-5-5",
+     "gemini-4-neon"
+    ],
+    "purchasable": true
+   },
+   {
+    "id": "tier_4",
+    "label": "Max",
+    "monthly_price": 195,
+    "monthly_allowance": 234,
+    "model_ids": [
+     "deepseek-v4.1-flash",
+     "glm-5.3",
+     "glm-5.3-flash",
+     "kimi-k3.1-pro",
+     "mistral-large-4",
+     "gpt-6-luna",
+     "gpt-6.1-terra",
+     "gpt-6.2-sol",
+     "claude-sonnet-5-5",
+     "gemini-4-hydrogen",
+     "gpt-image-2.6-sunburst",
+     "gpt-image-2.6-flare",
+     "gemini-nano-banana-3",
+     "jev",
+     "gpt-6-luna-decisions",
+     "claude-opus-5-5",
+     "gemini-4-neon",
+     "gpt-6.2-astra",
+     "claude-fable-5-2"
+    ],
+    "purchasable": true
+   }
+  ],
+  "membership": {
+   "id": "org_REDACTED",
+   "status": "active",
+   "current_period_start": "2026-12-12T09:05:14.876Z",
+   "current_period_end": "2027-01-12T09:05:14.876Z",
+   "cancel_at_period_end": false
+  },
+  "seats": [
+   {
+    "principal_id": "usr_REDACTED",
+    "tier": "tier_3",
+    "pending_tier": null,
+    "cancel_at_period_end": false,
+    "assigned_by_user_id": "usr_REDACTED",
+    "allowance": 114,
+    "used": 0,
+    "created_at": "2026-12-12T09:05:14.876Z",
+    "updated_at": "2026-12-12T09:05:14.876Z"
+   }
+  ],
+  "capabilities": {
+   "manage": true
+  }
+ },
+ "balance": {
+  "ok": true,
+  "currency": "USD",
+  "balance": {
+   "credit_balance": 0,
+   "reserved": 0,
+   "available": 0,
+   "updated_at": "2026-12-12T09:03:34.598Z"
+  }
+ }
+}

@@ -3,7 +3,8 @@
 // into ~/.pi/agent/extensions/ keeps working).
 //
 // It hooks after_provider_response, reads the anthropic-ratelimit-unified-* response headers the
-// pi-claude-bridge sets, MERGES them with the windows already in the file (an event often carries only one
+// pi-claude-bridge sets ([lc42] ONLY from responses the claude-bridge provider served: radius serves the
+// same headers for the same model ids, and its upstream numbers must never overwrite the Claude reading), MERGES them with the windows already in the file (an event often carries only one
 // window) and writes {updatedAt, status?, overageStatus?, statusResetsAt?, windows} atomically (random temp
 // name, mode 0600, rename; the directory 0700). Safety rules: only numbers and short lowercase words are ever
 // written (never the headers verbatim), nothing is thrown into pi, and the target path is fixed (baked by the
@@ -22,7 +23,12 @@ import { PATHS } from "./paths.ts";
 
 /** The part of pi an extension needs (a test passes a stub). */
 export interface PiLike {
-  on(event: string, fn: (e: unknown) => void): void;
+  on(event: string, fn: (e: unknown, ctx?: EventCtx) => void): void;
+}
+
+/** The second argument pi passes every handler: the model that served the response. */
+export interface EventCtx {
+  model?: { provider?: unknown };
 }
 
 const WRITE_SPACING_MS = 10_000;
@@ -96,8 +102,10 @@ export function register(pi: PiLike, o: { file?: string; now?: () => number } = 
   const now = o.now ?? Date.now;
   let lastWrite = 0;
   let lastKey: string | undefined;
-  pi.on("after_provider_response", (raw: unknown) => {
+  pi.on("after_provider_response", (raw: unknown, ctx?: EventCtx) => {
     try {
+      // [lc42] the response was served by another provider (radius serves the same headers): not ours to write
+      if (ctx?.model?.provider !== "claude-bridge") return;
       const ev = raw as Event;
       const reading = readHeaders(ev?.headers);
       if (reading === undefined) return;

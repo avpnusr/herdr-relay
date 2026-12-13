@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
-import { preflight, type PreflightDeps } from "./containerpreflight.ts";
+import { preflight, podmanRootless, cgroupControllersOk, resolveOnPath, type PreflightDeps } from "./containerpreflight.ts";
 import { childEnv } from "./herdr/env.ts";
 import type { ContainersConfig } from "./containersconfig.ts";
 
@@ -227,4 +227,38 @@ test("T8 fakepodman self-test: inspect answers the scripted init pid verbatim; a
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+// --- [lc41] T6: the three exported helpers (the GUARD rows above stay untouched) ------
+
+test("[lc41] podmanRootless: true only when info answers and host.security.rootless === true", async () => {
+  const cfg = { podmanBin: "/usr/bin/podman" } as never as ContainersConfig;
+  const deps = (info: unknown, code = 0): PreflightDeps => ({
+    exec: async () => ({ code, stdout: JSON.stringify(info) }),
+    readFile: async () => { throw new Error("ENOENT"); },
+    exists: async () => true,
+    readable: async () => true,
+    env: {},
+  });
+  assert.equal(await podmanRootless(cfg, deps({ host: { security: { rootless: true } } })), true);
+  assert.equal(await podmanRootless(cfg, deps({ host: { security: { rootless: false } } })), false, "not rootless");
+  assert.equal(await podmanRootless(cfg, deps({})), false, "the shape absent");
+  assert.equal(await podmanRootless(cfg, deps({}, 1)), false, "a failing exec");
+  assert.equal(await podmanRootless(cfg, { ...deps({}), exec: async () => { throw new Error("spawn"); } }), false, "a throwing exec");
+});
+
+test("[lc41] cgroupControllersOk and resolveOnPath are exported and behave", async () => {
+  assert.equal(typeof cgroupControllersOk, "function");
+  assert.equal(typeof resolveOnPath, "function");
+  // resolveOnPath: an absolute name is checked as-is; a bare name walks the ABSOLUTE PATH entries
+  const mk = (paths: Record<string, boolean>): PreflightDeps => ({
+    exec: async () => ({ code: 1, stdout: "" }),
+    readFile: async () => { throw new Error("ENOENT"); },
+    exists: async (p: string) => paths[p] === true,
+    readable: async () => true,
+    env: { PATH: "/usr/bin:rel:" },
+  });
+  assert.equal(await resolveOnPath("newuidmap", mk({ "/usr/bin/newuidmap": true })), "/usr/bin/newuidmap");
+  assert.equal(await resolveOnPath("newuidmap", mk({})), undefined, "not found");
+  assert.equal(await resolveOnPath("/opt/x/bin", mk({ "/opt/x/bin": true })), "/opt/x/bin", "absolute as-is");
 });

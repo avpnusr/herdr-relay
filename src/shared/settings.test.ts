@@ -330,3 +330,33 @@ test("parseSettingsFile reads quotaGuard independently; an invalid one resets on
   assert.deepEqual(old.settings.quotaGuard, { on: true, percent: 97 }, "an old file gets the default silently");
   assert.equal(old.warning, undefined);
 });
+
+// --- quotaFailover (provider failover spec, lc42 T2) ----------------------------------------------
+
+test("validPut quotaFailover: exactly one of FAILOVERS; default return", () => {
+  assert.deepEqual(validPut("quotaFailover", "stay", { nowMs: 0 }), { key: "quotaFailover", value: "stay" });
+  assert.deepEqual(validPut("quotaFailover", "off", { nowMs: 0 }), { key: "quotaFailover", value: "off" });
+  assert.deepEqual(validPut("quotaFailover", "return", { nowMs: 0 }), { key: "quotaFailover", value: "return" });
+  for (const bad of ["STAY", "", 1, null, undefined, true, ["stay"], { mode: "stay" }, {}, "__proto__"] as unknown[]) {
+    assert.equal(validPut("quotaFailover", bad, { nowMs: 0 }), undefined, `refused: ${JSON.stringify(bad)}`);
+  }
+  assert.equal(validPut("quotaFailover", JSON.parse('"__proto__"'), { nowMs: 0 }), undefined);
+  assert.equal(DEFAULT_SETTINGS.quotaFailover, "return", "the table default");
+});
+
+test("parseSettingsFile reads quotaFailover independently; an old file loads silently", () => {
+  const r = parseSettingsFile('{"quotaFailover":"stay"}');
+  assert.deepEqual(r, { settings: { ...DEFAULT_SETTINGS, quotaFailover: "stay" } }, "only the key, others at defaults, silent");
+  // a file without the key yields the default
+  assert.equal(parseSettingsFile('{"palette":"graphite"}').settings.quotaFailover, "return");
+  // an existing file with only quotaGuard still loads, silently
+  const guard = parseSettingsFile('{"quotaGuard":{"on":false,"percent":90}}');
+  assert.deepEqual(guard.settings, { ...DEFAULT_SETTINGS, quotaGuard: { on: false, percent: 90 } });
+  assert.equal(guard.settings.quotaFailover, "return");
+  assert.equal(guard.warning, undefined, "no warning: quotaGuard is still exactly {on, percent}");
+  // an invalid value resets only that key, with the one fixed warning
+  const bad = parseSettingsFile('{"palette":"graphite","quotaFailover":"STAY"}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "graphite" }, "the valid palette survives, only quotaFailover resets");
+  assert.ok(bad.warning, "the one fixed warning");
+  assert.ok(!bad.warning!.includes("STAY"), "no content echo");
+});

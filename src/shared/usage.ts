@@ -37,11 +37,21 @@ export type ClaudeUsage =
 /** The non-secret state of the server's Claude usage poller (why the numbers may be old). */
 export type ClaudePollState = "ok" | "no_credentials" | "token_expired" | "unauthorized" | "rate_limited" | "unavailable";
 
+/** The shape of a Radius reading as the usage payload carries it (no tierModels: the payload is for display, the guard reads the file). */
+export type RadiusUsage = { state: "unconfigured" } | { state: "ok" | "stale"; checkedAt: number; periodEnd: number; allowance: number; used: number; overflow: boolean; available: number };
+
 export interface Usage {
   ollama: OllamaUsage;
   claude: ClaudeUsage;
-  /** present when the poll is on; `checkedAt` is epoch MILLISECONDS, like the Ollama one */
+  /** [lc42] the Radius plan-credit reading. NOT absent when no `radiusKeyFile` is configured:
+   *  main.ts always wires the usage file, and the service sends `{ state: "unconfigured" }` until a
+   *  reading exists; `radiusPoll === undefined` is what tells the web the poll is off. The optional
+   *  key only keeps an older client compiling. */
+  radius?: RadiusUsage;
+  /** present when the Claude poll is on; `checkedAt` is epoch MILLISECONDS, like the Ollama one */
   claudePoll?: { state: ClaudePollState; checkedAt: number };
+  /** [lc42] present when the Radius poll is on; `checkedAt` is epoch MILLISECONDS */
+  radiusPoll?: { state: RadiusPollState; checkedAt: number };
 }
 
 // --- strict parsing helpers ---------------------------------------------------------------------
@@ -248,4 +258,136 @@ export function toOllamaFile(u: OllamaUsage): OllamaFile | undefined {
       weekly: { remainingPercent: u.weekly.remainingPercent, resetsAt: u.weekly.resetsAt },
     },
   };
+}
+
+// --- radius (lc42 T1): the plan-credit reading and `radius-usage.json` ----------------------------
+// Units: `checkedAt`/`periodEnd` are epoch MILLISECONDS; `allowance`/`used`/`available` are USD.
+// The three API bodies and the file are untrusted input: anything unexpected is refused, nothing thrown.
+
+/** The shape of a parsed Radius reading and of `radius-usage.json` (the writer writes exactly these fields). */
+export interface RadiusFile {
+  checkedAt: number; // epoch ms, when the reading was taken
+  periodEnd: number; // epoch ms, the seat's membership.current_period_end
+  allowance: number; // USD, the seat's monthly plan credit
+  used: number; // USD
+  overflow: boolean; // plan_overflow_enabled
+  available: number; // USD, the pay-as-you-go balance
+  tierModels: readonly string[]; // the model ids the seat's tier covers
+}
+
+/** The non-secret state of the server's Radius usage poller. */
+export type RadiusPollState = "ok" | "no_key" | "unauthorized" | "rate_limited" | "unavailable";
+
+/** how far ahead a period end may plausibly lie (the guard's credits cap: one source) */
+const RADIUS_PERIOD_CAP_MS = CAP_MS.credits;
+/** the seat tier's model list is capped (the file limit is 8 KiB) */
+const RADIUS_TIER_MODELS_MAX = 64;
+/** [lc42 fix] a tier model id is capped and must be printable ASCII without whitespace */
+const RADIUS_TIER_MODEL_ID_MAX = 128;
+const RADIUS_MODEL_ID_RE = /^[!-~]+$/;
+/** the file is refused whole when its JSON is bigger than this */
+const RADIUS_FILE_MAX_BYTES = 8 * 1024;
+
+/** an object from JSON: never an array, never an own `__proto__` key (JSON.parse makes those own keys) */
+const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && !Object.hasOwn(v, "__proto__");
+
+/**
+ * The strict parse of the three Radius billing bodies (`GET /v1/context`,
+ * `.../billing/membership`, `.../billing/balance`). The seat is the one whose `principal_id`
+ * equals the context `actor.principal_id` (exactly one, else unusable); its `tier` links into
+ * `tiers[].id` for the covered model ids. `allowance` finite > 0, `used`/`available` finite
+ * >= 0, `periodEnd` in `(now, now + 32 d]`, the tier model list <= 64 entries. Returns
+ * undefined on anything unexpected; nothing is thrown, hostile input included.
+ */
+export function parseRadiusReading(i: { context: unknown; membership: unknown; balance: unknown }, nowMs: number): RadiusFile | undefined {
+  try {
+    if (!isPlainObj(i?.context) || !isPlainObj((i.context as Record<string, unknown>).actor)) return undefined;
+    const principal = ((i.context as Record<string, unknown>).actor as Record<string, unknown>).principal_id;
+    if (!isStr(principal) || principal.length < 1 || principal.length > 256) return undefined;
+    if (!isPlainObj(i.membership)) return undefined;
+    const m = i.membership as Record<string, unknown>;
+    if (typeof m.plan_overflow_enabled !== "boolean") return undefined;
+    if (!isPlainObj(m.membership)) return undefined;
+    const mm = m.membership as Record<string, unknown>;
+    if (mm.status !== "active") return undefined; // only an active membership is billed
+    if (m.currency !== "USD") return undefined; // the reading's money is dollars or nothing
+    if (!isIso(mm.current_period_end)) return undefined;
+    const periodEnd = Date.parse(mm.current_period_end as string);
+    if (!(periodEnd > nowMs) || !(periodEnd <= nowMs + RADIUS_PERIOD_CAP_MS)) return undefined;
+    if (!Array.isArray(m.tiers)) return undefined;
+    const tiers = new Map<string, readonly string[]>();
+    for (const t of m.tiers) {
+      if (!isPlainObj(t) || !isStr(t.id) || !Array.isArray((t as Record<string, unknown>).model_ids)) return undefined;
+      const models: string[] = [];
+      for (const id of (t as Record<string, unknown>).model_ids as unknown[]) {
+        // [lc42 fix] a hostile id is unusable, never a reading: 1..128 printable chars
+        if (!isStr(id) || id.length < 1 || id.length > RADIUS_TIER_MODEL_ID_MAX || !RADIUS_MODEL_ID_RE.test(id)) return undefined;
+        models.push(id);
+      }
+      if (models.length > RADIUS_TIER_MODELS_MAX) return undefined;
+      if (tiers.has(t.id)) return undefined; // a duplicate tier id is not a shape we know
+      tiers.set(t.id, Object.freeze(models));
+    }
+    if (!Array.isArray(m.seats)) return undefined;
+    const seat = (m.seats as unknown[]).filter((x) => isPlainObj(x) && (x as Record<string, unknown>).principal_id === principal);
+    if (seat.length !== 1 || !isPlainObj(seat[0])) return undefined; // no seat or two seats: unusable
+    const st = seat[0] as Record<string, unknown>;
+    if (!isStr(st.tier) || !tiers.has(st.tier)) return undefined; // the seat's tier must link into tiers
+    if (!isNum(st.allowance) || !(st.allowance > 0)) return undefined;
+    if (!isNum(st.used) || st.used < 0) return undefined;
+    if (!isPlainObj(i.balance)) return undefined;
+    const bal = i.balance as Record<string, unknown>;
+    if (bal.currency !== "USD") return undefined;
+    const b = bal.balance;
+    if (!isPlainObj(b)) return undefined;
+    const available = (b as Record<string, unknown>).available;
+    if (!isNum(available) || available < 0) return undefined;
+    const out: RadiusFile = {
+      checkedAt: nowMs, periodEnd,
+      allowance: st.allowance, used: st.used,
+      overflow: m.plan_overflow_enabled as boolean,
+      available,
+      tierModels: tiers.get(st.tier as string)!,
+    };
+    // [lc42 fix] a reading whose file form would not fit the 8 KiB file cap is unusable: the
+    // writer could never persist it (its own size pre-check would refuse the write forever).
+    // [lc42 branch fix] the writer appends "\n": the file is length+1 bytes, and the readers
+    // refuse > 8 KiB - so the bound is length+1, not length.
+    if (JSON.stringify(out).length + 1 > RADIUS_FILE_MAX_BYTES) return undefined;
+    return out;
+  } catch {
+    return undefined; // hostile input (a throwing getter): unusable, never a throw
+  }
+}
+
+/**
+ * The strict parse of `radius-usage.json`. Exactly the reading's own fields, validated:
+ * `checkedAt` finite > 0, `periodEnd` in `(checkedAt, checkedAt + 32 d]` (a period cannot end
+ * before its reading), `allowance` finite > 0, `used`/`available` finite >= 0, `overflow` a
+ * boolean, `tierModels` <= 64 strings, the whole JSON <= 8 KiB. Extra keys are ignored (the
+ * writer may add fields later); nothing is thrown.
+ */
+export function parseRadiusUsageFile(raw: unknown): RadiusFile | undefined {
+  try {
+    if (!isPlainObj(raw)) return undefined;
+    const r = raw as Record<string, unknown>;
+    if (!isNum(r.checkedAt) || !(r.checkedAt > 0)) return undefined;
+    if (!isNum(r.periodEnd) || !(r.periodEnd > r.checkedAt) || !(r.periodEnd <= r.checkedAt + RADIUS_PERIOD_CAP_MS)) return undefined;
+    if (!isNum(r.allowance) || !(r.allowance > 0)) return undefined;
+    if (!isNum(r.used) || r.used < 0) return undefined;
+    if (typeof r.overflow !== "boolean") return undefined;
+    if (!isNum(r.available) || r.available < 0) return undefined;
+    if (!Array.isArray(r.tierModels)) return undefined;
+    const tierModels: string[] = [];
+    for (const id of r.tierModels as unknown[]) {
+      if (!isStr(id)) return undefined;
+      tierModels.push(id);
+    }
+    if (tierModels.length > RADIUS_TIER_MODELS_MAX) return undefined;
+    if (JSON.stringify(raw).length > RADIUS_FILE_MAX_BYTES) return undefined; // not our 8 KiB file
+    return { checkedAt: r.checkedAt, periodEnd: r.periodEnd, allowance: r.allowance, used: r.used, overflow: r.overflow, available: r.available, tierModels: Object.freeze(tierModels) };
+  } catch {
+    return undefined; // hostile input (a throwing getter, a circular object): never a throw
+  }
 }

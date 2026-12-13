@@ -118,7 +118,7 @@ test("install: both dirs, copies, modes, markers, baked default paths, no packag
     for (const f of ["src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts"]) assert.equal(readFileSync(join(qg, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
     for (const f of ["src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/pi-extension/usage-export.ts"]) assert.equal(readFileSync(join(ue, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
     const claude = join(s.home, ".cache", "herdr-webui", "claude-usage.json");
-    assert.match(readFileSync(join(qg, "deploy/quota-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ claude: "${claude}", ollama: "${join(s.home, ".cache", "herdr-webui", "ollama-usage.json")}", settings: "${join(s.home, ".config", "herdr-webui", "settings.json")}" \\} as const;`));
+    assert.match(readFileSync(join(qg, "deploy/quota-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ claude: "${claude}", ollama: "${join(s.home, ".cache", "herdr-webui", "ollama-usage.json")}", radius: "${join(s.home, ".cache", "herdr-webui", "radius-usage.json")}", settings: "${join(s.home, ".config", "herdr-webui", "settings.json")}" \\} as const;`));
     assert.match(readFileSync(join(ue, "deploy/pi-extension/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ claude: "${claude}" \\} as const;`));
     assert.match(readFileSync(join(qg, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/quota-guard\/quota-guard\.ts";/);
     assert.match(String(r.stdout), /restart running pis/);
@@ -137,6 +137,7 @@ test("install: the baked paths follow HERDR_WEBUI_CONFIG (claudeUsageFile, setti
     const baked = readFileSync(join(s.ext, "quota-guard", "deploy/quota-guard/paths.ts"), "utf8");
     assert.ok(baked.includes(`claude: "${claude}"`));
     assert.ok(baked.includes(`ollama: "${join(s.root, "cache", "ollama-usage.json")}"`));
+    assert.ok(baked.includes(`radius: "${join(s.root, "cache", "radius-usage.json")}"`), "the radius path moves with the claude file's directory");
     assert.ok(baked.includes(`settings: "${join(cfgDir, "settings.json")}"`));
     assert.ok(readFileSync(join(s.ext, "usage-export", "deploy/pi-extension/paths.ts"), "utf8").includes(`claude: "${claude}"`));
     // a config without the key (or a missing config file) bakes the default
@@ -162,7 +163,7 @@ test("the INSTALLED default export works end to end with the baked temp paths (r
     // a 99 % file resetting in 4 s: the handler returns after the reset (1.5 s <= elapsed <= 10 s), the status was set and cleared
     put(claude, claudeOver(4));
     const a = await drive(s.home, guard, "claude-bridge");
-    assert.deepEqual(a.events, ["session_shutdown", "turn_start"], "the events registered are exactly these two");
+    assert.deepEqual(a.events, ["model_select", "session_shutdown", "session_start", "session_tree", "turn_start"], "the events registered are exactly these five ([lc42]: the failover adds model_select, session_start and session_tree)");
     assert.ok(a.elapsed >= 1500 && a.elapsed <= 10_000, `elapsed ${a.elapsed}`);
     assert.match(a.calls[0]!, /^set:Waiting for Claude quota until /);
     assert.equal(a.calls.at(-1), "clear");
@@ -202,7 +203,7 @@ test("the INSTALLED exporter writes to its baked path (merged windows, new field
         m.default({ on: (ev, fn) => { hs.push([ev, fn]); } });
         const H = "anthropic-ratelimit-unified-";
         const now = Math.floor(Date.now() / 1000);
-        hs.find((h) => h[0] === "after_provider_response")[1]({ headers: { [H + "5h-utilization"]: "0.5", [H + "5h-reset"]: String(now + 3600), [H + "status"]: "allowed", [H + "overage-status"]: "rejected" } });
+        hs.find((h) => h[0] === "after_provider_response")[1]({ headers: { [H + "5h-utilization"]: "0.5", [H + "5h-reset"]: String(now + 3600), [H + "status"]: "allowed", [H + "overage-status"]: "rejected" } }, { model: { provider: "claude-bridge" } });
         process.stdout.write(JSON.stringify(hs.map((h) => h[0])));
       });`;
     const r = spawnSync(process.execPath, ["--no-warnings", "-e", script, join(s.ext, "usage-export", "index.ts")], { env: { HOME: s.home, PATH: BASE_PATH }, encoding: "utf8", cwd: s.home });

@@ -8,6 +8,8 @@ Container sessions need a few things on the host and a block in `config.json`. E
 `deploy/containers/` never use `sudo`. Until all checks pass, the dialog simply does not offer the option and tells you why (see the last section),
 and everything else keeps working. Background: [Container sessions](Container-sessions.md).
 
+**The setup wizard can do most of this for you:** `deploy/setup.sh install --features containers` (interactive) checks Podman and its helpers, builds the image and the package tree, creates the signing key and writes the `containers` block, after showing the risk texts and asking. It is optional; every step below still works by hand. See [Setup wizard](Setup-wizard.md).
+
 ## How to use it
 
 ### 1. Check what you have

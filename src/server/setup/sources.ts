@@ -1,0 +1,77 @@
+// [lc41] T5: the ONE source-of-truth table for what each installer copies (decision 7).
+// sources.contract.test.ts pins each table against the REAL scripts: quota/ideas against
+// the bash `sources=(...)` arrays, team against what scripts/deploy-team-setup.sh
+// installs (its git ls-files pathspec: herdr-team-full.sh herdr-team-small.sh lib templates).
+// The bakedFor() values ride into the fingerprints (decision 7): a changed node path,
+// config path or data dir makes the piece stale even when the files are identical.
+import { dirname } from "node:path";
+import type { Ctx } from "./types.ts";
+
+export interface Sources {
+  /** the `sources=(...)` array of deploy/quota-guard/install.sh */
+  quota: readonly string[];
+  /** the `sources=(...)` array of deploy/ideas/install.sh (includes SKILL.md) */
+  ideas: readonly string[];
+  /** what scripts/deploy-team-setup.sh installs (herdr-team-*.sh + lib/ + templates/) */
+  team: readonly string[];
+}
+
+/** The exact pathspec of deploy-team-setup.sh's `git ls-files -- ...`: the two scripts,
+ *  every file under lib/ and every file under templates/ (deploy-team-setup.sh installs
+ *  exactly those; tests/ and docs/ are NOT installed). */
+const teamSetupFiles = (): readonly string[] => [
+  "herdr-team-full.sh",
+  "herdr-team-small.sh",
+  "lib/herdr-team-lib.sh",
+  "templates/coord/PROTOCOL.md",
+  "templates/coord/board.md",
+  "templates/coord/global-constraints.md",
+  "templates/coord/lead-guidelines.md",
+  "templates/protocol.md",
+];
+
+export const SOURCES: Sources = {
+  quota: [
+    "src/shared/quotaguard.ts",
+    "src/shared/usage.ts",
+    "deploy/lib/readbounded.ts",
+    "deploy/quota-guard/quota-guard.ts",
+    "deploy/pi-extension/usage-export.ts",
+  ],
+  ideas: [
+    "src/shared/ideas.ts",
+    "src/server/ideasfile.ts",
+    "src/server/ids.ts",
+    "deploy/ideas/herdr-ideas.ts",
+    "deploy/ideas/SKILL.md",
+  ],
+  team: teamSetupFiles(),
+};
+
+/** The BAKED values a fingerprint hashes alongside the sources (decision 7): the absolute
+ *  paths the installer writes into its copies (the config/usage/settings files, the
+ *  node binary it bakes into the wrapper) and the data dir - so a changed node or config
+ *  key makes the piece stale even when every source byte is identical. */
+export function bakedFor(feature: "quota" | "ideas" | "team", ctx: Pick<Ctx, "home" | "configDir" | "bins"> & { claudeUsageFile?: string }): Record<string, string> {
+  if (feature === "quota") {
+    // [lc42] like install.sh and main.ts: ollama-usage.json and radius-usage.json are SIBLINGS of the
+    // configured claudeUsageFile (a custom directory moves all three), not a hardcoded ~/.cache path
+    const claude = ctx.claudeUsageFile ?? `${ctx.home}/.cache/herdr-webui/claude-usage.json`;
+    const dir = dirname(claude);
+    return {
+      config: `${ctx.configDir}/config.json`,
+      claude,
+      ollama: `${dir}/ollama-usage.json`,
+      radius: `${dir}/radius-usage.json`,
+      settings: `${ctx.configDir}/settings.json`,
+      node: ctx.bins.node ?? process.execPath,
+    };
+  }
+  if (feature === "ideas") {
+    return {
+      node: ctx.bins.node ?? process.execPath,
+      data: `${ctx.home}/.local/share/herdr-webui/ideas`,
+    };
+  }
+  return { data: `${ctx.home}/.local/share/herdr-team-setup` };
+}

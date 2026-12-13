@@ -1,7 +1,8 @@
 // SPIKE (throwaway): unit tests of the usage parsers and the usage protocol messages.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeWindows, parseClaudeOauthUsage, parseClaudeUsage, parseOllamaBalance, parseOllamaUsageFile, toOllamaFile, type OllamaUsage } from "./usage.ts";
+import { readFileSync } from "node:fs";
+import { mergeWindows, parseClaudeOauthUsage, parseClaudeUsage, parseOllamaBalance, parseOllamaUsageFile, parseRadiusReading, parseRadiusUsageFile, toOllamaFile, type OllamaUsage, type RadiusFile } from "./usage.ts";
 import { parseClientMsg, type ClientMsg } from "./protocol.ts";
 import type { Usage } from "./usage.ts";
 
@@ -351,4 +352,232 @@ test("toOllamaFile: undefined for every non-ok state", () => {
   ] as OllamaUsage[]) {
     assert.equal(toOllamaFile(u), undefined, `refused: ${u.state}`);
   }
+});
+
+// --- radius (lc42 T1): the three billing bodies and `radius-usage.json` -------------------------
+// The fixture is the redacted real response triple (`.herdr-team/reports/radius-usage-fixture.json`,
+// copied verbatim: no real id or key ever enters a test).
+
+const RADIUS_FIXTURE = JSON.parse(readFileSync(new URL("./radius-fixture.json", import.meta.url), "utf8")) as { context: unknown; membership: unknown; balance: unknown };
+const RADIUS_FIXTURE_ANY = RADIUS_FIXTURE as unknown as Record<string, any>;
+const RADIUS_NOW = Date.parse("2026-12-12T12:00:00Z"); // inside the fixture's period
+const RADIUS_PERIOD_END = Date.parse("2027-01-12T09:05:14.876Z");
+const D_MS = 86_400_000;
+
+/** a fresh deep copy of the fixture's membership body, for the rejection rows */
+const radiusMembership = (): any => JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.membership));
+const radiusReading = (membership: unknown, context: unknown = RADIUS_FIXTURE_ANY.context, balance: unknown = RADIUS_FIXTURE_ANY.balance): { context: unknown; membership: unknown; balance: unknown } => ({ context, membership, balance });
+
+test("parseRadiusReading: the fixture's three bodies (allowance 114, used 0, overflow off, balance 0)", () => {
+  const r = parseRadiusReading(RADIUS_FIXTURE, RADIUS_NOW);
+  assert.deepEqual(r, {
+    checkedAt: RADIUS_NOW, periodEnd: RADIUS_PERIOD_END, allowance: 114, used: 0, overflow: false, available: 0,
+    tierModels: radiusMembership().tiers[2].model_ids as readonly string[], // the seat's tier_3 list
+  });
+  assert.ok(r!.tierModels.includes("claude-opus-5-5"));
+  assert.ok(r!.tierModels.includes("glm-5.3"));
+});
+
+test("parseRadiusReading: two seats for actor.principal_id are unusable", () => {
+  const m = radiusMembership();
+  m.seats.push(JSON.parse(JSON.stringify(m.seats[0]))); // a second seat for the same principal
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusReading: no seat for actor.principal_id is unusable", () => {
+  const m = radiusMembership();
+  m.seats[0].principal_id = "usr_SOMEBODY_ELSE";
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+  // a context/membership principal mismatch has the same effect
+  const c = JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.context));
+  c.actor.principal_id = "usr_SOMEBODY_ELSE";
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), c), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusReading: allowance 0, NaN or a non-number is unusable", () => {
+  for (const allowance of [0, Number.NaN, -1, "114", null, undefined]) {
+    const m = radiusMembership();
+    m.seats[0].allowance = allowance;
+    assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, `allowance ${String(allowance)}`);
+  }
+});
+
+test("parseRadiusReading: a negative, NaN or non-number used is unusable", () => {
+  for (const used of [-0.01, Number.NaN, "0", null, undefined]) {
+    const m = radiusMembership();
+    m.seats[0].used = used;
+    assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, `used ${String(used)}`);
+  }
+});
+
+test("parseRadiusReading: a period end in the past or more than 32 days away is unusable", () => {
+  assert.equal(parseRadiusReading(RADIUS_FIXTURE, RADIUS_PERIOD_END + 1000), undefined, "the period already ended");
+  assert.equal(parseRadiusReading(RADIUS_FIXTURE, RADIUS_PERIOD_END - 33 * D_MS), undefined, "further than the 32 day cap");
+  assert.ok(parseRadiusReading(RADIUS_FIXTURE, RADIUS_PERIOD_END - 31 * D_MS), "exactly inside the cap");
+  const m = radiusMembership();
+  m.membership.current_period_end = "not-a-date";
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, "a garbage date");
+  m.membership.current_period_end = "2027-01-12"; // a bare date, not a strict ISO date-time
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusReading: a tier list with more than 64 model ids is unusable", () => {
+  const m = radiusMembership();
+  m.tiers[2].model_ids = Array.from({ length: 65 }, (_, k) => `model-${k}`);
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+  m.tiers[2].model_ids = Array.from({ length: 64 }, (_, k) => `model-${k}`);
+  assert.ok(parseRadiusReading(radiusReading(m), RADIUS_NOW), "exactly 64 is fine");
+});
+
+test("[lc42 fix] parseRadiusReading: a tier model id over 128 chars, empty or unprintable is unusable", () => {
+  const m = radiusMembership();
+  m.tiers[2].model_ids = ["x".repeat(129)];
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, "129 chars");
+  m.tiers[2].model_ids = ["x".repeat(128), "glm-5.3"];
+  assert.ok(parseRadiusReading(radiusReading(m), RADIUS_NOW), "exactly 128 is fine");
+  for (const id of ["", " ", "a b", "a\nb", "ä", "a\tb"]) {
+    const mm = radiusMembership();
+    mm.tiers[2].model_ids = ["glm-5.3", id];
+    assert.equal(parseRadiusReading(radiusReading(mm), RADIUS_NOW), undefined, `id ${JSON.stringify(id)}`);
+  }
+});
+
+test("[lc42 fix] parseRadiusReading: a reading whose serialised file form exceeds the 8 KiB cap is unusable", () => {
+  const m = radiusMembership();
+  // 64 legal ids of 128 chars: within every per-id cap, over the file cap once serialised
+  m.tiers[2].model_ids = Array.from({ length: 64 }, () => "m".repeat(128));
+  const over = parseRadiusReading(radiusReading(m), RADIUS_NOW);
+  assert.ok(over === undefined || JSON.stringify(over).length > 8 * 1024, "the row is really over the cap");
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, "never a reading the writer could not persist");
+  m.tiers[2].model_ids = Array.from({ length: 60 }, () => "m".repeat(128));
+  const under = parseRadiusReading(radiusReading(m), RADIUS_NOW);
+  assert.ok(under !== undefined, "under the cap: fine");
+  assert.ok(JSON.stringify(under).length <= 8 * 1024);
+});
+
+test("[lc42 branch fix] parseRadiusReading: the size bound includes the writer's trailing newline (8191 in, 8192 out)", () => {
+  // the exact serialised length of the parsed reading (the source's own key order)
+  const lenOf = (ids: readonly string[]): number => JSON.stringify({ checkedAt: RADIUS_NOW, periodEnd: RADIUS_PERIOD_END, allowance: 114, used: 0, overflow: false, available: 0, tierModels: ids }).length;
+  const idsFor = (t: number): string[] => {
+    // n-1 fixed 128-char ids plus ONE tunable id: contiguous length coverage, any target reachable
+    for (let n = 1; n <= 64; n++) {
+      const fixed = Array.from({ length: n - 1 }, () => "m".repeat(128));
+      for (let k = 1; k <= 128; k++) {
+        const ids = [...fixed, "m".repeat(k)];
+        if (lenOf(ids) === t) return ids;
+      }
+    }
+    throw new Error(`no id fixture hits ${t}`);
+  };
+  // the writer appends "\n": length+1 bytes on disk, and the readers refuse > 8192 bytes
+  const ok = radiusMembership();
+  ok.tiers[2].model_ids = idsFor(8191);
+  const r = parseRadiusReading(radiusReading(ok), RADIUS_NOW);
+  assert.ok(r !== undefined, "exactly 8191 chars (+ newline = 8192 bytes): persistable");
+  assert.equal(lenOf(r!.tierModels as readonly string[]), 8191, "the row is exactly at the boundary");
+  const bad = radiusMembership();
+  bad.tiers[2].model_ids = idsFor(8192);
+  assert.equal(parseRadiusReading(radiusReading(bad), RADIUS_NOW), undefined, "8192 chars (+ newline = 8193 bytes): over the reader's 8 KiB cap, refused");
+});
+
+test("parseRadiusReading: extra nesting is refused", () => {
+  const m = radiusMembership();
+  m.membership = { membership: m.membership }; // one level too deep
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+  const b = JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.balance));
+  b.balance = { balance: b.balance };
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), RADIUS_FIXTURE_ANY.context, b), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusReading: an own __proto__ key is refused", () => {
+  const c = JSON.parse('{"actor":{"principal_id":"usr_REDACTED","principal_kind":"user"},"__proto__":{"x":1}}');
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), c), RADIUS_NOW), undefined);
+  const m = radiusMembership();
+  Object.defineProperty(m, "__proto__", { value: { x: 1 }, enumerable: true }); // an own __proto__ key, as JSON.parse makes
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusReading: a seat tier that does not link into tiers, garbage shapes and non-numbers never throw", () => {
+  const m = radiusMembership();
+  m.seats[0].tier = "tier_9";
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, "no such tier");
+  for (const bad of [
+    {}, { context: null, membership: null, balance: null }, { context: 5, membership: "x", balance: [] },
+    { context: {}, membership: {}, balance: {} }, { context: { actor: {} }, membership: radiusMembership(), balance: RADIUS_FIXTURE_ANY.balance },
+    null, undefined, 5, "x",
+  ] as unknown[]) {
+    assert.equal(parseRadiusReading(bad as never, RADIUS_NOW), undefined, `refused: ${JSON.stringify(bad)}`);
+    assert.equal(parseRadiusReading(bad as never, Number.NaN), undefined, "a NaN now refuses too");
+  }
+  // a negative or NaN pay-as-you-go balance is unusable
+  const b = JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.balance));
+  b.balance.available = -1;
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), RADIUS_FIXTURE_ANY.context, b), RADIUS_NOW), undefined);
+  b.balance.available = Number.NaN;
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), RADIUS_FIXTURE_ANY.context, b), RADIUS_NOW), undefined);
+});
+
+test("parseRadiusUsageFile: round-trips a reading and ignores extra keys", () => {
+  const r = parseRadiusReading(RADIUS_FIXTURE, RADIUS_NOW)!;
+  const file = JSON.parse(JSON.stringify(r));
+  assert.deepEqual(parseRadiusUsageFile(file), r, "round-trip");
+  assert.deepEqual(parseRadiusUsageFile({ ...file, extra: "later" }), r, "extra keys are ignored (the writer may add fields)");
+  assert.ok(JSON.stringify(file).length <= 8 * 1024, "the fixture's file is well under the 8 KiB cap");
+});
+
+test("parseRadiusUsageFile: refuses wrong shapes, a past or capped periodEnd, > 64 models and > 8 KiB of JSON", () => {
+  const r = parseRadiusReading(RADIUS_FIXTURE, RADIUS_NOW)!;
+  const file = (o: object): unknown => JSON.parse(JSON.stringify({ ...r, ...o }));
+  for (const bad of [
+    undefined, null, 5, "x", [], {},
+    file({ checkedAt: 0 }), file({ checkedAt: Number.NaN }), file({ checkedAt: "1" }),
+    file({ periodEnd: r.checkedAt - 1 }), // a period cannot end before its reading
+    file({ periodEnd: r.checkedAt + 33 * D_MS }), // further than 32 days after the reading
+    file({ allowance: 0 }), file({ allowance: Number.NaN }), file({ used: -1 }), file({ used: Number.NaN }),
+    file({ overflow: "false" }), file({ available: -0.01 }), file({ available: Number.NaN }),
+    file({ tierModels: {} }), file({ tierModels: ["ok", 5] }), file({ tierModels: ["ok", null] }),
+    file({ tierModels: Array.from({ length: 65 }, (_, k) => `model-${k}`) }), // > 64 entries
+    JSON.parse('{"checkedAt":1,"periodEnd":2,"allowance":3,"used":0,"overflow":false,"available":0,"tierModels":[],"__proto__":{}}'),
+  ]) {
+    assert.equal(parseRadiusUsageFile(bad), undefined, `refused: ${JSON.stringify(bad)?.slice(0, 120) ?? String(bad)}`);
+  }
+  // > 8 KiB-worth of models: 64 legal entries whose JSON alone exceeds the cap
+  const big = file({ tierModels: Array.from({ length: 64 }, (_, k) => `model-${k}-${"x".repeat(200)}`) });
+  assert.ok(JSON.stringify(big).length > 8 * 1024, "the row is really over the cap");
+  assert.equal(parseRadiusUsageFile(big), undefined);
+  // a hostile live object (a throwing getter, a circular shape) never throws
+  const evil: Record<string, unknown> = {};
+  Object.defineProperty(evil, "tierModels", { get() { throw new Error("boom"); }, enumerable: true });
+  assert.doesNotThrow(() => { assert.equal(parseRadiusUsageFile(evil), undefined); });
+  const circular: Record<string, unknown> = { checkedAt: 1, periodEnd: 2, allowance: 3, used: 0, overflow: false, available: 0, tierModels: [] };
+  circular.tierModels = circular as never;
+  assert.doesNotThrow(() => { assert.equal(parseRadiusUsageFile(circular), undefined); });
+});
+
+test("parseRadiusReading: a RadiusFile type check (the file fields are the reading's)", () => {
+  const r: RadiusFile = parseRadiusReading(RADIUS_FIXTURE, RADIUS_NOW)!;
+  assert.equal(typeof r.checkedAt, "number");
+  assert.equal(Array.isArray(r.tierModels), true);
+  assert.equal(parseRadiusUsageFile(undefined), undefined);
+});
+
+test("parseRadiusReading: a membership that is not active, or a currency that is not USD, is unusable", () => {
+  const m = radiusMembership();
+  m.membership.status = "past_due";
+  assert.equal(parseRadiusReading(radiusReading(m), RADIUS_NOW), undefined, "status past_due");
+  const m2 = radiusMembership();
+  delete (m2.membership as Record<string, unknown>).status;
+  assert.equal(parseRadiusReading(radiusReading(m2), RADIUS_NOW), undefined, "status missing");
+  const m3 = radiusMembership();
+  m3.membership.status = 5;
+  assert.equal(parseRadiusReading(radiusReading(m3), RADIUS_NOW), undefined, "status not a string");
+  const m4 = radiusMembership();
+  m4.currency = "EUR";
+  assert.equal(parseRadiusReading(radiusReading(m4), RADIUS_NOW), undefined, "a membership currency that is not USD");
+  const b = JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.balance));
+  b.currency = "EUR";
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), RADIUS_FIXTURE_ANY.context, b), RADIUS_NOW), undefined, "a balance currency that is not USD");
+  const b2 = JSON.parse(JSON.stringify(RADIUS_FIXTURE_ANY.balance));
+  delete b2.currency;
+  assert.equal(parseRadiusReading(radiusReading(radiusMembership(), RADIUS_FIXTURE_ANY.context, b2), RADIUS_NOW), undefined, "no balance currency");
 });

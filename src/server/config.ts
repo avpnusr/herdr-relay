@@ -23,13 +23,14 @@ export interface Config {
   ollamaKeyFile?: string; // SPIKE usage meters: unset = the Ollama meter stays unconfigured, no network
   claudeUsageFile: string; // SPIKE usage meters: the pi extension's cache file the server reads
   claudeCredentialsFile?: string; // [lc38] the Claude OAuth credentials file the poller reads; unset = the poll is off
+  radiusKeyFile?: string; // [lc42] the Radius API key file (the key ONLY) the radius poller reads; unset = the radius poll is off
   pushSubject?: string; // push spec: VAPID sub claim, https: or mailto:; default = the first https: origin
   teamSetupDir?: string; // start team spec: the herdr-team-setup checkout; absent = the feature is off
   teamAgentCap: number; // start team spec: running agents counted with the new team and its lead; 0 = the resource guard is off
 }
 
 const KEYS = ["port", "host", "allowExternalBind", "allowedOrigins", "allowedHosts", "herdrBin", "cookieSecure",
-  "sessionNamePrefix", "alertIgnoreSessions", "containers", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "claudeCredentialsFile", "pushSubject",
+  "sessionNamePrefix", "alertIgnoreSessions", "containers", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "claudeCredentialsFile", "radiusKeyFile", "pushSubject",
   "teamSetupDir", "teamAgentCap"];
 const SESSION_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const HOST_RE = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?$/;
@@ -125,6 +126,8 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
   if (typeof claudeUsageFile !== "string" || !isAbsolute(claudeUsageFile)) fail("claudeUsageFile", "must be an absolute path");
   const claudeCredentialsFile = get("claudeCredentialsFile", undefined);
   if (claudeCredentialsFile !== undefined && (typeof claudeCredentialsFile !== "string" || !isAbsolute(claudeCredentialsFile))) fail("claudeCredentialsFile", "must be an absolute path");
+  const radiusKeyFile = get("radiusKeyFile", undefined);
+  if (radiusKeyFile !== undefined && (typeof radiusKeyFile !== "string" || !isAbsolute(radiusKeyFile))) fail("radiusKeyFile", "must be an absolute path");
   const pushSubject = get("pushSubject", undefined);
   const teamSetupDir = get("teamSetupDir", undefined);
   if (teamSetupDir !== undefined) {
@@ -148,6 +151,7 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
     herdrBin, cookieSecure, sessionNamePrefix, alertIgnoreSessions, ...(containers !== undefined ? { containers } : {}), sessionPath, systemdRunBin, systemctlBin,
     ollamaKeyFile: ollamaKeyFile as string | undefined, claudeUsageFile: claudeUsageFile as string,
     claudeCredentialsFile: claudeCredentialsFile as string | undefined,
+    radiusKeyFile: radiusKeyFile as string | undefined,
     pushSubject: pushSubject as string | undefined,
     teamSetupDir: teamSetupDir as string | undefined, teamAgentCap,
   };

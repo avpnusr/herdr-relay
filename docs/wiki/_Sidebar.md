@@ -3,6 +3,7 @@
 **Start here**
 
 - [Install](Install.md)
+- [Setup wizard](Setup-wizard.md)
 - [First login and the phone app](First-login-and-phone.md)
 - [FAQ](FAQ.md)
 
@@ -32,6 +33,7 @@
 
 **Reference**
 
+- [Backup and restore](Backup-and-restore.md)
 - [Configuration reference](Configuration-reference.md)
 - [Security model](Security-model.md)
 - [Troubleshooting](Troubleshooting.md)

@@ -21,19 +21,20 @@ You see every session, every tab and every pane with the state of the agent in i
 
 ## Quick start
 
-1. Get the code and build it: `git clone <your clone URL> herdr-webui && cd herdr-webui`, then `npm ci --ignore-scripts && npm run build`.
-2. Create your login token: `node src/server/main.ts init` prints it **once**. Put it into a password manager.
-3. Create `~/.config/herdr-webui/config.json` containing `{ "cookieSecure": false }` (plain `http://`, for a first look only), run `node src/server/main.ts`, open `http://127.0.0.1:8787` and sign in with the token. The service refuses to start without a config file.
+1. Get the code: `git clone <your clone URL> herdr-webui && cd herdr-webui`.
+2. Run the setup wizard: `deploy/setup.sh`. It asks what you want, prints one plan, installs it and shows your login token **once** (put it into a password manager). Later, `deploy/setup.sh update` brings the install up to date and `deploy/setup.sh status` shows what is installed. Details: [Setup wizard](Setup-wizard.md).
+3. Open `http://127.0.0.1:8787` and sign in with the token.
 4. For a phone: put HTTPS in front of the service, open the address on the phone and add the app to the Home Screen.
 5. Optional: in **Settings > Notifications** switch on the alerts.
 
-The full steps (systemd unit, HTTPS, updating) are on [Install](Install.md).
+Prefer to do every step yourself (build, token, config, service)? The manual path is under "By hand" on [Install](Install.md). The full steps (systemd unit, HTTPS, updating) are there too.
 
 ## Where to find what
 
 **Start here**
 
-- [Install](Install.md): requirements, quick start, the service, HTTPS, updating.
+- [Install](Install.md): requirements, the wizard, doing it by hand, the service, HTTPS, updating.
+- [Setup wizard](Setup-wizard.md): `deploy/setup.sh` install, update, status and adopt; every option, consent token and exit code.
 - [First login and the phone app](First-login-and-phone.md): the token, the Home Screen app, phone tips.
 - [FAQ](FAQ.md): short answers to the first questions.
 
@@ -60,6 +61,7 @@ The full steps (systemd unit, HTTPS, updating) are on [Install](Install.md).
 
 **Reference**
 
+- [Backup and restore](Backup-and-restore.md): one encrypted file with the configuration, the login and the settings, to move the service to a new host.
 - [Configuration reference](Configuration-reference.md) · [Security model](Security-model.md) · [Troubleshooting](Troubleshooting.md) · [Known limits and untested cases](Known-limits-and-untested-cases.md) · [Development and testing](Development-and-testing.md)
 
 ## Words used in this guide
@@ -113,5 +115,6 @@ A session that runs inside a rootless Podman container with no network of its ow
 ## See also
 
 - [Install](Install.md)
+- [Setup wizard](Setup-wizard.md)
 - [First login and the phone app](First-login-and-phone.md)
 - [FAQ](FAQ.md)

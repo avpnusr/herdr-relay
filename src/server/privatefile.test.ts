@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readPrivateFile, writePrivateFile } from "./privatefile.ts";
+import { readPrivateBuffer, readPrivateFile, writePrivateFile } from "./privatefile.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
@@ -108,4 +108,26 @@ test("an existing file keeps its old content when the temp cannot be created", (
     chmodSync(d, 0o700);
   }
   assert.equal(readFileSync(join(d, "x.json"), "utf8"), "old");
+});
+
+test("readPrivateBuffer returns the bytes unchanged (non-UTF-8 included)", () => {
+  const d = tmp();
+  const raw = Buffer.from([0x68, 0x69, 0xff, 0x00, 0x80, 0xfe, 0x0a]);
+  writeFileSync(join(d, "bin"), raw);
+  const r = readPrivateBuffer(join(d, "bin"), 100);
+  assert.ok(r.ok);
+  assert.ok(r.data.equals(raw));
+});
+
+test("readPrivateBuffer refuses a symlink", () => {
+  const d = tmp();
+  writeFileSync(join(d, "real"), "hello");
+  symlinkSync(join(d, "real"), join(d, "link"));
+  assert.deepEqual(readPrivateBuffer(join(d, "link"), 100), { ok: false, reason: "not a regular file" });
+});
+
+test("readPrivateBuffer refuses a too large file", () => {
+  const d = tmp();
+  writeFileSync(join(d, "big"), "x".repeat(11));
+  assert.deepEqual(readPrivateBuffer(join(d, "big"), 10), { ok: false, reason: "too large" });
 });

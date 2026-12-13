@@ -138,6 +138,8 @@ export interface MountInput {
   claudeTokenFile: string;
   /** [lc38] the Claude OAuth credentials file the usage poller reads; its DIRECTORY is a protected tree too (a non-default path must never be mounted) */
   claudeCredentialsFile?: string;
+  /** [lc42] the Radius API key file the usage poller reads; same rule: its DIRECTORY is a protected tree, never exempt */
+  radiusKeyFile?: string;
   piAgentFrom: string;
   /** [lc40] T4] the configured teamSetupDir (team entries only): mounts row 13 ro at /opt/hw/team, realpath'd, LAST. */
   teamDir?: string;
@@ -190,6 +192,8 @@ export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: 
     const protectedTrees: Array<[string, boolean]> = [`${homeReal}/.ssh`, `${homeReal}/.claude`, `${homeReal}/.config`, i.keyDir, join(i.claudeTokenFile, ".."), dataReal].map((t) => [t, true]);
     // [lc38] the credentials DIRECTORY never benefits from the product-source exemption: a file configured inside an own source would be mounted into every container
     if (i.claudeCredentialsFile !== undefined) protectedTrees.push([join(i.claudeCredentialsFile, ".."), false]);
+    // [lc42] the Radius key file's directory: never exempt either (a key file configured inside an own source would be mounted into every container)
+    if (i.radiusKeyFile !== undefined) protectedTrees.push([join(i.radiusKeyFile, ".."), false]);
     for (const [t, mayExempt] of protectedTrees) {
       const tReal = await realOf(t);
       const exempt = mayExempt && isExempt(src); // the product's own container-assets sources (the exact realpaths above)

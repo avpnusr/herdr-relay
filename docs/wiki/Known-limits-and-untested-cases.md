@@ -29,6 +29,43 @@ Feature page: [Usage and quota](Usage-and-quota.md).
 - A waiting agent shows the status line "Waiting for Claude quota until ...".
 - A usage alert needs a fresh reading; one older than 6 hours never alerts.
 
+## Provider failover (Radius)
+
+Feature page: [Usage and quota](Usage-and-quota.md). Live check: [docs/live-provider-failover.md](../live-provider-failover.md).
+
+**Not tried yet**
+
+- A real switch of a running agent to Radius and back (the unit tests cover the decision, the live check is the owner's step).
+- The cost of a real switch: the first turn on Radius is uncached, so an Opus session with 800k tokens of context costs about 4 USD.
+- What the pi status line and the notification look like during a real switch.
+- A whole team switching at once (every twin session switches at its next turn, on the same reading).
+- A switch back home while a tool loop is running (the switch home happens at the first turn of a prompt).
+
+**Good to know**
+
+- The switch needs pi to support `setModel` from `turn_start` (verified with pi 1.10.0). An older pi keeps the wait instead of the switch.
+- A Radius answer carries **no rate-limit headers**, so the plan credit comes from the Radius billing API, not from the reply. The numbers are the credit of the seat (a heavy tier seat) on the monthly billing date; unused credit does not carry over.
+- The model ids that exist on Radius today are `claude-opus-5-5`, `claude-sonnet-5-5`, `glm-5.3`, `glm-5.3-flash` (the same id on both providers). There is no cross-model fallback (never Opus to Sonnet).
+- A reading older than 15 minutes is unknown: no agent moves **to** Radius, and an agent that is already on Radius keeps running.
+- The Radius credit is only one window: it resets monthly, not every 5 hours. A session on Radius with **Stay on the other provider** can stay there for weeks.
+- With the pay-as-you-go overflow off, the loss of a switch is bounded by the plan you paid for.
+
+## Backup and restore
+
+Feature page: [Backup and restore](Backup-and-restore.md).
+
+**Not tried yet**
+
+- A restore onto a real second host and a real move of the service.
+- A backup written to a FAT or exFAT USB stick (the code has a fallback for file systems without hard links, tested with a fake error only).
+- A restore with a config directory that is a symlink managed by a dotfile tool, on a real machine.
+- An archive close to the limits (64 MiB).
+
+**Good to know**
+
+- The Claude credentials are never in the backup: log in to Claude again on the new host.
+- A key file that lives outside the config directory is restored only when it already exists on the new host.
+
 ## Push alerts, snooze and quiet hours
 
 Feature page: [Notifications and activity](Notifications-and-activity.md).

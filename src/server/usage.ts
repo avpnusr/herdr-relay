@@ -6,11 +6,12 @@
 // Units: Ollama checkedAt = epoch ms; Claude updatedAt = epoch s (see src/shared/usage.ts).
 import { closeSync, fchmodSync, fstatSync, openSync, readSync, constants as fsConstants } from "node:fs";
 import { basename, dirname } from "node:path";
-import { parseClaudeUsage, parseOllamaBalance, toOllamaFile, type ClaudeUsage, type OllamaUsage, type Usage } from "../shared/usage.ts";
+import { parseClaudeUsage, parseOllamaBalance, parseRadiusUsageFile, toOllamaFile, type ClaudeUsage, type OllamaUsage, type RadiusUsage, type Usage } from "../shared/usage.ts";
 import { createClaudePoller, type ClaudePoller } from "./claudepoll.ts";
-import { ollamaNear } from "../shared/quotaguard.ts";
+import { createRadiusPoller, type RadiusPoller } from "./radiuspoll.ts";
+import { ollamaNear, radiusNear, RADIUS_STALE_MS } from "../shared/quotaguard.ts";
 import { boundedFetch, tlsVerificationDisabled, type BoundedResponse } from "./boundedfetch.ts";
-import { writePrivateFile } from "./privatefile.ts";
+import { readPrivateFile, writePrivateFile } from "./privatefile.ts";
 
 const OLLAMA_BASE = "https://ollama.com"; // hardcoded: the key must never be sent anywhere else
 const FETCH_INTERVAL_MS = 5 * 60_000; // the far poll cadence
@@ -23,6 +24,7 @@ const KEY_MAX = 4 * 1024;
 const CLAUDE_MAX = 8 * 1024;
 const CLAUDE_POLL_MS = 10_000;
 const CLAUDE_STALE_S = 6 * 3600;
+// [lc42 branch fix] RADIUS_STALE_MS now comes from src/shared/quotaguard.ts (one source with the guard and the web)
 const RETRY_AFTER_CAP_S = 600; // a hostile Retry-After cannot silence us for longer
 
 export interface UsageService {
@@ -46,6 +48,9 @@ export function createUsageService(o: {
   tickMs?: number; // the poll tick; tests inject, production 15 s
   claudeCredentialsFile?: string; // [lc38] unset = no Claude poller at all (no request, no read, no log)
   claudePollSeams?: { url?: string; fetchFn?: typeof fetch; random?: () => number; tickMs?: number; timeoutMs?: number }; // TEST ONLY: never fed from config
+  radiusKeyFile?: string; // [lc42] unset = no Radius poller at all (no request, no read, no log)
+  radiusUsageFile?: string; // [lc42] where the reading is written and read back for the guard (dirname(claudeUsageFile)/radius-usage.json)
+  radiusPollSeams?: { url?: string; fetchFn?: typeof fetch; random?: () => number; tickMs?: number; timeoutMs?: number }; // TEST ONLY: never fed from config
 }): UsageService {
   const now = o.now ?? Date.now;
   const base = o.ollamaBaseUrl ?? OLLAMA_BASE;
@@ -54,9 +59,18 @@ export function createUsageService(o: {
   let ollama: OllamaUsage = { state: "unconfigured" };
   let claude: ClaudeUsage = { state: "unconfigured" };
   let claudePoll: Usage["claudePoll"]; // undefined while the poll is off (or has not reported yet)
+  let radius: RadiusUsage | undefined = o.radiusUsageFile === undefined ? undefined : { state: "unconfigured" }; // [lc42] absent while the radius file is not wired
+  let radiusPoll: Usage["radiusPoll"]; // [lc42] undefined while the poll is off (or has not reported yet)
+  let lastRadiusFile: ReturnType<typeof parseRadiusUsageFile>; // the last parsed reading, for the poller's near() callback
   // checkedAt stays out of the change test (like Ollama's): a repeated state must not push to every client
   const payloadOf = (u: Usage): string =>
-    JSON.stringify({ ollama: { ...u.ollama, checkedAt: undefined }, claude: u.claude.state === "unconfigured" ? u.claude : { ...u.claude, updatedAt: undefined }, claudePoll: u.claudePoll === undefined ? undefined : { state: u.claudePoll.state } });
+    JSON.stringify({
+      ollama: { ...u.ollama, checkedAt: undefined },
+      claude: u.claude.state === "unconfigured" ? u.claude : { ...u.claude, updatedAt: undefined },
+      claudePoll: u.claudePoll === undefined ? undefined : { state: u.claudePoll.state },
+      radius: u.radius, // [lc42 branch fix] checkedAt STAYS in the pushed payload: a same-numbers rewrite with a newer reading pushes (an open page ages the real checkedAt)
+      radiusPoll: u.radiusPoll === undefined ? undefined : { state: u.radiusPoll.state },
+    });
   // the initial state is "already known": the first push is the first real reading
   let lastPush = payloadOf({ ollama, claude });
   let inFlight = false;
@@ -72,11 +86,27 @@ export function createUsageService(o: {
   let cacheDirModeFixed = false; // the 0700 fix runs once, after the first successful write
 
   const maybePush = (): void => {
-    const u: Usage = { ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}) };
+    const u: Usage = { ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}), ...(radius !== undefined ? { radius } : {}), ...(radiusPoll !== undefined ? { radiusPoll } : {}) };
     const p = payloadOf(u);
     if (p === lastPush) return;
     lastPush = p;
     for (const cb of [...subs]) cb(u);
+  };
+  // [lc42] the last parsed radius file, for the poller's near() callback (the 60 s cadence)
+  const readRadiusNow = (): void => {
+    if (o.radiusUsageFile === undefined) return;
+    const r = readPrivateFile(o.radiusUsageFile, 8 * 1024, { requireUid: process.getuid?.() });
+    if (!r.ok) {
+      if (r.reason === "missing") { radius = { state: "unconfigured" }; maybePush(); } // the normal first state
+      return; // unsafe or unreadable: the last state stands
+    }
+    let raw: unknown;
+    try { raw = JSON.parse(r.text); } catch { return; } // a corrupt file keeps the last state
+    const p = parseRadiusUsageFile(raw);
+    if (p === undefined) return;
+    lastRadiusFile = p;
+    radius = { state: now() - p.checkedAt > RADIUS_STALE_MS ? "stale" : "ok", checkedAt: p.checkedAt, periodEnd: p.periodEnd, allowance: p.allowance, used: p.used, overflow: p.overflow, available: p.available };
+    maybePush();
   };
   // open ONCE with O_NOFOLLOW|O_NONBLOCK and fstat THAT fd: no lstat/open or stat/read
   // swap window - what was checked is what is read (like settingsstore after 64eaf94)
@@ -284,8 +314,36 @@ export function createUsageService(o: {
     ...seams, // exactly the five test seams: a wider object can never override the poller's wiring
   });
 
+  // [lc42] the Radius poller: its own timer and limits, wired like the Claude one. A fresh
+  // write is picked up at once by readRadiusNow (NEVER a fetch: the poller owns its cadence).
+  // The near() callback (the 60 s cadence) derives from the last parsed file and the guard
+  // percent — the SAME percent source the Ollama near logic uses (guardPercent from main.ts).
+  const safeCheckRadius = (): void => { try { readRadiusNow(); } catch { /* keep the last state */ } };
+  const rsm = o.radiusPollSeams;
+  const radiusSeams = {
+    ...(rsm?.url !== undefined ? { url: rsm.url } : {}),
+    ...(rsm?.fetchFn !== undefined ? { fetchFn: rsm.fetchFn } : {}),
+    ...(rsm?.random !== undefined ? { random: rsm.random } : {}),
+    ...(rsm?.tickMs !== undefined ? { tickMs: rsm.tickMs } : {}),
+    ...(rsm?.timeoutMs !== undefined ? { timeoutMs: rsm.timeoutMs } : {}),
+  };
+  const radiusPoller: RadiusPoller | undefined = o.radiusKeyFile === undefined || o.radiusUsageFile === undefined ? undefined : createRadiusPoller({
+    keyFile: o.radiusKeyFile,
+    radiusFile: o.radiusUsageFile,
+    log: o.log,
+    now,
+    onState: (state, checkedAt) => { radiusPoll = { state, checkedAt }; maybePush(); },
+    onWritten: safeCheckRadius,
+    near: () => {
+      const gp = o.guardPercent?.();
+      if (gp === undefined || lastRadiusFile === undefined) return false;
+      try { return radiusNear(lastRadiusFile, gp); } catch { return false; }
+    },
+    ...radiusSeams, // exactly the five test seams: a wider object can never override the poller's wiring
+  });
+
   return {
-    get: () => ({ ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}) }),
+    get: () => ({ ollama, claude, ...(claudePoll !== undefined ? { claudePoll } : {}), ...(radius !== undefined ? { radius } : {}), ...(radiusPoll !== undefined ? { radiusPoll } : {}) }),
     onChange(cb: (u: Usage) => void): () => void {
       subs.add(cb);
       return () => void subs.delete(cb);
@@ -302,10 +360,15 @@ export function createUsageService(o: {
         fetchOllama().catch(() => { inFlight = false; });
       }, o.tickMs ?? TICK_MS);
       ollamaTimer.unref();
-      claudeTimer = setInterval(safeCheckClaude, CLAUDE_POLL_MS);
+      claudeTimer = setInterval(() => {
+        safeCheckClaude();
+        safeCheckRadius(); // [lc42 fix] the same 10 s tick re-reads the radius file: a reading crosses the freshness bound on its own when the poller stops writing (no poke needed)
+      }, CLAUDE_POLL_MS);
       claudeTimer.unref();
       safeCheckClaude();
+      safeCheckRadius(); // [lc42] an existing radius-usage.json from a previous run is read at boot
       claudePoller?.start();
+      radiusPoller?.start();
       if (o.ollamaUsageFile !== undefined) {
         fetchOllama().catch(() => { inFlight = false; }); // a fresh server gives the guard a file within seconds, not 5 min
       }
@@ -316,9 +379,11 @@ export function createUsageService(o: {
       ollamaTimer = undefined;
       claudeTimer = undefined;
       claudePoller?.stop();
+      radiusPoller?.stop();
     },
     poke(): void {
       safeCheckClaude();
+      safeCheckRadius(); // [lc42] the file is re-read, but NO radius fetch: the poller owns its cadence
       fetchOllama().catch(() => { inFlight = false; }); // a throwing subscriber is never an unhandled rejection
     },
   };

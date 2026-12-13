@@ -359,7 +359,12 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
     // the fresh in-container config (A3): the bridge package, the claude ELF - never the owner's files
     // a PLAIN absolute path: pi 1.8/1.9 silently ignores a `file:` source (no claude-bridge models; measured, docs/spike-container-teams.md)
     // [lc40] T4] the packages by profile: solo [bridge, ollama], team adds intercom LAST (decision 5)
-    await fs.writeFile(join(tmp, ".pi", "agent", "settings.json"), JSON.stringify({ packages: packagesFor(i.team === true) }, null, 2), { mode: 0o600 });
+    // [lc41] pi >= 1.9.1 plays a first-run 'Pi to Radius' 3D intro and then pops a
+    // 'Select authentication method for Radius' MODAL that swallows the first keystrokes;
+    // it is guarded by radiusIntroShown (the owner's host settings carry the flag, but
+    // this settings.json is REBUILT on every container start) - so every solo AND team
+    // home marks the intro as shown.
+    await fs.writeFile(join(tmp, ".pi", "agent", "settings.json"), JSON.stringify({ packages: packagesFor(i.team === true), radiusIntroShown: true }, null, 2), { mode: 0o600 });
     await fs.writeFile(join(tmp, ".pi", "agent", "claude-bridge.json"), JSON.stringify({ provider: { pathToClaudeCodeExecutable: CLAUDE_MOUNT } }, null, 2), { mode: 0o600 });
     if (i.signing !== undefined) {
       const s = i.signing;

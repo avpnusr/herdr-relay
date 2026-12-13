@@ -12,7 +12,7 @@ fits, read the journal lines around the time of the problem; they name the event
 
 Jump to your area: [starting the service](#the-service-does-not-start) · [logging in](#logging-in-and-reaching-the-app) ·
 [sessions and terminals](#sessions-and-terminals) · [creating sessions](#creating-sessions-from-the-browser) · [usage meters](#usage-meters-and-the-quota-guard) ·
-[push](#push-notifications) · [container sessions](#container-sessions) · [tests](#tests).
+[push](#push-notifications) · [backup and restore](#backup-and-restore) · [container sessions](#container-sessions) · [tests](#tests).
 
 ### The service does not start
 
@@ -38,7 +38,7 @@ Jump to your area: [starting the service](#the-service-does-not-start) · [loggi
 | The browser shows `{"error":"misdirected"}` | the name you typed is not in `allowedOrigins` or `allowedHosts`, or the proxy rewrote `Host` | add the exact `https://` address; remove `header_up Host` (Caddy) or use `proxy_set_header Host $host;` (nginx); restart |
 | Sign in always says "Login failed." with the right token, and the journal has no `login_failed` line | the scheme, host or port in the browser differs from the `allowedOrigins` entry (for example the entry says `http://` and you use `https://`), so the login request is refused before the token is checked | make them match exactly; restart |
 | Login seems to work but you land on the login page again | on a plain-`http://` LAN address the browser may not keep a `Secure` cookie (`127.0.0.1` and `localhost` normally do; not verified in every browser) | use HTTPS, or `cookieSecure: false` **for a local test only** |
-| The phone cannot reach the page | the proxy is not allowed through the firewall, or `host` is still loopback | see [Install](Install.md#5-use-it-from-a-phone-https) |
+| The phone cannot reach the page | the proxy is not allowed through the firewall, or `host` is still loopback | see [Install](Install.md#6-use-it-from-a-phone-https) |
 | `ws_refused` with `why:"too many connections"` | 20 browser connections are already open | close old tabs |
 
 ### Sessions and terminals
@@ -89,16 +89,67 @@ herdr session delete <name>                                  # the leftover sess
 | The quota guard never waits | it fails open: no usage file, an old Ollama file (over 15 minutes), or no key file. Or the extension was installed after the pi started | restart the pi sessions; see [Usage and quota](Usage-and-quota.md) |
 | The guard switch has no effect | `settings.json` was edited by hand and is group- or world-writable, so the guard ignores it | let the service write the file |
 
+### The provider failover (Radius)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No Radius block in **Settings > Usage** ("Radius not configured: set `radiusKeyFile` in config.json") | no key file configured | set `radiusKeyFile` ([Configuration reference](Configuration-reference.md)); unset means no poll and no failover |
+| The journal has `radius_poll_state` with `"state":"no_key"` | the key file is missing, is not yours, is a link or a FIFO, is bigger than 4 KiB, is not mode `0600`, or its content is not a key (printable characters, no whitespace inside) | check the path in `config.json` and `chmod 600 <file>`; the poll reads the file on every attempt, so a fixed key works at the next poll (within about 5 minutes) |
+| The journal has `radius_poll_state` with `"state":"unauthorized"` | Radius answered 401 or 403 | each 401 or 403 in a row pauses the poll longer: 30 minutes, then 2 hours, then 6 hours. Check that the key is valid and can read the billing API, or unset `radiusKeyFile` |
+| The journal has `radius_poll_state` with `"state":"rate_limited"` | Radius answered 429 | the poll backs off (1, 2, 4 ... minutes, at most 30 minutes) and keeps the old reading; after 15 minutes that reading is too old and the guard stops moving agents to Radius |
+| The journal has `radius_poll_state` with `"state":"unavailable"` | the network failed, Radius answered 5xx or another client error, the answer was unreadable, or the usage file could not be written | the line `radius_poll_failed` names the reason (`network`, `bad_body`, `write`) or the HTTP status. A repeated identical failure is logged **once**, so a quiet journal does not mean a healthy poll: look at the `radius_poll_state` line |
+| An agent did **not** move to Radius although its provider is used up | one of: no `radiusKeyFile`; no Radius reading or an older one than 15 minutes; the model has no Radius twin (the same model id must exist on Radius); Radius has no plan credit left; the failover mode is **Do not switch**; the guard is off | the reading must be at most 15 minutes old; the **Radius** block in **Settings > Usage** shows the credit. The model ids that exist on Radius today are `claude-opus-5-5`, `claude-sonnet-5-5`, `glm-5.3`, `glm-5.3-flash` |
+| An agent stayed on Radius although its old provider has room again | the mode is **Stay on the other provider**; or you picked Radius by hand (the guard never moves that session back); or the old provider is not yet under (threshold - 2) % | pick the model back by hand, or use **Switch back when the quota resets**; the switch home happens at the first turn of a prompt |
+| The guard never reads the failover setting | `settings.json` was hand-edited and is group- or world-writable | let the service write the file |
+| The switch is visible but the agent still waits | the switch to Radius failed (no twin, or the model could not be set) | the guard stays where it is and waits as before; check the model id in pi |
+
 ### Push notifications
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | The settings row says push is not set up on the server | no `https:` entry in `allowedOrigins` and no `pushSubject` | add an https origin or set `pushSubject`; the journal says `push_unavailable` |
 | iPhone: "Add herdr to your Home Screen first, then open it from there" | a Safari tab cannot receive push | add it to the Home Screen and open it from there; iOS 16.4 or newer |
-| Push does not work at all | push needs HTTPS | [Install](Install.md#5-use-it-from-a-phone-https) |
+| Push does not work at all | push needs HTTPS | [Install](Install.md#6-use-it-from-a-phone-https) |
 | The row shows **Off** after it worked | iOS deleted the subscription | tap **Alerts** again. The app never re-subscribes by itself |
 | No alert although a session finished | you were looking at that tab (about the last minute), the wait before alerting (default 2 minutes), snooze, quiet hours, or the session matches `alertIgnoreSessions` | see [Notifications and activity](Notifications-and-activity.md) |
 | Alerts stopped after `rotate` and a restart | the push store is tied to the token and was emptied | subscribe again on each device |
+
+### The setup wizard
+
+The wizard's exit codes and what to do about each are in [Setup wizard](Setup-wizard.md#exit-codes). The usual causes:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `setup: another setup is running` | a second run holds the lock `~/.config/herdr-webui/.setup.lock` | wait for it to finish; the lock goes away when the run ends, also when it was killed |
+| `setup: ... must be a real directory of yours with mode 0700` | the config directory has other permissions or is a symlink | `chmod 700 ~/.config/herdr-webui`, or fix the link |
+| `setup: node: writable_dir` (or `relative_path_entry`, `forbidden_dir`) | the first `node` on your `PATH` sits in a directory others can write to, or `PATH` has a relative entry | fix the directory permissions or the `PATH`; the door never uses such a binary |
+| `--yes (or a non-TTY run) needs an existing login token or --token-file PATH` (exit 2) | an unattended install without a token | run `node src/server/main.ts init` once in a terminal, or add `--token-file PATH` |
+| `refused: ...` and exit 2 on an installed host after `install --yes --features X` | nothing new would be applied because the consent token of X is missing | add `--accept-risk <token>` (the text names it) |
+| `HERDR_WEBUI_CONFIG` is refused (exit 2) | `install`, `update` and `adopt` only work on `~/.config/herdr-webui` | unset it, or use a scratch `HOME` for a rehearsal (`status` and `--dry-run` accept it) |
+| `--token-file` is refused (exit 2) | the path is relative, its directory is missing or not a 0700 directory of yours, or the file already exists | create the directory with mode 0700 and pass a new file name |
+| exit 3 and `Failed:` in the report | a non-core feature failed, was skipped by a blocking check, or was dropped because its consent token was missing; or, after an `update`, the **final verification** failed (the service not active, another page served, no answer within the bounded poll, a changed token). The text is in the report | fix the cause and run `deploy/setup.sh install` again: it adds only what is missing |
+| `update` says the checkout has local changes | uncommitted files in the checkout | commit or stash them, or pass `--force` |
+| `update` refuses to pull: the remote is a local path, or differs from the recorded one, or `.git/config` sets something that can run a program | the hardened pull refuses it | use an `https://`, `ssh://` or `git://` remote, review `.git/config`, or pull by hand and pass `--no-pull` |
+| `status` says `staged` | an update was run with `--no-restart`, or you declined the restart question | restart the service (`systemctl --user restart herdr-webui`) or run the update again |
+| `update` prints `remote.origin.url changed since it was pinned: NOT re-pinned` | the remote URL differs from the one recorded in `install.json` and you did not pull (the pin is never changed silently; a pull is refused while the URL differs) | check the URL (`git remote get-url origin`), then `deploy/setup.sh update --no-pull --repin-remote` (the door skips the pull and the pin comparison for it) |
+| `update` stops with a loud finding that the login token changed | `token.hash` differs from the fingerprint recorded at install time: someone replaced it, **or** you ran `rotate` | if you ran `rotate`: `deploy/setup.sh update --accept-token-change`. If not, treat it as a security finding ([Security model](Security-model.md)) |
+| `update` reports a feature as missing and prints `install --features <id>` | the artifact the install recorded is gone | run that command; the update never reinstalls a missing feature itself |
+
+### Backup and restore
+
+| What you see | Likely cause | Do this |
+|---|---|---|
+| `wrong passphrase or damaged file` | the passphrase is wrong, or the file is damaged. The text is the same on purpose | try the passphrase again; copy the file again (check the size) |
+| `this backup is from a newer version` | the file was made by a newer build | update the checkout on this host |
+| `the service answers on port N: stop it first` | the service (or another program) listens on that port | `systemctl --user stop herdr-webui`; if it is another program, `--skip-service-check` |
+| `HERDR_WEBUI_CONFIG points elsewhere ...` | the variable is set, so the service would not find the restored files | unset it, or use `--dry-run` |
+| `existing files, use --force` | targets already exist | check the list; `--force` keeps `.pre-restore-<stamp>` copies of the old files |
+| `NOT restored: ... copy it by hand` in the output | a key file would sit outside the config directory and does not exist yet, or on a hidden path, or behind a symlink or a directory others can write | copy that file yourself |
+| `output exists, use --force` (backup) | the target file exists | choose another name or use `--force` |
+| `passphrase file must be a regular file of yours with mode 0600` | `--passphrase-file` points at a link, another owner or a wrong mode | `chmod 600` your own regular file |
+| a restore stopped half way | a write failed; nothing is rolled back | read the printed list of written files, fix the cause, run the same command again with `--force` |
+
+More: [Backup and restore](Backup-and-restore.md).
 
 ### Container sessions
 

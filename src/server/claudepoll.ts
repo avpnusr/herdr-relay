@@ -23,7 +23,7 @@ const RESET_OFFSETS_MS = [5_000, 35_000, 65_000]; // try n of a reset: each at l
 const RESET_REGISTER_UNTIL_MS = 70_000; // a reset is registered only until r + 70 s
 const RESET_KEEP_MS = 120_000; // every entry (tombstones too) is dropped after r + 120 s
 const RESET_MATCH_S = 60; // two resets this close are the same reset
-const PAUSE_MS = [30 * 60_000, 2 * 3_600_000, 6 * 3_600_000]; // 401/403, escalating
+export const PAUSE_MS = [30 * 60_000, 2 * 3_600_000, 6 * 3_600_000]; // 401/403, escalating (shared with the Radius poller)
 
 export interface ClaudePoller { start(): void; stop(): void; tick(): Promise<void> /* never rejects */ }
 export interface KnownReset { window: "5h" | "7d"; resetsAt: number /* epoch s */ }

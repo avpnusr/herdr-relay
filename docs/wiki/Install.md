@@ -1,6 +1,6 @@
 # Install
 
-> Get herdr-webui running on your Linux machine: build it, create your login token, run it as a service and (for a phone) put HTTPS in front of it.
+> Get herdr-webui running on your Linux machine: run the setup wizard (or do the steps by hand), create your login token, run it as a service and (for a phone) put HTTPS in front of it.
 
 ## What it is
 
@@ -25,7 +25,36 @@ and nothing is left behind). Check with `systemctl --user is-system-running`: it
 
 The runtime npm packages are only `ws`, `@xterm/xterm` and `web-push`. Everything else (Vite, Preact, TypeScript, Playwright) is a build or test tool.
 
-### 2. Get it, build it, create your login token
+### 2. The setup wizard (recommended)
+
+One command checks your machine, asks what you want, prints **one plan** (every command, every config key), asks for a `y` and applies it. It runs from a fresh clone, before `npm ci`.
+
+```bash
+git clone <your clone URL> herdr-webui && cd herdr-webui
+deploy/setup.sh                  # install: questions, the plan, apply, check
+deploy/setup.sh install --dry-run   # only print the plan (needs --yes --features ... without a terminal)
+deploy/setup.sh status           # read-only report of what is installed
+deploy/setup.sh update           # later: pull, rebuild, re-run what changed, restart, verify
+deploy/setup.sh adopt            # take over an install you made by hand
+```
+
+What it can install: the service itself (`core`), phone access settings (`origin`), the quota guard (`quota`), the `herdr-ideas` command (`ideas`), the Ollama and Claude usage meters (`ollama`, `claude`), the team start (`team`) and container sessions (`containers`). The risky ones show their risk text first and need an explicit `y`; without a terminal, selecting one plus its consent token (`--accept-risk`) is the consent. Your login token is created in the terminal and shown **once**; a run without a terminal never prints one and needs an existing token or `--token-file PATH`.
+
+When `install` started the service it also verifies the result (service active, serving the new build, each applied feature's own check); a failing check exits 3 and undoes nothing.
+
+A run without questions, for scripts:
+
+```bash
+deploy/setup.sh install --yes --features core,quota --no-start --token-file ~/webui-token/login.token
+```
+
+Exit codes: 0 done, 1 refused or a core step failed (a failed `npm ci`, build, unit, swap or restart included), 2 usage error, a refusal for lack of a consent token or of a login token (non-interactive), a misplaced option or config directory, 3 applied but a non-core feature failed (also a risky feature selected without its consent token) or the final verification failed, 130 interrupted. Every option, every question with a risk, the update flow and its rollback are in [Setup wizard](Setup-wizard.md).
+
+The wizard never installs a proxy and has no uninstaller. If you prefer to see every step, the manual path below does the same.
+
+### 3. By hand: get it, build it, create your login token
+
+Steps 3 to 5 are what the wizard does for `core`.
 
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
@@ -37,7 +66,7 @@ node src/server/main.ts init               # prints your login token ONCE
 A second `init` prints no token, only a note that one exists. `node src/server/main.ts rotate` makes a new token; it takes effect when the service restarts (until then the old
 token still works). More in [Security model](Security-model.md).
 
-### 3. Try it locally (two minutes)
+### 4. Try it locally (two minutes)
 
 The service will not start without a config file, so create a minimal one. `cookieSecure: false` allows plain `http://` and is for a first look on
 your own machine only:
@@ -51,7 +80,7 @@ node src/server/main.ts      # then open http://127.0.0.1:8787 and sign in with 
 Every key has a default (port 8787, loopback only, `herdr` in `~/.local/bin`). Unknown keys are an error, so a typo is caught at start. All keys:
 [Configuration reference](Configuration-reference.md).
 
-### 4. Run it as a service
+### 5. Run it as a service
 
 ```bash
 deploy/install.sh                           # writes the systemd user unit; starts nothing
@@ -73,7 +102,7 @@ What the unit does:
 - Sessions you start from the browser are **separate units** (`herdr-webui-<name>-<8 hex>.service`). They survive a restart of the web UI and they
   do **not** get `NoNewPrivileges`, so `sudo` works in their panes.
 
-### 5. Use it from a phone (HTTPS)
+### 6. Use it from a phone (HTTPS)
 
 A phone needs HTTPS (to install the app on the Home Screen and for push). Put a reverse proxy **on your own network** in front of the service. The
 service stays on its LAN address, the proxy terminates TLS, and the proxy's address goes into `allowedOrigins`.
@@ -142,7 +171,7 @@ With nftables: `sudo nft add rule inet filter input tcp dport 8787 ip saddr 192.
 
 Then open the address on the phone, sign in and add it to the Home Screen: [First login and phone](First-login-and-phone.md).
 
-### 6. Check that starting sessions works
+### 7. Check that starting sessions works
 
 Do this once with the **installed** service, because only there does the app run in its own cgroup, which is how it proves that a unit is its own.
 
@@ -153,9 +182,13 @@ Do this once with the **installed** service, because only there does the app run
 A `"code":"exists"`, `"failed"` or `"timeout"` instead means the lifecycle does not work on this machine: check cgroup v2, the user manager,
 `sessionPath`, and look for leftover units (see [Troubleshooting](Troubleshooting.md)).
 
-### 7. Update
+### 8. Update
 
 Your herdr sessions keep running while the web UI restarts.
+
+**With the wizard:** `deploy/setup.sh update`. It pulls only after you confirm (`--pull` confirms, `--no-pull` skips; a pull refuses a dirty checkout unless `--force`), rebuilds into a staging directory, re-runs only the extras whose inputs changed, asks before it restarts the service, and checks that it serves the new build and that your login token is unchanged. [Setup wizard](Setup-wizard.md#update) has the details and the rollback.
+
+**By hand:**
 
 1. In the checkout: `git pull`, then `npm ci --ignore-scripts && npm run build`.
 2. `deploy/install.sh`. The unit file is **generated** from the template `deploy/herdr-webui.service` and the script reloads systemd; it is harmless
@@ -177,7 +210,8 @@ Your herdr sessions keep running while the web UI restarts.
 - Behind a proxy every request seems to come from the proxy, so the login rate limit is global: see [Security model](Security-model.md#login).
 - With `cookieSecure: false` and an external bind or a plain `http://` origin the app prints a warning at start: the login cookie then travels
   without TLS.
-- **Uninstall:** stop the sessions you started from the browser, run `systemctl --user disable --now herdr-webui`, delete
+- **Moving to another host:** `node src/server/main.ts backup` makes one encrypted file with your configuration, login and settings, and `restore` puts it on the new host: [Backup and restore](Backup-and-restore.md).
+- **Uninstall:** (the wizard has no uninstaller) stop the sessions you started from the browser, run `systemctl --user disable --now herdr-webui`, delete
   `~/.config/systemd/user/herdr-webui.service` and run `systemctl --user daemon-reload`. Then delete the checkout, `~/.config/herdr-webui`,
   `~/.local/share/herdr-webui` and `~/.cache/herdr-webui`. If you installed the extras, remove `~/.pi/agent/extensions/quota-guard`,
   `~/.pi/agent/extensions/usage-export` and the `herdr-ideas` command. For container sessions see
@@ -197,6 +231,7 @@ The keys you need for an install (all keys: [Configuration reference](Configurat
 
 ## See also
 
+- [Setup wizard](Setup-wizard.md)
 - [First login and phone](First-login-and-phone.md)
 - [Configuration reference](Configuration-reference.md)
 - [Security model](Security-model.md)

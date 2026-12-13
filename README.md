@@ -20,13 +20,25 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** three questions and a suggestion, and the app starts a lead plus the workers you pick. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
-- **Usage meters:** your Claude (5-hour and 7-day, with a pace tick) and Ollama limits, a quota guard that makes agents wait for a reset, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Usage meters:** your Claude (5-hour and 7-day, with a pace tick), Ollama and Radius limits, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
+- **Backup and restore:** one encrypted file with the configuration, the login and the settings, to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)
 - **Safe by default:** loopback bind, a login token, Host and Origin checks, read-only terminals enforced on the server. [Security model](docs/wiki/Security-model.md)
 
 ## Quick start
+
+**With the setup wizard (recommended):** it checks your machine, asks what you want, prints one plan, installs it and shows your login token once. It runs from a fresh clone.
+
+```bash
+git clone <your clone URL> herdr-webui && cd herdr-webui
+deploy/setup.sh              # install; later: deploy/setup.sh update  and  deploy/setup.sh status
+```
+
+Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard.md). The wizard installs no proxy and has no uninstaller.
+
+**By hand** (the same steps, one at a time):
 
 1. **Get it and build it:**
 
@@ -64,7 +76,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 
 The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published as the repository wiki).
 
-**Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
+**Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
 **Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md)
 
@@ -74,7 +86,7 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Container sessions:** [Overview](docs/wiki/Container-sessions.md) · [Setup](docs/wiki/Container-sessions-setup.md) · [Daily use](docs/wiki/Container-sessions-daily-use.md) · [Network and security](docs/wiki/Container-sessions-network-and-security.md)
 
-**Reference:** [Configuration reference](docs/wiki/Configuration-reference.md) · [Security model](docs/wiki/Security-model.md) · [Troubleshooting](docs/wiki/Troubleshooting.md) · [Known limits and untested cases](docs/wiki/Known-limits-and-untested-cases.md) · [Development and testing](docs/wiki/Development-and-testing.md)
+**Reference:** [Backup and restore](docs/wiki/Backup-and-restore.md) · [Configuration reference](docs/wiki/Configuration-reference.md) · [Security model](docs/wiki/Security-model.md) · [Troubleshooting](docs/wiki/Troubleshooting.md) · [Known limits and untested cases](docs/wiki/Known-limits-and-untested-cases.md) · [Development and testing](docs/wiki/Development-and-testing.md)
 
 **Developers:** [container sessions architecture](docs/container-sessions-architecture.md) · [team-setup/](team-setup/README.md) (the team start scripts, bundled) · [deploy/README.md](deploy/README.md) (install, systemd, HTTPS, residual risks) · [docs/e2e.md](docs/e2e.md) (browser tests) · [docs/spike-m0.md](docs/spike-m0.md) (herdr behaviour we rely on, verified against 0.9.5) · [docs/superpowers/specs/](docs/superpowers/specs/) (design specs).
 
@@ -90,7 +102,7 @@ A web terminal is a remote shell as your user. The service binds to loopback, re
 - [Node.js](https://nodejs.org) **22.18 or newer** (it runs the `.ts` files directly) and npm.
 - [herdr](https://herdr.dev) **0.9.5** (protocol 22), usually `~/.local/bin/herdr`.
 - A modern browser; iOS 16.4+ or Android Chrome for push.
-- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter.
+- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter, a Radius key file for the Radius meter and the provider failover.
 
 Runtime packages are only `ws`, `@xterm/xterm` and `web-push`. Details: [Install](docs/wiki/Install.md).
 

@@ -201,6 +201,8 @@ test("SPIKE usage meters: chips in the status bar, a read-only Usage section, ba
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
   assert.match(read("StatusBar.tsx"), /data-testid=\{`usage-\${id}`\}/);
   assert.match(read("StatusBar.tsx"), /<UsageChip id="claude"[^>]*\/>\s*\n\s*<UsageChip id="ollama"/);
+  assert.match(read("StatusBar.tsx"), /<UsageChip id="ollama"[^>]*\/>\s*\n\s*<UsageChip id="radius" chip=\{radius\} \/>/);
+  assert.match(read("StatusBar.tsx"), /\(alert \|\| claude \|\| ollama \|\| radius\)/);
   assert.match(read("SettingsPanel.tsx"), /data-section=\{s\.id\}/);
   assert.match(read("SettingsPanel.tsx"), /<progress class=\{`usage-progress level-/);
   assert.match(css, /\.level-warn\s*{[^}]*--lv:\s*var\(--st-wait\)/);
@@ -379,6 +381,12 @@ test("quota guard row: switch and chip testids, status line, summary lines in th
   assert.match(src, /data-testid=\{`quota-summary-\$\{source\}`\}/);
   assert.match(panel, /<QuotaSummaryLine source="claude" \/>/);
   assert.match(panel, /<QuotaSummaryLine source="ollama" \/>/);
+  assert.match(src, /role="radiogroup" aria-label="When a quota is used up" aria-describedby="quota-failover-note"/);
+  assert.match(src, /data-testid=\{`quota-failover-\$\{m\}`\}/);
+  assert.match(src, /role="status" data-testid="quota-failover-status"/);
+  assert.match(panel, /id: "radius", title: "Radius", Control: RadiusUsageControl/);
+  assert.match(panel, /data-testid="usage-panel-radius"/);
+  assert.match(panel, /<QuotaSummaryLine source="radius" \/>/);
   for (const f of ["QuotaGuardControl.tsx", "quotaguard.ts"]) assert.doesNotMatch(read(f), /\bstyle=|dangerouslySetInnerHTML/, f);
   for (const sel of [".quota-guard-switch", ".quota-guard-chip"]) assert.match(css, new RegExp(`(?:^|\\n)\\${sel}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
   const rules = [...css.matchAll(/(?:^|\n)(\.quota-guard-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");

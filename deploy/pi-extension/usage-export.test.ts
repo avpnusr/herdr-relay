@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readHeaders, register, type PiLike } from "./usage-export.ts";
+import { readHeaders, register, type EventCtx, type PiLike } from "./usage-export.ts";
 
 const dirs: string[] = [];
 const fakeHome = mkdtempSync(join(tmpdir(), "hw-ext-home-"));
@@ -23,9 +23,10 @@ const tmp = (): string => {
   dirs.push(d);
   return d;
 };
-const stubPi = (): { pi: PiLike; fire: (e: unknown) => void } => {
-  const handlers: Array<(e: unknown) => void> = [];
-  return { pi: { on: (_ev, fn) => handlers.push(fn) }, fire: (e) => { for (const h of [...handlers]) h(e); } };
+const stubPi = (): { pi: PiLike; fire: (e: unknown, ctx?: EventCtx) => void } => {
+  const handlers: Array<(e: unknown, ctx?: EventCtx) => void> = [];
+  // the default second argument, as pi hands it to every handler: the response was served by claude-bridge
+  return { pi: { on: (_ev, fn) => handlers.push(fn) }, fire: (e, ctx: EventCtx = { model: { provider: "claude-bridge" } }) => { for (const h of [...handlers]) h(e, ctx); } };
 };
 const H = "anthropic-ratelimit-unified-";
 const NOW_S = 1767174000;
@@ -34,6 +35,22 @@ const put = (file: string, v: unknown, mode = 0o600): void => {
   chmodSync(file, mode);
 };
 const readJson = (file: string): any => JSON.parse(readFileSync(file, "utf8"));
+
+test("[lc42] only a claude-bridge response writes: radius ratelimit headers never touch the file", () => {
+  const dir = tmp();
+  const file = join(dir, "claude-usage.json");
+  const { pi, fire } = stubPi();
+  register(pi, { file, now: () => NOW_S * 1000 });
+  const headers = { [`${H}5h-utilization`]: 0.42, [`${H}5h-reset`]: NOW_S + 3600, [`${H}status`]: "allowed" };
+  // radius serves the SAME anthropic-ratelimit-unified headers for the same Claude model ids; its upstream
+  // numbers must never overwrite the claude-bridge reading (that would blind the guard while it is switched)
+  fire({ headers }, { model: { provider: "radius" } });
+  fire({ headers }, { model: { provider: "ollama-cloud" } });
+  fire({ headers }, { model: {} });
+  assert.equal(existsSync(file), false, "nothing was written for a non-bridge response");
+  fire({ headers }); // the stub default: served by claude-bridge
+  assert.deepEqual(readJson(file).windows["5h"], { utilization: 0.42, resetsAt: NOW_S + 3600, readAt: NOW_S }, "the bridge response still writes");
+});
 
 test("readHeaders maps the unified headers to the file shape (fractions, clamp, ms resets)", () => {
   const r = readHeaders({ [`${H}5h-utilization`]: "0.42", [`${H}5h-reset`]: "1767192000", [`${H}7d-utilization`]: 0.18, [`${H}status`]: "allowed" });

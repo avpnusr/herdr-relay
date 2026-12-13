@@ -34,6 +34,7 @@ You own the result and the conversation with the user. The workers are live pi s
 
 ## Running the team
 - `status` shows who is idle or working; `relaunch <role>` restarts a worker with a fresh context (same model, persona, protocol) when it is confused or its context is full; do it between tasks, not mid-task. A worker that is stuck twice on the same task: escalate once to a stronger model (`--model role=provider/model`), then report to the user.
+- **Context costs quota.** Every model call re-sends the whole context, and an idle pane's expired prompt cache is rewritten in full on its next call, so a 700k-token pane costs several times a 100k one. Pi compacts at about 200k tokens (`compaction.modelOverrides` in `settings.json`). Beyond that: when a worker's task is accepted and nothing else is queued for it, `relaunch <role>` it (or `/compact` its pane) instead of leaving it idle with a large context.
 - Do not poll. Dispatch, then wait for the message that wakes you. Check `intercom list` before interrupting a `working` peer.
 - Tabs hold at most 4 panes (the web UI streams four terminals per tab); the layout is yours, workers never open panes.
 

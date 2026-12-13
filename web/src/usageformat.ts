@@ -1,6 +1,7 @@
 // SPIKE (throwaway until the user decides): pure formatting of the usage meters (status-bar chips and the Settings "Usage" section).
 // Units: Claude `updatedAt`/`resetsAt` are epoch SECONDS, Ollama `checkedAt` is epoch MILLISECONDS, Ollama dates are ISO strings, utilization is a 0..1 fraction.
-import type { ClaudeUsage, ClaudeWindow, OllamaUsage } from "../../src/shared/usage.ts";
+import { RADIUS_FUTURE_MS, RADIUS_STALE_MS } from "../../src/shared/quotaguard.ts"; // the guard's own bound: one source
+import type { ClaudeUsage, ClaudeWindow, OllamaUsage, RadiusPollState, RadiusUsage } from "../../src/shared/usage.ts";
 
 export type Level = "ok" | "warn" | "crit";
 export const WARN_USED = 80;
@@ -236,4 +237,50 @@ export function claudeStatusText(c: ClaudeUsage, nowMs = Date.now()): string | u
   if (c.state === "unconfigured") return "No reading yet: install the usage-export pi extension, a reading arrives with the next Claude reply";
   if (c.state === "stale") return `Last reading as of ${formatAsOf(nowMs, c.updatedAt * 1000)}; it updates with the next Claude reply`;
   return undefined;
+}
+
+// --- Radius (lc42): the plan credit meter. `checkedAt`/`periodEnd` are epoch MILLISECONDS, the amounts USD. ---
+
+/** Whether a Radius reading is too old to count: the server's own `stale` or the page's age check (the server's `ok` is not re-pushed while the file is unchanged). */
+export const radiusIsStale = (r: Extract<RadiusUsage, { checkedAt: number }>, nowMs: number): boolean =>
+  r.state === "stale" || !(r.checkedAt > nowMs - RADIUS_STALE_MS && r.checkedAt <= nowMs + RADIUS_FUTURE_MS);
+
+/** Two decimals, never a raw float: 12.5 -> "12.50"; garbage -> "?". */
+export const usd2 = (n: number): string => (Number.isFinite(n) ? n.toFixed(2) : "?");
+
+/** The panel's Radius bar: `used / allowance USD`, the reset on the billing date, "(stale)" for an old reading. */
+export function radiusRows(r: RadiusUsage | undefined, nowMs: number): Row[] {
+  if (r === undefined || r.state === "unconfigured") return [];
+  const p = r.allowance > 0 ? clampPct((r.used * 100) / r.allowance) : 0;
+  const stale = radiusIsStale(r, nowMs);
+  return [{ label: "Plan credit", percent: Math.round(p), level: levelOf(p), text: `${usd2(r.used)} / ${usd2(r.allowance)} USD${stale ? " (stale)" : ""}`, ...resetFrom(nowMs, r.periodEnd) }];
+}
+
+/** What is wrong with the Radius meter and what to do; undefined while it works. */
+export function radiusStatusText(r: RadiusUsage | undefined, poll: { state: RadiusPollState } | undefined, nowMs: number): string | undefined {
+  switch (poll?.state) {
+    case "no_key": return "Radius key file not found or not readable: check radiusKeyFile in config.json";
+    case "unauthorized": return "Radius key rejected (401)";
+    case "rate_limited": return "Radius rate limit reached; trying again later";
+    case "unavailable": return "Radius usage is unavailable right now";
+  }
+  if (r === undefined || r.state === "unconfigured") return poll === undefined ? "Radius not configured: set radiusKeyFile in config.json" : "No Radius reading yet";
+  return radiusIsStale(r, nowMs) ? `Last reading as of ${formatAsOf(nowMs, r.checkedAt)} ago; agents do not switch to Radius until a fresh one arrives` : undefined;
+}
+
+/** The status-bar pill of the Radius plan credit: the used share of the allowance; hidden while there is no key or no reading, a text chip for a poll problem. */
+export function radiusChip(r: RadiusUsage | undefined, poll: { state: RadiusPollState } | undefined, nowMs: number): Chip | undefined {
+  switch (poll?.state) {
+    case "no_key": return undefined;
+    case "unauthorized": return textChip("radius key rejected", "crit", false);
+    case "rate_limited": return textChip("radius busy", "warn", true);
+    case "unavailable": return textChip("radius unavailable", "warn", true);
+  }
+  if (r === undefined || r.state === "unconfigured") return undefined;
+  const p = r.allowance > 0 ? clampPct((r.used * 100) / r.allowance) : 0;
+  const stale = radiusIsStale(r, nowMs);
+  return {
+    label: "radius", value: `${Math.round(p)}%`, percent: p, level: levelOf(p), dim: stale,
+    aria: `Radius plan credit ${usd(r.used)} of ${usd(r.allowance)} used, resets ${formatResetIn(nowMs, r.periodEnd)}${stale ? ", reading is old" : ""}`,
+  };
 }

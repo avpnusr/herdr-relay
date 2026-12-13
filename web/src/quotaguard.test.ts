@@ -6,7 +6,8 @@ import type { Usage } from "../../src/shared/usage.ts";
 import { pendings } from "./pendingsetting.ts";
 import { pushSettings } from "./settingstest.ts";
 import { settingsStatus } from "./settingsstore.ts";
-import { quotaGuard, quotaGuardStatus, quotaSummary, setQuotaGuardOn, setQuotaGuardPercent } from "./quotaguard.ts";
+import { FAILOVERS } from "../../src/shared/quotaguard.ts";
+import { FAILOVER_LABEL, quotaFailover, quotaFailoverStatus, quotaGuard, quotaGuardStatus, quotaSummary, setQuotaFailover, setQuotaGuardOn, setQuotaGuardPercent } from "./quotaguard.ts";
 import { applyServerMsg, lastError, resetOnLogout, setConnection, setTransport } from "./store.ts";
 
 let sent: ClientMsg[];
@@ -105,4 +106,73 @@ test("quotaSummary: Ollama over -> paused until; a 20 min old PAGE reading with 
 test("quotaSummary: guard off -> Pausing is off. for each present source", () => {
   const s = quotaSummary(usage(claude(0.99), ollama(0)), { on: false, percent: 97 }, NOW);
   assert.deepEqual(s, { claude: "Pausing is off.", ollama: "Pausing is off." });
+});
+
+// --- failover (lc42): its own key, never inside quotaGuard ---
+test("setQuotaFailover sends exactly { settings.put, quotaFailover, mode }; quotaGuard's two keys stay exact", () => {
+  assert.ok(pendings.has("quotaFailover"));
+  assert.equal(quotaFailover.get(), "return");
+  setQuotaFailover("stay");
+  assert.deepEqual(sent, [{ t: "settings.put", key: "quotaFailover", value: "stay" }]);
+  assert.equal(quotaFailover.get(), "stay"); // shown at once
+  setQuotaGuardOn(false);
+  assert.deepEqual(sent.at(-1), { t: "settings.put", key: "quotaGuard", value: { on: false, percent: 97 } });
+  setQuotaGuardPercent(99);
+  assert.deepEqual(sent.at(-1), { t: "settings.put", key: "quotaGuard", value: { on: false, percent: 99 } });
+  assert.equal(sent.length, 3);
+});
+
+test("failover: the matching push -> Saved; another device's push updates; an invalid push is ignored; an error reverts with its own text", () => {
+  setQuotaFailover("off");
+  pushSettings({ quotaFailover: "off" });
+  assert.deepEqual(quotaFailoverStatus.get(), { kind: "saved", text: "Saved" });
+  pushSettings({ quotaFailover: "stay" });
+  assert.equal(quotaFailover.get(), "stay");
+  for (const bad of ["maybe", 3, null, { mode: "off" }]) {
+    pushSettings({ quotaFailover: bad });
+    assert.equal(quotaFailover.get(), "stay", JSON.stringify(bad));
+  }
+  const guardBefore = quotaGuardStatus.get();
+  setQuotaFailover("off");
+  applyServerMsg({ t: "error", code: "limit", ref: "settings:quotaFailover" });
+  assert.deepEqual(quotaFailoverStatus.get(), { kind: "error", text: "Could not save the failover setting (limit)." });
+  assert.equal(quotaFailover.get(), "stay");
+  assert.equal(lastError.get(), undefined);
+  assert.deepEqual(quotaGuardStatus.get(), guardBefore);
+  resetOnLogout();
+  assert.equal(quotaFailover.get(), "return");
+});
+
+// --- the Radius summary line: 2 decimals, a stale reading is marked, never printed as a number ---
+const radius = (o: Partial<{ state: "ok" | "stale"; checkedAt: number; used: number; allowance: number }> = {}): Usage["radius"] => ({
+  state: o.state ?? "ok", checkedAt: o.checkedAt ?? NOW - 60_000, periodEnd: NOW + 10 * 86_400_000, allowance: o.allowance ?? 100, used: o.used ?? 12.5, overflow: false, available: 0,
+});
+const withRadius = (r: Usage["radius"]): Usage => ({ claude: { state: "unconfigured" }, ollama: { state: "unconfigured" }, ...(r !== undefined ? { radius: r } : {}) });
+
+test("quotaSummary: Radius line with two decimals, the reset and the failover mode", () => {
+  const end = formatUntil(NOW + 10 * 86_400_000);
+  assert.equal(quotaSummary(withRadius(radius({ used: 12.5 + 1e-9 })), g97, NOW, "stay").radius, `Radius: 12.50 of 100.00 USD, resets ${end}. Failover: Stay on the other provider.`);
+  assert.match(quotaSummary(withRadius(radius()), g97, NOW).radius ?? "", /Failover: Switch back when the quota resets\.$/); // the default
+  assert.equal(quotaSummary(withRadius(radius()), g97, NOW, "off").radius?.endsWith("Failover: Do not switch."), true);
+  // the guard off: the mode does nothing, so the line does not name it
+  assert.equal(quotaSummary(withRadius(radius()), { on: false, percent: 97 }, NOW, "stay").radius, `Radius: 12.50 of 100.00 USD, resets ${end}.`);
+});
+
+test("quotaSummary: unconfigured or absent Radius has no key; a stale reading (server state or 20 min old) is marked, no figures", () => {
+  assert.deepEqual(quotaSummary(withRadius({ state: "unconfigured" }), g97, NOW), {});
+  assert.deepEqual(quotaSummary(withRadius(undefined), g97, NOW), {});
+  for (const r of [radius({ state: "stale" }), radius({ checkedAt: NOW - 20 * 60_000 }), radius({ checkedAt: NOW + 6 * 60_000 })]) {
+    const t = quotaSummary(withRadius(r), g97, NOW, "off").radius ?? "";
+    assert.match(t, /^Radius: no fresh reading \(as of .+ ago\), so agents do not switch to Radius\. Failover: Do not switch\.$/);
+    assert.doesNotMatch(t, /USD/);
+  }
+});
+
+test("the three failover modes have the plain-word labels, in settings-panel order", () => {
+  assert.deepEqual(FAILOVERS.map((m) => FAILOVER_LABEL[m]), ["Do not switch", "Switch back when the quota resets", "Stay on the other provider"]);
+});
+
+test("quotaSummary: a stale Radius reading with the guard off has no Failover part either", () => {
+  const t = quotaSummary(withRadius(radius({ state: "stale" })), { on: false, percent: 97 }, NOW, "stay").radius ?? "";
+  assert.match(t, /^Radius: no fresh reading \(as of .+ ago\), so agents do not switch to Radius\.$/);
 });

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DEFAULT_SETTINGS, type Settings } from "../shared/settings.ts";
 import { parseGuardSettings } from "../shared/quotaguard.ts";
 import { createSettingsStore, type SettingsStore } from "./settingsstore.ts";
+import { parseFailoverSetting } from "../shared/quotaguard.ts";
 
 // Every test gets its own temp dir; the read-only cases restore the mode in a finally.
 const dirs: string[] = [];
@@ -764,4 +765,37 @@ test("force skips validation never: a bad value is refused, a valid one writes a
   assert.deepEqual(s.get().snooze, { until });
   await s.flush();
   assert.deepEqual((read(dir) as { snooze: unknown }).snooze, { until }, "written immediately");
+});
+
+// --- quotaFailover (provider failover spec, lc42 T2) ----------------------------------------------
+
+test("put(quotaFailover): ok / unchanged / bad; the file holds the key; the guard's parser reads the store's file", async () => {
+  const dir = tmp();
+  const { lines, log } = logger();
+  const clock = { t: 10_000 };
+  const s = createSettingsStore({ dir, log, now: () => clock.t });
+  assert.equal(s.put("quotaFailover", "stay"), "ok");
+  assert.equal(s.get().quotaFailover, "stay");
+  await s.flush();
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, quotaFailover: "stay" }, "the file holds the key");
+  assert.equal(parseFailoverSetting(readFileSync(fileOf(dir), "utf8")), "stay", "the guard's own parser reads the store's file format");
+  assert.equal(s.put("quotaFailover", "stay"), "unchanged");
+  assert.equal(s.put("quotaFailover", "off"), "ok");
+  assert.equal(s.get().quotaFailover, "off");
+  clock.t += 300;
+  assert.equal(s.put("quotaFailover", "return"), "ok");
+  await s.flush();
+  assert.equal(parseFailoverSetting(readFileSync(fileOf(dir), "utf8")), "return");
+  for (const bad of ["STAY", "", 1, null, ["stay"], { mode: "stay" }] as unknown[]) {
+    assert.equal(s.put("quotaFailover", bad as never), "bad", JSON.stringify(bad));
+  }
+  assert.equal(s.get().quotaFailover, "return", "unchanged after the refusals");
+  // a hand-edited hostile file: the validator resets only that key, with the one warning
+  const hdir = tmp();
+  const { lines: hlines, log: hlog } = logger();
+  writeFileSync(fileOf(hdir), '{"quotaFailover":"sometimes"}');
+  const h = createSettingsStore({ dir: hdir, log: hlog });
+  assert.equal(h.get().quotaFailover, "return", "the default mode");
+  assert.equal(hlines.length, 1, "one warning line");
+  assert.ok(!JSON.stringify(hlines).includes("sometimes"), "no file content in the log");
 });

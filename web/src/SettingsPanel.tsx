@@ -8,7 +8,7 @@ import { alertDelay, palette, setAlertDelay, setPalette, settingsStatus } from "
 import { push } from "./pushstore.ts";
 import { delayLabel, pushRowView } from "./pushview.ts";
 import { usage } from "./store.ts";
-import { claudeRows, claudeStatusText, formatAsOf, localTime, ollamaRows, ollamaStatusText, usd, type Row } from "./usageformat.ts";
+import { claudeRows, claudeStatusText, formatAsOf, localTime, ollamaRows, ollamaStatusText, radiusRows, radiusStatusText, usd, type Row } from "./usageformat.ts";
 import { setTermText, setUiText, TERM_TEXT_IDS, termText, UI_TEXT_IDS, uiText } from "./textsize.ts";
 import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
@@ -108,6 +108,20 @@ function OllamaUsageControl() {
   );
 }
 
+function RadiusUsageControl() {
+  const u = useSignal(usage);
+  const [now] = useNow(30_000);
+  const note = radiusStatusText(u.radius, u.radiusPoll, now);
+  return (
+    <div class="usage-block" data-testid="usage-panel-radius">
+      {radiusRows(u.radius, now).map((r) => <UsageBar key={r.label} row={r} />)}
+      {u.radius !== undefined && u.radius.state !== "unconfigured" && <p class="usage-small">checked {formatAsOf(now, u.radius.checkedAt)}</p>}
+      <QuotaSummaryLine source="radius" />
+      {note && <p class="usage-note">{note}</p>}
+    </div>
+  );
+}
+
 /** The alert delay: a radio group of chips (one server setting for all devices). Arrow keys move and select like the palette group. */
 function DelayControl() {
   const current = useSignal(alertDelay);
@@ -182,7 +196,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
-  { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }] },
+  { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }, { id: "radius", title: "Radius", Control: RadiusUsageControl }] },
 ];
 
 export function SettingsPanel() {

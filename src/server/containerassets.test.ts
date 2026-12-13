@@ -159,6 +159,7 @@ test("T8: a second ensureAgentHome (a start-kind refresh) rewrites extensions an
     assert.equal(readFileSync(join(r2.home, ".pi", "agent", "sessions", "hist.json"), "utf8"), '{"v":1}', "pi's history is KEPT");
     assert.equal(readFileSync(join(r2.home, ".claude", "settings.json"), "utf8"), '{"x":1}', ".claude's contents are KEPT");
     assert.deepEqual(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud"], "[lc40] T4] the solo profile: bridge + ollama, plain absolute paths");
+    assert.equal(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "settings.json"), "utf8")).radiusIntroShown, true, "[PI191] the pi 1.9.1 Radius intro is marked shown (no first-run animation + modal)");
     assert.equal(JSON.parse(readFileSync(join(r2.home, ".pi", "agent", "claude-bridge.json"), "utf8")).provider.pathToClaudeCodeExecutable, "/opt/hw/claude/claude");
     // the launcher farm: the copied launcher + the two fixed in-container symlinks
     assert.ok(readFileSync(join(r2.home, ".pi", "agent", "bin", "pi"), "utf8").includes("pi-real"), "the launcher is refreshed from the source (under .pi/agent/bin, T8-compat)");
@@ -630,6 +631,7 @@ test("[lc40] T4: the SOLO home is unchanged by the profile split: no agents dir,
     assert.ok(!existsSync(join(r.home, ".pi", "agent", "agents")), "no personas for a solo home");
     assert.ok(!existsSync(join(r.home, ".pi", "agent", "bin", "herdr-team")), "no herdr-team symlink for a solo home");
     assert.deepEqual(JSON.parse(readFileSync(join(r.home, ".pi", "agent", "settings.json"), "utf8")).packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud"], "the exact two solo strings");
+    assert.equal(JSON.parse(readFileSync(join(r.home, ".pi", "agent", "settings.json"), "utf8")).radiusIntroShown, true, "[PI191] solo home: the Radius intro is marked shown");
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -644,6 +646,7 @@ test("[lc40] T4: the TEAM home - packages [bridge, ollama, intercom], the person
     assert.ok(r.ok);
     const settings = JSON.parse(readFileSync(join(r.home, ".pi", "agent", "settings.json"), "utf8"));
     assert.deepEqual(settings.packages, ["/opt/hw/bridge/node_modules/pi-claude-bridge", "/opt/hw/bridge/node_modules/pi-ollama-cloud", "/opt/hw/bridge/node_modules/pi-intercom"], "intercom LAST");
+    assert.equal(settings.radiusIntroShown, true, "[PI191] team home: the Radius intro is marked shown");
     assert.equal(readFileSync(join(r.home, ".pi", "agent", "agents", "backend-developer.md"), "utf8"), "backend-persona-src\n", "the persona is copied");
     assert.equal(readFileSync(join(r.home, ".pi", "agent", "agents", "reviewer.md"), "utf8"), "reviewer-persona-src\n");
     assert.equal(readlinkSync(join(r.home, ".pi", "agent", "bin", "herdr-team")), "/opt/hw/team/herdr-team-full.sh", "the byte-exact target");

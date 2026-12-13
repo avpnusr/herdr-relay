@@ -44,6 +44,11 @@ A browser connection holds at most four live panes. Press **Go live** on a pane 
 **Why did the terminal size change when I opened the page?**
 [Fill mode](Home.md#fill-mode) resizes the real pane to the size of its cell on a desktop. Use `?fill=off` in the address to keep the panes at their size. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
 
+**Moving to a new host**
+
+**How do I move herdr-webui to a new host?**
+Make an encrypted backup with `node src/server/main.ts backup backup.hwbak`, install the service on the new host without starting it, copy the file over and run `node src/server/main.ts restore backup.hwbak`. Log in to Claude again there, and stop the service on the old host. See [Backup and restore](Backup-and-restore.md#moving-to-a-new-host).
+
 **Alerts and limits**
 
 **I get no push alerts on my iPhone.**

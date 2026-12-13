@@ -158,3 +158,32 @@ test("a backgrounds put pushes settings to all clients and writes ONE audit line
   assert.deepEqual(JSON.parse(JSON.stringify(f.settings.get().backgrounds)), JSON.parse(JSON.stringify(value)), "the store is unchanged");
   assert.equal(changeLines(f).filter((l) => l.includes("backgrounds")).length, 1, "never audited");
 });
+
+// --- quotaFailover (provider failover spec, lc42 T2) ---------------------------------------------------
+
+test("a quotaFailover put pushes settings to all clients and writes ONE audit line with key and mode", async () => {
+  const f = await start();
+  const a = await sub(f);
+  const b = await sub(f);
+  const aFrames = a.frames.filter(isSettings).length;
+  const bFrames = b.frames.filter(isSettings).length;
+  a.send(JSON.stringify({ t: "settings.put", key: "quotaFailover", value: "stay" }));
+  await until(() => a.frames.filter(isSettings).length === aFrames + 1 && b.frames.filter(isSettings).length === bFrames + 1, "both clients got the push");
+  assert.equal(a.frames.filter(isSettings).at(-1)!.settings.quotaFailover, "stay");
+  const lines = changeLines(f).filter((l) => l.includes("quotaFailover"));
+  assert.equal(lines.length, 1, "exactly one audit line");
+  assert.ok(lines[0].includes('"key":"quotaFailover"') && lines[0].includes('"mode":"stay"'), "key and mode, nothing else");
+  // the same value again: no second push, no second audit line (unchanged)
+  a.send(JSON.stringify({ t: "settings.put", key: "quotaFailover", value: "stay" }));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(a.frames.filter(isSettings).length === aFrames + 1, true, "no second push");
+  assert.equal(changeLines(f).filter((l) => l.includes("quotaFailover")).length, 1, "no second audit line");
+  // a bad value: error with the per-key ref, the store unchanged, nothing audited
+  const c = await wsOpen(f);
+  c.send('{"t":"settings.put","key":"quotaFailover","value":"STAY"}');
+  await c.waitFor((x: Frame) => x.t === "error" && x.ref === "settings:quotaFailover" && x.code === "bad_request");
+  assert.equal(f.settings.get().quotaFailover, "stay", "the store is unchanged");
+  assert.equal(changeLines(f).filter((l) => l.includes("quotaFailover")).length, 1, "never audited");
+  // a file without the key loads the default return through the same store
+  assert.equal(f.settings.get().quotaFailover, "stay");
+});

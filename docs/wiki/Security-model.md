@@ -65,7 +65,8 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.config/herdr-webui/vapid.json`, `push.json` | the push signing key pair; the subscribed devices (at most 20) | `0600`; the store is tied to the token and emptied by `rotate` plus a restart |
 | the file named by `ollamaKeyFile` | your Ollama API key | you create it; the service only reads it and sends it to `https://ollama.com` |
 | the file named by `claudeCredentialsFile` | your Claude subscription OAuth token (Claude Code's own credentials file, `~/.claude/.credentials.json`) | read-only: the service reads it (your own file, mode exactly `0600`, at most 64 KiB), sends the token only to `https://api.anthropic.com` and **never** refreshes it, never writes to `~/.claude` and never logs it |
-| `~/.cache/herdr-webui/claude-usage.json`, `ollama-usage.json` | usage numbers only | numbers, no tokens |
+| the file named by `radiusKeyFile` | your Radius API key | read-only: the service reads it (your own file, mode exactly `0600`, at most 4 KiB, only the key inside), sends it only to `https://radius.pi.dev` with GET requests and **never** logs it. `~/.pi/agent/auth.json` is never read; the key is not in the config file |
+| `~/.cache/herdr-webui/claude-usage.json`, `ollama-usage.json`, `radius-usage.json` | usage numbers only | numbers, no tokens |
 | `~/.local/share/herdr-webui/activity/events.jsonl` | the activity log (kind, outcome, ids; the newest 500 events, the file holds at most 1000 lines) | `0600`, directory `0700`; no terminal text, no paths |
 | `~/.local/share/herdr-webui/ideas/<session>.jsonl` | the ideas lists | `0600`, directory `0700` |
 | `~/.local/share/herdr-webui/uploads/` | pictures attached to replies (at most 64, kept at most 7 days) | `0600`, directory `0700`; no route serves them back |
@@ -75,6 +76,8 @@ and you did not run `rotate`, the token was replaced behind your back.
 All of it sits in your own home directory, so **anything that runs as your user can read it**. That is the model: see below.
 
 **The Claude poll checks one TLS switch.** If `NODE_TLS_REJECT_UNAUTHORIZED` is `0` in the service's environment, the poll refuses to run: it reads no secret and sends nothing. `NODE_EXTRA_CA_CERTS` and a custom TLS dispatcher are out of scope; the poll uses Node's defaults and the system's trust store.
+
+**The Radius poll behaves the same way.** With `radiusKeyFile` set, the service makes **GET** requests to `https://radius.pi.dev` only (redirects refused, a 10 s timeout, and nothing at all if `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment). The key is read for the request and never written to a file, a log line, an audit line, an error or the browser. The service never changes anything in your Radius account: it only reads the plan credit.
 
 ## What a stolen login can do
 
@@ -104,7 +107,7 @@ Never terminal text, a prompt, a pane title or a directory. [Notifications and a
 
 - **Never publish the service to the internet.** The app is protected by the token only. A public proxy would need its own login in front (single
   sign-on or client certificates). Keep it on loopback or a private network, and let only your reverse proxy reach the port
-  ([Install](Install.md#5-use-it-from-a-phone-https)).
+  ([Install](Install.md#6-use-it-from-a-phone-https)).
 - **The service runs as you, without a file system sandbox.** It has `NoNewPrivileges`, but a pane can do whatever you can. This is deliberate: a
   sandbox would only get in the way of the work.
 - **Sessions you start from the browser outlive a logout.** They are units of your user manager. Stop them explicitly if you do not want them.
@@ -112,6 +115,8 @@ Never terminal text, a prompt, a pane title or a directory. [Notifications and a
   stop and delete it by hand ([Troubleshooting](Troubleshooting.md)).
 - **Everything a pane shows is shown raw.** Whoever is logged in sees what a prompt-injected agent prints.
 - **Containers** add isolation for agents, not for the web UI: [Container sessions](Container-sessions.md).
+- **The backup file holds secrets.** `backup` (run by you, on the host) copies the token hash, the VAPID key, the push subscriptions and the Ollama and Radius key files into one file encrypted with your passphrase (scrypt and AES-256-GCM). The Claude credentials are never copied. Keep the file and the passphrase apart, and use `--no-secrets` for a file without credentials. A restore only writes the files it knows, never follows a symlink and never writes a key file over a hidden or login-time path. See [Backup and restore](Backup-and-restore.md#safety).
+- **The Radius key never reaches a container.** The file named by `radiusKeyFile` and the directory it lives in are refused as a container project, and neither is ever mounted into a container session.
 
 ## Residual risks
 

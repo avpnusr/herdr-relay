@@ -28,8 +28,10 @@ export type PreflightResult = { ok: true } | { ok: false; why: ContainerWhy };
 
 /** [T17-fix2 fix3 P1] a bare helper name is searched on PATH (deps.env first, the
  *  process env second): the FIRST X_OK candidate wins, like command -v. An absolute
- *  name is checked as-is. Never a cwd-relative fallback. */
-const resolveOnPath = async (name: string, deps: PreflightDeps): Promise<string | undefined> => {
+ *  name is checked as-is. Never a cwd-relative fallback.
+ *  [lc41] T6, decision 14] EXPORTED (the setup wizard's containers feature probes the
+ *  same helpers); preflight()'s behaviour is unchanged. */
+export const resolveOnPath = async (name: string, deps: PreflightDeps): Promise<string | undefined> => {
   if (name.includes("/")) return (await deps.exists(name)) ? name : undefined;
   const pathVar = (deps.env.PATH ?? process.env.PATH ?? "");
   for (const dir of pathVar.split(":")) {
@@ -47,8 +49,18 @@ const resolveOnPath = async (name: string, deps: PreflightDeps): Promise<string 
  *  (`/sys/fs/cgroup/user-1000.slice` does NOT exist: the old slice-shaped path always
  *  answered 'cgroup' in production and the feature could never turn on). A process not
  *  under a user@ manager (a bare session scope) has no delegated controllers: refuse. */
-async function cgroupControllersOk(deps: PreflightDeps): Promise<boolean> {
+/** [lc41] T6, decision 14] EXPORTED (the wizard probes the same controllers).
+ *  [review 3] `uidOverride`: the WIZARD may run from an SSH login shell whose own
+ *  /proc/self/cgroup has NO user@ segment (session-N.scope) although the user manager
+ *  HAS the delegated controllers: with the uid the USER MANAGER's controllers file is
+ *  read DIRECTLY. The app itself (running under user@) passes no override. */
+export async function cgroupControllersOk(deps: PreflightDeps, uidOverride?: number): Promise<boolean> {
   try {
+    if (uidOverride !== undefined) {
+      const ctl = await deps.readFile(`/sys/fs/cgroup/user.slice/user-${uidOverride}.slice/user@${uidOverride}.service/cgroup.controllers`);
+      const have = new Set(ctl.split(/\s+/));
+      return ["cpu", "memory", "pids"].every((c) => have.has(c));
+    }
     const self = await deps.readFile("/proc/self/cgroup");
     const line = self.split("\n").find((l) => l.startsWith("0::"));
     if (line === undefined) return false;
@@ -63,11 +75,34 @@ async function cgroupControllersOk(deps: PreflightDeps): Promise<boolean> {
   }
 }
 
-export async function preflight(cfg: ContainersConfig, deps: PreflightDeps): Promise<PreflightResult> {
+/** [lc41] T6, decision 14] The rootless check, extracted: `podman info --format json`
+ *  must answer and host.security.rootless must be === true (the real 5.4.2 shape).
+ *  preflight() does NOT call this: it keeps its own SINGLE exec so the podman-missing
+ *  ('podman') vs not-rootless ('rootless') why-token distinction (pinned by the GUARD
+ *  rows) survives - this export is the WIZARD's probe (same shape check, one exec). */
+export async function podmanRootless(cfg: ContainersConfig, deps: PreflightDeps): Promise<boolean> {
+  const env = childEnv(deps.env);
+  if (cfg.podmanHome !== undefined) env.HOME = cfg.podmanHome;
+  try {
+    const r = await deps.exec(cfg.podmanBin, ["info", "--format", "json"], env);
+    if (r.code !== 0) return false;
+    const info = JSON.parse(r.stdout) as { host?: { security?: { rootless?: unknown } } };
+    return info?.host?.security?.rootless === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function preflight(cfg: ContainersConfig, deps: PreflightDeps, uidOverride?: number): Promise<PreflightResult> {
   // the SAME env the unit would run with: the childEnv allowlist plus HOME=podmanHome when set
   const env = childEnv(deps.env);
   if (cfg.podmanHome !== undefined) env.HOME = cfg.podmanHome;
-  // 1) podman answers at all, and rootless: the ONLY output parsed, never surfaced raw
+  // 1) podman answers at all, and rootless: the ONLY output parsed, never surfaced raw.
+  // [lc41] T6] podmanRootless (the export the wizard probes with) does its own exec;
+  // preflight keeps its SINGLE exec here so the podman-missing vs not-rootless why
+  // distinction (pinned by the GUARD rows) survives - the shape check below is the
+  // same one podmanRootless applies. [T17-fix2 BUG #2] the real 5.4.2 flag is
+  // host.security.rootless (host.rootless is ABSENT in the real info JSON).
   let info: unknown;
   try {
     const r = await deps.exec(cfg.podmanBin, ["info", "--format", "json"], env);
@@ -76,12 +111,10 @@ export async function preflight(cfg: ContainersConfig, deps: PreflightDeps): Pro
   } catch {
     return { ok: false, why: "podman" };
   }
-  // [T17-fix2 BUG #2] REAL podman 5.4.2 puts the flag at host.security.rootless
-  // (host.rootless is ABSENT in the real info JSON); strictly === true, any other shape refuses
   const host = (info as { host?: { security?: { rootless?: unknown } } })?.host;
   if (host?.security?.rootless !== true) return { ok: false, why: "rootless" };
   // 2) cgroup v2: cpu/memory/pids delegated to the user slice
-  if (!(await cgroupControllersOk(deps))) return { ok: false, why: "cgroup" };
+  if (!(await cgroupControllersOk(deps, uidOverride))) return { ok: false, why: "cgroup" };
   // 3) the image exists locally (--pull=never is always used: a missing image is a hard no)
   const img = await deps.exec(cfg.podmanBin, ["image", "exists", cfg.image], env);
   if (img.code !== 0) return { ok: false, why: "image" };

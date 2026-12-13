@@ -126,8 +126,10 @@ async function serve(): Promise<void> {
     keyFile: cfg.ollamaKeyFile,
     claudeFile: cfg.claudeUsageFile,
     ...(cfg.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: cfg.claudeCredentialsFile } : {}),
+    ...(cfg.radiusKeyFile !== undefined ? { radiusKeyFile: cfg.radiusKeyFile } : {}), // [lc42] unset = no radius poll at all
     ollamaUsageFile: join(dirname(cfg.claudeUsageFile), "ollama-usage.json"), // next to the Claude file: no new config key
-    guardPercent: () => { const g = settings.get().quotaGuard; return g.on ? g.percent : undefined; },
+    radiusUsageFile: join(dirname(cfg.claudeUsageFile), "radius-usage.json"), // [lc42] same derivation, no new config key
+    guardPercent: () => { const g = settings.get().quotaGuard; return g.on ? g.percent : undefined; }, // the SAME percent source the Ollama near logic and the radius near callback use
     log: (event, fields) => audit.log(event, fields),
   });
   usage.start(); // the Ollama poll (60 s near the guard threshold, else 5 min; only with a key file), the 10 s Claude mtime check and the Claude usage poller (only with claudeCredentialsFile)
@@ -231,8 +233,14 @@ if (command === "init") {
   else process.stderr.write(`A token already exists in ${authDir}. It cannot be shown again; run "rotate" to replace it.\n`);
 } else if (command === "rotate") {
   showToken(rotateToken(authDir), "New login token created. The running service keeps the old one until it is restarted (systemctl --user restart herdr-webui).");
+} else if (command === "backup" || command === "restore") {
+  const { runBackupCli } = await import("./backup/cli.ts");
+  process.exitCode = await runBackupCli(process.argv.slice(2), process.env, {
+    out: (s) => process.stdout.write(s.endsWith("\n") ? s : `${s}\n`),
+    err: (s) => process.stderr.write(s.endsWith("\n") ? s : `${s}\n`),
+  });
 } else if (command === undefined || command === "serve") {
   await serve();
 } else {
-  die(`usage: main.ts [serve | init | rotate]`);
+  die(`usage: main.ts [serve | init | rotate | backup | restore]`);
 }

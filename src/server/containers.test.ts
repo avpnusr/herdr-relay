@@ -55,7 +55,7 @@ test("T17 GUARD: containersFor returns undefined for an absent or disabled confi
 });
 
 // the smoke fixture: the REAL containersFor over a temp HOME up to the passed pre-flight (shared by the smoke row and the [lc38] forbidden-list rows)
-async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string } = {}) {
+async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string; radiusKeyFile?: (proj: string, home: string) => string; usageFile?: (proj: string, home: string) => string } = {}) {
   // [the 5-times-bitten class: cgroup path, inspect .Id, host.rootless, newuidmap, the
   // usage-cache tree] ONE row that uses the REAL containersFor-derived DEFAULTS for
   // every path (the config's own credential defaults, the dataDir-derived usage cache,
@@ -122,8 +122,9 @@ async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) =>
   // the config with NO credentials: validateContainers derives every default from home
   const containers = validateContainers({ enabled: true, podmanBin: podman, image: "hw-smoke:1", roots: [projRoot], limits: { memory: "2g", cpus: 2, pids: 256 }, maxSessions: 2, allow: [] }, home);
   assert.ok(containers !== undefined, "the config validates");
-  // [lc38] an optional claudeCredentialsFile (a function of the project dir) for the forbidden-list rows
-  const cfg = { ...baseCfg(containers), ...(o.credentialsFile !== undefined ? { claudeCredentialsFile: o.credentialsFile(proj, home) } : {}) } as Config;
+  // [lc38] an optional claudeCredentialsFile (a function of the project dir) for the forbidden-list rows; [lc42] the same for radiusKeyFile;
+  // [lc42 fix] the usage file defaults to the real derived path (a "/c" fixture would put "/" into the forbidden list)
+  const cfg = { ...baseCfg(containers), claudeUsageFile: o.usageFile !== undefined ? o.usageFile(proj, home) : join(home, ".cache/herdr-webui/claude-usage.json"), ...(o.credentialsFile !== undefined ? { claudeCredentialsFile: o.credentialsFile(proj, home) } : {}), ...(o.radiusKeyFile !== undefined ? { radiusKeyFile: o.radiusKeyFile(proj, home) } : {}) } as Config;
   const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
   const c = containersFor({
     cfg, home, hub, audit, env,
@@ -344,7 +345,7 @@ test("secrev final m1: the collision audit logs ONCE per collision EPISODE (3 ti
   assert.deepEqual(lines, ["dup", "dup", "dup2"], "each name has its own episode");
 });
 
-test("[lc38] containersFor: the configured claudeCredentialsFile is forbidden as a project, in both directions", { timeout: 20000 }, async () => {
+test("[lc38] containersFor: the configured claudeCredentialsFile is forbidden as a project, in both directions; [lc42] the radiusKeyFile too", { timeout: 20000 }, async () => {
   const begin = (c: Awaited<ReturnType<typeof smokeSetup>>["c"], cwd: string) => c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd, fp: "fp-1" });
   const isRoot = (e: unknown): boolean => (e as { why?: string }).why === "root";
   const fixture = async (credentialsFile: boolean) => {
@@ -369,6 +370,30 @@ test("[lc38] containersFor: the configured claudeCredentialsFile is forbidden as
     fs.push(off);
     const b = await begin(off.c, off.proj); // the control: the same project with the key unset begins
     assert.ok(b.spec.argv.length > 0, "the control resolves");
+    // [lc42] the radiusKeyFile gets the same rule: never a project, never inside one
+    const rad = await smokeSetup({ radiusKeyFile: (proj) => join(proj, "rad", "r.key") });
+    fs.push(rad);
+    mkdirSync(join(rad.proj, "rad"), { recursive: true });
+    writeFileSync(join(rad.proj, "rad", "r.key"), "k\n", { mode: 0o600 });
+    await assert.rejects(begin(rad.c, rad.proj), isRoot, "[lc42] the project CONTAINS the radius key file");
+    // [lc42 fix P1] a key file INSIDE a read-only source (the usage-cache asset dir, which
+    // is EXEMPT from the dataDir tree) must refuse the begin THROUGH the runtime: the
+    // protected-tree rule only exists while radiusKeyFile is wired into RuntimeDeps/mountInputFor
+    const radRo = await smokeSetup({ radiusKeyFile: (_proj, home) => join(home, ".local/share/herdr-webui/container-assets/usage-cache/radius.key") });
+    fs.push(radRo);
+    writeFileSync(join(radRo.home, ".local/share/herdr-webui/container-assets/usage-cache/radius.key"), "k\n", { mode: 0o600 });
+    await assert.rejects(begin(radRo.c, radRo.proj), isRoot, "[lc42 fix] a key file inside the usage-cache mount source refuses the begin");
+    // [lc42 fix] the usage file's DIRECTORY is forbidden as a project, both directions
+    const us = await smokeSetup({ usageFile: (proj) => join(proj, "usage", "claude-usage.json") });
+    fs.push(us);
+    mkdirSync(join(us.proj, "usage"), { recursive: true });
+    writeFileSync(join(us.proj, "usage", "claude-usage.json"), "{}\n", { mode: 0o600 });
+    await assert.rejects(begin(us.c, join(us.proj, "usage")), isRoot, "[lc42 fix] the project IS the usage dir");
+    await assert.rejects(begin(us.c, us.proj), isRoot, "[lc42 fix] the project CONTAINS the usage dir");
+    const radOff = await smokeSetup({});
+    fs.push(radOff);
+    const b2 = await begin(radOff.c, radOff.proj); // the control without the key
+    assert.ok(b2.spec.argv.length > 0, "the control resolves");
   } finally {
     for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 }); // the helper only registers its own cleanup in the smoke row
   }

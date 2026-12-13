@@ -2,14 +2,15 @@
 # Installs the quota guard and the usage exporter as pi extensions for THIS user (no sudo, idempotent, never
 # touches anything it did not create). The OWNER runs it; a test only ever runs it with HOME = a temp dir.
 #   ~/.pi/agent/extensions/quota-guard/   index.ts + a COPY of the tree the guard imports (src/shared, deploy/lib,
-#                                         deploy/quota-guard) with paths.ts BAKED with three ABSOLUTE paths
+#                                         deploy/quota-guard) with paths.ts BAKED with four ABSOLUTE paths
+#                                         (claude, ollama, radius, settings)
 #   ~/.pi/agent/extensions/usage-export/  index.ts + a COPY of the exporter tree with its path baked
 # Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi
 # loads or disable the guard's input. The old usage-export.ts symlink into THIS repo is removed (the new directory
 # replaces it); any other usage-export.ts is refused. Running pis must be restarted (or /reload) to load it.
 # Paths: the config file is HERDR_WEBUI_CONFIG or ~/.config/herdr-webui/config.json (the server's own rule); its
 # `claudeUsageFile` (default ~/.cache/herdr-webui/claude-usage.json) is where the exporter writes and the guard
-# reads; the Ollama file lies next to it; settings.json lies next to the config file.
+# reads; the Ollama and Radius files lie next to it; settings.json lies next to the config file.
 set -euo pipefail
 
 die() { echo "quota-guard install: $*" >&2; exit 1; }
@@ -65,8 +66,9 @@ process.stdout.write(v);
 fi
 check_path "claudeUsageFile" "$claude"
 ollama="$(dirname "$claude")/ollama-usage.json"
+radius="$(dirname "$claude")/radius-usage.json"
 settings="$(dirname "$cfg")/settings.json"
-for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$settings"; do check_path "a path" "$p"; done
+for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings"; do check_path "a path" "$p"; done
 
 sources=(src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
@@ -125,7 +127,7 @@ bake() { # file, content
 q="$stage/q"
 for f in src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts; do copy "$f" "$q"; done
 bake "$q/deploy/quota-guard/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute files this installation reads
-export const PATHS = { claude: \"$claude\", ollama: \"$ollama\", settings: \"$settings\" } as const;
+export const PATHS = { claude: \"$claude\", ollama: \"$ollama\", radius: \"$radius\", settings: \"$settings\" } as const;
 "
 bake "$q/index.ts" "// herdr-webui quota guard (installed by deploy/quota-guard/install.sh)
 export { default } from \"./deploy/quota-guard/quota-guard.ts\";
@@ -182,5 +184,6 @@ echo "installed the exporter : $ue$([ "$removed_link" = 1 ] && echo " (replaced 
 echo "config file used       : $cfg"
 echo "exporter writes / guard reads : $claude"
 echo "guard reads (server writes)   : $ollama"
+echo "guard reads (server writes)   : $radius"
 echo "guard reads (web settings)    : $settings"
 echo "restart running pis (or /reload) to load it"

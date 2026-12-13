@@ -1,9 +1,9 @@
 // SPIKE (throwaway): the pure formatting of the usage meters.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ClaudeUsage, OllamaUsage } from "../../src/shared/usage.ts";
+import type { ClaudeUsage, OllamaUsage, RadiusUsage } from "../../src/shared/usage.ts";
 import {
-  claudeChip, claudeRows, localTime, RESET_NOTE, windowAt, paceTick, formatAsOf, formatResetIn, levelOf, LEVEL_TOKEN, ollamaChip, ollamaRows, pace, paceSentence, ollamaStatusText, usd, claudeStatusText,
+  claudeChip, claudeRows, localTime, RESET_NOTE, windowAt, paceTick, formatAsOf, formatResetIn, levelOf, LEVEL_TOKEN, ollamaChip, ollamaRows, pace, paceSentence, ollamaStatusText, usd, claudeStatusText, radiusRows, radiusStatusText, radiusIsStale, usd2, radiusChip,
 } from "./usageformat.ts";
 
 const NOW = 1_800_000_000_000; // ms
@@ -393,4 +393,88 @@ test("a skewed server clock: the chip flips to '0% · reset' at the SERVER's res
     t.mock.timers.tick(1_000); // the server's reset time
     assert.match(claudeChip(c, nowMs())?.value ?? "", /0% · reset/);
   } finally { setServerNow(5_000, 5_000); }
+});
+
+// --- Radius (lc42) ---
+const rad = (o: Partial<{ state: "ok" | "stale"; checkedAt: number; used: number; allowance: number }> = {}): Extract<RadiusUsage, { checkedAt: number }> => ({
+  state: o.state ?? "ok", checkedAt: o.checkedAt ?? NOW - 60_000, periodEnd: NOW + 5 * 86_400_000, allowance: o.allowance ?? 100, used: o.used ?? 12.5, overflow: false, available: 0,
+});
+
+test("usd2: two decimals, garbage is ?", () => {
+  assert.equal(usd2(12.5), "12.50");
+  assert.equal(usd2(0.1 + 0.2), "0.30");
+  assert.equal(usd2(Number.NaN), "?");
+  assert.equal(usd2(Infinity), "?");
+});
+
+test("radiusRows: `used / allowance USD`, the reset and the used share; none while unconfigured or absent", () => {
+  const [row, ...rest] = radiusRows(rad({ used: 80 }), NOW);
+  assert.equal(rest.length, 0);
+  assert.equal(row.text, "80.00 / 100.00 USD");
+  assert.equal(row.percent, 80);
+  assert.equal(row.level, "warn");
+  assert.equal(row.reset, "resets in 5d 0h");
+  assert.equal(row.resetAtMs, NOW + 5 * 86_400_000);
+  assert.deepEqual(radiusRows({ state: "unconfigured" }, NOW), []);
+  assert.deepEqual(radiusRows(undefined, NOW), []);
+  assert.equal(radiusRows(rad({ allowance: 0, used: 3 }), NOW)[0].percent, 0); // no allowance: nothing to divide by
+});
+
+test("radiusRows: a stale reading is marked stale (server state or older than 15 min)", () => {
+  assert.equal(radiusRows(rad({ state: "stale" }), NOW)[0].text, "12.50 / 100.00 USD (stale)");
+  assert.equal(radiusRows(rad({ checkedAt: NOW - 16 * 60_000 }), NOW)[0].text, "12.50 / 100.00 USD (stale)");
+  assert.equal(radiusRows(rad({ checkedAt: NOW - 14 * 60_000 }), NOW)[0].text, "12.50 / 100.00 USD");
+  assert.equal(radiusIsStale(rad({ checkedAt: NOW + 6 * 60_000 }), NOW), true); // a reading from the future is not known either
+  assert.equal(radiusIsStale(rad({ checkedAt: NOW + 4 * 60_000 }), NOW), false);
+});
+
+test("radiusStatusText: unconfigured says so, each poll state has its text, a fresh reading has none", () => {
+  assert.equal(radiusStatusText({ state: "unconfigured" }, undefined, NOW), "Radius not configured: set radiusKeyFile in config.json");
+  assert.equal(radiusStatusText(undefined, undefined, NOW), "Radius not configured: set radiusKeyFile in config.json");
+  assert.equal(radiusStatusText({ state: "unconfigured" }, { state: "ok" }, NOW), "No Radius reading yet");
+  assert.match(radiusStatusText({ state: "unconfigured" }, { state: "no_key" }, NOW) ?? "", /radiusKeyFile/);
+  assert.equal(radiusStatusText(rad(), { state: "unauthorized" }, NOW), "Radius key rejected (401)");
+  assert.equal(radiusStatusText(rad(), { state: "rate_limited" }, NOW), "Radius rate limit reached; trying again later");
+  assert.equal(radiusStatusText(rad(), { state: "unavailable" }, NOW), "Radius usage is unavailable right now");
+  assert.equal(radiusStatusText(rad(), { state: "ok" }, NOW), undefined);
+  assert.equal(radiusStatusText(rad(), undefined, NOW), undefined);
+  assert.match(radiusStatusText(rad({ state: "stale", checkedAt: NOW - 40 * 60_000 }), { state: "ok" }, NOW) ?? "", /^Last reading as of 40m ago/);
+});
+
+test("radiusChip: hidden while unconfigured, absent or without a key", () => {
+  assert.equal(radiusChip(undefined, undefined, NOW), undefined);
+  assert.equal(radiusChip({ state: "unconfigured" }, undefined, NOW), undefined);
+  assert.equal(radiusChip(rad(), { state: "no_key" }, NOW), undefined);
+});
+
+test("radiusChip: poll problems are text chips", () => {
+  assert.deepEqual(radiusChip(rad(), { state: "unauthorized" }, NOW), { label: "radius key rejected", value: "", level: "crit", dim: false, aria: "radius key rejected" });
+  assert.deepEqual(radiusChip(rad(), { state: "rate_limited" }, NOW), { label: "radius busy", value: "", level: "warn", dim: true, aria: "radius busy" });
+  assert.deepEqual(radiusChip(undefined, { state: "unavailable" }, NOW), { label: "radius unavailable", value: "", level: "warn", dim: true, aria: "radius unavailable" });
+});
+
+test("radiusChip: a fresh reading is a bar of the used share", () => {
+  const c = radiusChip(rad({ used: 21.64, allowance: 114 }), { state: "ok" }, NOW);
+  assert.ok(c);
+  assert.equal(c.label, "radius");
+  assert.equal(c.value, "19%");
+  assert.ok(Math.abs((c.percent as number) - 19.0) < 0.05);
+  assert.equal(c.level, levelOf(c.percent as number));
+  assert.equal(c.dim, false);
+  assert.equal(c.aria, "Radius plan credit $22 of $114 used, resets in 5d 0h");
+  assert.equal(radiusChip(rad({ used: 80 }), undefined, NOW)?.level, "warn"); // the poll state is optional
+});
+
+test("radiusChip: at or over the allowance is 100 % and crit; no allowance is 0", () => {
+  for (const used of [100, 130]) { const c = radiusChip(rad({ used }), { state: "ok" }, NOW); assert.equal(c?.percent, 100); assert.equal(c?.value, "100%"); assert.equal(c?.level, "crit"); }
+  assert.equal(radiusChip(rad({ allowance: 0, used: 3 }), { state: "ok" }, NOW)?.percent, 0);
+});
+
+test("radiusChip: a stale reading is dim, with the same level and an aria note", () => {
+  for (const r of [rad({ state: "stale", used: 90 }), rad({ checkedAt: NOW - 16 * 60_000, used: 90 })]) {
+    const c = radiusChip(r, { state: "ok" }, NOW);
+    assert.equal(c?.dim, true);
+    assert.equal(c?.level, "warn");
+    assert.ok(c?.aria.endsWith(", reading is old"));
+  }
 });

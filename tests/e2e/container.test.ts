@@ -8,7 +8,7 @@
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { accessSync, constants as fsConstants, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -152,10 +152,24 @@ async function screenMatch(page: Page, re: RegExp, timeout = 30_000): Promise<st
 }
 /** Runs a command in the agent pane's pi through its `!` bash escape (the agent pane is the only pane); markers `E2E:<key>=<value>` are read back. */
 async function bang(page: Page, cmd: string, until: RegExp, ms = 45_000): Promise<string> {
-  await page.locator(".main .term-wrap").first().click();
-  await page.keyboard.press("Control+u"); // drop anything half-typed from a lost attempt
-  await page.keyboard.type(`!${cmd}`);
+  // keystrokes typed right after a pane re-render (the fill resize, the previous command's output) are sometimes DROPPED (the leading `!bash /tmp/` is gone and the
+  // rest is submitted as a prompt: "No API key found"): check that the WHOLE command is in the editor before Enter, else clear it and type again
+  const squash = (t: string): string => t.replace(/\s+/g, "");
+  const want = squash(`!${cmd}`);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await page.locator(".main .term-wrap").first().click();
+    await page.keyboard.press("Control+u"); // drop anything half-typed from a lost attempt
+    await sleep(300);
+    await page.keyboard.type(`!${cmd}`);
+    await sleep(500);
+    if (squash(await pane(page).innerText({ timeout: 5000 }).catch(() => "")).includes(want)) break;
+  }
   await page.keyboard.press("Enter");
+  for (let i = 0; i < 3; i++) { // Enter is consumed when the typed `!cmd` has left the editor (the transcript shows `$ cmd`); a lost Enter is pressed again
+    await sleep(700);
+    if (!squash(await pane(page).innerText({ timeout: 5000 }).catch(() => "")).includes(want)) break;
+    await page.keyboard.press("Enter");
+  }
   return screenMatch(page, until, ms);
 }
 const markers = (screen: string): Record<string, string> => Object.fromEntries([...screen.matchAll(/E2E:([a-z0-9_]+)=(\S*)/g)].map((m) => [m[1]!, m[2]!]));
@@ -350,6 +364,7 @@ test("the planted symlink (the reach proof): replacing herdr.sock from inside wi
   await sleep(6000);
   assert.equal(hits, 0, "the decoy host socket received NO connection from any host process");
   await bang(page, `cd /cfg/herdr/sessions/${name} && rm herdr.sock && mv real.sock herdr.sock && echo E2E:restored=1`, /E2E:restored=1/).catch(() => undefined); // put it back for the later rows
+  await waitUntil("herdr.sock is the real socket again (the echoed command alone proves nothing)", () => { try { return !lstatSync(join(sessDir, "herdr.sock")).isSymbolicLink(); } catch { return false; } }, 30_000);
 });
 
 test("the web UI restarts: the running container is re-adopted, listed running, and a second Start answers `exists`", { timeout: 300_000 }, async (t) => {

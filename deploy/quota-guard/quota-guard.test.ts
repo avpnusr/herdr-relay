@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { getEventListeners } from "node:events";
-import guardDefault, { defaultSleep, register, type GuardCtx, type GuardPaths, type RegisterOpts } from "./quota-guard.ts";
+import guardDefault, { defaultSleep, register, type GuardCtx, type GuardPaths, type PiLike, type RegisterOpts } from "./quota-guard.ts";
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -23,9 +23,10 @@ const put = (file: string, v: unknown, mode = 0o600): string => {
   chmodSync(file, mode);
   return file;
 };
-const mkPaths = (): GuardPaths => {
+/** concrete paths (radius included): assignable to GuardPaths, whose radius is optional (an older install) */
+const mkPaths = (): { claude: string; ollama: string; settings: string; radius: string } => {
   const d = tmp();
-  return { claude: join(d, "claude-usage.json"), ollama: join(d, "ollama-usage.json"), settings: join(d, "settings.json") };
+  return { claude: join(d, "claude-usage.json"), ollama: join(d, "ollama-usage.json"), settings: join(d, "settings.json"), radius: join(d, "radius-usage.json") };
 };
 /** a Claude file: the 5h window at `u`, resetting `resetInS` seconds after `nowMs` */
 const claudeFile = (u: number, resetInS: number, nowMs = NOW, extra: Record<string, unknown> = {}): unknown => ({
@@ -35,18 +36,48 @@ const ollamaCredits = (balance: number, checkedAt = NOW): unknown => ({
   v: 1, checkedAt, plan: "credits", credits: { balanceUsd: balance, allowanceUsd: 20, purchasedUsd: 0, until: new Date(NOW + 3 * 86_400_000).toISOString() },
 });
 
-type Handler = (e: { turnIndex?: unknown }, ctx: GuardCtx) => Promise<void> | void;
-const stubPi = (): { pi: { on(ev: string, fn: Handler): void }; events: () => string[]; turn: Handler; shutdown: Handler } => {
+type Handler = (e: { turnIndex?: unknown; model?: unknown }, ctx: GuardCtx) => Promise<void> | void;
+interface Rig2 {
+  pi: PiLike;
+  events: () => string[];
+  turn: Handler;
+  shutdown: Handler;
+  sessionStart: Handler;
+  sessionTree: Handler;
+  modelSelect: Handler;
+  setModels: unknown[][];
+  appended: Array<{ type: string; data: unknown }>;
+}
+/** a stub pi that records setModel and appendEntry; `fireOwnSelect` makes setModel fire model_select synchronously (the spike shape) */
+const stubPi = (o: { setModel?: (m: unknown) => Promise<boolean> | boolean; fireOwnSelect?: boolean } = {}): Rig2 => {
   const h = new Map<string, Handler[]>();
-  return {
-    pi: { on: (ev, fn) => { h.set(ev, [...(h.get(ev) ?? []), fn]); } },
+  const setModels: unknown[][] = [];
+  const appended: Array<{ type: string; data: unknown }> = [];
+  const fireSelect = (m: unknown): void => { for (const fn of h.get("model_select") ?? []) void fn({ model: m }, undefined as unknown as GuardCtx); };
+  const rig: Rig2 = {
+    pi: {
+      on: (ev, fn) => { h.set(ev, [...(h.get(ev) ?? []), fn]); },
+      setModel: async (m: unknown) => {
+        setModels.push([m]);
+        if (o.fireOwnSelect !== false) fireSelect(m); // the spike: model_select fires synchronously inside setModel, carrying the new model
+        const r = await o.setModel?.(m);
+        return r === undefined ? true : r;
+      },
+      appendEntry: (type: string, data: unknown) => { appended.push({ type, data }); },
+    },
     events: () => [...h.keys()].sort(),
     turn: (e, ctx) => h.get("turn_start")![0]!(e, ctx),
     shutdown: (e, ctx) => h.get("session_shutdown")![0]!(e, ctx),
+    sessionStart: (e, ctx) => h.get("session_start")![0]!(e, ctx),
+    sessionTree: (e, ctx) => h.get("session_tree")![0]!(e, ctx),
+    modelSelect: (e, ctx) => h.get("model_select")![0]!(e, ctx),
+    setModels,
+    appended,
   };
+  return rig;
 };
 interface Rig {
-  paths: GuardPaths;
+  paths: ReturnType<typeof mkPaths>;
   clock: { t: number };
   sleeps: number[];
   /** runs inside every fake sleep, before the clock advances; i = 0 based call number */
@@ -71,14 +102,17 @@ const rig = (over: Partial<RegisterOpts> = {}): Rig => {
   return { paths, clock, sleeps, onSleep, opts };
 };
 interface Ui { calls: Array<["set" | "notify", string | undefined]>; ctx: GuardCtx; ctrl: AbortController }
-const mkCtx = (provider: string | undefined, hasUI = true): Ui => {
+interface CtxOpts { id?: string; registry?: (provider: string, id: string) => unknown; branch?: unknown[] }
+const mkCtx = (provider: string | undefined, hasUI = true, o: CtxOpts = {}): Ui => {
   const calls: Ui["calls"] = [];
   const ctrl = new AbortController();
   const ctx: GuardCtx = {
-    model: provider === undefined ? undefined : { provider },
+    model: provider === undefined ? undefined : { provider, id: o.id ?? "claude-opus-5-5" },
     signal: ctrl.signal,
     hasUI,
     ui: { setStatus: (_k, t) => { calls.push(["set", t]); }, notify: (m) => { calls.push(["notify", m]); } },
+    ...(o.registry !== undefined ? { modelRegistry: { find: o.registry } } : {}),
+    ...(o.branch !== undefined ? { sessionManager: { getBranch: (): unknown[] => o.branch! } } : {}),
   };
   return { calls, ctx, ctrl };
 };
@@ -104,11 +138,11 @@ test("no baked paths: nothing registered; the repo default export registers noth
   assert.deepEqual(b.events(), []);
 });
 
-test("the registered events are exactly turn_start and session_shutdown", () => {
+test("the registered events are exactly turn_start, session_shutdown, session_start, session_tree and model_select", () => {
   const r = rig();
   const { pi, events } = stubPi();
   register(pi, r.opts);
-  assert.deepEqual(events(), ["session_shutdown", "turn_start"]);
+  assert.deepEqual(events(), ["model_select", "session_shutdown", "session_start", "session_tree", "turn_start"]);
 });
 
 test("an unknown provider (or none) never reads a file", async () => {
@@ -529,12 +563,398 @@ test("the source: allowed imports, no env/home/exec/network/write, no herdr:bloc
     // shared modules and the reader carry their own source tests; here: the guard and its path stub
     if (!/quota-guard\.ts$|paths\.ts$/.test(f)) continue;
     const code = read(f).replace(/\/\/.*$/gm, "");
-    for (const bad of [/process\.env/, /homedir/, /child_process/, /\bfetch\(/, /writeFile/, /\bnode:net\b/, /herdr:blocked/, /\.status\b/, /\.overageStatus\b/, /model\??\.id\b/, /\bunref\b/]) {
+    // NOTE [lc42]: `model?.id` is read for the twin lookup now, so it is NOT on the forbidden list;
+    // the text safety is pinned by the setStatus/notify calls assertions below (only STATUS_KEY + a label)
+    for (const bad of [/process\.env/, /homedir/, /child_process/, /\bfetch\(/, /writeFile/, /\bnode:net\b/, /herdr:blocked/, /\.status\b/, /\.overageStatus\b/, /\bunref\b/]) {
       assert.ok(!bad.test(code), `${f}: ${bad}`);
     }
   }
   const guard = read(join(here, "quota-guard.ts"));
   const calls = (name: string): string[] => [...guard.matchAll(new RegExp(`\\.${name}\\(([^)]*)\\)`, "g"))].map((m) => m[1]!);
-  assert.deepEqual(calls("setStatus").sort(), ["STATUS_KEY, label", "STATUS_KEY, undefined"], "the status is the label or cleared, nothing else");
-  assert.deepEqual(calls("notify"), ['label, "warning"'], "notify carries the label only");
+  assert.ok(calls("setStatus").every((a) => a === "STATUS_KEY, label" || a === "STATUS_KEY, undefined"), `the status is a label or cleared, nothing else: ${calls("setStatus").join(" | ")}`);
+  assert.deepEqual([...new Set(calls("notify"))], ['label, "warning"'], "notify carries the label only");
+  // the guard calls setModel only behind a typeof guard and appendEntry only optional-chained (a load-time fake without either is fine)
+  assert.ok(/typeof pi\.setModel !== "function"/.test(guard.replace(/\/\/.*$/gm, "")), "setModel is behind a typeof guard");
+  assert.ok(/pi\.appendEntry\?\./.test(guard.replace(/\/\/.*$/gm, "")), "appendEntry is optional-chained");
+});
+
+// ---- [lc42] the failover: routes, switches, the home marker ---------------------------------------
+
+const D = 86_400_000;
+/** a radius file: `over` true = the plan credit spent, `stale` shifts checkedAt 16 min back */
+const radiusReading = (over = false, opts: { checkedAt?: number; available?: number; overflow?: boolean } = {}): unknown => ({
+  checkedAt: opts.checkedAt ?? NOW, periodEnd: NOW + 20 * D,
+  allowance: 114, used: over ? 114 : 0, overflow: opts.overflow ?? false, available: opts.available ?? 0,
+  tierModels: ["claude-opus-5-5", "glm-5.3"],
+});
+const twinOf = (p: string, id: string): { provider: string; id: string } => ({ provider: p, id });
+/** the registry catalogue: which provider carries which model id (twins are matched by the EXACT id) */
+const CATALOG: Record<string, readonly string[]> = {
+  "claude-bridge": ["claude-opus-5-5", "claude-sonnet-5-5"],
+  "ollama-cloud": ["glm-5.3", "glm-5.3-flash"],
+  radius: ["claude-opus-5-5", "claude-sonnet-5-5", "glm-5.3", "glm-5.3-flash"],
+};
+const twinRegistry = (providers: readonly string[] = ["claude-bridge", "ollama-cloud", "radius"]): (p: string, id: string) => unknown =>
+  (p, id) => providers.includes(p) && (CATALOG[p] ?? []).includes(id) ? twinOf(p, id) : undefined;
+const markerEntry = (provider: string, modelId: string): unknown => ({ type: "custom", customType: "quota-guard-home", data: { provider, modelId } });
+const clearedEntry = (): unknown => ({ type: "custom", customType: "quota-guard-home", data: { cleared: true } });
+const SWITCHED = /^Switched to Radius until [A-Z][a-z]{2} \d\d [A-Z][a-z]{2} \d\d:\d\d \(guard 97 %\)$/;
+
+test("[lc42] rule 1: a Claude session over its limit switches to the radius twin at once: setModel once, no sleep, marker appended", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("radius", "claude-opus-5-5")]], "setModel once, with the exact twin");
+  assert.deepEqual(r.sleeps, [], "no sleep: the switch IS the resume");
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { provider: "claude-bridge", modelId: "claude-opus-5-5" } }], "the home marker names the provider we came from");
+  const sets = u.calls.filter((c) => c[0] === "set");
+  assert.equal(sets.length, 1, "the switch status stays (not cleared)");
+  assert.match(sets[0]![1]!, SWITCHED);
+  const notes = u.calls.filter((c) => c[0] === "notify");
+  assert.equal(notes.length, 1, "one notify per switch, no limiter");
+  assert.equal(notes[0]![1], sets[0]![1]);
+});
+
+test("[lc42] rule 1 at any turnIndex; an Ollama primary switches the same way", async () => {
+  const r = rig();
+  put(r.paths.ollama, ollamaCredits(0));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("ollama-cloud", true, { id: "glm-5.3", registry: twinRegistry() });
+  await s.turn({ turnIndex: 4 }, u.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("radius", "glm-5.3")]], "turn 4: the switch is the safe direction");
+  assert.deepEqual(r.sleeps, []);
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { provider: "ollama-cloud", modelId: "glm-5.3" } }]);
+});
+
+test("[lc42] no radius reading (missing or stale) or no twin: waits exactly as today, no setModel", async () => {
+  const mk = async (prep: (r2: Rig) => void, registry?: (p: string, id: string) => unknown): Promise<{ sleeps: number[]; models: unknown[][] }> => {
+    const r = rig();
+    put(r.paths.claude, claudeFile(0.99, 3600));
+    prep(r);
+    const s = stubPi();
+    register(s.pi, r.opts);
+    r.onSleep.fn = () => { put(r.paths.claude, claudeFile(0.1, 3600, r.clock.t)); }; // the test must end
+    const u = mkCtx("claude-bridge", true, ...(registry !== undefined ? [{ registry }] : []));
+    await s.turn({ turnIndex: 0 }, u.ctx);
+    return { sleeps: r.sleeps, models: s.setModels };
+  };
+  let out = await mk(() => {}, twinRegistry()); // no radius file at all
+  assert.ok(out.sleeps.length > 0, "missing radius file: wait as today");
+  assert.deepEqual(out.models, [], "never a switch");
+  out = await mk((r) => put(r.paths.radius, radiusReading(false, { checkedAt: NOW - 16 * 60_000 })), twinRegistry()); // stale
+  assert.ok(out.sleeps.length > 0, "stale radius: unknown never counts as room");
+  assert.deepEqual(out.models, []);
+  out = await mk((r) => put(r.paths.radius, radiusReading(true)), twinRegistry()); // radius over
+  assert.ok(out.sleeps.length > 0, "radius over: wait as today");
+  assert.deepEqual(out.models, []);
+  out = await mk((r) => put(r.paths.radius, radiusReading()), twinRegistry([])); // no radius twin in the registry
+  assert.ok(out.sleeps.length > 0, "no twin: wait as today");
+  assert.deepEqual(out.models, [], "the twin is looked up, never assumed");
+});
+
+test("[lc42] rule 7: setModel false or a throwing setModel -> stay put and wait as today (one attempt only)", async () => {
+  const mk = async (bad: (m: unknown) => Promise<boolean> | boolean): Promise<{ sleeps: number[]; models: unknown[][] }> => {
+    const r = rig();
+    put(r.paths.claude, claudeFile(0.99, 3600));
+    put(r.paths.radius, radiusReading());
+    const s = stubPi({ setModel: bad });
+    register(s.pi, r.opts);
+    r.onSleep.fn = () => { put(r.paths.claude, claudeFile(0.1, 3600, r.clock.t)); };
+    await s.turn({ turnIndex: 0 }, mkCtx("claude-bridge", true, { registry: twinRegistry() }).ctx);
+    return { sleeps: r.sleeps, models: s.setModels };
+  };
+  let out = await mk(async () => false);
+  assert.equal(out.models.length, 1, "one attempt");
+  assert.ok(out.sleeps.length > 0, "false -> wait as today");
+  out = await mk(async () => { throw new Error("nope"); });
+  assert.equal(out.models.length, 1);
+  assert.ok(out.sleeps.length > 0, "a throw -> wait as today");
+  // a pi WITHOUT setModel (an old host): stay put, wait, never a throw
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  const piOnOnly = { on: s.pi.on } as unknown as typeof s.pi;
+  register(piOnOnly, r.opts);
+  r.onSleep.fn = () => { put(r.paths.claude, claudeFile(0.1, 3600, r.clock.t)); };
+  await s.turn({ turnIndex: 0 }, mkCtx("claude-bridge", true, { registry: twinRegistry() }).ctx);
+  assert.deepEqual(s.setModels, [], "no setModel on the pi: no attempt");
+  assert.ok(r.sleeps.length > 0, "waits as today");
+});
+
+test("[lc42] rule 3: return at turn 0 with home room switches home and appends the cleared marker; turn 1 only runs", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.5, 3600)); // home has room
+  put(r.paths.radius, radiusReading()); // radius has room too
+  const s = stubPi();
+  register(s.pi, r.opts);
+  // the marker was written by an earlier session (rebuilt from the branch at session_start)
+  const branch: unknown[] = [markerEntry("claude-bridge", "claude-opus-5-5")];
+  const u = mkCtx("radius", true, { registry: twinRegistry(), branch });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("claude-bridge", "claude-opus-5-5")]], "back home at turn 0");
+  assert.deepEqual(r.sleeps, [], "no wait");
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { cleared: true } }], "the marker is cleared");
+  const sets = u.calls.filter((c) => c[0] === "set");
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0]![1], "Back on Claude");
+  // turn 1: the next prompt's turn 0 switches; this turn runs
+  const v = mkCtx("radius", true, { registry: twinRegistry(), branch });
+  await s.turn({ turnIndex: 1 }, v.ctx);
+  assert.deepEqual(s.setModels.length, 1, "no second switch at turn 1");
+  assert.deepEqual(r.sleeps, [], "runs, no wait");
+});
+
+test("[lc42] rule 3: home unknown or the hysteresis gap -> stays on radius (run); radius over + home over -> waits until the earlier end", async () => {
+  const r = rig();
+  put(r.paths.radius, radiusReading()); // radius has room
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const branch: unknown[] = [markerEntry("claude-bridge", "claude-opus-5-5")];
+  // no Claude file at all: home unknown
+  const u = mkCtx("radius", true, { registry: twinRegistry(), branch });
+  await s.sessionStart({}, u.ctx); // the marker from the branch enters the closure
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "an unknown home never counts as room");
+  assert.deepEqual(r.sleeps, [], "keeps running on radius");
+  // the hysteresis gap: home at 96 % (under 97, over 95) while radius has room
+  put(r.paths.claude, claudeFile(0.96, 3600));
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "one point short of the guard is not room");
+  assert.deepEqual(r.sleeps, []);
+  // radius over + home over: wait until the earlier end (the 5h end wins over the period end)
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading(true));
+  r.onSleep.fn = () => { put(r.paths.radius, radiusReading(false)); }; // the test must end
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "no switch while both are over");
+  assert.ok(r.sleeps.length > 0, "waits");
+  assert.match(u.calls.find((c) => c[0] === "set")![1]!, /^Waiting for Claude and Radius quota until /);
+});
+
+test("[lc42] rule 5: a hand-picked radius session (no marker) is untouched while radius has room; an exhausted one escapes to the first roomy primary at turn 0", async () => {
+  const r = rig();
+  put(r.paths.radius, radiusReading()); // room
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("radius", true, { registry: twinRegistry(), branch: [] });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "a hand-picked radius model stays");
+  assert.deepEqual(r.sleeps, []);
+  assert.deepEqual(s.appended, [], "no marker, no cleared entry");
+  // exhausted: escape to the first primary with room, in PRIMARIES order
+  put(r.paths.claude, claudeFile(0.5, 3600));
+  put(r.paths.ollama, ollamaCredits(30));
+  put(r.paths.radius, radiusReading(true));
+  const v = mkCtx("radius", true, { registry: twinRegistry(), branch: [] });
+  await s.turn({ turnIndex: 0 }, v.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("claude-bridge", "claude-opus-5-5")]], "claude-bridge is first in PRIMARIES");
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { cleared: true } }], "the escape clears nothing (there was no marker) but records the hand-over");
+  assert.deepEqual(r.sleeps, []);
+  // none has room: wait until the radius period end (re-decided every slice)
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  const w = mkCtx("radius", true, { registry: twinRegistry(), branch: [] });
+  r.onSleep.fn = () => { put(r.paths.radius, radiusReading(false)); };
+  await s.turn({ turnIndex: 0 }, w.ctx);
+  assert.ok(r.sleeps.length > 0, "waits until the period end");
+  assert.match(w.calls.find((c) => c[0] === "set")![1]!, /^Waiting for Radius quota until /);
+});
+
+test("[lc42] a marker of another model id, another branch or a non-primary provider is ignored", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.5, 3600)); // home would have room
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  // another model id: not THIS session's marker
+  let u = mkCtx("radius", true, { registry: twinRegistry(), branch: [markerEntry("claude-bridge", "claude-sonnet-5-5")] });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "the marker of another model id is not ours");
+  assert.deepEqual(r.sleeps, [], "radius has room: runs");
+  // a non-primary marker provider is not a home
+  u = mkCtx("radius", true, { registry: twinRegistry(), branch: [markerEntry("openai", "claude-opus-5-5")] });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "openai is no primary: no home");
+  // garbage on the branch: nothing, never a throw
+  u = mkCtx("radius", true, { registry: twinRegistry(), branch: [null, 5, "x", { customType: "quota-guard-home", data: "x" }, { customType: "other", data: { provider: "claude-bridge", modelId: "claude-opus-5-5" } }] });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, []);
+  // the latest entry wins: a cleared marker after a set one
+  u = mkCtx("radius", true, { registry: twinRegistry(), branch: [markerEntry("claude-bridge", "claude-opus-5-5"), clearedEntry()] });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "cleared wins: hand-picked rules; radius has room -> run");
+});
+
+test("[lc42] a foreign model_select clears the marker (the owner moved the session by hand); the own one inside setModel does not", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx); // switches to radius, marker appended
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { provider: "claude-bridge", modelId: "claude-opus-5-5" } }]);
+  assert.deepEqual(s.setModels.length, 1);
+  // the owner picks another model by hand: the marker is released
+  s.modelSelect({ model: { provider: "radius", id: "glm-5.3" } }, u.ctx);
+  assert.deepEqual(s.appended[1], { type: "quota-guard-home", data: { cleared: true } }, "the cleared entry is appended");
+  // a radius session with home room now does NOT switch home (no marker): runs
+  put(r.paths.claude, claudeFile(0.5, 3600));
+  const v = mkCtx("radius", true, { registry: twinRegistry(), id: "glm-5.3" });
+  await s.turn({ turnIndex: 0 }, v.ctx);
+  assert.deepEqual(s.setModels.length, 1, "no switch home: the session was released");
+  assert.deepEqual(r.sleeps, [], "and no wait: radius has room");
+  // [lc42 fix 7] the SAME model id as the (old) marker, home room, turn 0: STILL no switch.
+  // This row fails if the `home = undefined` release in the foreign model_select branch
+  // is removed: the matching id would resurrect the home switch.
+  const w = mkCtx("radius", true, { registry: twinRegistry(), id: "claude-opus-5-5" });
+  await s.turn({ turnIndex: 0 }, w.ctx);
+  assert.equal(s.setModels.length, 1, "the marker's own model id does not resurrect the home switch");
+  assert.deepEqual(r.sleeps, [], "and no wait");
+});
+
+test("[lc42 fix] a live switch status line is cleared at the next turn that routes run, and by a foreign model_select", async () => {
+  // row 1: the switch stays for ITS turn (rule 1), the NEXT turn that routes run clears it
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx); // switches: the status line stays for the turn
+  assert.match(u.calls.find((c) => c[0] === "set")![1]!, SWITCHED);
+  put(r.paths.claude, claudeFile(0.5, 3600, r.clock.t)); // home has room again
+  const v = mkCtx("radius", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 1 }, v.ctx); // routes run (a return switch waits for turn 0)
+  assert.equal(s.setModels.length, 1, "no second switch");
+  assert.deepEqual(v.calls.filter((c) => c[0] === "set"), [["set", undefined]], "the leftover switch status is cleared at the run turn");
+  // row 2: a foreign model_select clears it too
+  const r2 = rig();
+  put(r2.paths.claude, claudeFile(0.99, 3600));
+  put(r2.paths.radius, radiusReading());
+  const s2 = stubPi();
+  register(s2.pi, r2.opts);
+  const u2 = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s2.turn({ turnIndex: 0 }, u2.ctx); // switches: a live status line
+  const u3 = mkCtx("radius", true, { registry: twinRegistry() });
+  s2.modelSelect({ model: { provider: "radius", id: "glm-5.3" } }, u3.ctx); // the owner moves by hand
+  assert.deepEqual(u3.calls.filter((c) => c[0] === "set"), [["set", undefined]], "the foreign select clears the switch status");
+});
+
+test("[lc42] session_tree rebuilds the home marker from the branch", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.5, 3600));
+  put(r.paths.radius, radiusReading());
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const u = mkCtx("radius", true, { registry: twinRegistry() });
+  // nothing on the branch: no home, radius has room -> run
+  await s.sessionTree({}, mkCtx("radius", true, { registry: twinRegistry(), branch: [] }).ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "no marker: a hand-picked session is untouched");
+  // the branch gains a marker (e.g. a compaction rewrite): session_tree picks it up
+  const withMarker = mkCtx("radius", true, { registry: twinRegistry(), branch: [markerEntry("claude-bridge", "claude-opus-5-5")] });
+  await s.sessionTree({}, withMarker.ctx);
+  const v = mkCtx("radius", true, { registry: twinRegistry(), branch: [markerEntry("claude-bridge", "claude-opus-5-5")] });
+  await s.turn({ turnIndex: 0 }, v.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("claude-bridge", "claude-opus-5-5")]], "the marker counts after the tree change");
+});
+
+test("[lc42] failover off: exactly today (no switch) and a radius session is NOT guarded", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600));
+  put(r.paths.radius, radiusReading());
+  put(r.paths.settings, { quotaGuard: { on: true, percent: 97 }, quotaFailover: "off" });
+  const s = stubPi();
+  register(s.pi, r.opts);
+  r.onSleep.fn = () => { put(r.paths.claude, claudeFile(0.1, 3600, r.clock.t)); };
+  await s.turn({ turnIndex: 0 }, mkCtx("claude-bridge", true, { registry: twinRegistry() }).ctx);
+  assert.deepEqual(s.setModels, [], "off: never a switch");
+  assert.ok(r.sleeps.length > 0, "off: the wait is today's");
+  // a radius session is not guarded at all: even an exhausted radius runs
+  put(r.paths.radius, radiusReading(true));
+  const slept = r.sleeps.length;
+  const u = mkCtx("radius", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "no switch either way");
+  assert.equal(r.sleeps.length, slept, "no NEW wait for the radius session");
+  // quotaGuard.on = false overrides everything: no switch, no wait
+  put(r.paths.settings, { quotaGuard: { on: false, percent: 97 }, quotaFailover: "return" });
+  const v = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, v.ctx);
+  assert.deepEqual(s.setModels, []);
+  assert.equal(r.sleeps.length, slept, "the guard off: run");
+});
+
+test("[lc42] a switch notify is never dropped by the 10-minute wait limiter", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.99, 3600)); // over: waits
+  // no radius file yet: the first decision waits (and notifies)
+  const s = stubPi();
+  register(s.pi, r.opts);
+  r.onSleep.fn = () => { put(r.paths.radius, radiusReading()); }; // the file appears mid-wait
+  const u = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.ok(r.sleeps.length >= 1, "waited at least one slice");
+  assert.deepEqual(s.setModels, [[twinOf("radius", "claude-opus-5-5")]], "the re-decided switch was executed once");
+  const notes = u.calls.filter((c) => c[0] === "notify").map((c) => c[1]!);
+  assert.equal(notes.length, 2, "the wait notify AND the switch notify");
+  assert.match(notes[0]!, /^Waiting for Claude quota until /);
+  assert.match(notes[1]!, SWITCHED);
+});
+
+test("[lc42] stay mode: on radius with home room, the switch waits for turn 0; at turn 1 it runs", async () => {
+  const r = rig();
+  put(r.paths.claude, claudeFile(0.5, 3600));
+  put(r.paths.radius, radiusReading(true)); // radius over
+  put(r.paths.settings, { quotaGuard: { on: true, percent: 97 }, quotaFailover: "stay" });
+  const s = stubPi();
+  register(s.pi, r.opts);
+  const branch: unknown[] = [markerEntry("claude-bridge", "claude-opus-5-5")];
+  const u = mkCtx("radius", true, { registry: twinRegistry(), branch });
+  await s.sessionStart({}, u.ctx);
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [[twinOf("claude-bridge", "claude-opus-5-5")]], "radius over + home room + turn 0: home");
+  assert.deepEqual(r.sleeps, []);
+  assert.deepEqual(s.appended, [{ type: "quota-guard-home", data: { cleared: true } }]);
+  const v = mkCtx("radius", true, { registry: twinRegistry(), branch });
+  await s.turn({ turnIndex: 2 }, v.ctx);
+  assert.equal(s.setModels.length, 1, "turn 2: no second switch");
+  assert.deepEqual(r.sleeps.slice(-1), [], "and no wait: the next prompt's turn 0 switches");
+});
+
+test("[lc42] registering with paths lacking radius behaves like today; a pi without setModel/appendEntry registers fine", async () => {
+  const d = tmp();
+  const paths: GuardPaths = { claude: join(d, "claude-usage.json"), ollama: join(d, "ollama-usage.json"), settings: join(d, "settings.json") };
+  put(paths.claude, claudeFile(0.99, 3600));
+  put(paths.settings, { quotaGuard: { on: true, percent: 97 }, quotaFailover: "return" });
+  const clock = { t: NOW };
+  const sleeps: number[] = [];
+  const s = stubPi();
+  register(s.pi, {
+    paths, uid: me, now: () => clock.t,
+    sleep: async (ms, wake) => { sleeps.push(ms); if (!wake.aborted) clock.t += ms; put(paths.claude, claudeFile(0.1, 3600, clock.t)); },
+  });
+  const u = mkCtx("claude-bridge", true, { registry: twinRegistry() });
+  await s.turn({ turnIndex: 0 }, u.ctx);
+  assert.deepEqual(s.setModels, [], "no radius path: never a switch");
+  assert.ok(sleeps.length > 0, "waits exactly as today");
+  // a pi with only `on` (the installer's load check shape) registers without a throw
+  const load = { on: (_e: string, _f: unknown) => { void 0; } } as unknown as PiLike;
+  register(load, { paths, uid: me, now: () => clock.t });
+  // appendEntry throwing at load: never called at load, so no throw
+  const boom = { on: () => { void 0; }, appendEntry: () => { throw new Error("boom"); } } as unknown as PiLike;
+  register(boom, { paths, uid: me, now: () => clock.t });
 });

@@ -73,6 +73,8 @@ export interface RuntimeDeps {
   execSpawn?: typeof import("node:child_process").spawn;
   /** [lc38] the Claude OAuth credentials file (the usage poller's); its directory joins the read-only-source protected set */
   claudeCredentialsFile?: string;
+  /** [lc42] the Radius API key file (the usage poller's); its directory joins the read-only-source protected set */
+  radiusKeyFile?: string;
   /** The agent-home extras T17 derives (extensions, the signing block, the ssh hosts, the cleanup hooks). */
   assetsOpts: Omit<AssetsIn, "name" | "dataDir" | "creds">;
   /** The podman-unshare fallback runner for the t1 cleanup (T17 wires the real exec). */
@@ -186,6 +188,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     keyDir: cfg.credentials.keyDir,
     claudeTokenFile: cfg.credentials.claudeTokenFile,
     ...(deps.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: deps.claudeCredentialsFile } : {}),
+    ...(deps.radiusKeyFile !== undefined ? { radiusKeyFile: deps.radiusKeyFile } : {}),
     piAgentFrom: cfg.credentials.piAgentFrom,
     // [lc40] T4] row 13's source, only for a team entry/request
     ...(team !== undefined && deps.teamSetupDir !== undefined ? { teamDir: deps.teamSetupDir } : {}),

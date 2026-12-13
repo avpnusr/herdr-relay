@@ -1,10 +1,12 @@
 # Usage and quota
 
-> See how much of your Claude and Ollama limits you have used, get warned before they run out, and let agents wait for a reset instead of failing.
+> See how much of your Claude, Ollama and Radius limits you have used, get warned before they run out, and let agents wait for a reset instead of failing.
 
 ## What it is
 
-Two small **meters** sit in the status bar (the bottom line; on a phone the line under the status texts): one for **Claude** and one for **Ollama**. A tap opens **Settings** at its **Usage** section, which shows both in full. A meter turns **amber from 80 % used** and **red from 95 %**. A source that is not configured is hidden.
+Up to three small **meters** sit in the status bar (the bottom line; on a phone the line under the status texts): one for **Claude**, one for **Ollama** and, with a Radius key, one for **Radius**. A tap opens **Settings** at its **Usage** section, which shows them in full. A meter turns **amber from 80 % used** and **red from 95 %**. A source that is not configured is hidden.
+
+The **Radius** block in the same section shows the plan credit you used and what is left, in dollars, and when the billing period ends; its status-bar meter shows the share of the plan credit used. With that key the guard can also **move an agent to Radius** when its provider is used up (see **Provider failover** below).
 
 Two extras build on the meters: the **quota guard** makes agents wait when a window is nearly used up, and **usage alerts** send a push when a limit passes 90 %.
 
@@ -17,7 +19,8 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 1. Look at the status bar. The **Claude** meter shows the 5-hour window as a percent used (the 7-day window only when there is no 5-hour reading).
 2. A thin **tick** on the bar marks how much of the window has passed. A tick **behind** the fill means you are using the window faster than the clock. A **▲** after the percent means that at this rate the limit is reached before the reset.
 3. The **Ollama** meter shows the percent used of the session limit on a legacy plan. On a credits plan it shows the dollars left, with the bar showing the share used.
-4. Tap a meter to open **Settings > Usage**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
+4. The **Radius** meter shows the percent of the monthly plan credit used (for example 19 % for 21.64 of 114 USD). It is dimmed when its reading is older than 15 minutes, shows "radius key rejected", "radius busy" or "radius unavailable" when the poll has a problem, and is hidden while no Radius key is configured.
+5. Tap a meter to open **Settings > Usage**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
 
 **Install the pi extensions (once, for Claude meter and guard)**
 
@@ -40,11 +43,24 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 2. In `config.json` set `"ollamaKeyFile"` to the absolute path of that file, for example `/home/<user>/.config/herdr-webui/ollama.key`.
 3. Restart the service: `systemctl --user restart herdr-webui`. A rotated key later works without a restart, because the file is read again on every fetch.
 
+**Set up the Radius plan credit (optional, needed for the provider failover)**
+
+1. Create a file that holds **only** your Radius API key, readable by you alone, for example `(umask 077; printf '%s' "$RADIUS_KEY" > ~/.config/herdr-webui/radius.key)`. It must be a regular file (not a symlink), at most 4 KiB, printable characters without spaces. The server **never** reads `~/.pi/agent/auth.json`; copy the key into this file yourself.
+2. In `config.json` set `"radiusKeyFile"` to the absolute path of that file, for example `/home/<user>/.config/herdr-webui/radius.key`. Unset means: no Radius meter, no poll, and **no failover** at all.
+3. Restart the service: `systemctl --user restart herdr-webui`.
+4. Re-run `bash deploy/quota-guard/install.sh` (it bakes the path of the Radius reading into the guard) and restart your pi sessions.
+5. The service writes `radius-usage.json` next to `claude-usage.json` (usually `~/.cache/herdr-webui/`). **Settings > Usage** shows the **Radius** block: the dollars used and left, and the end of the billing period.
+
 **Turn on the quota guard**
 
 1. Open **Settings > Notifications**, row **Pause agents near the quota limit**.
 2. The guard is **on** by default. Pick the threshold: **90 %**, **95 %**, **97 %** (default) or **99 %**.
 3. The row shows one line per source, for example "Claude agents pause at 97 % (7 day: 99 %). Now: paused until Sun 06 Dec 14:02."
+
+**Choose when an agent moves to Radius**
+
+1. In the same row, under the percent chips, there are three more chips: **Do not switch**, **Switch back when the quota resets** (the default) and **Stay on the other provider**.
+2. The choice is stored on the server and is the same on every device.
 
 **Turn on usage alerts**
 
@@ -81,10 +97,26 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 - **Ollama** works the same way with credits, or with the session and week windows. The credits belong to the account of the server's key file; it is assumed that this is the account your pis use. Without the key file Ollama agents never wait.
 - **Extra Usage.** A request served from Extra Usage does not make the guard wait for that signal, but a window over the threshold still waits.
 - **It fails open.** A missing, unreadable or unparsable usage file, an Ollama file older than 15 minutes, or a server that is down: the guard does not wait. The Claude windows deliberately have no age rule, because usage only rises until the reset, so even an old reading that is over the threshold keeps the whole team waiting.
-- **Not covered:** auto-compaction requests, pi children started with `--no-extensions` or another agent folder, a trusted project that ships its own `.pi/extensions` and excludes the guard, a turn that already failed on a quota error (the guard waits before a failing request, it never resumes a dead turn), and providers other than Claude and Ollama.
+- **Not covered:** auto-compaction requests, pi children started with `--no-extensions` or another agent folder, a trusted project that ships its own `.pi/extensions` and excludes the guard, a turn that already failed on a quota error (the guard waits before a failing request, it never resumes a dead turn), and providers other than Claude, Ollama and Radius.
 - **The summary line is the server's view.** It is computed from the reading the server pushed to the browser, while the guard reads the files on disk. In rare cases the two differ.
-- **A hand-edited `settings.json`.** The guard reads only the `quotaGuard` key, and only when the file is a plain file of your user that is not group- or world-writable. A file you saved with such a mode is ignored: the guard then uses the default (on, 97 %), and the switch in the web UI has no effect. Let the server write the file.
+- **A hand-edited `settings.json`.** The guard reads only the `quotaGuard` and `quotaFailover` keys, and only when the file is a plain file of your user that is not group- or world-writable. A file you saved with such a mode is ignored: the guard then uses the default (on, 97 %), and the switch in the web UI has no effect. Let the server write the file.
 - **You cannot reply to a waiting agent** from the browser: the Reply box refuses a working agent.
+
+**Provider failover (Radius)**
+
+- **What it does.** When the provider of the current model is over the guard percent, the guard does not only wait: if the **same model id** also exists on Radius and Radius still has plan credit, the next turn runs on Radius. The session keeps its context; only the provider changes.
+- **The twins.** A twin is the **same model id** on Radius. These exist today: `claude-opus-5-5` and `claude-sonnet-5-5` (claude-bridge and Radius), `glm-5.3` and `glm-5.3-flash` (ollama-cloud and Radius). **Never** a different model: no Opus to Sonnet.
+- **The three modes.** **Do not switch**: today's behaviour, the guard only waits (and a session that is on Radius is not guarded at all: it keeps running). **Switch back when the quota resets** (default): the agent moves back to its old provider once that provider has room again. **Stay on the other provider**: the agent stays on Radius until Radius itself is over the limit, then moves back to its old provider if that one has room, otherwise it waits for the earlier of the two resets.
+- **Back is only at the start of a run.** The switch home happens at the first turn of a prompt, not in the middle of a tool loop. The old provider must have room at (threshold - 2) %: at 97 % that means under 95 % of the 5-hour window. That one-way hysteresis is what keeps the agent from flipping back and forth every turn. The 7-day window and a rejected subscription keep their own thresholds (99 %).
+- **A model you picked by hand stays.** If you chose Radius yourself, the guard never moves that session back; it only rescues it when Radius is used up.
+- **When Radius counts as over.** The plan credit left is `max(5 USD, allowance * (100 - percent) / 100)` or less, and there is no pay-as-you-go money to fall back on (overflow off, or a balance of at most 0.05 USD). The same percent as the guard applies; there is no second Radius percent.
+- **No fresh number, no switch.** The guard only moves an agent **to** Radius on a reading that is at most 15 minutes old. A missing, unreadable or old reading means the guard waits as before. An agent that is already on Radius keeps running.
+- **The switch is visible.** The status line reads "Switched to Radius until <time> (guard 97 %)" (or "Back on Claude"), and the pane shows a notification. The switch happens at most once per turn, never in a loop.
+- **It costs money.** The first turn on Radius is **uncached** (the provider-side prompt cache is lost): an Opus session with 800k tokens of context costs about **4 USD** for that turn. A whole team that switches at once costs about 4 USD per Opus session. With the pay-as-you-go overflow off, the loss is bounded by the plan you paid for.
+- **The guard writes nothing.** It never changes `defaultModel`, never writes `settings.json`, never touches another session. Only the web UI setting changes the mode.
+- **Turning the mode off does not undo a switch.** A session that is already on Radius stays there (and is no longer guarded); pick the model back by hand.
+- **The Radius poll.** With `radiusKeyFile` set, the service asks `https://radius.pi.dev` (GET only) every 5 minutes, and every 60 seconds while the credit is within about 10 points of the limit. Never more than one request per 30 seconds. A 429 or a server error backs it off (at most 30 minutes); each 401 or 403 in a row pauses it longer (30 minutes, then 2 hours, then 6 hours). The journal has one `radius_poll_state` line per change (`ok`, `no_key`, `unauthorized`, `rate_limited`, `unavailable`).
+- **The numbers come from the billing API.** A Radius answer carries no rate-limit headers, so the credit is what the seat of your plan says. It is billed monthly on the billing date, and unused credit does not carry over.
 
 **Usage alerts**
 
@@ -99,9 +131,11 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 |---|---|---|---|
 | Quota guard on/off | Settings > Notifications | on | server, all devices |
 | Quota guard threshold | same row | 97 % (choices 90, 95, 97, 99) | server, all devices |
+| Provider failover | same row, under the percent chips | Switch back when the quota resets (choices: Do not switch, Switch back when the quota resets, Stay on the other provider) | server, all devices |
 | Usage alert on/off | Settings > Notifications | on | server, all devices |
 | `ollamaKeyFile` | `config.json` | not set | server only |
 | `claudeCredentialsFile` | `config.json` | not set | server only |
+| `radiusKeyFile` | `config.json` | not set | server only |
 
 ## See also
 
@@ -109,3 +143,4 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 - [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md)
 - [Configuration reference](Configuration-reference.md)
 - [Troubleshooting](Troubleshooting.md)
+- The live check of the failover: [docs/live-provider-failover.md](../live-provider-failover.md)

@@ -1,0 +1,805 @@
+{
+  "_vocabulary": "ONE table, TWO executors (resolve.test.ts here, deploy/setup.test.ts for the bash door): setup = {lookup: string, path: string[] (the PATH entries in order; $ROOT-prefixed entries live under the fixture root, an empty string or a non-$ROOT-relative entry is a BAD entry), refuse?: string[] ($ROOT-prefixed refused directories), dirs: [{path, mode, owner}], files: [{path, mode, owner, exec?}], symlinks: [{link, target}]}; owner = uid | root | other; paths are absolute with $ROOT replaced by the fixture root; ancestors not listed in the table answer as clean root-owned 0755 directories; expect = {ok: true, path: string, real: string} | {ok: false, reason: not_found|relative_path_entry|writable_dir|foreign_owner|forbidden_dir|not_executable}",
+  "rows": [
+    {
+      "name": "ok absolute root-owned dir",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "root"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "root",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/rb/node",
+        "real": "$ROOT/rb/node"
+      }
+    },
+    {
+      "name": "relative PATH entry",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "rel",
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "relative_path_entry"
+      }
+    },
+    {
+      "name": "empty PATH entry",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "",
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "relative_path_entry"
+      }
+    },
+    {
+      "name": "PATH entry after the hit is ignored",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb",
+          "rel"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/rb/node",
+        "real": "$ROOT/rb/node"
+      }
+    },
+    {
+      "name": "group-writable dir",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0770",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "world-writable dir",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0777",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "sticky root ancestor ok",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/t/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/t",
+            "mode": "1777",
+            "owner": "root"
+          },
+          {
+            "path": "$ROOT/t/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/t/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/t/rb/node",
+        "real": "$ROOT/t/rb/node"
+      }
+    },
+    {
+      "name": "sticky NON-root ancestor refused",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/t/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/t",
+            "mode": "1777",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/t/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/t/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "dir owned by another uid",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "other"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "foreign_owner"
+      }
+    },
+    {
+      "name": "dir under containers.roots",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/containers/bin"
+        ],
+        "refuse": [
+          "$ROOT/containers"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/containers",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/containers/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/containers/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "forbidden_dir"
+      }
+    },
+    {
+      "name": "dir under the data dir",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/data/bin"
+        ],
+        "refuse": [
+          "$ROOT/data"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/data",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/data/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/data/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "forbidden_dir"
+      }
+    },
+    {
+      "name": "symlink to a binary in a good dir ok",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/u/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/u/bin",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/u/bin/node",
+            "target": "$ROOT/rb/node"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/u/bin/node",
+        "real": "$ROOT/rb/node"
+      }
+    },
+    {
+      "name": "symlink to a binary in a writable dir refused",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/u/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/u/bin",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/rb",
+            "mode": "0770",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/u/bin/node",
+            "target": "$ROOT/rb/node"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "not executable",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0644",
+            "owner": "uid"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "not_executable"
+      }
+    },
+    {
+      "name": "not a regular file",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/rb"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "not_found"
+      }
+    },
+    {
+      "name": "not found",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/empty"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/empty",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "not_found"
+      }
+    },
+    {
+      "name": "node via a symlinked ancestor dir ok",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/nvm/current/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/nvm",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/ver/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/ver/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/nvm/current",
+            "target": "$ROOT/ver"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/nvm/current/bin/node",
+        "real": "$ROOT/ver/bin/node"
+      }
+    },
+    {
+      "name": "a symlinked ancestor pointing into a group-writable dir is refused (writable_dir)",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/lnk/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/gw",
+            "mode": "0770",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/gw/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/gw/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/lnk",
+            "target": "$ROOT/gw"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "a symlink whose target is under a refused dir is forbidden_dir",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/alias/bin"
+        ],
+        "refuse": [
+          "$ROOT/protected"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/protected",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/protected/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/protected/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/alias",
+            "target": "$ROOT/protected"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "forbidden_dir"
+      }
+    },
+    {
+      "name": "a dangling symlinked ancestor is not_found",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/u/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/u/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/u/bin/node",
+            "target": "$ROOT/dead4/bin/node"
+          },
+          {
+            "link": "$ROOT/dead4",
+            "target": "$ROOT/vanished"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "not_found"
+      }
+    },
+    {
+      "name": "a foreign-owned PATH dir holding a symlink is refused",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/h"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/h",
+            "mode": "0755",
+            "owner": "other"
+          },
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/h/node",
+            "target": "$ROOT/rb/node"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "foreign_owner"
+      }
+    },
+    {
+      "name": "a group-writable PATH dir holding a symlink is refused",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/h"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/h",
+            "mode": "0770",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/h/node",
+            "target": "$ROOT/rb/node"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reason": "writable_dir"
+      }
+    },
+    {
+      "name": "a root-owned symlink component in a clean chain is ok",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/n/current/bin"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/n",
+            "mode": "0755",
+            "owner": "uid"
+          },
+          {
+            "path": "$ROOT/ver/bin",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/ver/bin/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/n/current",
+            "target": "$ROOT/ver"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/n/current/bin/node",
+        "real": "$ROOT/ver/bin/node"
+      }
+    },
+    {
+      "name": "a uid-owned symlink in a sticky-root dir ok",
+      "setup": {
+        "lookup": "node",
+        "path": [
+          "$ROOT/t/lnk"
+        ],
+        "dirs": [
+          {
+            "path": "$ROOT/t",
+            "mode": "1777",
+            "owner": "root"
+          },
+          {
+            "path": "$ROOT/rb",
+            "mode": "0755",
+            "owner": "uid"
+          }
+        ],
+        "files": [
+          {
+            "path": "$ROOT/rb/node",
+            "mode": "0755",
+            "owner": "uid",
+            "exec": true
+          }
+        ],
+        "symlinks": [
+          {
+            "link": "$ROOT/t/lnk",
+            "target": "$ROOT/rb"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "path": "$ROOT/t/lnk/node",
+        "real": "$ROOT/rb/node"
+      }
+    }
+  ]
+}

@@ -967,3 +967,201 @@ test("claude file: a rewrite inside the same mtime granule is read when the inod
   svc.poke();
   assert.equal(util(), 0.8);
 });
+
+// ---- the Radius poller wired into the service ([lc42]) -------------------------------------------
+// Every request goes to a fake fetch (radiusPollSeams); the key is FAKE and a real key file is
+// never touched. The poller runs on the service's injected clock (autoClock).
+
+const FAKE_RADIUS_KEY = "FAKE-RADIUS-KEY-do-not-use-0123456789";
+const RCTX = JSON.stringify({ ok: true, actor: { principal_id: "usr_FAKE", principal_kind: "user" }, organization: { id: "org_FAKE" }, scopes: ["gateway"] });
+const RMEMBERSHIP = JSON.stringify({
+  ok: true, currency: "USD", plan_overflow_enabled: false,
+  tiers: [{ id: "tier_3", label: "Heavy", monthly_price: 95, monthly_allowance: 114, model_ids: ["claude-opus-5-5", "glm-5.3", "glm-5.3-flash"], purchasable: true }],
+  membership: { id: "org_FAKE", status: "active", current_period_start: new Date(CLOCK0 - 30 * 86_400_000).toISOString(), current_period_end: new Date(CLOCK0 + 20 * 86_400_000).toISOString(), cancel_at_period_end: false },
+  seats: [{ principal_id: "usr_FAKE", tier: "tier_3", pending_tier: null, cancel_at_period_end: false, allowance: 114, used: 0 }],
+  capabilities: { manage: true },
+});
+const RBALANCE = JSON.stringify({ ok: true, currency: "USD", balance: { credit_balance: 0, reserved: 0, available: 0, updated_at: "2026-12-12T12:03:34.598Z" } });
+
+/** a fake fetch scripted with radius answers; the requests are captured */
+const radiusEnv = (answers: Array<() => Response>) => {
+  const dir = tmp();
+  const keyFile = join(dir, "radius.key");
+  writeFileSync(keyFile, `${FAKE_RADIUS_KEY}\n`, { mode: 0o600 });
+  const radiusFile = join(dir, "radius-usage.json");
+  const requests: Array<{ url: string; auth?: string }> = [];
+  let i = 0;
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const u = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+    requests.push({ url: u, auth });
+    return answers[i++ % answers.length]!(); // every poll gets the full good triple (context, membership, balance)
+  }) as unknown as typeof fetch;
+  return { dir, keyFile, radiusFile, requests, fetchFn };
+};
+
+test("[lc42] radius poll: no radiusKeyFile means no request, no file, no radiusPoll key; radius is unconfigured", async () => {
+  const dir = tmp();
+  const radiusFile = join(dir, "radius-usage.json");
+  const fetches: number[] = [];
+  const fetchFn = (async () => { fetches.push(1); return new Response("{}"); }) as unknown as typeof fetch;
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const svc = createUsageService({ claudeFile: join(dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusUsageFile: radiusFile, radiusPollSeams: { fetchFn, random: () => 0, tickMs: 5, url: "http://127.0.0.1:1" } });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    svc.poke();
+    await sleep(100);
+    assert.equal(fetches.length, 0, "no request without a key file");
+    assert.equal("radiusPoll" in svc.get(), false);
+    assert.deepEqual(svc.get().radius, { state: "unconfigured" });
+    assert.equal(existsSync(radiusFile), false);
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("[lc42] radius poll: a good poll writes the file, pushes the reading, reports radiusPoll; the key never leaks", async () => {
+  const env = radiusEnv([() => new Response(RCTX), () => new Response(RMEMBERSHIP), () => new Response(RBALANCE)]);
+  const clock = { t: CLOCK0 };
+  const { log, lines } = logger();
+  const svc = createUsageService({ claudeFile: join(env.dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusKeyFile: env.keyFile, radiusUsageFile: env.radiusFile, radiusPollSeams: { fetchFn: env.fetchFn, random: () => 0, tickMs: 5 } });
+  const ac = autoClock(clock);
+  try {
+    svc.start();
+    await guard(sleep(200).then(() => env.requests.length >= 3 ? Promise.resolve() : Promise.reject(new Error("no poll"))));
+    assert.ok(env.requests.length >= 3 && env.requests.length % 3 === 0, `whole polls, three calls each (${env.requests.length})`);
+    assert.deepEqual(env.requests.slice(0, 3).map((r) => new URL(r.url).pathname), ["/v1/context", "/v1/organizations/org_FAKE/billing/membership", "/v1/organizations/org_FAKE/billing/balance"]);
+    assert.equal(env.requests[0]!.auth, `Bearer ${FAKE_RADIUS_KEY}`);
+    assert.ok(existsSync(env.radiusFile), "the reading is written for the guard");
+    const u = svc.get();
+    assert.equal(u.radius?.state, "ok");
+    assert.equal(u.radius?.allowance, 114);
+    assert.equal(u.radius?.used, 0);
+    assert.equal(u.radius?.periodEnd, CLOCK0 + 20 * 86_400_000);
+    assert.deepEqual(u.radiusPoll?.state, "ok");
+    const dump = JSON.stringify({ lines, usage: svc.get(), file: readUsageFile(env.radiusFile) });
+    assert.ok(!dump.includes(FAKE_RADIUS_KEY), "the key never appears in a log line, the state or the file");
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("[lc42] the radius reading goes stale after 15 min; a missing file is unconfigured; a corrupt one keeps the last state", async () => {
+  const dir = tmp();
+  const radiusFile = join(dir, "radius-usage.json");
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const mk = (r?: unknown): ReturnType<typeof createUsageService> => createUsageService({ claudeFile: join(dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusUsageFile: radiusFile, radiusPollSeams: { fetchFn: (async () => new Response("{}")) as unknown as typeof fetch, random: () => 0, tickMs: 600_000 } });
+  // fresh: ok
+  writeFileSync(radiusFile, JSON.stringify({ checkedAt: clock.t - 14 * 60_000, periodEnd: clock.t + 20 * 86_400_000, allowance: 114, used: 1, overflow: false, available: 0, tierModels: ["glm-5.3"] }) + "\n", { mode: 0o600 });
+  let svc = mk();
+  svc.start();
+  await sleep(30);
+  assert.equal(svc.get().radius?.state, "ok", "14 min old: fresh");
+  svc.stop();
+  // stale: 16 min
+  writeFileSync(radiusFile, JSON.stringify({ checkedAt: clock.t - 16 * 60_000, periodEnd: clock.t + 20 * 86_400_000, allowance: 114, used: 1, overflow: false, available: 0, tierModels: ["glm-5.3"] }) + "\n", { mode: 0o600 });
+  svc = mk();
+  svc.start();
+  await sleep(30);
+  assert.equal(svc.get().radius?.state, "stale", "16 min old: stale");
+  const ru = svc.get().radius;
+  assert.equal(ru !== undefined && "checkedAt" in ru ? ru.checkedAt : undefined, clock.t - 16 * 60_000, "the payload keeps the real checkedAt");
+  svc.stop();
+  // corrupt: a fresh boot keeps its INITIAL unconfigured state (a corrupt file is never surfaced)
+  writeFileSync(radiusFile, "not json", { mode: 0o600 });
+  svc = mk();
+  svc.start();
+  await sleep(30);
+  assert.deepEqual(svc.get().radius, { state: "unconfigured" }, "a corrupt file keeps the last state (unconfigured at boot)");
+  svc.stop();
+  // missing: unconfigured
+  rmSync(radiusFile);
+  svc = mk();
+  svc.start();
+  await sleep(30);
+  assert.deepEqual(svc.get().radius, { state: "unconfigured" }, "missing: unconfigured");
+  svc.stop();
+  // no radiusUsageFile at all: the key is absent
+  const bare = createUsageService({ claudeFile: join(dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined });
+  assert.equal("radius" in bare.get(), false, "absent while the radius file is not wired");
+});
+
+test("[lc42 fix] the radius state goes stale by itself: the 10 s timer re-reads the file, no poke needed", { timeout: 30_000 }, async () => {
+  const dir = tmp();
+  const radiusFile = join(dir, "radius-usage.json");
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  // no radiusKeyFile: no poller at all, the file is only ever read back - the timer alone owns the state
+  const svc = createUsageService({ claudeFile: join(dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusUsageFile: radiusFile });
+  const ac = autoClock(clock);
+  try {
+    writeFileSync(radiusFile, JSON.stringify({ checkedAt: clock.t - 60_000, periodEnd: clock.t + 20 * 86_400_000, allowance: 114, used: 1, overflow: false, available: 0, tierModels: ["glm-5.3"] }) + "\n", { mode: 0o600 });
+    svc.start();
+    await sleep(50);
+    assert.equal(svc.get().radius?.state, "ok", "fresh at boot");
+    // NO poke, NO new file content: only the fake clock running past the 15 min freshness
+    // bound and the REAL 10 s timer tick -> the state flips on its own
+    await sleep(11_000);
+    assert.equal(svc.get().radius?.state, "stale", "the timer alone flips the state after the freshness bound");
+  } finally {
+    ac.stop();
+    svc.stop();
+  }
+});
+
+test("[lc42 branch fix] a same-numbers rewrite with a NEWER checkedAt pushes (the open page ages the real checkedAt)", async () => {
+  const dir = tmp();
+  const radiusFile = join(dir, "radius-usage.json");
+  const clock = { t: CLOCK0 };
+  const { log } = logger();
+  const seen: number[] = [];
+  const svc = createUsageService({ claudeFile: join(dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusUsageFile: radiusFile });
+  const off = svc.onChange((u) => { if (u.radius !== undefined && u.radius.state !== "unconfigured") seen.push(u.radius.checkedAt); });
+  const write = (checkedAt: number): void => {
+    writeFileSync(radiusFile, JSON.stringify({ checkedAt, periodEnd: clock.t + 20 * 86_400_000, allowance: 114, used: 1, overflow: false, available: 0, tierModels: ["glm-5.3"] }) + "\n", { mode: 0o600 });
+  };
+  try {
+    write(clock.t - 60_000);
+    svc.poke();
+    assert.deepEqual(seen, [clock.t - 60_000], "the first reading pushes");
+    // the SAME numbers, only checkedAt moves: the payload must differ (the page ages the real one)
+    write(clock.t - 30_000);
+    svc.poke();
+    assert.deepEqual(seen, [clock.t - 60_000, clock.t - 30_000], "a same-numbers newer checkedAt pushes");
+  } finally {
+    off();
+    svc.stop();
+  }
+});
+
+test("[lc42] NODE_TLS_REJECT_UNAUTHORIZED=0: no key read, no request, unavailable", async () => {
+  const env = radiusEnv([() => new Response(RCTX), () => new Response(RMEMBERSHIP), () => new Response(RBALANCE)]);
+  const clock = { t: CLOCK0 };
+  const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    const { log, lines } = logger();
+    const svc = createUsageService({ claudeFile: join(env.dir, "none.json"), log, now: () => clock.t, ollamaUsageFile: undefined, radiusKeyFile: env.keyFile, radiusUsageFile: env.radiusFile, radiusPollSeams: { fetchFn: env.fetchFn, random: () => 0, tickMs: 5 } });
+    const ac = autoClock(clock);
+    try {
+      svc.start();
+      await sleep(150);
+      assert.equal(env.requests.length, 0, "no request");
+      assert.equal(existsSync(env.radiusFile), false, "nothing written");
+      assert.deepEqual(svc.get().radiusPoll?.state, "unavailable");
+      assert.ok(lines.some((l) => l.event === "radius_poll_failed" && l.fields.reason === "tls-verification-disabled"));
+      assert.ok(!lines.some((l) => l.event === "radius_key_unusable"), "the key reader was not reached");
+    } finally {
+      ac.stop();
+      svc.stop();
+    }
+  } finally {
+    if (before === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before;
+  }
+});

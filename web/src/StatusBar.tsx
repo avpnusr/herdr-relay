@@ -2,7 +2,7 @@
 import { useEffect } from "preact/hooks";
 import { connection, liveStreams, usage, viewState } from "./store.ts";
 import { openPanel } from "./panelstate.ts";
-import { claudeChip, ollamaChip, refreshAtNextReset, type Chip } from "./usageformat.ts";
+import { claudeChip, ollamaChip, radiusChip, refreshAtNextReset, type Chip } from "./usageformat.ts";
 import { STREAM_CAP } from "./mainstate.ts";
 import { alertChip, msUntilSnoozeEnds, quietHours, snooze } from "./snooze.ts";
 import { nowMs } from "./clock.ts";
@@ -47,17 +47,19 @@ export function StatusBar({ where }: { where: string }) {
   const alert = alertChip({ snooze: sn, quietHours: qh }, now);
   const claude = claudeChip(u.claude, now);
   const ollama = ollamaChip(u.ollama, now);
+  const radius = radiusChip(u.radius, u.radiusPoll, now);
   const controlling = view.focused !== undefined && view.focused === view.controlled;
   return (
     <div class="statusbar" data-testid="status-bar" role="contentinfo">
       <span class="sb-sel">{where || "herdr-webui"}</span>
       <span role="status">{conn === "up" ? "connected" : "disconnected"}</span> {/* the only live region: stream counts do not chatter */}
       <span>streams {live}/{STREAM_CAP}</span>
-      {(alert || claude || ollama) && (
+      {(alert || claude || ollama || radius) && (
         <span class="sb-usage">
           {alert && <button type="button" class="alert-chip" data-testid="alert-chip" data-kind={alert.kind} aria-label={alert.text} onClick={() => openPanel("notifications")}>{alert.text}</button>}
           <UsageChip id="claude" chip={claude} />
           <UsageChip id="ollama" chip={ollama} />
+          <UsageChip id="radius" chip={radius} />
         </span>
       )}
       <span class="sb-end sb-ctl">{view.focused === undefined ? "" : controlling ? "controlling" : "read-only"}</span>

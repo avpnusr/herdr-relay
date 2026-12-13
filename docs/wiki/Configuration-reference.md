@@ -9,7 +9,7 @@ The file must exist (it may be just `{}`), it must be valid JSON, and **an unkno
 names the key instead of being ignored. The service prints the reason (it shows up in the journal) and exits.
 
 The environment variable `HERDR_WEBUI_CONFIG` overrides the path of the file (the systemd unit sets it to `~/.config/herdr-webui/config.json`). One more
-variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch and the Claude usage poll both refuse to run). The
+variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch, the Claude usage poll and the Radius poll all refuse to run). The
 login token hash, the settings file and the push files live in the **same directory** as the config file.
 
 Examples use placeholders: replace `/home/<user>`, hosts and origins with your own.
@@ -31,7 +31,8 @@ A typical file for a phone behind an HTTPS proxy (see [Install](Install.md)):
   "allowedOrigins": ["https://webui.example.lan"],
   "cookieSecure": true,
   "ollamaKeyFile": "/home/<user>/.config/herdr-webui/ollama.key",
-  "claudeCredentialsFile": "/home/<user>/.claude/.credentials.json"
+  "claudeCredentialsFile": "/home/<user>/.claude/.credentials.json",
+  "radiusKeyFile": "/home/<user>/.config/herdr-webui/radius.key"
 }
 ```
 
@@ -68,6 +69,7 @@ The service always accepts the loopback names and its own bind address on its po
 | `ollamaKeyFile` | absolute path | unset | a file that holds only your Ollama API key (up to 4 KiB, no whitespace inside). Unset means no Ollama meter and **no network call to Ollama, ever**. The file is read again on every fetch, so a rotated key works without a restart. It must be a regular file (not a link) and should not be readable by others (a warning is logged once if it is) |
 | `claudeCredentialsFile` | absolute path | unset | the Claude Code OAuth credentials file the **Claude usage poll** reads. Unset means **no poll and no network call to Anthropic, ever**. On this host it is `~/.claude/.credentials.json`. It must be a regular file (not a link, not a FIFO) of your own user, mode **exactly `0600`**, at most 64 KiB. The service only reads it, **never** writes to `~/.claude` and **never** refreshes the token; it reads it again on every poll, so a token that Claude Code renews works without a restart. The token goes only to `https://api.anthropic.com/api/oauth/usage` (TLS verification must be on) and never into a log line, an audit line, an error or the browser |
 | `claudeUsageFile` | absolute path | `~/.cache/herdr-webui/claude-usage.json` | the Claude usage cache that the `usage-export` pi extension writes and the service reads. The extension learns this path at install time, so re-run the quota-guard installer after you change it |
+| `radiusKeyFile` | absolute path | unset | a file that holds **only** your Radius API key (up to 4 KiB, printable characters, no whitespace inside). Unset means **no Radius meter, no network call to Radius and no provider failover, ever**. The file must be a regular file (not a link) of your own user, mode **exactly `0600`**; the service only reads it, never writes to it and never refreshes it. The key goes only to `https://radius.pi.dev` (GET only, redirects refused) and never into a log line, an audit line, an error or the browser. `~/.pi/agent/auth.json` is **never** read. With the key set, the service polls the plan credit and writes `radius-usage.json` next to `claudeUsageFile` (no second config key) |
 | `pushSubject` | `https://` URL (no user or password) or `mailto:` address, at most 256 characters | the first `https:` entry of `allowedOrigins` | the VAPID `sub` claim sent with push notifications. It goes to Apple and Google, so it is never your personal mail address by default. Without an `https:` origin and without this key the service starts and serves the app, but push is off |
 
 More: [Usage and quota](Usage-and-quota.md), [Notifications and activity](Notifications-and-activity.md).

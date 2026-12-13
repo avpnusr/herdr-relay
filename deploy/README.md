@@ -19,7 +19,22 @@ For the **session lifecycle** (new/start/stop/delete from the browser) two more 
   sessions are transient units of the user manager. Without it `systemd-run` fails, the answer is `failed` and again nothing is left
   behind.
 
+## The setup wizard (`deploy/setup.sh`)
+
+The recommended way to install and to update. User-facing description with every option, consent token and exit code: [wiki, Setup wizard](../docs/wiki/Setup-wizard.md). What is different about it for someone who deploys:
+
+- **The door** `deploy/setup.sh [install|update|status|adopt] [options]` is a thin bash script (the whole body in `main() { ... }`, so a pull that rewrites it cannot corrupt the running shell, under 100 lines). It refuses non-Linux, bash older than 4.4, root, `sudo`/`doas`/`pkexec` and a `HOME` that group or others can write to; resolves `node` (and `git`, `flock`) with the same trusted-binary rule as the wizard (absolute `PATH` entries only, the directory chain owned by root or you and not group/world-writable, the **real** path is executed, never in a container project root, the data dir, `dist` or `node_modules`); clears `NODE_OPTIONS`/`NODE_PATH`; takes the lock; for `update` runs `deploy/setup-pull.sh`; then `exec`s `node src/server/setup/cli.ts` (the wizard). `--help` is answered by the door itself.
+- **The wizard runs on a fresh clone**: `cli.ts` imports only Node built-ins and a few app modules, so no `npm ci` is needed first (`npm ci --ignore-scripts` and the build are wizard steps). `main.ts` (`serve`, `init`, `rotate`) is not touched.
+- **The lock** is `flock -n` on `~/.config/herdr-webui/.setup.lock` (opened append-only; the directory must be a real 0700 directory of yours). `flock` comes from util-linux; without it the door refuses and names the package. The lock file descriptor (fd 9) is inherited by the wizard, so the kernel releases the lock when the run ends, however it ends. Every other external command the door starts has fd 9 closed, so a background child can never keep the lock. `status` and `--dry-run` take no lock and write nothing.
+- **What `install` checks afterwards.** When it started the service, the wizard verifies it (service active, the served page's asset references and script hash match `dist/web`, the login token fingerprint, and each applied feature's own check, for containers the app's pre-flight with the configured image tag); a failure exits 3 and leaves what was applied in place. Adding features to a running install asks for a restart (`--no-restart` skips it).
+- **No `--config-dir`.** The config directory has one source: the directory of `HERDR_WEBUI_CONFIG` (an absolute path), else `~/.config/herdr-webui`; `install`, `update` and `adopt` refuse any other location (exit 2). The unit pins `HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json`.
+- **The `HOME` test seam.** Everything the wizard writes is under `HOME`, so a run with `HOME=<scratch dir>` (plus `XDG_RUNTIME_DIR=/run/user/<uid>`) is a safe rehearsal; `deploy/setup.test.ts` does exactly that against a fixture checkout with stub `npm`, `systemctl`, `herdr`, `pi` and `podman` (`deploy/setup.fixture.ts`; the pull rows use a local `git daemon`).
+- **The pull block** (`deploy/setup-pull.sh`, sourced by the door for `update` only) is described on the wiki page: it runs git only when a pull will really happen (`--pull`); then the `.git/config` scan, the dirty-tree refusal, the remote pin (`remoteUrlSha256` in `install.json`, a loud warning when there is none), hardened git, fast-forward to exactly the shown commit; local-path remotes need `--no-pull`.
+- The wizard **does not replace** `deploy/install.sh`, `deploy/quota-guard/install.sh`, `deploy/ideas/install.sh`, `scripts/deploy-team-setup.sh` or `deploy/containers/*.sh`; it runs them and checks the result. They keep working by hand as described below.
+
 ## Installation
+
+The steps below are what the wizard does for the core install; you can still do them by hand.
 
 ```bash
 cd /path/to/herdr-webui
@@ -85,6 +100,14 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
   The journal gets
   `claude_poll_state` with the state (`ok`, `no_credentials`, `token_expired`, `unauthorized`, `rate_limited`, `unavailable`),
   `claude_poll_failed` and `claude_creds_unusable` with fixed reasons only - never the token.
+- `radiusKeyFile` (default unset = **no Radius meter, no network call to Radius and no provider failover, ever**): absolute path of a file that holds
+  **only** your Radius API key (up to 4 KiB, printable characters, no whitespace inside; a trailing newline is fine). It must be a regular file
+  (not a symlink or FIFO) of your own user, mode **exactly `0600`**. The service only **reads** it, on every attempt, so a rotated key works
+  without a restart. It never reads `~/.pi/agent/auth.json` (that file holds other providers' keys too): copy the key into this file yourself.
+  The key goes only to `https://radius.pi.dev`, with **GET** requests only (redirects refused, a 10 s timeout, and nothing at all if
+  `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment). The service only reads the plan credit; it never changes anything in your Radius
+  account. The journal gets `radius_poll_state` with the state (`ok`, `no_key`, `unauthorized`, `rate_limited`, `unavailable`), `radius_poll_failed`
+  and `radius_key_unusable` with fixed reasons only - never the key.
 - `claudeUsageFile` (default `~/.cache/herdr-webui/claude-usage.json`): absolute path of the Claude usage cache the pi extension
   `deploy/pi-extension/usage-export.ts` writes. The extension takes the path from its own installation (baked by
   `deploy/quota-guard/install.sh`); the `HERDR_WEBUI_CLAUDE_USAGE_FILE` override is **gone**. The exporter is installed as a **copy**
@@ -152,7 +175,9 @@ bash deploy/quota-guard/install.sh
 It installs two directories under `~/.pi/agent/extensions/`:
 
 - `quota-guard/` - the guard: at the start of a turn it waits while the quota window of the provider of the current model is used up. **The wait IS the
-  resume**: when the window is back, the turn runs by itself.
+  resume**: when the window is back, the turn runs by itself. With a `radiusKeyFile` configured and the failover setting on, it also **switches the
+  session to the Radius twin of the same model id** when the current provider is over and Radius still has plan credit, and back when the setting
+  says so.
 - `usage-export/` - the exporter: it writes `claude-usage.json`.
 
 Everything is **copied**, never a symlink into the working copy: an agent that edits the repository can then no longer change what every pi loads, nor
@@ -162,6 +187,9 @@ disable the guard's input. The paths are **baked at install time** from the serv
 - `claudeUsageFile` from that config (default `~/.cache/herdr-webui/claude-usage.json`): the file the exporter writes and the guard reads;
 - `ollama-usage.json` next to it (`<dirname(claudeUsageFile)>/ollama-usage.json`): the file the **server** writes for the Ollama limits and the guard
   reads;
+- `radius-usage.json` next to it (`<dirname(claudeUsageFile)>/radius-usage.json`): the file the **server** writes for the Radius plan credit and the
+  guard reads (the failover target). The path is baked like the others; an **older** installed guard without it keeps working and never switches
+  to Radius;
 - `settings.json` next to the config file (`<dirname(config path)>/settings.json`): the `quotaGuard` key the guard reads.
 
 Because the paths are baked, **re-run the installer after you change `claudeUsageFile`** (or the config path).
@@ -180,6 +208,9 @@ starts in between could load a half-installed extension.
   "legacy", ... }` (the credits, or the session and week windows). Mode 0600, the directory 0700. It is written for every `ok` reading (an unchanged flat
   balance refreshes `checkedAt`) and **never** for a non-ok state: a server that is down lets the old file age out, and after 15 minutes the guard
   stops waiting (fail open). **Without an `ollamaKeyFile` nothing is ever written and the Ollama agents never wait.**
+- `radius-usage.json` is written by the **web server**, too (only with a `radiusKeyFile`). It holds numbers only: `{ "checkedAt": <ms>, "periodEnd":
+  <ms>, "allowance": <USD>, "used": <USD>, "overflow": <bool>, "available": <USD>, "tierModels": [...] }`. Mode 0600. It is written for every `ok`
+  reading and **never** for a non-ok state. **Without a `radiusKeyFile` nothing is ever written and no agent ever moves to Radius.**
 - The `HERDR_WEBUI_CLAUDE_USAGE_FILE` override of the exporter is **gone**: the exporter writes the path that was baked at install time. If you
   still have the old symlink installation, it keeps working: a change of `deploy/pi-extension/usage-export.ts` in the repository reaches your pis
   **at their next start** through that symlink - until the installer replaces the symlink with a copy.
@@ -191,6 +222,15 @@ setting: the switch in the web UI writes it and every device shares it. A change
 
 ```json
 {"event":"settings_change","key":"quotaGuard","on":1,"percent":97}
+```
+
+The guard also reads the key `quotaFailover` from the same file: `"off"`, `"return"` (the default) or `"stay"`. It says how a session that the guard
+moved to Radius comes back: `off` = never switch, `return` = back to the old provider once it has room again, `stay` = stay on Radius until Radius
+itself is over the limit. The web UI writes it under the percent chips of the quota guard row ("Do not switch", "Switch back when the quota resets",
+"Stay on the other provider"); the audit line names the key and the mode:
+
+```json
+{"event":"settings_change","key":"quotaFailover","mode":"return"}
 ```
 
 The guard parses the file itself and reads only the `quotaGuard` key, and only from a plain file of your own user that is not group- or world-writable.
@@ -241,6 +281,13 @@ MCP server are bounded only by `options.timeout`, effectively unbounded by defau
 carries the run's token. Claude Code itself can leave more: a project entry for the throwaway cwd in `~/.claude.json` and possibly files under
 `~/.claude/todos` and `~/.claude/shell-snapshots`. They are harmless (a temp path and a shell snapshot of a throwaway shell) and can be deleted by hand.
 
+### The live check of the provider failover
+
+The failover (a session that moves to Radius and back) is checked by the owner, because it moves real money: the step-by-step script is
+[docs/live-provider-failover.md](../docs/live-provider-failover.md). It creates the key file, sets `radiusKeyFile`, re-runs this installer, restarts the
+pis, checks that `radius-usage.json` appears with sane numbers, forces a switch with the guard percent at 90 %, and rolls back by setting the failover
+to "Do not switch".
+
 ## Container sessions (optional): install order
 
 Container sessions run a session's herdr, agents and `pi` inside a **rootless Podman container** with mounts only, **no network** of its own and an
@@ -284,7 +331,7 @@ block and restart the service, `systemctl --user disable --now herdr-webui-signi
 
 **Redeploying `team-setup/` while a team container exists:** `scripts/deploy-team-setup.sh` swaps the directory by rename and removes the old one, but a running container's `/opt/hw/team` mount still pins the OLD (now emptied) inode. There is exactly **one** exec per container, at session creation (a Start never execs), so two things can happen: (a) a redeploy in the few seconds between the container's `begin` and that exec makes **that start refuse** (the app compares the recorded dev:ino of the mount and of the host path right before the exec: `owner`, journal `container_team_exec_refused`, shown as a failed-team panel; fail-closed); (b) in a **running** team container the lead's `herdr-team status|relaunch|down` (`bin/herdr-team -> /opt/hw/team/herdr-team-full.sh`) finds the emptied old directory and fails until you **Stop and Start** the session: Start re-mounts the new directory and records it again (no delete needed). An already built team keeps running.
 
-**Changelog (container teams):** the solo container home's `settings.json` now lists `pi-claude-bridge` **and** `pi-ollama-cloud` as plain absolute paths under `/opt/hw/bridge/node_modules/` (a team home adds `pi-intercom`); pi ignores a `file:` source (fixed in this release), and before this change solo Ollama models were missing in a container. The wire tokens `team` and `team_container` are retired: a team and a container can be requested together.
+**Changelog (container teams):** the solo container home's `settings.json` now lists `pi-claude-bridge` **and** `pi-ollama-cloud` as plain absolute paths under `/opt/hw/bridge/node_modules/` (a team home adds `pi-intercom`); pi ignores a `file:` source (fixed in this release), and before this change solo Ollama models were missing in a container. The wire tokens `team` and `team_container` are retired: a team and a container can be requested together. The rebuilt `settings.json` also sets `radiusIntroShown: true`, so pi 1.9.1's first-run "Pi to Radius" intro animation and its authentication modal no longer appear (and swallow the first keystrokes) in every container session and team start.
 
 **If the mode file is corrupt** the app refuses to start container sessions; a running container is stopped with
 `systemctl --user stop herdr-webui-<name>-<hex>.service` (fix or remove `session-backends.json` first). **Never attach a host terminal TUI** to a container session
@@ -357,6 +404,8 @@ Every audited event is one JSON line on stdout, so it lands in your user journal
 Logged: login ok/fail, logout, take/release/demote of a pane, fit-resize, stop/delete/close, prompt sent (without its text),
 WebSocket refusals. Each line carries a short fingerprint (8 hex of sha256) of the cookie session, so you can tell the browsers apart.
 The usage meters log only fixed reasons: `ollama_key_loose` (the path), `ollama_key_unusable` (`missing`, `not a regular file`, `larger than 4 KiB`, `unreadable`, `not a usable key`) and `ollama_fetch_failed` (`network`, `tls-verification-disabled` or an HTTP status). Never the key.
+The **Radius poll** logs the same way: `radius_poll_state` (the state `ok`, `no_key`, `unauthorized`, `rate_limited` or `unavailable`), `radius_poll_failed`
+(a fixed reason or an HTTP status) and `radius_key_unusable` (a fixed reason). Never the key.
 **Never logged:** terminal bytes, keystrokes, pastes, prompt/rename/run-command text, the token, the cookie, query strings,
 header values or herdr's stderr. The agents in the panes cannot edit the journal, so it is a trustworthy record.
 

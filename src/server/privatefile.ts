@@ -6,7 +6,9 @@ import { randomBytes } from "node:crypto";
 
 export type ReadResult = { ok: true; text: string } | { ok: false; reason: "missing" | "not a regular file" | "too large" | "unreadable" | "foreign owner" | "wrong mode" };
 
-export function readPrivateFile(file: string, maxBytes: number, o?: { requireUid?: number; requireMode?: number }): ReadResult {
+export type ReadBufferResult = { ok: true; data: Buffer } | { ok: false; reason: "missing" | "not a regular file" | "too large" | "unreadable" | "foreign owner" | "wrong mode" };
+
+export function readPrivateBuffer(file: string, maxBytes: number, o?: { requireUid?: number; requireMode?: number }): ReadBufferResult {
   // open ONCE with O_NOFOLLOW|O_NONBLOCK and read from THAT fd: what was checked is what is read
   let fd: number;
   try {
@@ -29,12 +31,17 @@ export function readPrivateFile(file: string, maxBytes: number, o?: { requireUid
       if (n <= 0) break; // the file shrank: use what is there
       off += n;
     }
-    return { ok: true, text: buf.subarray(0, off).toString("utf8") };
+    return { ok: true, data: buf.subarray(0, off) };
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {
     try { closeSync(fd); } catch { /* never fatal */ }
   }
+}
+
+export function readPrivateFile(file: string, maxBytes: number, o?: { requireUid?: number; requireMode?: number }): ReadResult {
+  const r = readPrivateBuffer(file, maxBytes, o);
+  return r.ok ? { ok: true, text: r.data.toString("utf8") } : r;
 }
 
 /** Atomic 0600 write (mkdir -p 0700, random temp, wx, rename). Throws on failure, leaving no temp. */

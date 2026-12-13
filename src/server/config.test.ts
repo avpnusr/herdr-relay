@@ -23,6 +23,7 @@ test("config: defaults", () => {
     systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     ollamaKeyFile: undefined, claudeUsageFile: "/home/u/.cache/herdr-webui/claude-usage.json",
     claudeCredentialsFile: undefined,
+    radiusKeyFile: undefined,
     pushSubject: undefined,
     teamSetupDir: undefined, teamAgentCap: 30,
   });
@@ -31,7 +32,7 @@ test("config: defaults", () => {
 test("config: every field", () => {
   const raw = { port: 9000, host: "::1", allowedOrigins: ["https://hw.example.org"], allowedHosts: ["hw.example.org", "[::1]:9000"], herdrBin: "/opt/herdr", cookieSecure: false, allowExternalBind: false,
     sessionNamePrefix: "webui-test-", alertIgnoreSessions: ["demo-"], sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
-    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", claudeCredentialsFile: "/home/u/.claude/.credentials.json", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
+    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", claudeCredentialsFile: "/home/u/.claude/.credentials.json", radiusKeyFile: "/home/u/radius.key", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
   assert.deepEqual(validateConfig(raw, "/home/u"), raw);
 });
 
@@ -234,7 +235,7 @@ test("config: usage keys - ollamaKeyFile unset by default, claudeUsageFile defau
   assert.equal(set.claudeUsageFile, "/tmp/u.json");
 });
 
-test("config: claudeCredentialsFile is optional, absolute only", () => {
+test("config: claudeCredentialsFile and radiusKeyFile are optional, absolute only", () => {
   const set = validateConfig({ claudeCredentialsFile: "/home/u/.claude/.credentials.json" }, "/home/u");
   assert.equal(set.claudeCredentialsFile, "/home/u/.claude/.credentials.json", "set: returned verbatim");
   assert.equal(validateConfig({}, "/home/u").claudeCredentialsFile, undefined, "unset: undefined, the poll is off");
@@ -242,6 +243,13 @@ test("config: claudeCredentialsFile is optional, absolute only", () => {
   bad({ claudeCredentialsFile: 5 }, /claudeCredentialsFile must be an absolute path/);
   bad({ claudeCredentialsFile: null }, /claudeCredentialsFile must be an absolute path/);
   bad({ claudeCredentialsFile: "" }, /claudeCredentialsFile must be an absolute path/);
+  // [lc42] the radius key file: the key ONLY, never auth.json
+  assert.equal(validateConfig({ radiusKeyFile: "/home/u/.config/herdr-webui/radius.key" }, "/home/u").radiusKeyFile, "/home/u/.config/herdr-webui/radius.key");
+  assert.equal(validateConfig({}, "/home/u").radiusKeyFile, undefined, "unset: the radius poll is off");
+  bad({ radiusKeyFile: "relative/r.key" }, /radiusKeyFile must be an absolute path/);
+  bad({ radiusKeyFile: 5 }, /radiusKeyFile must be an absolute path/);
+  bad({ radiusKeyFile: null }, /radiusKeyFile must be an absolute path/);
+  bad({ radiusKeyFile: "" }, /radiusKeyFile must be an absolute path/);
 });
 
 test("config: usage keys must be absolute strings", () => {

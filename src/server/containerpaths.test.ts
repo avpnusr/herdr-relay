@@ -446,9 +446,12 @@ test("[lc38] the credentials directory is protected even inside an exempt produc
     join(dataDirD, "container-assets/bridge/node_modules/sub/c.json"),
   ]) {
     assert.ok(!(await containerMounts(input({ claudeCredentialsFile: file }), fs)).ok, `${file} refuses the mounts`);
+    // [lc42] the radiusKeyFile's directory gets the same rule (never exempt: a key file inside an own source would be mounted into every container)
+    assert.ok(!(await containerMounts(input({ radiusKeyFile: file }), fs)).ok, `radius: ${file} refuses the mounts`);
   }
   // a credentials file elsewhere changes nothing
   assert.ok((await containerMounts(input({ claudeCredentialsFile: join(pd, ".claude/.credentials.json") }), fs)).ok, "an unrelated credentials dir still mounts");
+  assert.ok((await containerMounts(input({ radiusKeyFile: join(pd, ".config/herdr-webui/radius.key") }), fs)).ok, "[lc42] an unrelated radius key dir still mounts");
 });
 
 // --- the T3-fix rows: the git-parse scanner (real git), the m5 overlaps, M2/M3 ---

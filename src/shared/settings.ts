@@ -5,7 +5,7 @@
 import { isSessionName } from "../server/ids.ts";
 import { QUICK_REPLY_MAX, STARTER_QUICK_REPLIES, validQuickReplies } from "./quickreplies.ts";
 import { DEFAULT_QUIET, DEFAULT_SNOOZE, validQuietHours, validSnooze, type QuietHours, type Snooze } from "./quiet.ts";
-import { DEFAULT_QUOTA_GUARD, validQuotaGuard, type QuotaGuard } from "./quotaguard.ts";
+import { DEFAULT_QUOTA_GUARD, FAILOVERS, validQuotaGuard, type Failover, type QuotaGuard } from "./quotaguard.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
 
 export const PALETTE_IDS = ["teal", "graphite", "contrast"] as const;
@@ -38,6 +38,7 @@ export interface PutValues {
   snooze: Snooze;
   quietHours: QuietHours;
   quotaGuard: QuotaGuard;
+  quotaFailover: Failover;
   backgrounds: Backgrounds;
 }
 export type PutKey = keyof PutValues;
@@ -78,6 +79,12 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     valid: (v) => validQuotaGuard(v),
     equal: (a, b) => a.on === b.on && a.percent === b.percent,
     audit: (v) => ({ on: v.on ? 1 : 0, percent: v.percent }),
+  },
+  quotaFailover: {
+    default: "return",
+    valid: (v): PutValues["quotaFailover"] | undefined => ((FAILOVERS as readonly unknown[]).includes(v) ? (v as Failover) : undefined),
+    equal: (a, b) => a === b,
+    audit: (v) => ({ mode: v }),
   },
   backgrounds: {
     default: DEFAULT_BACKGROUNDS,
