@@ -596,3 +596,15 @@ test("activity entries CSS: its own block, tap-size row, the dot positioned with
   assert.match(entBlock, /\.drawer-dot\s*{[^}]*position:\s*absolute[^}]*background:\s*var\(--accent\)/);
   assert.match(entBlock, /\.drawer-toggle\s*{\s*position:\s*relative;\s*}/);
 });
+
+test("agent row age [lc47]: one rule, tokens only, never wraps or shrinks (the title ellipsizes first), the selected row keeps its contrast colour", () => {
+  const css = readFileSync(new URL("app.css", dir), "utf8");
+  const rule = css.match(/^\.row-age\s*{[^}]*}/m)?.[0] ?? "";
+  assert.match(rule, /flex:\s*none/);
+  assert.match(rule, /white-space:\s*nowrap/);
+  assert.match(rule, /margin-left:\s*var\(--space-1\)/);
+  assert.match(rule, /color:\s*var\(--muted\)/);
+  assert.deepEqual(rule.match(/#[0-9a-fA-F]{3,8}\b/g), null, "no colour literal");
+  assert.match(css, /\.row\.selected \.row-age\s*{[^}]*color:\s*var\(--on-sel\)/);
+  assert.equal((css.match(/^\.row-age\s*{/gm) ?? []).length, 1);
+});

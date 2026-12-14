@@ -544,6 +544,178 @@ test("activity (i): a row of a vanished session shows the empty state and the UR
   assert.equal(p.page.url(), url, "the URL moved again (a redirect loop)");
 });
 
+// ---- lc48: the "clear all" button (spec docs/superpowers/specs/2026-12-14-clear-activity-design.md) ----
+// Same filtering rules as above: a foreign row of a real session may arrive at any time, so rows are matched by throwaway session and counts are computed
+// against the server's own list; the exact "empty" and "size 0" checks only apply while the server's list really is empty.
+
+const logFile = (): string => join(h.home, ".local", "share", "herdr-webui", "activity", "events.jsonl");
+/** The lines of events.jsonl (read from the file, not from the app). */
+const fileLines = (): { seq: number; session?: string }[] => (existsSync(logFile()) ? readFileSync(logFile(), "utf8") : "").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { seq: number; session?: string });
+const fileSeqs = (): number[] => fileLines().map((l) => l.seq);
+const clearBtn = (page: Page) => page.getByTestId("activity-clear");
+const clearText = async (page: Page): Promise<string> => (await clearBtn(page).innerText()).trim();
+const tabUrlOf = (t: Throwaway): string => `${h.url}/#/s/${encodeURIComponent(t.name)}/t/${encodeURIComponent(t.tab)}`;
+
+/** A fresh throwaway lead that is blocked: one event of that session in the server's log. */
+async function leadEvent(): Promise<Throwaway> {
+  const t = await h.newSession();
+  const probe = await open(); // the app must list the session before the baseline (see waitListed)
+  await probe.page.goto(`${h.url}/#/activity`);
+  await waitListed(probe.page, t.name);
+  await startWorking(t);
+  report(t, "blocked");
+  await waitEvents(t.name, 1);
+  await probe.context.close();
+  return t;
+}
+
+// After a clear the numbering restarts at 1 (the head 0 resets every online cursor to 0, so one new event must count as ONE): a new event is NOT numbered above the old ones.
+test("activity (j): the first tap only arms, the second clears the log on every device at once, and the next event counts as one", async () => {
+  const t1 = await h.newSession();
+  const A = await open();
+  await A.page.goto(`${h.url}/#/activity`);
+  await A.page.getByTestId("activity-view").waitFor();
+  await waitListed(A.page, t1.name);
+  const B = await open();
+  await B.page.goto(`${h.url}/#/activity`);
+  await B.page.getByTestId("activity-view").waitFor();
+  const C = await open(); // not on the Activity view (that would move its cursor): its sidebar count is what the clear must remove
+  await C.page.goto(tabUrlOf(h.session));
+  await C.page.locator(".main .term-wrap").first().waitFor();
+  await waitUntil("C's first head", async () => (await cursorsOf(C.page)).feedSeq !== undefined, 20_000);
+
+  await startWorking(t1);
+  report(t1, "blocked");
+  await waitRow(A.page, t1.name, "Needs your input");
+  await waitRow(B.page, t1.name, "Needs your input");
+  await waitUntil("C to count the new event", async () => (await shownCount(C.page)) > 0, 20_000);
+  const oldNewest = (await serverList()).newest;
+  assert.ok(oldNewest > 0 && fileSeqs().length > 0, "there is something to clear");
+  await B.page.evaluate(() => { (window as unknown as { __kept: boolean }).__kept = true; }); // a reload would drop it: B must follow live
+
+  // the first tap only arms
+  assert.equal(await clearText(A.page), "clear all");
+  await clearBtn(A.page).click();
+  assert.equal(await clearText(A.page), "tap again to clear all");
+  await sleep(800);
+  assert.ok((await viewRows(A.page)).some((r) => r.session === t1.name), "the first tap cleared the view");
+  assert.ok(eventsOf((await serverList()).events, t1.name).length > 0, "the first tap cleared the server's log");
+  assert.equal(audit("activity_cleared").length, 0, "the first tap sent the clear");
+
+  // the second tap clears
+  await clearBtn(A.page).click();
+  await A.page.getByTestId("activity-empty").waitFor();
+  await B.page.getByTestId("activity-empty").waitFor();
+  assert.equal(await B.page.evaluate(() => (window as unknown as { __kept?: boolean }).__kept === true), true, "B reloaded instead of following live");
+  if ((await serverList()).events.length === 0) assert.equal(await clearBtn(A.page).count(), 0, "the chip stays on an empty log");
+  await waitUntil("the audit line", () => audit("activity_cleared").length === 1, 10_000);
+  const after = await serverList();
+  assert.deepEqual(eventsOf(after.events, t1.name), [], "the server still holds the old events");
+  assert.equal(fileLines().filter((l) => l.session === t1.name).length, 0, "events.jsonl still holds an old line");
+  if (after.events.length === 0) assert.equal(statSync(logFile()).size, 0, "events.jsonl is not empty");
+  for (const p of [A, B, C]) {
+    await waitUntil("the sidebar count to follow the server", async () => (await shownCount(p.page)) === expectedCount(await serverList(), (await cursorsOf(p.page)).badgeSeq), 20_000);
+    if ((await serverList()).events.length === 0) assert.equal(await sidebarText(p.page), "activity", "the sidebar still shows a count");
+  }
+
+  // the chip is only there while there is something to clear
+  if ((await serverList()).events.length === 0) assert.equal(await clearBtn(A.page).count(), 0, "the chip shows on an empty log");
+
+  // a new event afterwards: on both open views, the same seq, and the unread count of C (cursor above the new seq before the clear) is exactly the new events
+  const t2 = await h.newSession();
+  await waitListed(A.page, t2.name);
+  await startWorking(t2);
+  report(t2, "blocked");
+  const rowsA = await waitRow(A.page, t2.name, "Needs your input");
+  const rowsB = await waitRow(B.page, t2.name, "Needs your input");
+  const seqA = rowsA.find((r) => r.session === t2.name)!.seq;
+  assert.equal(rowsB.find((r) => r.session === t2.name)!.seq, seqA, "the two pages show different seqs");
+  assert.ok(fileSeqs().includes(seqA), "the file does not hold the new line");
+  assert.equal(fileLines().filter((l) => l.session === t1.name).length, 0, "an old line is back in the file");
+  const total = (await serverList()).events.length; // everything in the log was written after the clear: 1 (more only when a foreign lead fired meanwhile)
+  assert.ok(total >= 1);
+  await waitUntil("C to count exactly the new events", async () => (await shownCount(C.page)) === total, 20_000);
+  if (total === 1) assert.equal(await sidebarText(C.page), "activity · 1", "one new event must show as 1, not as the old counter minus the cursor");
+  assert.equal((await viewRows(A.page)).filter((r) => r.session === t1.name).length, 0, "an old row came back");
+});
+
+test("activity (k): the arming expires after 4 s, and the next single tap only arms again", async () => {
+  const t = await leadEvent();
+  const A = await open();
+  await A.page.goto(`${h.url}/#/activity`);
+  await A.page.getByTestId("activity-view").waitFor();
+  await waitRow(A.page, t.name, "Needs your input");
+  await clearBtn(A.page).click();
+  assert.equal(await clearText(A.page), "tap again to clear all");
+  await sleep(4600);
+  assert.equal(await clearText(A.page), "clear all", "the arming did not expire");
+  await clearBtn(A.page).click(); // one tap: arms, never clears
+  assert.equal(await clearText(A.page), "tap again to clear all");
+  await sleep(1000);
+  assert.ok((await viewRows(A.page)).some((r) => r.session === t.name), "a single tap after the expiry cleared the view");
+  assert.ok(eventsOf((await serverList()).events, t.name).length > 0, "a single tap after the expiry cleared the log");
+});
+
+test("activity (l): a reload after the clear is empty, and the stored cursor does not miscount the next event", async () => {
+  const t = await leadEvent();
+  const P = await open();
+  await P.page.goto(`${h.url}/#/activity`); // the chip lives on the Activity view
+  await P.page.getByTestId("activity-view").waitFor();
+  await waitRow(P.page, t.name, "Needs your input");
+  const before = audit("activity_cleared").length;
+  await clearBtn(P.page).click();
+  await clearBtn(P.page).click();
+  await waitUntil("the clear", () => audit("activity_cleared").length === before + 1, 10_000);
+  await P.page.reload(); // still on the Activity view
+  await P.page.getByTestId("activity-view").waitFor();
+  const list = await serverList();
+  assert.deepEqual(eventsOf(list.events, t.name), [], "the server's log still holds the old event");
+  if (list.events.length === 0) await P.page.getByTestId("activity-empty").waitFor(); // the server log is empty: so is the view after a reload
+  assert.equal((await viewRows(P.page)).filter((r) => r.session === t.name).length, 0, "the reloaded view shows the old row");
+
+  // the cursor is above the server's (restarted) newest: only the NEW event may count
+  await P.page.goto(tabUrlOf(h.session));
+  await P.page.locator(".main .term-wrap").first().waitFor();
+  await sleep(1000);
+  const newestBefore = (await serverList()).newest;
+  const t2 = await h.newSession();
+  await waitListed(P.page, t2.name);
+  await startWorking(t2);
+  report(t2, "blocked");
+  await waitEvents(t2.name, 1);
+  const fresh = (await serverList()).events.filter((e) => e.seq > newestBefore).length; // the number of new events (1; more only when a foreign lead fired meanwhile)
+  assert.ok(fresh >= 1);
+  await waitUntil("the unread count to equal the new events", async () => (await shownCount(P.page)) === fresh, 20_000);
+  assert.equal(await shownCount(P.page), fresh, "the count is not the number of new events");
+  if (fresh === 1) assert.equal(await sidebarText(P.page), "activity · 1");
+});
+
+test("activity (m): on a 390 px phone the chip is reachable in the Activity header and the header does not overflow", async () => {
+  const t = await leadEvent();
+  const P = await open(PHONE);
+  await P.page.goto(`${h.url}/#/activity`);
+  await P.page.getByTestId("activity-view").waitFor();
+  await waitRow(P.page, t.name, "Needs your input");
+  const measure = () => P.page.evaluate(() => {
+    const b = document.querySelector('[data-testid="activity-clear"]') as HTMLElement;
+    const head = b.closest(".activity-head") as HTMLElement;
+    const r = b.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { hit: hit === b || b.contains(hit), left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight, headOverflow: head.scrollWidth - head.clientWidth, height: r.height, text: b.textContent?.trim() };
+  });
+  for (const armed of [false, true]) {
+    if (armed) await clearBtn(P.page).click(); // the longer text "tap again to clear all" must fit as well
+    await sleep(300);
+    const m = await measure();
+    assert.equal(m.text, armed ? "tap again to clear all" : "clear all");
+    assert.equal(m.hit, true, `the chip is covered or clipped (armed=${armed})`);
+    assert.ok(m.left >= 0 && m.right <= m.vw && m.top >= 0 && m.bottom <= m.vh, `the chip is outside the viewport: ${JSON.stringify(m)}`);
+    assert.ok(m.height >= 30, `the tap target is too small: ${m.height}px`);
+    assert.ok(m.headOverflow <= 0, `the header overflows horizontally by ${m.headOverflow}px (armed=${armed})`);
+  }
+});
+
+// (h) stays last: its second harness's stop() sweeps EVERY throwaway session of this run (same run id), h.session included.
 test("activity (h): without push there is no feed, no crash and no count", async () => {
   hNoPush = await startHarness(); // no pushSubject: the notifier does not exist at all
   try {

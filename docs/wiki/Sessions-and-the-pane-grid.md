@@ -22,15 +22,17 @@ The sidebar on the left lists all of this. The main area shows the tab you picke
 
 **Read the state dots**
 
-| Dot | Meaning |
-|---|---|
-| `working` | The agent is busy. |
-| `blocked` | The agent waits for an approval or an answer in the terminal. |
-| `done` | The agent finished and waits for you. |
-| `idle` | The agent waits at its own input line. |
-| `unknown` | herdr reports no state for this pane. |
+| Dot | Meaning | Age |
+|---|---|---|
+| `working` | The agent is busy. | shown |
+| `blocked` | The agent waits for an approval or an answer in the terminal. | shown |
+| `done` | The agent finished and waits for you. | shown |
+| `idle` | The agent waits at its own input line. | not shown |
+| `unknown` | herdr reports no state for this pane. | not shown |
 
-A session row shows a small number when agents of that session are blocked. The agents list puts **blocked** agents first, then agents that **finished in the last 10 minutes** (newest first), then the rest. That is the "needs you" list: only a finish this browser actually saw counts, so opening the app never fills it with old work.
+A session row shows a small number when agents of that session are blocked. After the name of a **blocked**, **done** or **working** agent the row shows a small age: how long the agent has been in that state ("now", "12 min", "2 h 5 min"). The age is there as soon as the server knows the time; until then the row shows none.
+
+The agents list puts **blocked** agents first, then agents that **finished in the last 10 minutes** (newest first), then the rest. That is the "needs you" list: the times come from the server, so every device shows the same list and a reload does not change it.
 
 **Work with the pane grid**
 

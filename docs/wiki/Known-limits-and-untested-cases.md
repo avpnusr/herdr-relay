@@ -88,6 +88,21 @@ Feature page: [Notifications and activity](Notifications-and-activity.md).
 
 - A turn so short that it falls between two reads of the session tree cancels no pending alert.
 
+## Needs-you ages and the push tap
+
+Feature pages: [Sessions and the pane grid](Sessions-and-the-pane-grid.md) and [Notifications and activity](Notifications-and-activity.md).
+
+**Not tried yet**
+
+- The push tap that opens the Reply box on a real phone: a cold start from the lock screen and an app that is already running.
+- The small age after the agent name on a real phone.
+
+**Good to know**
+
+- The times live in the memory of the service. After a restart of the service, or of herdr itself, an agent that was already `done` shows no age and is not in the "needs you" list until its next change. A short reconnect of the same herdr server keeps the ages.
+- An old push of a session that herdr restarted can name a pane id that another agent has now. The Reply box then shows the name of that pane, and sending goes through the usual checks.
+- A pane that briefly reports `unknown` keeps its old age: a glitch is not a new state.
+
 ## Activity feed and the icon badge
 
 Feature page: [Notifications and activity](Notifications-and-activity.md#the-activity-feed).

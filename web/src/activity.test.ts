@@ -159,3 +159,50 @@ test("the connection going down also cancels a pending limit retry", () => {
   mock.timers.tick(2000);
   assert.equal(lists(), 1, "no retry on a dead socket");
 });
+
+// ---- [lc48] clear activity ----
+import { clearActivity } from "./activity.ts";
+import { cursorsOnHead } from "./cursors.ts";
+
+test("head 0 empties the list (an open view shows its empty text); head > 0 does not", () => {
+  list([ev(1), ev(2)], 2);
+  head(3);
+  assert.equal(activityEvents.get().length, 2, "a head above 0 leaves the list alone");
+  head(0);
+  assert.deepEqual(activityEvents.get(), []);
+  assert.equal(activityNewest.get(), 0);
+  head(0); // harmless on an already empty log
+  assert.deepEqual(activityEvents.get(), []);
+});
+
+test("after head 0 the unread count is 0 for every cursor (the restart rule), and the cursors fall to 0 so the badge clears", () => {
+  head(9);
+  setFeedCursor(4);
+  assert.equal(feedUnread.get(), 5);
+  head(0);
+  assert.equal(feedUnread.get(), 0);
+  setFeedCursor(500);
+  head(0);
+  assert.equal(feedUnread.get(), 0);
+  assert.deepEqual(cursorsOnHead({ badgeSeq: 5, feedSeq: 7 }, 0, true), { badgeSeq: 0, feedSeq: 0 });
+  assert.deepEqual(cursorsOnHead({ badgeSeq: 5, feedSeq: 7 }, 0, false), { badgeSeq: 0, feedSeq: 0 });
+});
+
+test("clearActivity sends exactly one activity.clear; false when the socket is down", () => {
+  assert.equal(clearActivity(), true);
+  assert.deepEqual(sent, [{ t: "activity.clear" }]);
+  up = false;
+  assert.equal(clearActivity(), false);
+  assert.equal(sent.length, 1);
+});
+
+test("a failed clear (error ref activity.clear) never reaches the list bookkeeping: a list in flight stays in flight; the user sees the page banner", () => {
+  assert.equal(requestList(), true);
+  assert.equal(lists(), 1);
+  applyServerMsg({ t: "error", code: "failed", ref: "activity.clear" } as never);
+  assert.equal(requestList(), true);
+  assert.equal(lists(), 1, "still in flight: the second ask is queued, not sent");
+  assert.equal(lastError.get()?.ref, "activity.clear", "an honest page banner (the log is NOT empty), not silence");
+  list([ev(1)], 1);
+  assert.equal(lists(), 2, "the answer settles the flight and the queued ask goes out");
+});

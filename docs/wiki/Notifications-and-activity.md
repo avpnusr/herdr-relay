@@ -19,7 +19,14 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 1. Open the app on the phone. On an iPhone it must be the Home Screen app (see [First login and the phone app](First-login-and-phone.md)).
 2. Open **Settings > Alerts**, row **Alerts for the lead agent**, and tap **Alerts**. Allow the permission prompt.
 3. The row now says "On" and shows **Send test notification**. Tap it: a real push goes to this device.
-4. Tapping an alert opens the app at that session and [tab](Home.md#tab).
+4. Tapping an alert opens the app at that session and [tab](Home.md#tab). See **Tap a push** below.
+
+**Tap a push**
+
+1. Tap the alert. The app opens on the pane of that agent: the pane is zoomed, and its **Reply** box is open right away.
+2. A **blocked** agent gets the zoom only: the Reply box does not answer a permission prompt. Use **Take control** there.
+3. The tap sends nothing. Only the ids of the session, the tab and the pane travel with it.
+4. If the pane is gone or is a plain shell, nothing opens. If the session does not show up within 20 seconds, the tap is forgotten.
 
 **Choose how long to wait before an alert**
 
@@ -43,6 +50,12 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 3. Tap a **blocked** or **finished** row to open that session and tab. A **usage** row only says which limit was reached.
 4. A **"New above"** divider marks what you had not seen in the feed on this device before this visit.
 
+**Clear the Activity feed**
+
+1. Open the Activity view (sidebar **activity**). While the feed has entries, a **clear all** chip sits at the right of the "Activity" heading.
+2. Tap it. The chip changes to **tap again to clear all**. Tap it again within 4 seconds: every entry is deleted, on the server and on every device at once; their Activity views show the empty state, the chip goes away and the counts go to zero.
+3. Waiting 4 seconds, tapping elsewhere or leaving the view cancels it. There is no undo. Nothing else changes: settings, snooze and push stay as they are. New events start the list again.
+
 ## Good to know
 
 **What triggers an alert**
@@ -63,6 +76,7 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 **Privacy**
 
 - The text is fixed ("Needs your input", "Finished, waiting for you"), the title is the session name, and nothing else is sent: no terminal text, no prompt, no pane title, no directory. Push keys and endpoints never reach the [journal](Home.md#journal).
+- **A tap carries only ids.** The link of a tapped alert holds the ids of the session, the tab and the pane, nothing else. The tap itself sends nothing: it only opens the pane.
 - **Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never alert (default `["webui-test-"]`; `[]` watches everything; at most 20 entries). An ignored session gets no push, no cooldown and no feed row. Usage alerts are not affected.
 - **Logs.** `journalctl --user -u herdr-webui` shows the journal (the service log); see [Troubleshooting](Troubleshooting.md) if alerts do not arrive.
 - **Revoking.** "Log out all browsers" deletes every stored push subscription. `rotate` plus a restart empties the store as well. A device whose endpoint died is removed on the next send that answers 404 or 410.
@@ -79,6 +93,7 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 
 - **What it lists.** The decisions of the alert paths: a lead that **needs input**, one that **finished**, and **usage alerts**. A row is either **pushed** (handed to the push service; it does not prove a device got it) or **held back: snooze** / **held back: quiet hours**.
 - **No feed without push.** The alert paths exist only when push is configured; without it the Activity view says so.
+- **Clearing** deletes the whole log (the file is emptied, not only hidden). Any logged-in browser can do it, and each clear writes one audit line without any entry text. A clear of an already empty log does nothing.
 - A row of a session you deleted opens an empty state ("Session ... was not found"), never a loop.
 - **What a stolen login can read:** the last 200 events of any age (session names, when your agents finished, your snooze and quiet-hours schedule). The pushes themselves never reach a thief. The remedy is **Log out all browsers**, then change the token.
 - **Fake `view` reports can keep rows out:** a client that claims "the owner is looking at that tab" suppresses that alert and its row.

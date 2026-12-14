@@ -15,6 +15,7 @@ import { HerdrSocket, requestOnce } from "./herdr/socket.ts";
 
 const CONTAINER_MAX_BUF = 1024 * 1024; // [T6-fix2 O2] a container session's line cap (the hostile server is bounded); hosts keep the 8 MiB default
 import { hardenTree } from "./containertree.ts";
+import { stampSince, type SinceMap } from "./panesince.ts";
 import { isSessionName, isTabId, clampSize } from "./ids.ts";
 import { sanitizeLabel } from "../shared/text.ts";
 import type {
@@ -112,6 +113,7 @@ interface Watcher {
   subUnsub?: () => void;
   instanceIno?: string; // socket inode the instance was derived from (restart detection)
   treeJson?: string; // last notified tree (identical trees are not re-pushed, e2e BUG B)
+  paneSince?: SinceMap; // [lc47 B2] epoch-ms stamp per agent pane; cleared on an instance change, never on a disconnect
   lastTerms?: Map<string, string | undefined>; // terminal ids of the last snapshot (restart detection)
   unverified?: boolean; // a subscription was lost: refuse the old instance until the next read (H1)
   lossEpoch: number; // bumped on every loss/connect: reads requested in an older epoch are discarded
@@ -637,6 +639,7 @@ export function createHub(deps: {
       w.connCounter++;
       w.instance = `${BOOT}-${inoAfter}-${w.connCounter}`;
       w.lastTerms = undefined; // the old server's terminal ids say nothing about this one
+      w.paneSince = undefined; // [lc47 B2] a new instance: no age is invented from the old server
     } else {
       // restart detection from the snapshot: a terminal_id that changed on a pane
       // that still exists (spike-m0). Same pane set + new ids = herdr restarted.
@@ -644,6 +647,7 @@ export function createHub(deps: {
       if (w.lastTerms && terminalIdsChanged(w.lastTerms, termsNow)) {
         w.connCounter++;
         w.instance = `${BOOT}-${w.instanceIno}-${w.connCounter}`;
+        w.paneSince = undefined; // [lc47 B2] a new instance: no age is invented from the old server
       }
       w.lastTerms = termsNow;
     }
@@ -676,6 +680,7 @@ export function createHub(deps: {
     w.lastReadAt = now();
     if (w.env !== undefined) w.containerReadFails = 0; // a successful hardened read resets the backoff
     w.unverified = false; // this reply is verified: restarts were detected above
+    w.paneSince = stampSince(w.paneSince, t, now()); // [lc47 B2] before the json: the stamps take part in the dedupe, the first host tree stays byte for byte
     const json = JSON.stringify(t);
     const changed = json !== w.treeJson;
     w.treeJson = json;
@@ -699,9 +704,11 @@ export function createHub(deps: {
   const connectUp = (w: Watcher) => {
     teardown(w); // any previous incarnation (subscribe() owns the subscription socket)
     w.lastTerms = undefined;
+    const ino = inodeOf(w.socketPath);
+    if (ino !== w.instanceIno) w.paneSince = undefined; // [lc47 B2] a NEW socket inode is a new herdr server (restart while we were down): nothing old is invented; a same-inode reconnect is a socket hiccup and keeps the ages
+    w.instanceIno = ino;
     w.unverified = true; // until the first read of this connection lands
     w.lossEpoch++; // and reads of the previous connection are invalid
-    w.instanceIno = inodeOf(w.socketPath);
     w.connCounter++;
     w.instance = `${BOOT}-${w.instanceIno}-${w.connCounter}`;
     w.wasUp = true;

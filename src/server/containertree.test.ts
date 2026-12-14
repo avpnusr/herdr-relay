@@ -77,3 +77,16 @@ test("m8: the tab cap is per TREE; a tab referencing a missing pane id drops it;
   const h4 = hardenTree({ name: "s", instance: "i", workspaces: [], panes: { "w1:p1": pane("w1:p1", { title: "" }) } })!;
   assert.equal(h4.panes["w1:p1"]!.title, "", "an empty pane title is kept");
 });
+
+test("lc47: the field whitelist drops a raw since from a hostile pane", () => {
+  // a hostile container tree pins a "since" on the pane to fake an age; only the
+  // hub may stamp one (b1/b2) - the whitelist rebuild never copies it
+  for (const since of [1, "x", -5, 0, { fake: true }]) {
+    const h = hardenTree({ name: "s", instance: "i", workspaces: [], panes: { "w1:p1": pane("w1:p1", { since }) } })!;
+    assert.equal("since" in h.panes["w1:p1"]!, false, `since = ${JSON.stringify(since)} is not copied`);
+    // positive control: the same pane keeps its legitimate fields
+    assert.equal(h.panes["w1:p1"]!.status, "idle");
+  }
+  const g = hardenTree({ name: "s", instance: "i", workspaces: [], panes: { "w1:p1": pane("w1:p1", { since: 1, gen: "0123abcd" }) } })!;
+  assert.equal(g.panes["w1:p1"]!.gen, "0123abcd", "legitimate fields survive alongside the drop");
+});

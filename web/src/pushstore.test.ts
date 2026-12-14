@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ClientMsg } from "../../src/shared/protocol.ts";
+import { parseRoute } from "./route.ts";
 import { createPushClient, detectEnv, fieldsOf, openHashOf, pushUiState, urlBase64ToBytes, type PushDeps, type PushEnv, type PushReg, type PushSub, type PushUi } from "./pushstore.ts";
 
 const base: PushEnv = { ios: false, standalone: false, supported: true, permission: "default", serverAvailable: true, localEndpoint: undefined, serverSubscribed: false, failed: false };
@@ -67,6 +68,21 @@ test("openHashOf: only a hw-open message with a tab or session route", () => {
   ]) assert.equal(openHashOf(bad), undefined, JSON.stringify(bad));
   assert.equal(openHashOf({ type: "hw-open", hash: "#/s/a/p/w1%3Ap1" }), undefined, "a legacy pane route is not an entry point");
   assert.equal(openHashOf({ type: "hw-open", hash: "#/s/a/ideas" }), undefined, "the Ideas view is not a push target");
+});
+
+test("openHashOf: the reply marker fits (cap 512), longer is refused, anything home-parsing is refused", () => {
+  const ok = "#/s/webui-test-1/t/w1%3At1?reply=w1%3Ap2";
+  assert.equal(openHashOf({ type: "hw-open", hash: ok }), ok);
+  // 300 chars that still parse to a tab route (a long plain query is tolerated by the tab route)
+  const long = "#/s/webui-test-1/t/w1%3At1?" + "x".repeat(300 - 27);
+  assert.equal(long.length, 300);
+  assert.equal(parseRoute(long).name, "tab");
+  assert.equal(openHashOf({ type: "hw-open", hash: long }), long);
+  const max = "#/s/webui-test-1/t/w1%3At1?" + "x".repeat(512 - 27);
+  assert.equal(max.length, 512);
+  assert.equal(openHashOf({ type: "hw-open", hash: max }), max, "512 is the cap, accepted");
+  assert.equal(openHashOf({ type: "hw-open", hash: max + "x" }), undefined, "513 refused");
+  for (const bad of ["#/", "#/s/..%2Fx/t/w1%3At1?reply=w1%3Ap2", "#/s/a/t/w1%3At1/extra?reply=w1%3Ap2", "#/activity?reply=w1%3Ap2"]) assert.equal(openHashOf({ type: "hw-open", hash: bad }), undefined, bad);
 });
 
 // ---- the client with fakes ----

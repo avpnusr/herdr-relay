@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activityHref, ideasHref, parseRoute, sessionHref, tabHref } from "./route.ts";
+import { activityHref, ideasHref, parseRoute, replyHref, sessionHref, tabHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -58,4 +58,50 @@ test("the activity route: #/activity parses; a trailing slash, extra segments, a
 
 test("activityHref round-trips through parseRoute", () => {
   assert.deepEqual(parseRoute(activityHref), { name: "activity" });
+});
+
+// ---- the push tap marker: #/s/S/t/T?reply=P (lc47) ----
+const PLAIN = { name: "tab", session: "S", tab: "w1:t1" };
+
+test("reply marker: a valid pane id is carried, encoded or not", () => {
+  assert.deepEqual(parseRoute("#/s/S/t/w1%3At1?reply=w1%3Ap2"), { ...PLAIN, reply: "w1:p2" });
+  assert.deepEqual(parseRoute("#/s/S/t/w1:t1?reply=w1:p2"), { ...PLAIN, reply: "w1:p2" });
+});
+
+test("reply marker: a bad pane id gives the plain tab route (no reply key at all)", () => {
+  for (const q of ["a%2Fb", "%00", "w".repeat(200), "", "%E0%A4%A", "w1%3At1", "-x"]) {
+    const r = parseRoute(`#/s/S/t/w1%3At1?reply=${q}`);
+    assert.deepEqual(r, PLAIN, q);
+    assert.ok(!("reply" in r), q);
+  }
+});
+
+test("reply marker: any other or extra query gives the plain tab route", () => {
+  for (const q of ["?reply=w1%3Ap2&x=1", "?x=1", "?x=1&reply=w1%3Ap2", "?reply=w1%3Ap2&reply=w1%3Ap3", "?reply", "?"]) {
+    const r = parseRoute(`#/s/S/t/w1%3At1${q}`);
+    assert.deepEqual(r, PLAIN, q);
+    assert.ok(!("reply" in r), q);
+  }
+});
+
+test("reply marker: after /p/Q it is dropped (the plain zoomed route); other routes do not accept it", () => {
+  const z = parseRoute("#/s/S/t/w1%3At1/p/w1%3Ap1?reply=w1%3Ap2");
+  assert.deepEqual(z, { ...PLAIN, pane: "w1:p1" });
+  assert.ok(!("reply" in z));
+  assert.deepEqual(parseRoute("#/s/S?reply=w1%3Ap2"), { name: "home" }); // as before: an unknown query on a session route is home
+  assert.deepEqual(parseRoute("#/s/S/ideas?reply=w1%3Ap2"), { name: "home" });
+  assert.deepEqual(parseRoute("#/s/S/p/w1%3Ap1?reply=w1%3Ap2"), { name: "home" });
+  assert.deepEqual(parseRoute("#/activity?reply=w1%3Ap2"), { name: "home" });
+  assert.deepEqual(parseRoute("#/s/S/t/w1%3At1?reply=w1%3Ap2#x"), { name: "home" });
+});
+
+test("reply marker: a bad session or tab still goes home", () => {
+  assert.deepEqual(parseRoute("#/s/../t/w1%3At1?reply=w1%3Ap2"), { name: "home" });
+  assert.deepEqual(parseRoute("#/s/S/t/w1%3Ap1?reply=w1%3Ap2"), { name: "home" });
+});
+
+test("replyHref round-trips through parseRoute", () => {
+  assert.equal(replyHref("S", "w1:t1", "w1:p2"), "#/s/S/t/w1%3At1?reply=w1%3Ap2");
+  assert.deepEqual(parseRoute(replyHref("S", "w1:t1", "w1:p2")), { ...PLAIN, reply: "w1:p2" });
+  assert.deepEqual(parseRoute(replyHref("webui-test-1", "wA:tB", "wA:pC")), { name: "tab", session: "webui-test-1", tab: "wA:tB", reply: "wA:pC" });
 });

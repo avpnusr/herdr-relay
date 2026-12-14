@@ -74,7 +74,7 @@ Full team (`herdr-team-full.sh`):
 | architect | architect | claude-bridge/claude-opus-5-5 | high | read-only | design |
 | planner | planner | claude-bridge/claude-sonnet-5-5 | high | read-only | design |
 | explorer | explorer | ollama-cloud/glm-5.3-flash | low | read-only | design |
-| backend | backend-developer | ollama-cloud/glm-5.3 | high | all | build |
+| backend | backend-developer | ollama-cloud/glm-5.3-flash | high | all | build |
 | frontend | frontend-developer | claude-bridge/claude-sonnet-5-5 | high | all | build |
 | tests | test-engineer | ollama-cloud/minimax-m3.1-flash | medium | all | build |
 | reviewer | code-reviewer | claude-bridge/claude-opus-5-5 | high | read-only | verify |

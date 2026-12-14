@@ -294,3 +294,73 @@ test("a throwing audit sink never escapes append: successes return seqs, failure
   chmodSync(activityDir(h), 0o700);
   assert.equal(s.append(draft()), 2);
 });
+
+// --- [lc48] clear: the whole log is deleted once, the numbering restarts at 1 --------------------
+
+test("lc48 clear: ring and file emptied, newest 0, the numbering restarts at 1, listeners get 0, a thrower never breaks", () => {
+  const h = home();
+  const s = createActivityStore({ home: h, now: () => 1_000, log: () => {} });
+  assert.equal(s.append(draft()), 1);
+  assert.equal(s.append(draft()), 2);
+  const seen: number[] = [];
+  s.onEvent(() => { throw new Error("boom"); });
+  const un2 = s.onEvent((n: number) => seen.push(n));
+  assert.equal(s.clear(), "ok");
+  assert.deepEqual(s.snapshot(), { events: [], newest: 0 }, "the ring is empty");
+  assert.equal(readFileSync(fileOf(h), "utf8"), "", "the file is empty");
+  assert.deepEqual(seen, [0], "the listeners were told newest 0");
+  assert.equal(s.append(draft()), 1, "the emptied log starts at 1: the clients' cursors went to 0 on the head 0, so one new event counts as one");
+  assert.equal(s.snapshot().newest, 1);
+  assert.deepEqual(s.snapshot().events.map((x) => x.seq), [1]);
+  un2();
+});
+
+test("lc48 clear on an empty or missing log is a no-op: no write, no broadcast", () => {
+  const h = home(); // no dir, no file: the store never created one
+  const s = createActivityStore({ home: h, now: () => 1_000, log: () => {} });
+  const seen: number[] = [];
+  s.onEvent((n: number) => seen.push(n));
+  assert.equal(s.clear(), "empty");
+  assert.equal(existsSync(fileOf(h)), false, "nothing was written");
+  assert.deepEqual(seen, [], "nobody was told");
+  assert.equal(s.append(draft()), 1, "the fresh log starts at 1");
+  assert.equal(s.clear(), "ok", "positive control: a log with an entry is cleared and announced");
+  assert.deepEqual(seen, [1, 0]);
+  assert.equal(s.clear(), "empty", "and a second clear is a no-op again");
+});
+
+test("lc48 a failed clear leaves the memory unchanged and reports failed with one fixed audit line", () => {
+  if (process.getuid?.() === 0) return; // skipped as root
+  const h = home();
+  const logs: string[] = [];
+  const s = createActivityStore({ home: h, now: () => 1_000, log: (ev, f) => logs.push(JSON.stringify({ ev, ...f })) });
+  assert.equal(s.append(draft()), 1);
+  assert.equal(s.append(draft()), 2);
+  chmodSync(activityDir(h), 0o000); // the temp for the empty rewrite cannot be created
+  assert.equal(s.clear(), "failed");
+  assert.deepEqual(s.snapshot().events.map((x) => x.seq), [1, 2], "memory unchanged");
+  assert.equal(s.snapshot().newest, 2);
+  assert.ok(logs.some((l) => l.includes("activity_write_failed") && l.includes('"code":"clear"')), JSON.stringify(logs));
+  assert.ok(!logs.join("\n").includes("/tmp"), "no path in the line");
+  chmodSync(activityDir(h), 0o700);
+  assert.equal(s.clear(), "ok", "the retry works");
+  assert.equal(s.append(draft()), 1, "the retry restarted the numbering");
+});
+
+test("lc48 a bad store is recovered by a successful clear (the one recovery path a bad store has)", () => {
+  const h = home();
+  const dir = activityDir(h);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (let i = 1; i <= 3; i++) appendActivityLine(dir, encodeActivityLine({ v: 1, seq: i, ts: 1, kind: "blocked", outcome: "pushed", session: "sess-a", tab: "w1:t1", pane: "w1:p1" } as never)!);
+  chmodSync(fileOf(h), 0o000); // the startup read fails: the store is bad
+  const logs: string[] = [];
+  const s = createActivityStore({ home: h, now: () => 1_000, log: (ev, f) => logs.push(JSON.stringify({ ev, ...f })) });
+  assert.equal(s.append(draft()), undefined, "refused while bad");
+  assert.ok(logs.some((l) => l.includes('"code":"unread"')));
+  chmodSync(fileOf(h), 0o600);
+  assert.equal(s.clear(), "ok", "the successful empty rewrite also clears bad");
+  assert.deepEqual(s.snapshot(), { events: [], newest: 0 });
+  assert.equal(readFileSync(fileOf(h), "utf8"), "");
+  assert.equal(s.append(draft()), 1, "the emptied log starts fresh at 1 (nextSeq stays >= 1, never a reuse)");
+  assert.equal(s.append(draft()), 2);
+});

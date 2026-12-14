@@ -439,7 +439,7 @@ test("pane.conversation shapes, the history note and no_conversation compile as 
   assert.equal(ask.t, "pane.conversation");
 });
 
-// --- activity (activity feed spec, T4): read-only, no write message exists -------------------------
+// --- activity (activity feed spec, T4): [lc48] one write message (activity.clear) exists since then
 
 test("parseClientMsg: activity.sub and activity.list carry nothing but t; every other activity.* is refused", () => {
   ok('{"t":"activity.sub"}', { t: "activity.sub" });
@@ -451,6 +451,14 @@ test("parseClientMsg: activity.sub and activity.list carry nothing but t; every 
   bad('{"t":"activity.list2"}');
   bad('{"t":"activity."}');
   bad('{"t":"activity"}');
+});
+
+test("parseClientMsg: activity.clear is the ONE write message and carries nothing but t", () => {
+  ok('{"t":"activity.clear"}', { t: "activity.clear" });
+  bad('{"t":"activity.clear","x":1}');
+  bad('{"t":"activity.clear","confirm":true}');
+  bad('{"t":"activity.clearx"}');
+  bad('{"t":"activity.Clear"}');
 });
 
 test("activity server messages compile as ServerMsg", () => {

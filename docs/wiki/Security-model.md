@@ -88,7 +88,7 @@ the data the app stores:
 - **Pictures.** It can fill the upload store (64 files), learn your absolute home path from the answer, and look at the background pictures
   you uploaded (those are served to every logged-in browser). It **cannot read the reply pictures back**: no route serves them.
 - **Activity.** It can read the last 200 events of the activity feed: the session names, when your agents finished, and your snooze and quiet-hours
-  schedule (held-back alerts are marked). There is no time limit on how old those events may be. [Notifications and activity](Notifications-and-activity.md).
+  schedule (held-back alerts are marked). There is no time limit on how old those events may be. It can also **delete the whole feed** with one message (no entry is ever changed, only all removed; audited). [Notifications and activity](Notifications-and-activity.md).
 - **Push.** It can subscribe its own device (up to 20) and then receive the same short alerts you get: session name and the kind of alert, no
   terminal text.
 - **Containers.** It can create container sessions within your `roots`, the forbidden-folder rules and the cap. It cannot change mounts, the image,

@@ -12,6 +12,8 @@ export interface ActivityStore {
   append(d: ActivityDraft): number | undefined;
   /** The last ACTIVITY_LIST events ascending, FROM MEMORY ONLY; newest = 0 when empty. */
   snapshot(): { events: readonly ActivityEvent[]; newest: number };
+  /** [lc48] Empties ring + file, restarts the numbering at 1 (like wrap(): the clients' cursors go to 0 on the head 0), fires the listeners with 0. "empty" = nothing to delete: no write, no broadcast. */
+  clear(): "ok" | "empty" | "failed";
   /** A plain listener Set; called after each successful append; a throwing callback never breaks anything; idempotent unsubscribe. */
   onEvent(cb: (newest: number) => void): () => void;
 }
@@ -100,6 +102,24 @@ export function createActivityStore(o: {
         return e.seq;
       } catch {
         return failLog("write"), undefined; // never throws
+      }
+    },
+    clear(): "ok" | "empty" | "failed" {
+      try {
+        if (!bad && ring.length === 0 && fileLines === 0) return "empty"; // nothing to delete: a repeated clear costs no write, no audit line, no broadcast
+        // the empty rewrite FIRST: on failure nothing in memory moves (the retry lands on the next clear)
+        if (rewriteActivity(dir, []) !== "ok") return failLog("clear"), "failed";
+        ring.length = 0;
+        newest = 0;
+        fileLines = 0;
+        bad = false; // the dir was writable again just now: refuse nothing further
+        nextSeq = 1; // the head 0 resets every online cursor to 0, so the next event must count as ONE (a kept 501 would show "500" on the badge); the file is empty, so no seq is reused over a line
+        for (const cb of [...subs]) {
+          try { cb(newest); } catch { /* a listener never breaks the clear or the others */ }
+        }
+        return "ok";
+      } catch {
+        return failLog("clear"), "failed"; // never throws
       }
     },
     snapshot(): { events: readonly ActivityEvent[]; newest: number } {

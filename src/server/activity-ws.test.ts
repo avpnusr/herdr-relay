@@ -55,6 +55,7 @@ test("listener cleanup: both kill paths remove the head listener", async () => {
   const fake: ActivityStore = {
     append: () => undefined,
     snapshot: () => ({ events: [], newest: 0 }),
+    clear: () => "ok", // [lc48]
     onEvent: (cb) => { live.add(cb); added++; return () => { live.delete(cb); removed++; }; },
   };
   // close path: both sockets closed -> 2 added, 2 removed
@@ -152,6 +153,7 @@ test("a re-sub replaces the listener: 3 subs on one connection -> added 3, remov
   const fake: ActivityStore = {
     append: () => undefined,
     snapshot: () => ({ events: [], newest: 0 }),
+    clear: () => "ok", // [lc48]
     onEvent: (cb) => { live.add(cb); added++; return () => { live.delete(cb); removed++; }; },
   };
   const f = await start({ activity: fake });
@@ -175,6 +177,7 @@ test("the cookie session expiring removes the head listener (the stillValid kill
   const fake: ActivityStore = {
     append: () => undefined,
     snapshot: () => ({ events: [], newest: 0 }),
+    clear: () => "ok", // [lc48]
     onEvent: (cb) => { live.add(cb); return () => { live.delete(cb); removed++; }; },
   };
   const f = await start({ activity: fake, limits: { stillValidMs: 20 } });
@@ -186,4 +189,69 @@ test("the cookie session expiring removes the head listener (the stillValid kill
   await until(() => removed === 1, "the expiry kill removed the listener");
   assert.equal(live.size, 0);
   assert.equal(await c.closed, 1008);
+});
+
+// --- [lc48] activity.clear: the ONE write message of the feed --------------------------------
+
+test("lc48 activity.clear empties the log for every connection: each sub gets a head newest 0, and the numbering restarts at 1", async () => {
+  const f = await start();
+  const a = await sub(f);
+  const b = await sub(f);
+  f.record({ kind: "blocked", outcome: "pushed", session: "sess-a", tab: "w1:t1", pane: "w1:p1" });
+  f.record({ kind: "blocked", outcome: "pushed", session: "sess-a", tab: "w1:t1", pane: "w1:p1" });
+  await until(() => a.frames.filter(isHead).length >= 3 && b.frames.filter(isHead).length >= 3, "both saw the two records");
+  const heads = (c: Client): number[] => c.frames.filter((x: Frame) => isHead(x)).map((x: any) => x.newest);
+  a.send({ t: "activity.clear" });
+  // a NEW head (4th) whose value is 0: the stale initial head of newness 0 must not satisfy this
+  await until(() => { const hs = heads(a); return hs.length >= 4 && hs[hs.length - 1] === 0; }, "the clear head reached the clearer");
+  await until(() => { const hs = heads(b); return hs.length >= 4 && hs[hs.length - 1] === 0; }, "the clear head reached the OTHER connection");
+  const l = await list(a);
+  assert.equal((l as any).newest, 0, "the log answers empty after the clear");
+  assert.deepEqual((l as any).events, []);
+  assert.equal(f.auditLines.filter((x) => x.includes('"activity_cleared"')).length, 1, "exactly one audit line");
+  // a later event starts at 1 (the clients' cursors went to 0 on the head 0: one new event must count as one) and is broadcast again
+  assert.equal(f.record({ kind: "blocked", outcome: "pushed", session: "sess-a", tab: "w1:t1", pane: "w1:p1" }), 1);
+  await until(() => a.frames.filter((x: Frame) => isHead(x) && (x as any).newest === 1).length >= 2, "the new event is broadcast"); // 2: the first head 1 was the first record
+  // a second clear of the (now one-entry) log works; a clear of an EMPTY log writes no audit line
+  a.send({ t: "activity.clear" });
+  await until(() => heads(a).at(-1) === 0, "cleared again");
+  const n = f.auditLines.filter((x) => x.includes('"activity_cleared"')).length;
+  a.send({ t: "activity.clear" });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(f.auditLines.filter((x) => x.includes('"activity_cleared"')).length, n, "clearing an empty log is a silent no-op");
+});
+
+test("lc48 activity.clear shares the activity.list 4/s window: 4 lists + 1 clear in one second -> limit", async () => {
+  const f = await start();
+  const c = await sub(f);
+  f.record({ kind: "blocked", outcome: "pushed", session: "sess-a", tab: "w1:t1", pane: "w1:p1" }); // an EMPTY log would make the clear a silent no-op
+  await until(() => c.frames.filter((x: Frame) => isHead(x)).length >= 2, "the record's head");
+  for (let i = 0; i < 4; i++) assert.equal((await list(c)).t, "activity", `list ${i + 1} answered`);
+  c.send({ t: "activity.clear" });
+  const r = await c.waitFor((x: Frame) => x.t === "error", "the clear answer");
+  assert.deepEqual(r, { t: "error", code: "limit", ref: "activity" }, "the shared window refuses the 5th ask");
+  assert.equal(c.frames.filter((x: Frame) => x.t === "error").length, 1, "one limit error for the whole window");
+  // the window resets: the fixture's clock leaves the second, the clear goes through
+  f.clock.t += 1000;
+  c.send({ t: "activity.clear" });
+  await until(() => c.frames.filter((x: Frame) => isHead(x)).at(-1)?.newest === 0, "the clear went through after the window (the last head is 0)");
+});
+
+test("lc48 a failed clear answers the failed error and is not audited", async () => {
+  let cleared = 0;
+  const live = new Set<(n: number) => void>();
+  const fake: ActivityStore = {
+    append: () => undefined,
+    snapshot: () => ({ events: [], newest: 0 }),
+    clear: () => { cleared++; return "failed"; },
+    onEvent: (cb) => { live.add(cb); return () => { live.delete(cb); }; },
+  };
+  const f = await start({ activity: fake });
+  const c = await sub(f);
+  c.send({ t: "activity.clear" });
+  const r = await c.waitFor((x: Frame) => x.t === "error", "the failed answer");
+  assert.deepEqual(r, { t: "error", code: "failed", ref: "activity.clear" });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(cleared, 1, "the store was asked exactly once");
+  assert.equal(f.auditLines.filter((x) => x.includes("activity_cleared")).length, 0, "a failed clear is not audited");
 });

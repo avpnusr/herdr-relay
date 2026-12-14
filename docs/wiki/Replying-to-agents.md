@@ -19,6 +19,12 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 3. Tap **Send**, or press **Ctrl/Cmd+Enter**. **Esc** closes the dialog.
 4. The dialog closes when the text was typed into the agent. That means "typed", not "the agent accepted it".
 
+**Open the box from a push**
+
+1. Tap a push alert of the lead agent. The app opens on that agent's pane: the pane is zoomed and the **Reply** box is open (see [Notifications and activity](Notifications-and-activity.md)).
+2. A **blocked** agent gets the zoom only. The box would answer a permission prompt blind, so there it stays closed; use **Take control** there.
+3. The tap sends nothing. Only the ids of the session, the tab and the pane travel with it.
+
 **Use the keyboard shortcut**
 
 1. Click a [read-only](Home.md#read-only-and-control) pane so it has the focus ring (a pane that is not under control).

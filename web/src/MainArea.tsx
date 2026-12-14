@@ -15,6 +15,7 @@ import { tabHref } from "./route.ts";
 import { StatusPill } from "./StatusPill.tsx";
 import { panelOpen } from "./panelstate.ts";
 import { composerSlot, openComposer } from "./composer.ts";
+import { pendingReply, phoneTarget, replyReady } from "./pendingreply.ts";
 import { trees, viewState } from "./store.ts";
 import { useBackground } from "./useBackground.ts";
 import { useSignal } from "./useSignal.ts";
@@ -124,6 +125,20 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
     document.addEventListener("keydown", onReply, true);
     return () => { document.removeEventListener("keydown", onZoom); document.removeEventListener("keydown", onReply, true); };
   }, []);
+
+  // A push tap: once its pane is zoomed and mounted live (the dialog lives inside it), open the Reply box once and clear the marker.
+  // On a phone the pinned pane beats the zoom route (a chip tap, then a tap for the pane the route already names = no route change), so the marker's pane is pinned first.
+  // It waits behind the settings panel and any dialog or the History overlay like the `r` key does; the panel signal re-runs this, an overlay that just closes does not (the marker then expires after 20 s).
+  const pending = useSignal(pendingReply);
+  const panel = useSignal(panelOpen);
+  useEffect(() => {
+    const target = phoneTarget(pending, session, tabNode?.paneIds ?? []);
+    if (narrow && target !== undefined) setPhonePane(target);
+    if (!replyReady(pending, session, liveShown, Date.now())) return;
+    if (panelOpen.get() || document.querySelector(".backdrop, .scroll-overlay") !== null) return;
+    pendingReply.set(undefined);
+    openComposer(session, pending.pane);
+  }, [pending, session, liveShown.join(","), panel, narrow, tabNode?.paneIds.join(",")]);
 
   const focus = (p: string) => { setFocused(p); setRecent((r) => (plan.live.includes(p) ? touch(r, p) : r)); };
   const goLive = (p: string) => {

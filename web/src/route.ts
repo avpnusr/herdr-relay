@@ -5,7 +5,7 @@ import { isPaneId, isSessionName, isTabId } from "../../src/server/ids.ts";
 export type Route =
   | { name: "home" }
   | { name: "session"; session: string }
-  | { name: "tab"; session: string; tab: string; pane?: string } // a pane = zoomed
+  | { name: "tab"; session: string; tab: string; pane?: string; reply?: string } // a pane = zoomed; reply = the push tap marker (?reply=<pane>), never together with a pane
   | { name: "legacy"; session: string; pane: string } // the first version's #/s/<s>/p/<pane>
   | { name: "ideas"; session: string } // #/s/<s>/ideas: the session's idea list, no terminal
   | { name: "activity" }; // #/activity: the alert feed of all sessions (not a session route, not redirected)
@@ -14,7 +14,9 @@ export type Route =
 const HOME: Route = { name: "home" };
 const SEG = "([^/?#]+)";
 const SESSION_RE = new RegExp(`^#/s/${SEG}$`);
-const TAB_RE = new RegExp(`^#/s/${SEG}/t/${SEG}(?:/p/${SEG})?$`);
+// An optional query tail: any query is tolerated here (the result is the plain route), only exactly `reply=<pane>` on a tab without `/p/` is read (REPLY_RE).
+const TAB_RE = new RegExp(`^#/s/${SEG}/t/${SEG}(?:/p/${SEG})?(?:\\?([^#]*))?$`);
+const REPLY_RE = /^reply=([^&=?#]+)$/;
 const LEGACY_RE = new RegExp(`^#/s/${SEG}/p/${SEG}$`);
 const IDEAS_RE = new RegExp(`^#/s/${SEG}/ideas$`);
 const ACTIVITY_RE = /^#\/activity$/; // exactly: "#/activity/", "#/activity/x", "#/activity?x" and "#/Activity" are home
@@ -37,7 +39,10 @@ export function parseRoute(hash: string): Route {
     const tab = dec(m[2]);
     const pane = dec(m[3]);
     if (!isSessionName(session) || !isTabId(tab)) return HOME;
-    if (m[3] === undefined) return { name: "tab", session, tab };
+    if (m[3] === undefined) {
+      const reply = m[4] === undefined ? undefined : dec(REPLY_RE.exec(m[4])?.[1]);
+      return isPaneId(reply) ? { name: "tab", session, tab, reply } : { name: "tab", session, tab }; // a bad marker is dropped, not an error
+    }
     return isPaneId(pane) ? { name: "tab", session, tab, pane } : HOME;
   }
   m = LEGACY_RE.exec(hash);
@@ -59,3 +64,5 @@ export const sessionHref = (session: string): string => `#/s/${encodeURIComponen
 export const tabHref = (session: string, tab: string, pane?: string): string =>
   `${sessionHref(session)}/t/${encodeURIComponent(tab)}${pane === undefined ? "" : `/p/${encodeURIComponent(pane)}`}`;
 export const ideasHref = (session: string): string => `${sessionHref(session)}/ideas`;
+// The push tap: opens the tab; the shell moves the marker out of the hash (one shot) before anything else reads the route.
+export const replyHref = (session: string, tab: string, pane: string): string => tabHref(session, tab) + "?reply=" + encodeURIComponent(pane);

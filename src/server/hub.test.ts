@@ -1581,3 +1581,127 @@ test("T17-fix4 G1 GUARD: without containers deps.list stays undefined and the hu
   await until(() => hub.sessions().find((s) => s.name === "webui-test-1")?.state === "running", 8000, "the host session is listed and read the host way");
   hub.close();
 });
+
+// ---- [lc47 B2] the hub stamps pane "since" --------------------------------------------------
+
+const sinceAgent = (pane: string, status: string, terminal?: string): Record<string, unknown> => ({
+  agent: "pi", agent_status: status, pane_id: pane, tab_id: "w1:t1", workspace_id: "w1",
+  terminal_id: terminal ?? `term_${pane}`, cwd: "/x", foreground_cwd: "/x", focused: false,
+  revision: 1, state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a",
+});
+
+test("lc47 B2 (a): the first read of an instance stamps no since anywhere (byte for byte today)", async () => {
+  await startServer({ snapshot: snap({ agents: [sinceAgent("w1:p1", "working")] }), reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: snap({ agents: [sinceAgent("w1:p1", "working")] }), reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "tree");
+  const t = hub.tree("webui-test-1")!;
+  assert.equal(t.panes["w1:p1"]!.since, undefined, "no since on the first tree");
+  assert.equal(JSON.stringify(t).includes('"since"'), false, "the first host tree is byte for byte as today");
+});
+
+test("lc47 B2 (b): a status change stamps since = now on that pane only", async () => {
+  const s0 = snap({ panes: [P("w1:p1"), P("w1:p2")], agents: [sinceAgent("w1:p1", "working"), sinceAgent("w1:p2", "working")] });
+  await startServer({ snapshot: s0, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: s0, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "working", 3000, "first tree");
+  assert.equal(hub.tree("webui-test-1")!.panes["w1:p1"]!.since, undefined, "nothing before the change");
+  const before = Date.now();
+  const s1 = snap({ panes: [P("w1:p1"), P("w1:p2")], agents: [sinceAgent("w1:p1", "blocked"), sinceAgent("w1:p2", "working")] });
+  writeStateMerged({ snapshot: s1 });
+  await until(() => hub.tree("webui-test-1")!.panes["w1:p1"]!.status === "blocked", 3000, "status change");
+  const t = hub.tree("webui-test-1")!;
+  const since = t.panes["w1:p1"]!.since;
+  assert.ok(typeof since === "number" && since >= before - 50 && since <= Date.now() + 50, "since is now(), not the fake's field");
+  assert.equal(t.panes["w1:p2"]!.since, undefined, "the unchanged pane keeps none");
+});
+
+test("lc47 B2 (c): a disconnect + reconnect of the SAME herdr instance keeps the pane's age", { timeout: 30_000 }, async () => {
+  const sA = snap({ agents: [sinceAgent("w1:p1", "working")] });
+  await startServer({ snapshot: sA, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: sA, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "working", 3000, "first tree");
+  const before = Date.now();
+  writeStateMerged({ snapshot: snap({ agents: [sinceAgent("w1:p1", "blocked")] }) });
+  await until(() => hub.tree("webui-test-1")!.panes["w1:p1"]!.status === "blocked", 3000, "blocked");
+  const old = hub.tree("webui-test-1")!.panes["w1:p1"]!.since;
+  assert.ok(typeof old === "number" && old >= before - 50);
+
+  // a disconnect with the LIVE server: a pane-set change forces a fresh subscribe,
+  // closeSubAfterMs closes it one-shot, and a hung ping times the loss probe out
+  const s2 = snap({ panes: [P("w1:p1"), P("w1:p9")], agents: [sinceAgent("w1:p1", "blocked")] });
+  writeStateMerged({ snapshot: s2, closeSubAfterMs: 150, hangMethod: "ping" });
+  await until(() => hub.sessions().some((x) => x.name === "webui-test-1" && x.state === "disconnected"), 15_000, "disconnected");
+  writeStateMerged({ snapshot: s2, hangMethod: undefined }); // let the reconnect's pings through
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p9"] !== undefined, 12_000, "reconnected read");
+  const after = hub.tree("webui-test-1")!.panes["w1:p1"]!.since;
+  assert.equal(after, old, "the unchanged pane keeps its original since across the reconnect");
+});
+
+test("lc47 B2 (d): a herdr restart detected by terminal ids clears the ages (first tree after: no since)", async () => {
+  const s0 = snap({ agents: [sinceAgent("w1:p1", "blocked")] });
+  await startServer({ snapshot: s0, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: s0, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "blocked", 3000, "first tree");
+  const oldGen = hub.tree("webui-test-1")!.panes["w1:p1"]!.gen;
+  const s1 = snap({ panes: [P("w1:p1", { terminal_id: "term_after_restart" })], agents: [sinceAgent("w1:p1", "blocked")] });
+  writeStateMerged({ snapshot: s1, liveSnapshot: true, eventEveryMs: 20 });
+  // wait for the new gen (the restart read was not skipped by the dedupe)
+  const newGen = (await import("node:crypto")).createHash("sha256").update("term_after_restart").digest("hex").slice(0, 8);
+  await until(() => hub.tree("webui-test-1")!.panes["w1:p1"]!.gen === newGen, 3000, "restart read (new gen)");
+  assert.notEqual(oldGen, newGen);
+  assert.equal(hub.tree("webui-test-1")!.panes["w1:p1"]!.since, undefined, "the map was cleared: no invented age");
+});
+
+test("lc47 B2 (d2): a restart while the watcher was down (socket inode changed at reconnect) clears the ages", { timeout: 20_000 }, async () => {
+  const sA = snap({ agents: [sinceAgent("w1:p1", "working")] });
+  await startServer({ snapshot: sA, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: sA, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "working", 3000, "first tree");
+  writeStateMerged({ snapshot: snap({ agents: [sinceAgent("w1:p1", "blocked")] }) });
+  await until(() => hub.tree("webui-test-1")!.panes["w1:p1"]!.status === "blocked", 3000, "blocked (stamped)");
+  assert.ok(hub.tree("webui-test-1")!.panes["w1:p1"]!.since !== undefined, "precondition: an age exists");
+  const instBefore = hub.instanceOf("webui-test-1")!;
+  servers.at(-1)!.kill(); // herdr dies and comes back on the SAME path: NEW socket inode
+  await startServer({ snapshot: snap({ agents: [sinceAgent("w1:p1", "blocked")] }), reqLog: reqLogPath() });
+  // instanceOf only un-darkens after the fresh read verifies (H1): the tree at that point is the new one
+  await until(() => instBefore === undefined || (hub.instanceOf("webui-test-1") !== undefined && hub.instanceOf("webui-test-1") !== instBefore), 12_000, "restored with a fresh instance");
+  assert.equal(hub.tree("webui-test-1")!.panes["w1:p1"]!.since, undefined, "the new server starts with no ages");
+});
+
+test("lc47 B2 (e): a container's raw snapshot carrying a hostile since yields a tree without it", async () => {
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "beef00b2");
+  const cSock = join(reachRoot, "herdr", "sessions", "c-since", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  const hostile = snap({
+    panes: [{ ...P("w1:p1"), since: 12345 }], // hostile field on the RAW pane
+    agents: [sinceAgent("w1:p1", "working")],
+  });
+  await startServer({ snapshot: hostile, reqLog: reqLogPath() }, cSock);
+  writeState({ sessions: [{ ...listed("c-since", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  const chub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c-since" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(chub);
+  await until(() => chub.tree("c-since") !== undefined, 3000, "container tree");
+  const t = chub.tree("c-since")!;
+  assert.notEqual(t.panes["w1:p1"]!.since, 12345, "the hostile value never arrives");
+  assert.equal(t.panes["w1:p1"]!.since, undefined, "first tree of the instance: no since from either side");
+});
+
+test("lc47 B2 (f): after stamping, identical re-reads are still not re-notified", async () => {
+  const s = snap({ agents: [sinceAgent("w1:p1", "working")] });
+  await startServer({ snapshot: s, events: Array(20).fill({ event: "pane_updated", data: {} }), reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: s, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  let notes = 0;
+  hub.onTree("webui-test-1", () => notes++);
+  await until(() => notes >= 1, 3000, "first tree notified");
+  const reads0 = countReq("session.snapshot");
+  await new Promise((r) => setTimeout(r, 500)); // the 20 events arrive after the subscribe and invalidate re-reads
+  assert.ok(countReq("session.snapshot") > reads0, "the events did invalidate re-reads");
+  assert.equal(notes, 1, `identical stamped trees must not be re-pushed, got ${notes} notifications`);
+});

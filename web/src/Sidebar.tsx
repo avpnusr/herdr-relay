@@ -5,6 +5,7 @@ import type { SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import type { AttentionItem } from "./attention.ts";
 import { isContainerSession, containersStatus } from "./containers.ts";
 import { Dot } from "./Dot.tsx";
+import { rowAge } from "./age.ts";
 import { agentRows, groupAgentRows } from "./nav.ts";
 import { activityLabel } from "./activityview.ts";
 import { activityHref, sessionHref, tabHref } from "./route.ts";
@@ -36,6 +37,8 @@ export interface SidebarProps {
   onNew(): void;
   onLogout(all: boolean): void;
   onSettings(): void;
+  /** the server time, ticking (Shell): the age of an agent in its state */
+  now: number;
   /** the unread count of the activity feed on this device (0 = nothing new) */
   activityCount: number;
 }
@@ -138,6 +141,7 @@ export function Sidebar(p: SidebarProps) {
     const selected = p.sel.pane === r.pane.paneId;
     const st = r.pane.status ?? "unknown";
     const line = agentLine(r, grouped);
+    const age = rowAge(r.pane, p.now); // after the name, never inside it: the title ellipsizes first
     return (
       <a
         key={r.pane.paneId} class={`row${selected ? " selected" : ""}${st === "blocked" ? " st-blocked" : ""}`} data-testid="agent-row" data-pane={r.pane.paneId}
@@ -145,6 +149,7 @@ export function Sidebar(p: SidebarProps) {
       >
         <Dot state={st} />
         <span class="row-main"><span class="row-dim">{line.dim}</span> <span class="row-title">{line.main}</span></span>
+        {age !== undefined && <span class="row-age">{age}</span>}
       </a>
     );
   };

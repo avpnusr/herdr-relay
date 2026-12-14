@@ -54,7 +54,7 @@ export function fieldsOf(sub: { toJSON(): unknown }): { endpoint: string; p256dh
 export function openHashOf(data: unknown): string | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
   const { type, hash } = data as { type?: unknown; hash?: unknown };
-  if (type !== "hw-open" || typeof hash !== "string" || hash.length > 200) return undefined;
+  if (type !== "hw-open" || typeof hash !== "string" || hash.length > 512) return undefined;
   const r = parseRoute(hash);
   return r.name === "tab" || r.name === "session" ? hash : undefined;
 }

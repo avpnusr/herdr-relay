@@ -33,7 +33,7 @@ cnt "full: 3 right splits" 3 'pane split .*--direction right'
 cnt "full: 3 down splits" 3 'pane split .*--direction down'
 cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom'
 cnt "full: --provider-qualified models" 9 '--model (claude-bridge|ollama-cloud)/'
-has "full: backend model" "ollama-cloud/glm-5.3"
+has "full: backend model" "ollama-cloud/glm-5.3-flash"
 has "full: architect model" "claude-bridge/claude-opus-5-5"
 [ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 18 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
@@ -150,7 +150,7 @@ jq -e . >/dev/null 2>&1 <<<"$RJ" && ok "roles --json: stdout parses (stderr merg
 [ "$(jq -r '[.roles[] | keys | join(",")] | unique | join(";")' <<<"$RJ")" = "available,key,lane,model,persona,tab,thinking" ] && ok "roles --json: every entry has exactly the seven fields" || bad "fields: $(jq -c '[.roles[] | keys] | unique' <<<"$RJ")"
 [ "$(jq -r '[.roles[].available] | all' <<<"$RJ")" = true ] && ok "roles --json: all available with the test personas" || bad "available: $(jq -c '[.roles[].available]' <<<"$RJ")"
 [ "$(jq -r '[.roles[].tab] | join(" ")' <<<"$RJ")" = "design design design build build build verify verify verify" ] && ok "roles --json: tabs design x3, build x3, verify x3" || bad "tabs: $(jq -c '[.roles[].tab]' <<<"$RJ")"
-[ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/glm-5.3" ] && ok "roles --json: backend model from the table" || bad "backend model"
+[ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/glm-5.3-flash" ] && ok "roles --json: backend model from the table" || bad "backend model"
 [ "$(jq -r '.roles[] | select(.key == "backend") | .persona' <<<"$RJ")" = "backend-developer" ] && ok "roles --json: persona name without .md" || bad "backend persona"
 [ "$(jq -r '.roles[] | select(.key == "architect") | .thinking' <<<"$RJ")" = "high" ] && ok "roles --json: thinking level" || bad "thinking"
 [ "$(jq -r '[.roles[] | select(.lane | type != "string" or length == 0)] | length' <<<"$RJ")" = 0 ] && ok "roles --json: every lane is a non-empty string" || bad "lane"

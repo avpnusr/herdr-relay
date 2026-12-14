@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { ACTIVITY_KIND_TEXT, USAGE_LABELS, badgeFor as sharedBadgeFor } from "../../src/shared/activity.ts";
 import { idbCursorStore } from "./cursors.ts";
+import { parseRoute } from "./route.ts";
 import { fakeIdb, type FakeIdb } from "./fakeidb.ts";
 
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
@@ -119,7 +120,7 @@ test("push: valid blocked", async () => {
   await push(f, { ...ids, kind: "blocked" });
   assert.deepEqual(f.shown[0], {
     title: "webui-test-1",
-    options: { body: "Needs your input", tag: "hw-webui-test-1-w1:t1:p1", renotify: true, icon: "./icon-192.png", data: { session: "webui-test-1", tab: "w1:t1" } },
+    options: { body: "Needs your input", tag: "hw-webui-test-1-w1:t1:p1", renotify: true, icon: "./icon-192.png", data: { session: "webui-test-1", tab: "w1:t1", pane: "w1:t1:p1" } },
   });
 });
 
@@ -128,7 +129,7 @@ test("push: valid finished", async () => {
   await push(f, { ...ids, kind: "finished" });
   assert.deepEqual(f.shown[0], {
     title: "webui-test-1",
-    options: { body: "Finished, waiting for you", tag: "hw-webui-test-1-w1:t1:p1", renotify: true, icon: "./icon-192.png", data: { session: "webui-test-1", tab: "w1:t1" } },
+    options: { body: "Finished, waiting for you", tag: "hw-webui-test-1-w1:t1:p1", renotify: true, icon: "./icon-192.png", data: { session: "webui-test-1", tab: "w1:t1", pane: "w1:t1:p1" } },
   });
 });
 
@@ -207,6 +208,46 @@ test("click: bad data (long / non-string ids) is treated as generic", async () =
     await click(f, data);
     assert.deepEqual(f.opened, ["./"], JSON.stringify(data));
   }
+});
+
+// ---- the tap carries the pane (lc47) ----
+const REPLY_HASH = HASH + "?reply=w1%3Ap1";
+
+test("click: a pane in the data -> the hash carries ?reply= (running window: hw-open; cold: openWindow)", async () => {
+  const f = load({ windows: true });
+  const r = await click(f, { session: "webui-test-1", tab: "w1:t1", pane: "w1:p1" });
+  assert.deepEqual(r, { closed: 1, waits: 1 });
+  assert.deepEqual(f.messages, [{ type: "hw-open", hash: REPLY_HASH }]);
+  assert.deepEqual(f.opened, []);
+  const n = load();
+  await click(n, { session: "webui-test-1", tab: "w1:t1", pane: "w1:p1" });
+  assert.deepEqual(n.opened, ["./" + REPLY_HASH]);
+});
+
+test("click: a missing or bad pane gives exactly today's plain hash", async () => {
+  for (const pane of [undefined, "", "p".repeat(200), 5, { x: 1 }, null, ["w1:p1"]]) {
+    const w = load({ windows: true });
+    await click(w, { session: "webui-test-1", tab: "w1:t1", pane });
+    assert.deepEqual(w.messages, [{ type: "hw-open", hash: HASH }], JSON.stringify(pane));
+    const n = load();
+    await click(n, { session: "webui-test-1", tab: "w1:t1", pane });
+    assert.deepEqual(n.opened, ["./" + HASH], JSON.stringify(pane));
+  }
+});
+
+// The worker's okId only checks length (1-80), like the ids it already forwards; the route parser (isPaneId) is the real gate, so a slash is encoded and then dropped client side.
+test("click: a pane that passes okId but is no pane id ('a/b') is encoded, and the route parser drops it", async () => {
+  const f = load({ windows: true });
+  await click(f, { session: "webui-test-1", tab: "w1:t1", pane: "a/b" });
+  const hash = (f.messages[0] as { hash: string }).hash;
+  assert.equal(hash, HASH + "?reply=a%2Fb");
+  assert.deepEqual(parseRoute(hash), { name: "tab", session: "webui-test-1", tab: "w1:t1" });
+});
+
+test("click: a pane without a valid session or tab is still generic", async () => {
+  const f = load();
+  await click(f, { session: "s".repeat(81), tab: "t", pane: "w1:p1" });
+  assert.deepEqual(f.opened, ["./"]);
 });
 
 // ---- usage alerts ----

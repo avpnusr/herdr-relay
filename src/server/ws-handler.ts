@@ -202,10 +202,28 @@ export function runConnection(ws: WebSocket, ctx: {
   let containersWindowStart = 0;
   let containersCount = 0;
   let containersLimitSent = false;
-  // per-connection activity.list budget (fixed window, like the message budget)
+  // per-connection activity budget (fixed 4/s window shared by list and clear, like the message budget)
   let activityListWindowStart = 0;
   let activityListCount = 0;
   let activityListLimitSent = false;
+  // [lc48] the SHARED ask check for activity.list and activity.clear: identical windows,
+  // and the limit error is sent (once per window) by the check itself, not by the callers
+  const activityAskAllowed = (): boolean => {
+    const t = ctx.now();
+    if (t - activityListWindowStart >= 1000) {
+      activityListWindowStart = t;
+      activityListCount = 0;
+      activityListLimitSent = false;
+    }
+    if (++activityListCount > ACTIVITY_LIST_PER_SEC) {
+      if (!activityListLimitSent) {
+        activityListLimitSent = true;
+        send({ t: "error", code: "limit", ref: "activity" });
+      }
+      return false;
+    }
+    return true;
+  };
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -458,21 +476,18 @@ export function runConnection(ws: WebSocket, ctx: {
         return;
       case "activity.list": {
         // read-only, from memory; a fixed 4/s window per connection (a list is a ~100 KB worst-case snapshot)
-        const t = ctx.now();
-        if (t - activityListWindowStart >= 1000) {
-          activityListWindowStart = t;
-          activityListCount = 0;
-          activityListLimitSent = false;
-        }
-        if (++activityListCount > ACTIVITY_LIST_PER_SEC) {
-          if (!activityListLimitSent) {
-            activityListLimitSent = true;
-            send({ t: "error", code: "limit", ref: "activity" });
-          }
-          return;
-        }
+        if (!activityAskAllowed()) return;
         const snap = ctx.activity.snapshot();
         send({ t: "activity", events: [...snap.events], newest: snap.newest });
+        return;
+      }
+      case "activity.clear": {
+        // [lc48] the feed's ONE write: the same 4/s window; the empty log reaches every
+        // subscribed connection as head 0 through the store's own broadcast
+        if (!activityAskAllowed()) return;
+        const r = ctx.activity.clear();
+        if (r === "ok") audit.log("activity_cleared", {}, ctx.browserFp); // a fixed word: never any entry text; "empty" = nothing was deleted, nothing is logged
+        else if (r === "failed") send({ t: "error", code: "failed", ref: "activity.clear" });
         return;
       }
       case "team.catalog": {
@@ -841,7 +856,7 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && r.t === "pane.prompt") ref = promptRef(r.session, r.pane); // the pane when the ids are valid, else the bare prompt ref; the text is never read
         else if (raw && typeof raw === "object" && r.t === "tab.rename") ref = tabRef(r.session, r.tab); // the tab when the ids are valid, else the bare tab ref; the label is never read
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("ideas.")) ref = isSessionName(r.session) ? `ideas:${r.session}` : "ideas"; // the session when valid; the text is never read
-        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("activity.")) ref = "activity"; // no write message exists: every other activity.* is malformed
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("activity.")) ref = "activity"; // activity.clear is the only write message: every other unknown activity.* is malformed
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */

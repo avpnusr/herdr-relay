@@ -14,7 +14,8 @@ import { resolveRoute } from "./nav.ts";
 import { closeRenameUnlessRoute } from "./tabrename.ts";
 import { sessionOrder, settingsLoaded, syncDraft } from "./sessionorder.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
-import { parseRoute } from "./route.ts";
+import { decideReply, pendingReply, replyTimeLeft } from "./pendingreply.ts";
+import { parseRoute, tabHref } from "./route.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { browserStore, clearWidth, commitWidth, readWidth, showHandle } from "./sidebarwidth.ts";
 import { blockedBadge, emptyMessage, RedirectGate, selectionOf, statusBarText, tabRows } from "./shellstate.ts";
@@ -32,6 +33,7 @@ import { connect, type Connection } from "./ws.ts";
 import { StatusPill } from "./StatusPill.tsx";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { useAttention } from "./useAttention.ts";
+import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 import { realEnv, startViewReporter } from "./viewreport.ts";
 
@@ -53,7 +55,8 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const loaded = useSignal(sessionsLoaded);
   const all = useSignal(trees);
   const err = useSignal(lastError);
-  const items = useAttention(); // follows the trees of every running session
+  const [now] = useNow(30_000); // the one server-clock tick: the age of an agent in its state and the done window
+  const items = useAttention(now); // follows the trees of every running session
   const wsRef = useRef<Connection | null>(null);
   const gate = useRef(new RedirectGate());
   const lastSpace = useRef(new Map<string, string>());
@@ -132,10 +135,35 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   useEffect(() => syncDraft(), [list]); // a session that appears or vanishes while the order is edited
   const resolved = loaded ? resolveRoute(route, all, list, orderKnown ? order : undefined) : ({ kind: "wait" } as const);
   const to = resolved.kind === "redirect" && resolved.hash !== hash ? resolved.hash : undefined;
+  // A push tap (`?reply=<pane>`): the marker moves into memory and out of the address bar at once, BEFORE any redirect below applies (a newer tap replaces an older marker).
   useEffect(() => {
+    if (route.name !== "tab" || !hash.includes("?")) return; // any query on a tab route is dropped from the address bar; only a valid marker is kept, in memory
+    if (route.reply !== undefined) pendingReply.set({ session: route.session, pane: route.reply, at: Date.now(), open: false });
+    location.replace(tabHref(route.session, route.tab, route.pane));
+  }, [hash]);
+  useEffect(() => {
+    if (route.name === "tab" && hash.includes("?")) return; // the effect above replaces this hash; the redirect decides on the plain one
     const target = gate.current.next(hash, resolved);
     if (target !== undefined) location.replace(target);
   }, [to, hash]);
+
+  // The marker waits for its pane, then zooms it like an agent-row click; a blocked pane stays zoom only, any other opens the Reply box (MainArea). It expires, so nothing pops open later.
+  const pending = useSignal(pendingReply);
+  useEffect(() => {
+    if (pending === undefined || pending.navigated === true) return;
+    const tree = all.get(pending.session);
+    const real = list.some((s) => s.name === pending.session && s.state === "running") && tree !== undefined && tree.instance !== "";
+    const d = decideReply(pending, tree, real, Date.now());
+    if (d.kind === "drop") { pendingReply.set(undefined); return; }
+    if (d.kind === "wait") return;
+    location.hash = tabHref(pending.session, d.tab, pending.pane);
+    pendingReply.set(d.open ? { ...pending, navigated: true, open: true } : undefined);
+  }, [pending, all, list]);
+  useEffect(() => {
+    if (pending === undefined) return;
+    const t = setTimeout(() => pendingReply.set(undefined), replyTimeLeft(pending, Date.now()));
+    return () => clearTimeout(t);
+  }, [pending?.at, pending?.pane, pending?.session]);
 
   const sel = selectionOf(route, resolved, all, lastSpace.current);
   if (!sel.ideas && sel.session !== undefined && sel.workspaceId !== undefined) lastSpace.current.set(sel.session, sel.workspaceId); // the Ideas view opens on the space you came from
@@ -165,7 +193,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     <>
     <div class="shell" data-testid="shell" inert={open ? true : undefined}>
       <Sidebar
-        sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} items={items} open={drawer} browsers={browsers}
+        sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} items={items} now={now} open={drawer} browsers={browsers}
         progress={prog} onNavigate={() => setDrawer(false)} onStop={(n) => ask("stop", n)} onDelete={(n) => ask("delete", n)}
         onStart={start} onNew={() => setNewOpen(true)} onLogout={onLogout} onSettings={() => { setDrawer(false); openPanel(); }} activityCount={activityCount}
       />

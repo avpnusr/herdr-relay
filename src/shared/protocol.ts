@@ -40,6 +40,8 @@ export interface PaneNode {
   status?: AgentStatus;
   /** Opaque pane generation: 8 hex of the terminal id (reply box spec). Set only on agent panes; never the terminal id itself. */
   gen?: string;
+  /** epoch ms on the server clock, set by the hub only, never read from herdr */
+  since?: number;
   cwd: string;
   title: string;
 }
@@ -97,7 +99,8 @@ export type ClientMsg =
   | { t: "team.catalog" }
   | { t: "usage.sub" }
   | { t: "activity.sub" } // activity feed spec: answered with a head at once, ONE listener per connection
-  | { t: "activity.list" } // the view's ask: answered from memory; there is NO write message
+  | { t: "activity.list" } // the view's ask: answered from memory
+  | { t: "activity.clear" } // [lc48] the ONE write message of the feed: empties the log (login + the activity.list 4/s window)
   | { t: "push.sub"; endpoint?: string }
   | { t: "push.add"; endpoint: string; p256dh: string; auth: string }
   | { t: "push.remove" | "push.test"; endpoint: string }
@@ -297,6 +300,9 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
     case "activity.list":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "activity.list" };
+    case "activity.clear":
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "activity.clear" };
     case "settings.set":
       if (!hasOnlyKeys(m, ["t", "key", "value"])) return undefined; // strict: no extra fields
       if (!isStr(m.key) || !isStr(m.value)) return undefined;

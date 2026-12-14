@@ -77,7 +77,7 @@ function pushContent(event) {
   const base = { body: KINDS[d.kind], renotify: true, icon: "./icon-192.png" };
   if (d.kind === "test") return { title: "herdr", options: { ...base, tag: "hw-test" } };
   if (!okId(d.session) || !okId(d.tab) || !okId(d.pane)) return generic;
-  return { title: d.session, options: { ...base, tag: `hw-${d.session}-${d.pane}`, data: { session: d.session, tab: d.tab } }, seq: seqOf(d) };
+  return { title: d.session, options: { ...base, tag: `hw-${d.session}-${d.pane}`, data: { session: d.session, tab: d.tab, pane: d.pane } }, seq: seqOf(d) };
 }
 
 // --- App icon badge (activity feed spec rev 2) -------------------------------
@@ -142,7 +142,7 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const d = event.notification.data;
   const hash = d && typeof d === "object" && okId(d.session) && okId(d.tab)
-    ? `#/s/${encodeURIComponent(d.session)}/t/${encodeURIComponent(d.tab)}`
+    ? `#/s/${encodeURIComponent(d.session)}/t/${encodeURIComponent(d.tab)}${okId(d.pane) ? `?reply=${encodeURIComponent(d.pane)}` : ""}` // a bad or missing pane: today's plain hash
     : "";
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {

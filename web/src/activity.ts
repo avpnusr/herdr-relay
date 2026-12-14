@@ -55,8 +55,13 @@ export function requestList(): boolean {
   return sendList();
 }
 
+/** The one write of the feed (lc48): empties the log on the server. The answer is a head of 0 for every device. false = the socket is down and nothing was sent. */
+export function clearActivity(): boolean { return send({ t: "activity.clear" }); }
+
+// A failed clear (`error` ref "activity.clear") never reaches activityHooks.error (store.ts routes only ref "activity" here): the list bookkeeping is untouched and the page banner says the request failed.
 activityHooks.head = (newest) => {
   activityNewest.set(newest);
+  if (newest === 0) activityEvents.set([]); // the log was cleared (or is empty): an open view shows its empty text at once; the unread count is 0 by the restart rule
   recompute();
   for (const fn of [...headListeners]) fn();
 };

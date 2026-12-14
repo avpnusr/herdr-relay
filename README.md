@@ -19,7 +19,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** three questions and a suggestion, and the app starts a lead plus the workers you pick. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
-- **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
+- **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed you can clear from its view. A tap on an alert opens that agent's pane and its Reply box. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 - **Usage meters:** your Claude (5-hour and 7-day, with a pace tick), Ollama and Radius limits, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)

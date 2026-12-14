@@ -199,6 +199,8 @@ form button { margin-top: var(--space-3); }
 .row-dim { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; } /* the place (tab) of an agent, dimmed: the agent row is one line */
 .row-main:has(> .row-dim) { flex-direction: row; align-items: baseline; gap: var(--space-1); }
 .row.selected .row-dim { color: var(--on-sel); }
+.row-age { flex: none; margin-left: var(--space-1); white-space: nowrap; color: var(--muted); font-weight: 400; font-size: var(--fs-sm); } /* how long the agent is in its state: never wraps, the title ellipsizes first */
+.row.selected .row-age { color: var(--on-sel); }
 .row .badge { margin-left: auto; }
 .row.selected { background: var(--sel); color: var(--on-sel); }
 .row.selected .row-sub { color: var(--on-sel); }
@@ -646,6 +648,9 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* activity view (activity feed spec rev 2): the alert feed. Text nodes only; every colour is a palette token. */
 .activity-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
+.activity-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.activity-clear { flex: none; max-width: none; min-height: var(--tap); padding: 0 12px; background: none; cursor: pointer; } /* a real tap target, not the 20px readout chip */
+.activity-clear[data-armed] { color: var(--st-wait); border-color: var(--st-wait); }
 .activity-head h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
 .activity-status, .activity-empty { margin: 0; color: var(--muted); }
 .activity-day h3 { margin: 0 0 var(--space-1); font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
