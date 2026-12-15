@@ -4,9 +4,12 @@
 // while the cookie session is still valid (spec: streams flow without client
 // messages, so a timer checks stillValid periodically). Errors reach the browser
 // only as {t:"error", code} (+ ref for term.*). Pings every pingMs.
+import { TEAM_ALLOWED_MODELS } from "../shared/team.ts";
 import { createHash } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
 import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import type { Diag } from "../shared/diag.ts";
+import type { DayUsage } from "../shared/usageday.ts";
 import { isSessionName } from "./ids.ts";
 import { IDEA_NOTE_MAX, IDEA_TEXT_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
 import type { Hub } from "./hub.ts";
@@ -166,6 +169,10 @@ export function runConnection(ws: WebSocket, ctx: {
   containers?: import("./containers.ts").Containers;
   /** [lc44 P2d] the Conversation view: absent = pane.conversation answers no_conversation */
   conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+  /** [lc49 T4] the diagnostics collector: absent = every diag.get is answered with nothing */
+  diag?: () => Diag;
+  /** [lc50 T4] today's usage collector: absent = every usage.today is answered with nothing */
+  usageToday?: () => Promise<DayUsage>;
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
   activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
@@ -202,28 +209,35 @@ export function runConnection(ws: WebSocket, ctx: {
   let containersWindowStart = 0;
   let containersCount = 0;
   let containersLimitSent = false;
-  // per-connection activity budget (fixed 4/s window shared by list and clear, like the message budget)
-  let activityListWindowStart = 0;
-  let activityListCount = 0;
-  let activityListLimitSent = false;
-  // [lc48] the SHARED ask check for activity.list and activity.clear: identical windows,
-  // and the limit error is sent (once per window) by the check itself, not by the callers
-  const activityAskAllowed = (): boolean => {
-    const t = ctx.now();
-    if (t - activityListWindowStart >= 1000) {
-      activityListWindowStart = t;
-      activityListCount = 0;
-      activityListLimitSent = false;
-    }
-    if (++activityListCount > ACTIVITY_LIST_PER_SEC) {
-      if (!activityListLimitSent) {
-        activityListLimitSent = true;
-        send({ t: "error", code: "limit", ref: "activity" });
+  // [lc49 T4] per-connection per-second ask windows: ONE factory, each caller owns its own
+  // window (its own count and its own once-per-window limit error); nothing is shared
+  const askWindow = (ref: string, perSec: number): (() => boolean) => {
+    let windowStart = 0;
+    let count = 0;
+    let limitSent = false;
+    return () => {
+      const t = ctx.now();
+      if (t - windowStart >= 1000) {
+        windowStart = t;
+        count = 0;
+        limitSent = false;
       }
-      return false;
-    }
-    return true;
+      if (++count > perSec) {
+        if (!limitSent) {
+          limitSent = true;
+          send({ t: "error", code: "limit", ref });
+        }
+        return false;
+      }
+      return true;
+    };
   };
+  // the SHARED ask window for activity.list and activity.clear (fixed 4/s, like the message budget)
+  const activityAskAllowed = askWindow("activity", ACTIVITY_LIST_PER_SEC);
+  // [lc49] diag.get has its OWN counter, never shared with the activity window
+  const diagAskAllowed = askWindow("diag", 4);
+  // [lc50] usage.today has its OWN counter, never shared with the diag or activity windows
+  const usageAskAllowed = askWindow("usage.today", 4);
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -490,10 +504,30 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (r === "failed") send({ t: "error", code: "failed", ref: "activity.clear" });
         return;
       }
+      case "usage.today": {
+        // [lc50] the Quota tab's "today by session": its OWN 4/s window; absent dep = silent
+        // (the surface is off); a rejected dep answers nothing and the connection stays usable
+        if (ctx.usageToday === undefined) return;
+        if (!usageAskAllowed()) return;
+        void ctx.usageToday().then((day) => send({ t: "usage.day", day }), () => undefined); // send is the ONE safe path (cap + closed-socket no-op)
+        return;
+      }
+      case "diag.get": {
+        // [lc49] the Diagnostics tab's snapshot ask: its OWN 4/s window; absent dep = silent
+        // (the surface is off, no error - the client cannot ask for a feature that never existed)
+        if (ctx.diag === undefined) return;
+        if (!diagAskAllowed()) return;
+        const d = ctx.diag(); // collectDiag never throws (T3), but the send path is the ONE safe path anyway
+        send({ t: "diag", diag: d });
+        return;
+      }
       case "team.catalog": {
-        // the catalogue ask: any failure answers roles null (the client shows nothing hostile)
-        void ctx.team.catalog().then(
-          (roles) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })) }),
+        // the catalogue ask: any failure answers roles null (the client shows nothing hostile).
+        // [lc51] the answer also carries the built-in allowlist and the lead default - lead only when known.
+        const leadP = async (): Promise<string | undefined> => ctx.team.leadModel?.();
+        void Promise.all([ctx.team.catalog(), leadP().catch(() => undefined)]).then(
+          ([roles, lead]) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })),
+            ...(roles !== null ? { models: [...TEAM_ALLOWED_MODELS] } : {}), ...(roles !== null && lead !== undefined ? { lead } : {}) }),
           () => send({ t: "team.catalog", roles: null }),
         );
         return;
@@ -857,6 +891,9 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && r.t === "tab.rename") ref = tabRef(r.session, r.tab); // the tab when the ids are valid, else the bare tab ref; the label is never read
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("ideas.")) ref = isSessionName(r.session) ? `ideas:${r.session}` : "ideas"; // the session when valid; the text is never read
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("activity.")) ref = "activity"; // activity.clear is the only write message: every other unknown activity.* is malformed
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("diag.")) ref = "diag"; // [lc49] diag.get is read-only: anything else malformed under diag.* is attributable too
+        // [lc50] usage.today is read-only, attributable by EXACT name (a usage.todayx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "usage.today") ref = "usage.today";
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */

@@ -48,6 +48,8 @@ const summary = (name: string, n: number): SessionSummary => ({
 interface TeamOpts {
   enabled?: boolean;
   prepareRoles?: (roles: string[]) => string[];
+  /** [lc51] the catalogue's lead default the fake answers */
+  leadModel?: string;
   catalogOk?: boolean;
   takeOk?: boolean;
   runOutcome?: () => { code: number | null; timedOut?: boolean; aborted?: boolean } | { late: true } | undefined;
@@ -77,13 +79,15 @@ const fakeTeam = (o: TeamOpts = {}) => {
   const svc: TeamService = {
     enabled: () => o.enabled !== false,
     async catalog(): Promise<CatalogRole[] | null> { return o.catalogOk === false ? null : [{ key: "explorer", model: "m", lane: "l", available: true, persona: "explorer-persona", thinking: "high", tab: "build" }] as unknown as CatalogRole[]; },
-    async prepare(roles) {
-      calls.push(["prepare", [...roles]]);
+    async prepare(roles, models) {
+      calls.push(["prepare", [...roles], models]);
       if (o.catalogOk === false) return { ok: false, why: "off" };
       const out = o.prepareRoles ? o.prepareRoles([...roles]) : [...roles];
       if (out.length === 0) return { ok: false, why: "roles" }; // the real service refuses an empty selection
-      return { ok: true, roles: out };
+      const lead = models?.lead ?? o.leadModel; // the real contract: the lead is resolved HERE, once
+      return { ok: true, roles: out, ...(models !== undefined ? { models } : {}), ...(lead !== undefined ? { lead } : {}) };
     },
+    async leadModel() { return o.leadModel; },
     take: (fp: string) => { calls.push(["take", fp]); return o.takeOk !== false ? { fp, at: 1, id: ++takeId } : undefined; },
     refund: (token: { fp: string; at: number; id: number }) => { calls.push(["refund", token.fp]); }, // [lc40] T5-FIX m4] the token API
     async start(x) {
@@ -137,7 +141,7 @@ const mk = (o: { team?: TeamService; envPath?: string; agentCap?: number; rawEnv
   const dirs = new Set<string>(["/home/u/dev"]);
   const timers = makeTimers();
   const clock = { t: 10_000 };
-  const agentCalls: Array<[string, string, string, string, number, string | undefined]> = [];
+  const agentCalls: Array<[string, string, string, string, number, string | undefined, string | undefined]> = [];
   const spawnCalls: string[] = [];
   const deleteCalls: string[] = [];
   const stopCalls: string[] = [];
@@ -160,8 +164,8 @@ const mk = (o: { team?: TeamService; envPath?: string; agentCap?: number; rawEnv
     unitState: async () => ({ active: true, mainPid: 123 }),
     stopUnit: async (_b: string, unit: string) => { stopUnitCalls.push(unit); },
     workspaceCreate: async () => ({ workspaceId: "w1", rootPane: "w1:p1" }),
-    agentStart: async (bin: string, session: string, pane: string, name?: string, timeoutMs?: number, leadName?: string) => {
-      agentCalls.push([bin, session, pane, name ?? "pi", timeoutMs ?? 75_000, leadName]);
+    agentStart: async (bin: string, session: string, pane: string, name?: string, timeoutMs?: number, leadName?: string, _reach?: unknown, leadModel?: string) => {
+      agentCalls.push([bin, session, pane, name ?? "pi", timeoutMs ?? 75_000, leadName, leadModel]);
     },
     deleteSession: async (_b: string, name: string) => { deleteCalls.push(name); },
     stopSession: async (_b: string, name: string) => { stopCalls.push(name); if (stopHold !== undefined) await stopHold; },
@@ -193,7 +197,7 @@ const mk = (o: { team?: TeamService; envPath?: string; agentCap?: number; rawEnv
     ...(o.team !== undefined ? { team: o.team } : {}),
   });
   const P = (p: SessionProgress) => progress.push(p);
-  const runNew = async (team?: { roles: string[] }, name = "webui-test-1", cwd = "/home/u/dev") => {
+  const runNew = async (team?: { roles: string[]; models?: Record<string, string> }, name = "webui-test-1", cwd = "/home/u/dev") => {
     const p = lc.newSession({ name, cwd, ...(team ? { team } : {}) }, P, "fp").then(() => true, (err: Error) => err.message);
     const drain2 = drain();
     void drain2;
@@ -842,4 +846,90 @@ test("F1: start -> { late: true } reports reason timeout; start -> undefined sta
   const f2 = mk({ team: t2.svc });
   assert.equal(await f2.runNew({ roles: ["backend"] }), true);
   assert.deepEqual(f2.progress.at(-1)!.team, { started: 0, failed: ["backend"], reason: "script_failed" }, "a refusal is script_failed, whatever the clock");
+});
+
+// --- [lc51] T4: the models flow through the lifecycle ----------------------------------------------
+
+test("[lc51] the team request's models flow: prepare got them, start got the canonical ones, agentStart the lead model, the audit gains them", async () => {
+  const t = fakeTeam({ prepareRoles: (r) => ["explorer", "backend"].filter((k) => r.includes(k)) });
+  const f = mk({ team: t.svc });
+  const models = { backend: "ollama-cloud/glm-5.3", lead: "claude-bridge/claude-opus-5-5" };
+  assert.equal(await f.runNew({ roles: ["backend", "explorer"], models }), true);
+  assert.deepEqual(f.progress.map((p) => p.step), ["server", "workspace", "agent", "team", "done"]);
+  const prep = t.calls.find((c) => c[0] === "prepare")!;
+  assert.deepEqual(prep[2], models, "prepare got the requested models");
+  const start = t.calls.find((c) => c[0] === "start")![1] as unknown as { roles: string[]; models?: Record<string, string> };
+  assert.deepEqual(start.models, models, "start got the canonical models (the fake echoes them)");
+  assert.equal(f.agentCalls[0]![5], "webui-test-1.lead", "the lead name");
+  assert.equal(f.agentCalls[0]![6], "claude-bridge/claude-opus-5-5", "agentStart got models.lead");
+  const line = f.auditLines.find((l) => l.event === "team_start")!;
+  assert.equal(line.fields.models, "backend=ollama-cloud/glm-5.3,lead=claude-bridge/claude-opus-5-5", "roles order, lead last");
+  // without models: agentStart falls back to the catalogue's lead default; no models field
+  const t2 = fakeTeam({ leadModel: "ollama-cloud/glm-5.3" });
+  const f2 = mk({ team: t2.svc });
+  assert.equal(await f2.runNew({ roles: ["backend"] }), true);
+  assert.equal(f2.agentCalls[0]![6], "ollama-cloud/glm-5.3", "the catalogue's lead default rides");
+  const line2 = f2.auditLines.find((l) => l.event === "team_start")!;
+  assert.equal("models" in line2.fields, false, "no models field without overrides");
+  // an old script (leadModel undefined): no --model at all
+  const t3 = fakeTeam();
+  const f3 = mk({ team: t3.svc });
+  assert.equal(await f3.runNew({ roles: ["backend"] }), true);
+  assert.equal(f3.agentCalls[0]![6], undefined, "an old script: no lead model");
+});
+
+test("[lc51] a prepare 'model' refusal: bad_request why model BEFORE take, no unit, no budget", async () => {
+  const t = fakeTeam();
+  t.svc.prepare = async () => ({ ok: false as const, why: "model" as const });
+  const f = mk({ team: t.svc });
+  const err = (await f.runNew({ roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } })) as string;
+  assert.equal(err, "bad_request");
+  assert.equal(f.progress.find((p) => p.step === "failed")?.why, "model");
+  assert.equal(t.calls.filter((c) => c[0] === "take").length, 0, "no budget consumed");
+  assert.equal(f.spawnCalls.length, 0, "no unit");
+  assert.equal(f.auditLines.filter((l) => l.event === "team_start").length, 0);
+  // positive control: the SAME request with a normal prepare reaches take
+  const t2 = fakeTeam();
+  const f2 = mk({ team: t2.svc });
+  assert.equal(await f2.runNew({ roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } }), true);
+  assert.equal(t2.calls.filter((c) => c[0] === "take").length, 1, "take ran");
+});
+
+test("[lc51] a Solo start never passes a lead model", async () => {
+  const t = fakeTeam({ leadModel: "ollama-cloud/glm-5.3" });
+  const f = mk({ team: t.svc });
+  assert.equal(await f.runNew(), true);
+  assert.equal(f.agentCalls[0]![5], undefined, "no leadName");
+  assert.equal(f.agentCalls[0]![6], undefined, "no lead model");
+  assert.equal(t.calls.length, 0, "the team service is never touched");
+});
+
+test("[lc51 t4b] the lead model is resolved ONCE in prepare: leadModel() is never called again; the container path gets the catalogue default", async () => {
+  const t = fakeTeam({ leadModel: "ollama-cloud/glm-5.3" });
+  let lmCalls = 0;
+  t.svc.leadModel = async () => { lmCalls++; return "WRONG-model"; }; // what the OLD implementation leaned on
+  const f = mk({ team: t.svc });
+  assert.equal(await f.runNew({ roles: ["backend"] }), true);
+  assert.equal(f.agentCalls[0]![6], "ollama-cloud/glm-5.3", "the prepared lead reached agentStart (not the leadModel answer)");
+  assert.equal(lmCalls, 0, "leadModel is a ws-catalogue helper only; the lifecycle never calls it");
+  // precedence: a prepared lead from models.lead 'B' beats the catalogue default 'A'
+  const t2 = fakeTeam({ leadModel: "claude-bridge/claude-opus-5-5" });
+  const f2 = mk({ team: t2.svc });
+  assert.equal(await f2.runNew({ roles: ["backend"], models: { lead: "ollama-cloud/glm-5.3" } }), true);
+  assert.equal(f2.agentCalls[0]![6], "ollama-cloud/glm-5.3", "models.lead wins (swapping the operands breaks this)");
+  // leadModel() rejecting must not matter
+  const t3 = fakeTeam({ leadModel: "ollama-cloud/glm-5.3" });
+  t3.svc.leadModel = async () => { throw new Error("boom"); };
+  const f3 = mk({ team: t3.svc });
+  assert.equal(await f3.runNew({ roles: ["backend"] }), true);
+  assert.equal(f3.agentCalls[0]![6], "ollama-cloud/glm-5.3");
+});
+
+test("[lc51 t4b] the audit pairs follow the CANONICAL roles order (lead last), not the request's key order", async () => {
+  const t = fakeTeam();
+  const f = mk({ team: t.svc });
+  const models = { backend: "ollama-cloud/glm-5.3", explorer: "radius/glm-5.3", lead: "claude-bridge/claude-opus-5-5" };
+  assert.equal(await f.runNew({ roles: ["explorer", "backend"], models }), true);
+  const line = f.auditLines.find((l) => l.event === "team_start")!;
+  assert.equal(line.fields.models, "explorer=radius/glm-5.3,backend=ollama-cloud/glm-5.3,lead=claude-bridge/claude-opus-5-5", "roles order, lead last");
 });

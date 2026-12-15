@@ -621,10 +621,11 @@ export function createLifecycle(deps: {
         // .herdr-team/git questions become in-container script failures after the session
         // exists (spec 4.1, Review Focus 1: a throwing lstat/git seam proves the skip)
         let teamReq: TeamRequest | undefined;
+        let teamLead: string | undefined; // [lc51 t4b] the lead model resolved ONCE by prepare
         if (req.team !== undefined) {
           teamReq = req.team;
           if (teamSvcRef === undefined || !teamSvcRef.enabled()) refuse("bad_request", "off");
-          const prep = await teamSvcRef!.prepare(teamReq.roles);
+          const prep = await teamSvcRef!.prepare(teamReq.roles, teamReq.models);
           guard();
           if (!prep.ok) refuse("bad_request", prep.why);
           const why = req.container === true
@@ -634,7 +635,12 @@ export function createLifecycle(deps: {
           if (why !== undefined) refuse("bad_request", why);
           const cap = cfg.teamAgentCap; // the config key (0 = the resource guard is off)
           if (cap > 0 && agentsRunningWith(hub.sessions(), containers) + (prep as { roles: string[] }).roles.length + 1 > cap) refuse("limit", "cap");
-          teamReq = { roles: (prep as { roles: string[] }).roles }; // canonicalised: what the confirm screen showed
+          // canonicalised: what the confirm screen showed (roles + the surviving model deviations)
+          teamReq = { roles: (prep as { roles: string[] }).roles, ...((prep as { models?: Record<string, string> }).models !== undefined ? { models: (prep as { models?: Record<string, string> }).models } : {}) };
+          teamLead = (prep as { lead?: string }).lead;
+          // [lc51 t4b] a CONTAINER team runs the presets' defaults only: the check reads the
+          // canonical deviations (defaults already stripped), still BEFORE take/begin
+          if (req.container === true && teamReq.models !== undefined && Object.keys(teamReq.models).length > 0) refuse("bad_request", "model", true);
         }
 
         // the ownership proof needs unified cgroup v2: without it nothing may spawn
@@ -700,7 +706,9 @@ export function createLifecycle(deps: {
           h.step("agent");
           h.emit({ step: "agent" });
           try {
-            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach), AGENT_MS);
+            // [lc51 t4b] the lead's model was resolved ONCE by prepare (the request's override
+            // else the catalogue default); a solo start passes none
+            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach, teamLead), AGENT_MS);
           } catch (err) {
             throw codeOf(err) === "timeout" ? err : new Error("agent_unavailable");
           }
@@ -794,7 +802,7 @@ export function createLifecycle(deps: {
                 // [lc40] T6] a CONTAINER session hands the run to the exec runner (spec 4.1:
                 // a missing execTeam = the runner answering undefined = script_failed; the
                 // late marker and the prep are TeamService's own, unchanged)
-                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
+                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(teamReq.models !== undefined ? { models: teamReq.models } : {}), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
               } finally {
                 theRun = run !== undefined && "late" in run ? undefined : run; // (only a real Run is abortable)
                 teamAbort.delete(req.name); // (the pending entry hands over to the run entry below)
@@ -827,6 +835,8 @@ export function createLifecycle(deps: {
           audit.log("team_start", {
             name: req.name, workers, started: result.started, failed: result.failed.length,
             reason: result.reason ?? "none", roles: roles.join(","),
+            // [lc51 t4b] the surviving deviations, ids only: the CANONICAL roles order, lead last, at most 17 (16 roles + lead)
+            ...(teamReq.models !== undefined ? { models: [...teamReq.roles.filter((k) => Object.hasOwn(teamReq.models!, k)).map((k) => `${k}=${teamReq.models![k]}`), ...(["lead"].filter((k) => Object.hasOwn(teamReq.models!, k)).map((k) => `lead=${(teamReq.models as Record<string, string>).lead}`))].join(",") } : {}),
             ...(req.container === true ? { container: 1 } : {}),
           }, fp);
           return { team: result };

@@ -705,8 +705,8 @@ export async function closePaneMenu(scope: Locator | Page): Promise<void> {
   await body.waitFor({ state: "detached" });
 }
 
-/** Opens one tab of the settings panel (settings-tab-look|alerts|quota|replies) and waits until it is selected [lc46]. */
-export async function openSettingsTab(page: Page, id: "look" | "alerts" | "quota" | "replies"): Promise<void> {
+/** Opens one tab of the settings panel (settings-tab-look|alerts|quota|replies|diagnostics) and waits until it is selected [lc46, lc49]. */
+export async function openSettingsTab(page: Page, id: "look" | "alerts" | "quota" | "replies" | "diagnostics"): Promise<void> {
   const tab = page.getByTestId(`settings-tab-${id}`);
   await tab.click();
   await waitUntil(`the ${id} settings tab`, async () => (await tab.getAttribute("aria-selected")) === "true", 10_000);
@@ -718,10 +718,26 @@ export async function chooseTeam(scope: Locator | Page, testId: string): Promise
   if (!(await scope.getByTestId(testId).isChecked())) throw new Error(`${testId} is not checked after tapping its chip`);
 }
 
-/** Opens the "Roles (n): ..." fold of the team picker when it is closed (it opens by itself only after a role was touched); returns the fold [lc46]. */
-export async function openRolesFold(scope: Locator | Page): Promise<Locator> {
-  const fold = scope.getByTestId("team-roles-fold");
-  if ((await fold.getAttribute("open")) === null) await fold.locator("summary").click();
-  await waitUntil("the roles fold to open", async () => (await fold.getAttribute("open")) !== null, 5000);
-  return fold;
+/** The roles fold is GONE [lc51]: the rows are always visible. A no-op now; kept so the container e2e (which still calls it) keeps working. */
+export async function openRolesFold(_scope: Locator | Page): Promise<void> { /* nothing to open any more */ }
+
+/** A team picker preset chip [lc51]: taps it and waits until it is the pressed one. */
+export async function pickPreset(scope: Locator | Page, id: "small" | "medium" | "full"): Promise<void> {
+  const chip = scope.getByTestId(`team-preset-${id}`);
+  await chip.click();
+  await waitUntil(`the ${id} preset chip to be pressed`, async () => (await chip.getAttribute("aria-pressed")) === "true", 5000);
+}
+
+/** A role checkbox of the team picker [lc51]: taps it and waits until it is checked (or unchecked). */
+export async function tickRole(scope: Locator | Page, key: string, on = true): Promise<void> {
+  const box = scope.getByTestId(`team-role-${key}`);
+  await box.click();
+  await waitUntil(`the ${key} role to be ${on ? "checked" : "unchecked"}`, async () => (await box.isChecked()) === on, 5000);
+}
+
+/** A model menu of the team picker [lc51]: picks a model and waits until the select shows it. */
+export async function pickModel(scope: Locator | Page, key: string, model: string): Promise<void> {
+  const sel = scope.getByTestId(`team-model-${key}`);
+  await sel.selectOption(model);
+  await waitUntil(`the ${key} model to be ${model}`, async () => (await sel.inputValue()) === model, 5000);
 }

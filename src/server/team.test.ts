@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
+import { TEAM_ALLOWED_MODELS, TEAM_MODEL_RE } from "../shared/team.ts";
 import { createTeamService, parseRolesJson, teamEnv, TEAM_CATALOG_TTL_MS, TEAM_CATALOG_DEADLINE_MS, TEAM_STARTS_PER_HOUR } from "./team.ts";
 import { TEAM_SCRIPT } from "./teamtrust.ts";
 import type { TrustFs } from "./teamtrust.ts";
@@ -97,9 +98,11 @@ test("constants", () => {
 });
 
 test("parseRolesJson: exactly the seven keys, the vocabulary shapes, anything off rejects whole", () => {
-  const roles = parseRolesJson(catalogueJson())!;
+  const parsed = parseRolesJson(catalogueJson())!;
+  const roles = parsed.roles;
   assert.equal(roles.length, 9);
   assert.deepEqual(Object.keys(roles[0]!).sort(), ["available", "key", "lane", "model", "persona", "tab", "thinking"]);
+  assert.equal(parsed.lead, undefined, "an old script has no lead default");
   assert.equal(parseRolesJson("{}"), undefined, "no roles key");
   assert.equal(parseRolesJson('{"roles":"x"}'), undefined);
   assert.equal(parseRolesJson('{"roles":[],"x":1}'), undefined, "an extra top key");
@@ -471,4 +474,137 @@ test("m4: take returns a token; refund(token) removes exactly THAT entry once, a
   m3.svc.refund(old); // the pruned token: a NO-OP
   assert.equal(m3.svc.take("a"), undefined, "the pruned token's refund removed no newer take: a is still full");
   assert.equal(m3.svc.take("b") !== undefined, true, "and the global list kept all of a's takes (no forged refund)");
+});
+
+// --- [lc51] T3: the models contract on the server -------------------------------------------------
+
+const catalogueWithLead = (leadModel: string | null): string => {
+  const j = JSON.parse(catalogueJson()) as { roles: unknown };
+  return JSON.stringify(leadModel === null ? { roles: j.roles } : { roles: j.roles, lead: { model: leadModel } });
+};
+
+test("[lc51] parseRolesJson: the ONLY extra top key is lead, exactly { model }", () => {
+  const withLead = parseRolesJson(catalogueWithLead("claude-bridge/claude-sonnet-5-5"));
+  assert.ok(withLead !== undefined && withLead.lead === "claude-bridge/claude-sonnet-5-5", "the lead default is kept as the string");
+  assert.equal(withLead?.roles.length, 9);
+  assert.equal(parseRolesJson('{ "roles": [], "lead": { "model": "m", "lane": "l" } }'), undefined, "lead with an extra key");
+  assert.equal(parseRolesJson('{ "roles": [], "lead": { "model": "a b" } }'), undefined, "lead with a bad model");
+  assert.equal(parseRolesJson('{ "roles": [], "lead": "x" }'), undefined, "lead is not an object");
+  assert.equal(parseRolesJson(catalogueWithLead(null))?.lead, undefined, "an old script: no lead key");
+  assert.equal(parseRolesJson('{ "roles": [1], "lead": { "model": "m" } }'), undefined, "still the roles rules");
+});
+
+const makeWithCatalogue = (stdout: string) => {
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout, truncated: false }));
+  return make({ spawn: spawn as never });
+};
+
+test("[lc51] prepare with models: allowlist + catalogue defaults, checked BEFORE the persona trust", async () => {
+  const m = makeWithCatalogue(catalogueJson());
+  const ok = await m.svc.prepare(["backend"], { backend: "ollama-cloud/glm-5.3" });
+  assert.ok(ok.ok && "models" in ok && ok.models?.backend === "ollama-cloud/glm-5.3", "a listed model rides along");
+  const odd = await m.svc.prepare(["backend"], { backend: "vendor/strange-1" });
+  assert.ok(!odd.ok && odd.why === "model", "not on the list and not this role's default");
+  const def = await m.svc.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5" });
+  assert.ok(def.ok && def.models === undefined, "the role's catalogue default is accepted and omitted (deviations only)");
+  for (const bad of [{ backend: "a=b" }, { backend: "-x" }, { backend: "" }]) {
+    const rr = await m.svc.prepare(["backend"], bad as Record<string, string>);
+    assert.ok(!rr.ok && rr.why === "model", JSON.stringify(bad));
+  }
+  const foreign = await m.svc.prepare(["backend"], { frontend: "ollama-cloud/glm-5.3" });
+  assert.ok(!foreign.ok && foreign.why === "model", "a key outside the picked roles");
+  // the lead entry: on the list or the lead default
+  const mLead = makeWithCatalogue(catalogueWithLead("claude-bridge/claude-sonnet-5-5"));
+  const leadDef = await mLead.svc.prepare(["backend"], { lead: "claude-bridge/claude-sonnet-5-5" });
+  assert.ok(leadDef.ok && leadDef.models === undefined, "the lead default is accepted and omitted");
+  const leadList = await mLead.svc.prepare(["backend"], { lead: "ollama-cloud/glm-5.3" });
+  assert.ok(leadList.ok && leadList.models?.lead === "ollama-cloud/glm-5.3");
+  assert.ok(!(await mLead.svc.prepare(["backend"], { lead: "vendor/strange-2" })).ok, "lead not on the list and not the default");
+  // a catalogue WITHOUT a lead default: the lead override only from the list
+  const mOld = makeWithCatalogue(catalogueJson());
+  const oldList = await mOld.svc.prepare(["backend"], { lead: "claude-bridge/claude-opus-5-5" });
+  assert.ok(oldList.ok && oldList.models?.lead === "claude-bridge/claude-opus-5-5", "no default known: only the list");
+  assert.ok(!(await mOld.svc.prepare(["backend"], { lead: "vendor/strange-3" })).ok);
+  // the ORDER: a model refusal happens before the persona trust - a broken fs still answers model, not off.
+  // Positive control: the SAME broken fs with a valid model answers off (the trust really ran).
+  // the trust seam fails ONLY on persona files (the agents dir): the script/dir chain stays healthy,
+  // so the catalogue trust passes and ONLY the prepare-level trust breaks
+  const base = goodFs();
+  const fsBad: TrustFs = { ...base, lstat: async (p: string) => {
+    if (p.includes(".pi/agent/agents/")) { const e = new Error("no") as NodeJS.ErrnoException; e.code = "ENOENT"; throw e; }
+    return base.lstat(p);
+  } };
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const mb = make({ spawn: spawn as never, fs: fsBad });
+  const before = await mb.svc.prepare(["backend"], { backend: "vendor/strange-4" });
+  assert.ok(!before.ok && before.why === "model", "the allowlist check ran before the trust");
+  assert.equal(mb.audits.filter((a) => a.event === "team_unavailable").length, 0, "the trust seam was never called");
+  await mb.svc.catalog(); // warm the cache: the model refusal must not depend on a fresh catalogue walk
+  const after = await make({ spawn: spawn as never, fs: fsBad }).svc.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5" });
+  assert.ok(!after.ok && after.why === "off", "positive control: with a valid model the broken trust answers off");
+});
+
+test("[lc51] leadModel: the catalogue's lead default, undefined for an old script", async () => {
+  const m = makeWithCatalogue(catalogueWithLead("claude-bridge/claude-sonnet-5-5"));
+  assert.equal(await m.svc.leadModel(), "claude-bridge/claude-sonnet-5-5");
+  const mOld = makeWithCatalogue(catalogueJson());
+  assert.equal(await mOld.svc.leadModel(), undefined, "an old script has no lead default");
+});
+
+test("[lc51] start with models: --model pairs in roles order, lead last; the runner receives models; without models the argv is unchanged", async () => {
+  const { spawn, calls } = fakeSpawn((call) => (call.argv[1] === "roles" ? { code: 0, stdout: catalogueJson(), truncated: false } : { code: 0, stdout: "", truncated: false }));
+  const m = make({ spawn: spawn as never });
+  await m.svc.catalog();
+  const run = await m.svc.start({
+    name: "webui-test-1", dir: "/home/u/dev", roles: ["explorer", "backend"], endsAt: 1_000_000 + 123_456,
+    models: { backend: "ollama-cloud/glm-5.3", explorer: "radius/glm-5.3", lead: "claude-bridge/claude-opus-5-5" },
+  });
+  assert.ok(run);
+  const c = calls.at(-1)!;
+  assert.deepEqual(c.argv, [SCRIPT, "up", "--session", "webui-test-1", "--dir", "/home/u/dev", "--roles", "explorer,backend",
+    "--model", "explorer=radius/glm-5.3", "--model", "backend=ollama-cloud/glm-5.3", "--model", "lead=claude-bridge/claude-opus-5-5"], "roles order, lead last, one --model per override");
+  // without models: exactly today's argv (the new test at top pins today's shape already)
+  const bare = await m.svc.start({ name: "w2", dir: "/d", roles: ["backend"], endsAt: 1_000_000 + 123_456 });
+  assert.ok(bare);
+  assert.deepEqual(calls.at(-1)!.argv.filter((a) => a !== SCRIPT), ["up", "--session", "w2", "--dir", "/d", "--roles", "backend"], "no --model without models");
+  // the runner receives models
+  let seen: { roles: readonly string[]; deadlineMs: number; models?: Record<string, string> } | undefined;
+  const m2 = make({ spawn: spawn as never });
+  await m2.svc.catalog();
+  await m2.svc.start({
+    name: "w3", dir: "/d", roles: ["backend"], endsAt: 1_000_000 + 123_456, models: { lead: "ollama-cloud/glm-5.3" },
+    runner: async (o) => { seen = { ...o }; return undefined; },
+  });
+  assert.deepEqual(seen?.models, { lead: "ollama-cloud/glm-5.3" });
+  assert.deepEqual(seen?.roles, ["backend"]);
+});
+
+test("[lc51 t4b] prepare resolves the lead ONCE: models.lead wins over the catalogue default; off-list catalogue defaults are accepted and omitted", async () => {
+  // a catalogue whose defaults are NOT on TEAM_ALLOWED_MODELS (the review's 'vendor/custom-*' rows)
+  const oddCatalogue = JSON.stringify({
+    roles: [{ key: "backend", persona: "backend-developer", model: "vendor/custom-1", thinking: "high", tab: "design", lane: "l", available: true }],
+    lead: { model: "vendor/custom-2" },
+  });
+  const m = makeWithCatalogue(oddCatalogue);
+  // the role's own default is accepted and omitted even though it is off-list
+  const defRole = await m.svc.prepare(["backend"], { backend: "vendor/custom-1" });
+  assert.ok(defRole.ok && defRole.models === undefined, "the role default is accepted off-list and omitted");
+  const defLead = await m.svc.prepare(["backend"], { lead: "vendor/custom-2" });
+  assert.ok(defLead.ok && defLead.models === undefined, "the lead default is accepted off-list and omitted");
+  // positive controls: a value that is NEITHER the default NOR listed is refused
+  assert.ok(!(await makeWithCatalogue(oddCatalogue).svc.prepare(["backend"], { backend: "vendor/custom-3" })).ok);
+  assert.ok(!(await makeWithCatalogue(oddCatalogue).svc.prepare(["backend"], { lead: "vendor/custom-3" })).ok);
+  // precedence: models.lead wins over the catalogue default
+  const both = await m.svc.prepare(["backend"], { lead: "ollama-cloud/glm-5.3" });
+  assert.ok(both.ok && (both as { lead?: string }).lead === "ollama-cloud/glm-5.3", "models.lead wins (= the swap-operand test)");
+  assert.ok((await m.svc.prepare(["backend"]) as { lead?: string }).lead === "vendor/custom-2", "without an override: the catalogue default");
+  // an old script (no lead default): no override -> lead undefined
+  assert.ok((await makeWithCatalogue(catalogueJson()).svc.prepare(["backend"]) as { lead?: string }).lead === undefined);
+});
+
+test("[lc51 t4b] parseRolesJson refuses a role key 'lead' (the override key is reserved)", () => {
+  const j = JSON.parse(catalogueJson()) as { roles: Array<{ key: string }> };
+  j.roles[0]!.key = "lead";
+  assert.equal(parseRolesJson(JSON.stringify(j)), undefined);
+  assert.ok(parseRolesJson(catalogueJson()) !== undefined, "positive control: another key works");
 });

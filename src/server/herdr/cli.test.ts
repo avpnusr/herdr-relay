@@ -430,3 +430,20 @@ test("a /proc/<pid>/root shape, a relative path and /etc are refused before any 
   await assert.rejects(stopSession(fakeBin, "webui-test-1", reachWith("")), /failed/);
   // a reach whose dataDir does not exist still refuses (the root must be exactly under it)
 });
+
+test("[lc51] agentStart: the lead model rides --model after --name; bad shapes refuse before the spawn", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl") });
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, "ollama-cloud/glm-5.3");
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--model", "ollama-cloud/glm-5.3"]);
+  // no model = today's tail exactly
+  writeState({ argvLog: join(dir, "argv.jsonl") });
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead");
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead"]);
+  const n = argvLog().length;
+  for (const bad of ["-x", "a b", "a=b", ""]) {
+    await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, bad), /failed/, JSON.stringify(bad));
+  }
+  // a model without a lead name is meaningless
+  await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/glm-5.3"), /failed/);
+  assert.equal(argvLog().length, n, "a refusal spawned nothing");
+});

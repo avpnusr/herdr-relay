@@ -14,6 +14,6 @@ for (const [script, min] of [["herdr-team-full.sh", 9], ["herdr-team-small.sh", 
     const out = execFileSync("/usr/bin/bash", [join(root, script), "roles", "--json"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" } });
     const roles = parseRolesJson(out);
     assert.ok(roles !== undefined, "the script's catalogue was rejected by the strict parser");
-    assert.ok(roles.length >= min);
+    assert.ok(roles.roles.length >= min);
   });
 }

@@ -35,6 +35,11 @@ import { createIdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor } from "./backgroundstore.ts";
 import { uploadStoreFor } from "./uploadstore.ts";
 import { activityFor } from "./activityrecorder.ts";
+import { readCheckoutCommit } from "./gitcommit.ts";
+import { createDiag } from "./diagnostics.ts";
+import { createDayScanner } from "./usagetoday.ts";
+import { createDayMapper, panesOfHost, type PaneDirs } from "./usagemap.ts";
+import type { DayUsage } from "../shared/usageday.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -183,9 +188,36 @@ async function serve(): Promise<void> {
     });
   }
   const { allowedHosts, allowedOrigins } = accessLists(cfg);
+  // [lc49] the diag snapshot: repoRoot from THIS module's URL (never cwd); running is read
+  // ONCE at boot, so a later pull in the checkout makes checkout differ from running -
+  // that difference is exactly what the Diagnostics tab must surface.
+  const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const diag = createDiag({ running: readCheckoutCommit(repoRoot), repoRoot, buildFile: fileURLToPath(new URL("../../dist/build.json", import.meta.url)) });
+  // [lc50] the Quota tab's "today by session": ONE scanner over the pi sessions root (the
+  // conversation reader's root) and ONE mapper; panesOf maps the RUNNING sessions' pane cwds
+  // to their session names (never SessionSummary.directory: that is herdr's own session folder).
+  const sessionsRoot = join(homedir(), ".pi", "agent", "sessions");
+  const usageScanner = createDayScanner({ root: sessionsRoot });
+  const usageMapper = createDayMapper();
+  // [lc50 T4b P2-A] container sessions are OUT of the usage mapping (an adversarial herdr server
+  // could push cwd "/" as the catch-all key and steal every host dollar from Other)
+  const panesOf = (): PaneDirs[] => {
+    try {
+      return panesOfHost(hub.sessions(), (n) => hub.tree(n), (n) => containers?.reachOf(n) !== undefined);
+    } catch { /* a failing hub read yields an empty mapping, never a throw */ }
+    return [];
+  };
+  const usageToday = async (): Promise<DayUsage> => {
+    const r = await usageScanner.scan(); // never throws (T2b), single-flight + 5 s cache live in there
+    return usageMapper.map(r.dirs, panesOf(), r.partial); // pure, never throws (T3)
+  };
+  // [lc50 T4c] the mapper learns at background speed: a session that ran and stopped BEFORE
+  // anyone opened the Quota tab still owns its spend (observe is the memory half of map).
+  const usageTimer = setInterval(() => { usageMapper.observe(panesOf()); }, 60_000);
+  usageTimer.unref(); // the timer never holds the process open
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: join(homedir(), ".pi", "agent", "sessions") } });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }
@@ -209,6 +241,7 @@ async function serve(): Promise<void> {
     try { await lifecycle.waitIdle(15_000); } catch { /* the app exits anyway */ }
     try { await settings.flush(); } catch { /* the value stays in memory; never block the exit */ }
     usage.stop(); // SPIKE usage meters: no poll outlives the shutdown
+    clearInterval(usageTimer); // the usage observer's background timer is gone before exit
     try { server.closeWebSockets(); } catch { /* already closed */ }
     try { server.close(); } catch { /* already closed */ }
     try { server.closeAllConnections(); } catch { /* already closed */ }

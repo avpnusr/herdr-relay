@@ -2,11 +2,13 @@
 // registry of live terminals. Everything here is a cache that the server's messages refresh (spec: the UI never
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
-import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
+import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
 import { ACTIVITY_MAX, SEQ_MAX, validActivityEvent, type ActivityEvent } from "../../src/shared/activity.ts";
 import { CONTAINER_WHY, type ContainerWhy } from "../../src/shared/containers.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
+import { parseDiag, type Diag } from "../../src/shared/diag.ts";
+import { parseDayUsage, type DayUsage } from "../../src/shared/usageday.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import type { Connection } from "./ws.ts";
 import { setServerNow } from "./clock.ts";
@@ -62,6 +64,14 @@ export const PENDING_MAX_TEAM_MS = OP_CEILING_MS + TEAM_EXTRA_MS + 10_000;
 export const teamResult = signal<{ name: string; result: TeamResult } | undefined>(undefined);
 /** The role catalogue the server's team script offers: `undefined` = not asked yet, `null` = teams are off (or the answer was not valid), else the roles. */
 export const teamCatalog = signal<TeamRole[] | null | undefined>(undefined);
+/** [lc51] What the catalogue answer says about models: the allowed list (empty = an old server: no menus, never send models) and the lead's default. */
+export const teamMeta = signal<{ models: string[]; lead?: string } | undefined>(undefined);
+const META_MODELS_MAX = 32; // the server's list is short; a longer one is not ours
+const validMeta = (models: unknown, lead: unknown): { models: string[]; lead?: string } => {
+  const ok = (v: unknown): v is string => typeof v === "string" && TEAM_MODEL_RE.test(v);
+  const list = Array.isArray(models) && models.length <= META_MODELS_MAX && models.every(ok) ? [...models] : []; // one bad id drops the whole list
+  return ok(lead) ? { models: list, lead } : { models: list };
+};
 let catalogPending = false;
 let catalogTimer: ReturnType<typeof setTimeout> | undefined;
 const CATALOG_WAIT_MS = 5_000; // a request can be dropped by the server's message budget: do not wait for an answer forever
@@ -93,11 +103,12 @@ export const dismissProgress = (name: string): void => {
  * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
  * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one.
  */
-export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true): boolean => {
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>): boolean => {
   const team = roles !== undefined && roles.length > 0;
-  // a request without the container flag is byte-identical to before: the literal has NO `container` key
-  const msg: ClientMsg = team
-    ? (container === true ? { t: "session.new", name, cwd, team: { roles: [...roles] }, container: true } : { t: "session.new", name, cwd, team: { roles: [...roles] } })
+  // a request without the container flag or models is byte-identical to before: the literal has NO such key; Solo never carries models
+  const t = team ? (models !== undefined && Object.keys(models).length > 0 ? { roles: [...roles], models: { ...models } } : { roles: [...roles] }) : undefined;
+  const msg: ClientMsg = t !== undefined
+    ? (container === true ? { t: "session.new", name, cwd, team: t, container: true } : { t: "session.new", name, cwd, team: t })
     : container === true ? { t: "session.new", name, cwd, container: true } : { t: "session.new", name, cwd };
   if (!send(msg)) return false;
   finished.set(undefined);
@@ -218,6 +229,12 @@ export const containersHooks: { status?(raw: unknown): void; error?(code: ErrorC
 /** activity.ts registers its handlers here (activity feed spec: a tiny head after every append, the list on request; same reason as settingsHooks). */
 export const activityHooks: { head?(newest: number): void; list?(events: ActivityEvent[], newest: number): void; error?(code: ErrorCode): void; reset?(): void; down?(): void } = {};
 
+/** diag.ts registers its handlers here (Diagnostics tab [lc49]: a snapshot per ask; same reason as settingsHooks). `snapshot` gets an already validated Diag. */
+/** `inFlight`: a diag ask is waiting for its answer. `error(code, bare)`: `bare` = the refusal carried no ref (an OLD server that does not know diag.get answers a bare bad_request). */
+/** usagetoday.ts registers its handlers here (the Quota tab's "today by session" [lc50]; same shape as diagHooks). `snapshot` gets an already validated DayUsage. */
+export const dayHooks: { snapshot?(d: DayUsage): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
+export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
+
 /** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
 export const ideasHooks: { push?(m: { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }): void; error?(ref: string | undefined, code: ErrorCode): void; reset?(): void; down?(): void } = {};
 export const pushHooks: { state?(s: { available: boolean; publicKey?: string; subscribed: boolean }): void; error?(code: ErrorCode): void; reset?(): void } = {};
@@ -256,6 +273,7 @@ export function applyServerMsg(m: ServerMsg): void {
     case "team.catalog":
       catalogDone();
       teamCatalog.set(m.roles === null ? null : validCatalogRoles(m.roles) ?? null); // a catalogue that does not validate is no catalogue
+      teamMeta.set(validMeta(m.models, m.lead));
       return;
     case "session.progress": {
       if (m.step === "done") {
@@ -276,7 +294,11 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
       if (m.ref === "activity") { activityHooks.error?.(m.code); return; } // belongs to the Activity view (a refused list): never the banner, never lastError
+      if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
+      if (m.ref === "usage.today") { dayHooks.error?.(m.code); return; } // a refused usage.today (the 4/s limiter or a malformed ask): BEFORE failInFlight, like diag
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
+      if (m.ref === undefined && m.code === "bad_request" && diagHooks.inFlight?.()) { diagHooks.error?.(m.code, true); return; } // version skew: an old server answers diag.get with a bare bad_request; while an ask is in flight it is that one: never the banner, never an open dialog
+      if (m.ref === undefined && m.code === "bad_request" && dayHooks.inFlight?.()) { dayHooks.error?.(m.code, true); return; } // the same version skew for usage.today (an old server)
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
       if (m.ref?.startsWith("history:") || m.ref?.startsWith("conversation:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
       const h = m.ref !== undefined && /^\d+$/.test(m.ref) ? terminals.get(Number(m.ref)) : undefined;
@@ -308,6 +330,17 @@ export function applyServerMsg(m: ServerMsg): void {
     case "activity":
       if (Array.isArray(m.events) && isSeq(m.newest)) activityHooks.list?.(m.events.map(validActivityEvent).filter((e): e is ActivityEvent => e !== undefined).slice(-ACTIVITY_MAX), m.newest); // a malformed event is dropped, never thrown
       return;
+    case "usage.day": {
+      const d = parseDayUsage(m.day); // a malformed body (version skew, hostile) keeps the last one
+      if (d !== undefined) dayHooks.snapshot?.(d);
+      else dayHooks.error?.("bad_request"); // the ask is answered, just unusable: settle it (never "noanswer"), the next tick asks again
+      return;
+    }
+    case "diag": {
+      const d = parseDiag(m.diag); // a malformed snapshot (version skew, hostile) keeps the last one
+      if (d !== undefined) diagHooks.snapshot?.(d);
+      return;
+    }
     case "ideas":
       ideasHooks.push?.({ session: m.session, items: m.items, doneTotal: m.doneTotal, skipped: m.skipped, state: m.state });
       return;
@@ -371,11 +404,14 @@ export function resetOnLogout(): void {
   finished.set(undefined);
   teamResult.set(undefined);
   teamCatalog.set(undefined);
+  teamMeta.set(undefined);
   catalogDone();
   settingsHooks.reset?.(false);
   pushHooks.reset?.();
   ideasHooks.reset?.();
   activityHooks.reset?.();
+  diagHooks.reset?.();
+  dayHooks.reset?.();
   containersHooks.reset?.();
   promptHooks.reset?.();
   tabHooks.reset?.();

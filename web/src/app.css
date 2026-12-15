@@ -450,8 +450,8 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .settings-panel { position: fixed; z-index: 40; top: 0; right: 0; bottom: 0; width: min(420px, 90vw); display: flex; flex-direction: column; background: var(--surface); color: var(--fg); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-2); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
 .settings-head h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
-.settings-tabs { flex: none; display: flex; gap: var(--space-1); padding: var(--space-2) var(--space-4) 0; border-bottom: 1px solid var(--line); }
-.settings-tabs button { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--space-2); border-radius: var(--radius-sm) var(--radius-sm) 0 0; border-bottom-color: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-tabs { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-4) 0; border-bottom: 1px solid var(--line); }
+.settings-tabs button { flex: 1 1 auto; min-width: 0; min-height: var(--tap); padding: 0 var(--space-2); border-radius: var(--radius-sm) var(--radius-sm) 0 0; border-bottom-color: transparent; overflow: visible; text-overflow: clip; white-space: nowrap; } /* five tabs: whole labels, the bar wraps to two rows on a phone */
 .settings-tabs button[aria-selected="true"] { background: var(--sel); color: var(--on-sel); border-color: var(--accent); }
 .settings-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
 .settings-section .section-head { margin: 0 0 var(--space-2); }
@@ -518,6 +518,16 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .usage-small { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
 .usage-note { margin: 0; padding: var(--space-2) var(--space-3); background: var(--banner-bg); color: var(--banner-fg); border-radius: var(--radius-sm); }
 
+/* today usage [lc50]: a share is not a level, so the bar is the neutral accent; the label wraps, the percent never shrinks away (no overflow at 390 px) */
+.today-total { margin: 0; font-size: var(--fs-lg); font-weight: 600; }
+.today-row { display: flex; flex-direction: column; gap: var(--space-1); }
+.today-head { display: flex; justify-content: space-between; gap: var(--space-3); }
+.today-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.today-pct { flex: none; font-weight: 600; }
+.today-progress { --lv: var(--accent); }
+.today-other .today-label { color: var(--muted); }
+/* end today usage */
+
 /* usage alert */
 .usage-alert-control { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .usage-alert-switch { min-height: var(--tap); min-width: calc(var(--tap) * 2); }
@@ -578,17 +588,24 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .team-choice input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; pointer-events: none; } /* hidden but focusable and announced: the chip is the tap target */
 .team-choice:has(input:checked) { background: var(--sel); color: var(--on-sel); border-color: var(--accent); }
 .team-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.team-roles-fold summary { min-height: var(--tap); display: list-item; cursor: pointer; color: var(--accent); font-weight: 600; }
 .team-picker { display: flex; flex-direction: column; gap: var(--space-2); }
-.team-label { margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-3); color: var(--accent); font-weight: 600; }
-.team-roles { display: flex; flex-direction: column; gap: var(--space-2); max-height: 40dvh; overflow-y: auto; }
-.team-chip { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--tap); padding: var(--space-2) var(--space-3); white-space: normal; text-align: left; overflow-wrap: anywhere; }
-.team-chip-head { display: flex; flex-wrap: wrap; gap: var(--space-2); font-weight: 600; }
-.team-chip-model { color: var(--muted); font-weight: 400; }
-.team-chip-lane, .team-chip-reason { font-size: var(--fs-xs); font-weight: 400; color: var(--muted); }
-.team-chip[aria-pressed="true"] .team-chip-lane, .team-chip[aria-pressed="true"] .team-chip-reason, .team-chip[aria-pressed="true"] .team-chip-model { color: inherit; }
-.team-chip.unavailable { opacity: 0.45; }
-.team-reset { min-height: var(--tap); align-self: flex-start; }
+.team-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.team-preset { flex: 1 1 5rem; min-height: var(--tap); }
+.team-preset[aria-pressed="true"] { background: var(--sel); color: var(--on-sel); border-color: var(--accent); font-weight: 600; }
+.team-status { margin: 0; color: var(--accent); font-weight: 600; }
+.team-roles { display: flex; flex-direction: column; gap: var(--space-1); } /* the dialog scrolls; no box inside it */
+.team-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--tap); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.team-row.unavailable { opacity: 0.45; }
+.team-row-pick { flex: 1 1 12rem; min-width: 0; display: flex; align-items: center; gap: var(--space-2); margin: 0; min-height: var(--tap); cursor: pointer; } /* below ~12rem the menu drops under the name: a phone never overflows */
+.team-row-pick input { width: auto; min-height: 0; flex: none; margin: 0; } /* the global input rule would stretch a checkbox */
+.team-row-pick { color: var(--fg); font-size: var(--fs-md); }
+.team-row-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
+.team-row-name { font-weight: 600; }
+.team-row-key, .team-row-lane, .team-row-note { font-size: var(--fs-xs); color: var(--muted); }
+.team-row-lane, .team-row-note { overflow-wrap: anywhere; }
+.team-model { flex: 0 1 18rem; max-width: 100%; min-height: var(--tap); min-width: 0; padding: 0 var(--space-2); font: inherit; font-size: max(16px, var(--fs-md)); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); } /* 16px keeps iOS from zooming */
+.team-model:disabled { opacity: 0.5; }
+.team-lines { margin: 0; padding-left: var(--space-4); overflow-wrap: anywhere; } /* the confirm screen: one line per agent */
 
 /* ideas */
 .ideas-chip { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tap); margin-left: var(--space-1); padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--accent); text-decoration: none; white-space: nowrap; }
@@ -690,3 +707,21 @@ a.activity-row:hover { background: var(--hover); }
 .container-choice input { width: auto; min-height: 0; flex: none; }
 .container-hint { margin: 0; overflow-wrap: anywhere; }
 /* end container sessions */
+
+/* diagnostics tab [lc49]: the verdict line, the readout rows and the Refresh button; every colour is a palette token, every row wraps (no horizontal overflow at 390 px) */
+.diag { display: flex; flex-direction: column; gap: var(--space-3); }
+.diag-verdict-line { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--fs-lg); }
+.diag-dot { flex: none; width: 12px; height: 12px; border-radius: var(--radius-pill); background: var(--muted); }
+.diag-verdict[data-level="ready"] .diag-dot { background: var(--st-done); }
+.diag-verdict[data-level="busy"] .diag-dot { background: var(--st-wait); }
+.diag-verdict[data-level="notready"] .diag-dot { background: var(--danger); }
+.diag-verdict[data-level="unknown"] .diag-dot { background: var(--muted); }
+.diag-reasons { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--muted); }
+.diag-list { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; }
+.diag-row { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.diag-row dt { flex: none; min-width: 9ch; color: var(--muted); }
+.diag-row dd { flex: 1 1 12ch; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.diag-summary { margin: var(--space-2) 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.diag-status { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.diag-refresh { align-self: flex-start; min-height: var(--tap); padding: 0 var(--space-3); }
+/* end diagnostics tab */

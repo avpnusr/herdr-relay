@@ -87,6 +87,7 @@ const TEAM_REFUSALS: Record<TeamWhy, string> = {
   git_error: "git could not check this project (is the folder trusted by git?).",
   cap: "Too many agents are running already (at most 30 including the new team).",
   rate: "At most 3 teams per hour. Try again later.",
+  model: "That model is not available. Pick another one.",
 };
 
 /** The fixed text of a pre-flight refusal (`why` of a failed team start); undefined without a known why (the generic code text applies). */

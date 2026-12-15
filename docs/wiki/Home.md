@@ -49,6 +49,7 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 **Stay informed**
 
 - [Usage and quota](Usage-and-quota.md): the Claude and Ollama meters, the quota guard, usage alerts.
+- [Diagnostics](Diagnostics.md): the Diagnostics tab - one verdict with reasons, the real machine numbers, and the four versions.
 - [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the Activity feed and the icon badge.
 
 **Personalize**

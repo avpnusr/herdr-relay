@@ -199,7 +199,9 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 **Not tried yet**
 
 - Starting a real team from a phone (the dialog, the confirm screen, the 30 to 60 second wait).
-- Whether the suggestions feel right for your usual jobs.
+- The presets and the model menus on a real phone, and a real team start with a changed model and a changed lead model.
+- A live check that the lead really starts on the catalogue's lead model (`--model` after `--name`) with your pi version.
+- The senior developer's escalation in practice: it is a rule in the protocol text, not enforced.
 - The `crew` layout with four roles.
 - The lead's name `<session>.lead` in the real list of pi sessions, and that your pi accepts `--name` for it.
 - The real script's `roles --json` under the service's `PATH` (`jq`, `bash` 4.4 or newer, `pi` on `sessionPath`).
@@ -207,6 +209,8 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 - A restart of the service in the middle of a team.
 - A team in a **container** with real model traffic from many workers through one Claude token, and the first Take control of its many panes. A restart of the service in the middle of a container team does not stop the team: it keeps building inside the container, but the panel of the old session may say "partial" although the team ends up complete (the tree in the sidebar is the truth).
 - A dialog closed before it is done: the result panel is lost, the tree is the truth.
+- **An unknown lead model fails the whole start.** The lead is started by the server itself with `--model`; if pi does not know that id (for example a `radius/` model on a machine without that provider) the start fails and the new session is removed again. A worker with an unknown model fails alone and the result panel names its role. Not checked live yet.
+- **Models.** The menus list a fixed set of model ids; pi may not know one of them (the worker then fails to start and the result panel names the role). A new model needs a code change. The thinking level of a role cannot be changed in the dialog. Containers cannot change models yet. The `relaunch` fallback trusts the model recorded in the team's `state.json` (a pane process could change it; it only reaches the next hand-run `relaunch`).
 
 ## Terminals and text size
 
@@ -259,6 +263,44 @@ Feature page: [Settings, palettes and backgrounds](Settings-palettes-and-backgro
 **Good to know**
 
 - If the server cannot write `settings.json`, the journal says `settings_write_failed`, and `settings_write_recovered` when the disk works again.
+
+## Diagnostics
+
+Feature page: [Diagnostics](Diagnostics.md).
+
+**Not tried yet**
+
+- The verdict and the disk row on a machine with many separate filesystems (the unit tests use two fakes only).
+- The tab on a Windows or macOS host (the service is written for one Linux host; the disk and load readings are Linux-shaped).
+
+**Good to know**
+
+- The **web build** commit id is HEAD at build time: an uncommitted or dirty tree still bakes an id, and the tab shows *same* while the code differs.
+- The four version ids are compared **locally only**. There is no check against the remote: the tab tells you what runs, not what is published.
+- A worktree or a reftable-style repo may answer no checkout id: the reader follows symlinks and FIFOs on purpose, refuses odd shapes, and shows
+  *Version could not be read* instead.
+- The web build's 7-hex commit id is **baked into the app bundle, which is served without a login**, so an unauthenticated visitor to the web address
+  can read which version was built. Nothing else is in the bundle metadata. The ids themselves reveal no paths or hostnames.
+- A server **older than the app** has no diagnostics surface: it answers nothing and the tab shows *No answer: the server is probably older than this
+  app, restart it*.
+- The page keeps its last snapshot: when the reading goes older than 45 seconds the verdict turns **Unknown**, it does not silently claim healthy.
+
+## Today by session
+
+**Not tested**
+
+- The row against a very large real history (hundreds of files over many gigabytes): the caps and the incremental reader are covered by unit tests with generated files only.
+- The shares on a real phone, and with sessions whose panes work in many different folders at once.
+
+**Good to know**
+
+- The amount is **pi's estimate at API prices**, not a bill. A Claude subscription costs you a flat fee, so a high share means "used the most quota", not "cost the most money".
+- A reply is attributed to the **folder of its file**, not to the model or agent that wrote it. Two sessions with panes in the same folder share one row.
+- **Container sessions, other machines, and asynchronous subagent runs without a parent file** are not counted. Their spend shows nothing, or lands in *Other* when it is written under a host folder.
+- A file rewritten **in place** with the same or a larger size (pi appends, so this is rare) is not noticed until its size shrinks or the day changes.
+- A file whose first line is not a valid pi header is **ignored for the rest of the day**, even if valid lines are appended later.
+- After a restart, or at local midnight, the scan starts from zero: the first answer may take a moment on a large history.
+- *Incomplete* is shown when a limit was hit (300 files, 20 000 directory entries, a line over 1 MiB) and stays shown while the missing dollars are missing.
 
 ## See also
 

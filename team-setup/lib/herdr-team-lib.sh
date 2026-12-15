@@ -243,6 +243,7 @@ ht_build_roles() {
   local -A origs=() newnames=() want=()
   for line in "${HT_ROLES[@]}"; do
     IFS='|' read -r orig persona model think tools tab lane <<<"$line"
+    [ "$orig" != lead ] || die "role table: a role must not be named 'lead' (the lead is not a worker row)"
     origs["$orig"]=1
   done
   for orig in "${SEL_ROLES[@]}"; do
@@ -386,14 +387,15 @@ ht_state_new() {
 ht_state_save() { [ "$DRY" = 1 ] && return 0; mkdir -p "$COORD"; printf '%s\n' "$STATE" | ht_write_atomic "$STATE_FILE"; }
 ht_state_add_tab() { STATE="$(jq --arg l "$1" --arg t "$2" '.tabs = ([.tabs[] | select(.label != $l)] + [{label:$l,tab_id:$t}])' <<<"$STATE")"; }
 ht_state_add_pane() { STATE="$(jq --arg p "$1" --arg t "$2" --arg tab "$3" '.panes = ([.panes[] | select(.pane != $p)] + [{pane:$p,terminal:$t,tab_id:$tab}])' <<<"$STATE")"; }
-ht_state_set_role() { # key pane tab_id terminal
-  STATE="$(jq --arg k "$1" --arg pane "$2" --arg tid "$3" --arg term "$4" '.roles[$k] = {pane:$pane,tab_id:$tid,terminal:$term}' <<<"$STATE")"
+ht_state_set_role() { # key pane tab_id terminal [model]: the model is what `relaunch` reuses; one that fails the pattern is not stored
+  local m="${5:-}"; [[ "$m" =~ $HT_MODEL_RE ]] || m=""
+  STATE="$(jq --arg k "$1" --arg pane "$2" --arg tid "$3" --arg term "$4" --arg m "$m" '.roles[$k] = ({pane:$pane,tab_id:$tid,terminal:$term} + (if $m == "" then {} else {model:$m} end))' <<<"$STATE")"
 }
 # ht_state_selected: S_SELECTED = the original role names the state records, in TABLE order; a state without `selected_roles` (every older
 # version-2 state) means the variant's full table. The recorded list is untrusted: an array of 1..16 names, each a role of THIS table, no duplicates.
 ht_state_selected() {
   local line orig r n; local -A tab=() got=(); local -a recs=()
-  S_SELECTED=()
+  S_SELECTED=(); S_LEGACY9=0
   for line in "${HT_ROLES[@]}"; do IFS='|' read -r orig _ <<<"$line"; tab["$orig"]=1; done
   if jq -e 'has("selected_roles")' >/dev/null 2>&1 <<<"$STATE"; then
     # every element is checked INSIDE jq, whole-string (\\A..\\z: a `$` would stop before a trailing newline): one element holding a line break must not
@@ -412,6 +414,9 @@ ht_state_selected() {
     S_SELECTED_GIVEN=1
   else
     for orig in "${!tab[@]}"; do got["$orig"]=1; done
+    # a state from before the `senior` role is a 9-role team: a plain `up` must not try to add a 10th pane to its build tab
+    # (S_LEGACY9 makes status/relaunch/down/up use that 9-role selection too, so none of them asks for senior-developer.md)
+    if [ -n "${tab[senior]:-}" ] && ! jq -e '.roles | has("senior")' >/dev/null 2>&1 <<<"$STATE"; then unset 'got[senior]'; S_LEGACY9=1; fi
     S_SELECTED_GIVEN=0
   fi
   for line in "${HT_ROLES[@]}"; do IFS='|' read -r orig _ <<<"$line"; [ -z "${got[$orig]:-}" ] || S_SELECTED+=("$orig"); done
@@ -420,6 +425,7 @@ ht_state_selected() {
 # ht_effective_selection: what THIS run selects (--roles, else the full table), original names in table order
 ht_effective_selection() {
   local line orig; EFF_SELECTED=(); local -A want=() known=()
+  if [ "${#SEL_ROLES[@]}" -eq 0 ] && [ "$S_LEGACY9" = 1 ]; then SEL_ROLES=("${S_SELECTED[@]}"); fi # an old 9-role team stays 9 roles
   for line in "${HT_ROLES[@]}"; do IFS='|' read -r orig _ <<<"$line"; known["$orig"]=1; done
   for orig in "${SEL_ROLES[@]}"; do
     [ -n "${known[$orig]:-}" ] || die "--roles: unknown role '$orig' (roles: ${!known[*]})" # the same refusal ht_build_roles gives
@@ -685,7 +691,7 @@ ht_up() {
         say "FAIL  tab ${TAB_LABELS[$i]}: could not create the tab/panes (panes created so far are recorded: 'down' closes them)"; failed=$((failed+${#keys[@]})); continue
       fi
       for idx in "${!keys[@]}"; do
-        ht_state_set_role "${keys[$idx]}" "${PANES[$idx]}" "$TAB_ID" "${TERMS[$idx]}"
+        ht_state_set_role "${keys[$idx]}" "${PANES[$idx]}" "$TAB_ID" "${TERMS[$idx]}" "${R_MODEL[${keys[$idx]}]}"
       done
       ht_state_save
     else
@@ -722,7 +728,7 @@ ht_up() {
   [ "$failed" = 0 ]
 }
 
-# ht_roles_json: the role catalogue as ONE JSON object on stdout: {"roles":[{key,persona,model,thinking,tab,lane,available}]} in table order.
+# ht_roles_json: the role catalogue as ONE JSON object on stdout: {"roles":[{key,persona,model,thinking,tab,lane,available}],"lead":{"model"}} in table order.
 # `available` = the persona file exists (a missing one is false, never an error). No herdr call, no session, nothing else is printed.
 ht_roles_json() {
   command -v jq >/dev/null || die "jq not found on PATH"
@@ -734,7 +740,7 @@ ht_roles_json() {
     out="$(jq -c --arg k "$k" --arg p "$persona" --arg m "${R_MODEL[$k]}" --arg t "${R_THINK[$k]}" --arg tab "${R_TAB[$k]}" --arg l "${R_LANE[$k]}" --argjson a "$av" \
       '. + [{key:$k,persona:$p,model:$m,thinking:$t,tab:$tab,lane:$l,available:$a}]' <<<"$out")" || die "cannot build the role catalogue"
   done
-  jq -cn --argjson r "$out" '{roles:$r}'
+  jq -cn --argjson r "$out" --arg lm "$LEAD_MODEL" '{roles:$r,lead:{model:$lm}}'
 }
 
 ht_names_summary() {
@@ -749,7 +755,7 @@ ht_tab_label() {
   if [[ "$l" =~ $HT_NAME_RE ]]; then printf '%s' "$l"; else printf '%s' "${R_TAB[$1]}"; fi
 }
 ht_print_table() {
-  local list k st
+  local list k st mdl
   list="$(hd agent list 2>/dev/null || echo '{}')"
   printf '%-10s %-8s %-8s %-34s %-12s %s\n' ROLE PANE TAB MODEL STATE INTERCOM
   if [[ "${S_LEAD_PANE:-}" =~ $HT_ID_RE ]]; then
@@ -760,7 +766,10 @@ ht_print_table() {
     if ht_pane_ours "${S_PANE[$k]}" "${S_TERM[$k]}" "${S_TAB[$k]}"; then
       st="$(jq -r --arg n "$k" --arg p "${S_PANE[$k]}" '[.result.agents[]? | select(.name == $n and .pane_id == $p)][0].agent_status // "not running"' <<<"$list" 2>/dev/null || echo "?")"
     else st="stale pane"; fi
-    printf '%-10s %-8s %-8s %-34s %-12s %s\n' "$k" "${S_PANE[$k]}" "$(ht_tab_label "$k")" "${R_MODEL[$k]}" "$st" "$PREFIX.$k"
+    # the model `up` recorded (it is what relaunch reuses); the table's when the state has none or a malformed one
+    mdl="$(jq -r --arg k "$k" '.roles[$k].model | strings' <<<"$STATE" 2>/dev/null)" || mdl=""
+    [[ "$mdl" =~ $HT_MODEL_RE ]] || mdl="${R_MODEL[$k]}"
+    printf '%-10s %-8s %-8s %-34s %-12s %s\n' "$k" "${S_PANE[$k]}" "$(ht_tab_label "$k")" "$mdl" "$st" "$PREFIX.$k"
   done
 }
 # state-driven commands: validated state, role table (personas only when the command starts agents)
@@ -772,7 +781,7 @@ ht_state_cmd_prepare() {
   exec 3>&1
   ht_state_read || die "no state file $STATE_FILE (run 'up' first, or pass --dir of the project)"
   # the recorded team decides which roles exist for status / relaunch / down (a subset team needs no persona of an unselected role)
-  if [ "$S_SELECTED_GIVEN" = 1 ]; then SEL_ROLES=("${S_SELECTED[@]}"); fi
+  if [ "$S_SELECTED_GIVEN" = 1 ] || [ "$S_LEGACY9" = 1 ]; then SEL_ROLES=("${S_SELECTED[@]}"); fi
   ht_build_roles "${1:-0}"
   ht_state_parse
 }
@@ -791,8 +800,15 @@ ht_relaunch() {
     if [ "${#ARG_ROLES[@]}" -gt 0 ] && [[ " ${ARG_ROLES[*]} " != *" $k "* ]]; then continue; fi
     chosen+=("$k")
   done
+  local rec envv
   for k in "${chosen[@]}"; do
     pane="${S_PANE[$k]}"
+    # the model `up` recorded wins over the table, unless this call names one (--model by key or original name, or the env var); a recorded value that fails the pattern is ignored
+    envv="$(ht_role_env_name "${R_ORIG[$k]}")"
+    if [ -z "${MODEL_OVR[$k]:-}" ] && [ -z "${MODEL_OVR[${R_ORIG[$k]}]:-}" ] && [ -z "${!envv:-}" ]; then
+      rec="$(jq -r --arg k "$k" '.roles[$k].model | strings' <<<"$STATE" 2>/dev/null)" || rec=""
+      [[ "$rec" =~ $HT_MODEL_RE ]] && R_MODEL["$k"]="$rec"
+    fi
     if ! ht_pane_ours "$pane" "${S_TERM[$k]}" "${S_TAB[$k]}"; then say "FAIL  $k: $pane is not the pane 'up' created (gone, or the id was reused)"; bad=$((bad+1)); continue; fi
     if ! ht_agent_running "$k" "$pane" && ht_agent_pane_has_agent "$pane"; then
       say "FAIL  $k: another agent already runs in $pane; not typing into it"; bad=$((bad+1)); continue
@@ -807,6 +823,10 @@ ht_relaunch() {
     fi
     if ht_start_agent "$k" "$pane" "${R_MODEL[$k]}" "${R_THINK[$k]}" "${R_TOOLS[$k]}" "${R_PERSONA[$k]}" "$PREFIX.$k"; then
       [ "$DRY" = 1 ] || say "OK    $k ($pane) ${R_MODEL[$k]}"
+      # a model chosen with --model on this call is what later relaunches and `status` use; only after a successful start, never in a dry run
+      if [ "$DRY" = 0 ] && [[ "${R_MODEL[$k]}" =~ $HT_MODEL_RE ]] && { [ -n "${MODEL_OVR[$k]:-}" ] || [ -n "${MODEL_OVR[${R_ORIG[$k]}]:-}" ]; }; then
+        STATE="$(jq --arg k "$k" --arg m "${R_MODEL[$k]}" '.roles[$k].model = $m' <<<"$STATE")"; ht_state_save
+      fi
     else say "FAIL  $k: pi did not start"; bad=$((bad+1)); fi
   done
   [ "$bad" = 0 ]

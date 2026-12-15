@@ -14,6 +14,8 @@ import { LoginLimiter, loadTokenHash, SessionStore, verifyToken } from "./auth.t
 import { serveStatic } from "./static.ts";
 import { renderIndex } from "./indexpage.ts";
 import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
+import type { Diag } from "../shared/diag.ts";
+import type { DayUsage } from "../shared/usageday.ts";
 import type { Hub } from "./hub.ts";
 import { createCodeAuditLimiter, type Lifecycle } from "./lifecycle.ts";
 import type { StreamManager } from "./streams.ts";
@@ -55,6 +57,10 @@ export interface ServerDeps {
   containers?: import("./containers.ts").Containers;
   /** [lc44 P2d] the Conversation view: OPTIONAL; passed to every ws connection. */
   conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+  /** [lc49 T4] the diagnostics collector: OPTIONAL; absent = every diag.get answers nothing. */
+  diag?: () => Diag;
+  /** [lc50 T4] today's usage collector: OPTIONAL; absent = every usage.today answers nothing. */
+  usageToday?: () => Promise<DayUsage>;
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -462,6 +468,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         activity: deps.activity,
         ...(deps.containers !== undefined ? { containers: deps.containers } : {}), // [T18] the containers.* surface
         ...(deps.conversation !== undefined ? { conversation: deps.conversation } : {}), // [lc44] the pane.conversation surface
+        ...(deps.diag !== undefined ? { diag: deps.diag } : {}), // [lc49] the diag.get surface
+        ...(deps.usageToday !== undefined ? { usageToday: deps.usageToday } : {}), // [lc50] the usage.today surface
         prompts,
         settingsLimiter,
         tabRenames,

@@ -1,0 +1,69 @@
+# Diagnostics
+
+> One page in Settings that answers: is this installation healthy, and do the running parts agree on their version?
+
+## What it is
+
+**Settings > Diagnostics** is advice, not a gate: it turns real readings of the machine, the running service, the code checkout and the web build into one
+verdict line with reasons, plus a list of plain numbers. Nothing here blocks anything - the app keeps working while the page says Not ready.
+
+The page asks the server for a fresh snapshot as soon as it is opened, then every 15 seconds while it is visible; the **Refresh** button asks again at
+once. The line under the versions says how old the reading is.
+
+## The verdict
+
+The coloured dot and the word at the top, with the reasons that produce it:
+
+| Verdict | Meaning |
+|---|---|
+| **Ready** | no rule below applies |
+| **Busy** | worth watching; you can keep working |
+| **Not ready** | expect failures; fix it soon |
+| **Unknown** | no reading: the connection is down, the page just opened, or the reading is older than 45 seconds |
+
+The rules and their exact numbers (each disk rule takes the smaller of its two limits: on a 931 GB disk 19 GB free is Busy, on a 100 GB disk 4 GB free is Not ready):
+
+| Signal | Rule | Verdict |
+|---|---|---|
+| Disk | free below min(5 GB, 5 % of that disk) | Not ready - *Disk … is almost full* |
+| Disk | free below min(20 GB, 15 % of that disk) | Busy - *Disk … is getting full* |
+| Quota | **every** provider with a reading is at 100 % or more **and** no money is left to spend | Not ready - *All quotas are used up* |
+| Quota | any provider's reading above 90 % | Busy - *A quota is nearly used up* |
+| Load | 5-minute load average above 1 per core | Busy - *High load* |
+| Memory | free below 10 % of the total | Busy - *Low free memory* |
+| herdr sessions | no session is running **and** one is lost (disconnected or incompatible) | Not ready |
+| herdr sessions | a lost session next to running ones | Busy - *A herdr session is lost* |
+
+A GB is 1024³ bytes and the disk row is shown like `df`: *412.3 GB free of 931.5 GB (519.2 GB used, 56 %)*. A provider is not called exhausted while
+money is left to spend (an Ollama credit purchase, or a Radius overflow allowance). Stopped sessions are deliberately ignored by the verdict.
+
+## The rows
+
+- **Disk home / Disk root:** real free, total and used bytes of each distinct filesystem (the root row appears only when `/` and your home are on
+  different disks).
+- **Claude / Ollama / Radius:** the same percent the Usage tab derives; *n/a* when a provider is unconfigured or its reading is stale.
+- **Load (5 min):** the 5-minute load average per core, with the core count.
+- **Memory:** free of total.
+- **herdr:** running / stopped / lost session counts.
+- **Agents:** how many agents are working or blocked, over the running sessions.
+- **Uptime:** how long the web service has been up.
+
+## The versions
+
+Four commit ids of the same codebase, each cut to 7 hex characters: **Server running** (read once when the service started), **Checked out here** (read
+at every ask), **Web build on disk** (written next to the web bundle at build time), **This browser** (baked into the app this browser loaded).
+
+The one-line summary compares them in a fixed order - an unreadable id first, then checkout against running, then build against running, then browser
+against build:
+
+- *Version could not be read:* one of the four ids is missing (for example the build was made outside git).
+- *Newer code is checked out, restart needed:* the checkout differs from the running server - you pulled, the service runs the old code.
+- *The web build is not from the running code, rebuild and restart:* the build on disk differs from the running server.
+- *Reload this app:* the browser bundle differs from the build on disk - reload the page (or reinstall the Home Screen app).
+- *Everything is the same version:* all four agree.
+
+## See also
+
+- [Usage and quota](Usage-and-quota.md): where the quota percentages come from.
+- [Security model](Security-model.md): what this page reveals and how the version ids are read.
+- [Troubleshooting](Troubleshooting.md)

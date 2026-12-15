@@ -18,9 +18,11 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
-- **Teams:** three questions and a suggestion, and the app starts a lead plus the workers you pick. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
+- **Teams:** pick a preset (Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed you can clear from its view. A tap on an alert opens that agent's pane and its Reply box. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 - **Usage meters:** your Claude (5-hour and 7-day, with a pace tick), Ollama and Radius limits, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Today by session:** in Settings > Quota, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, and the four version ids compared, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
@@ -81,7 +83,7 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md)
 
-**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
+**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 
 **Personalize:** [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 

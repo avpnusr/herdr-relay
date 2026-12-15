@@ -9,7 +9,7 @@ import { checkTeamTrust, TEAM_SCRIPT, type TrustFail, type TrustFs } from "./tea
 import { runScript, type Run } from "./teamrun.ts";
 import { TEAM_MIN_MS, TEAM_POST_RUN_MS } from "../shared/team.ts"; // the ONE timing constants module (no lifecycle import: it imports us)
 import { childEnv } from "./herdr/env.ts";
-import { validCatalogRoles, type TeamRole } from "../shared/team.ts";
+import { TEAM_ALLOWED_MODELS, TEAM_MAX_ROLES, TEAM_MODEL_RE, validCatalogRoles, type TeamRole } from "../shared/team.ts";
 
 export interface CatalogRole extends TeamRole { persona: string; thinking: string; tab: string }
 
@@ -27,8 +27,9 @@ const THINKINGS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
  *  test, never a runtime refusal - the e2e uses a temp piAgentFrom). */
 export const personaFileOf = (home: string, persona: string): string => `${home}/.pi/agent/agents/${persona}.md`;
 
-/** Parse the script's roles --json answer: anything off rejects the WHOLE answer. */
-export function parseRolesJson(stdout: string): CatalogRole[] | undefined {
+/** [lc51] The script's roles --json answer. undefined = refuse whole, else the (valid) roles plus
+ * the OPTIONAL top-level lead default: the ONLY extra top key, exactly `{ model }` matching TEAM_MODEL_RE. */
+export function parseRolesJson(stdout: string): { roles: CatalogRole[]; lead?: string } | undefined {
   let j: unknown;
   try {
     j = JSON.parse(stdout);
@@ -37,7 +38,16 @@ export function parseRolesJson(stdout: string): CatalogRole[] | undefined {
   }
   if (typeof j !== "object" || j === null || Array.isArray(j)) return undefined;
   const top = j as Record<string, unknown>;
-  if (Object.keys(top).length !== 1 || !Array.isArray(top.roles) || top.roles.length > 16 || top.roles.length < 1) return undefined; // an empty catalogue is a broken script, never a valid answer
+  const withLead = Object.keys(top).some((k) => k === "lead");
+  if (Object.keys(top).length !== (withLead ? 2 : 1) || !Array.isArray(top.roles) || top.roles.length > TEAM_MAX_ROLES || top.roles.length < 1) return undefined; // an empty catalogue is a broken script, never a valid answer (the catalogue cap stays 16 = TEAM_MAX_ROLES)
+  let leadOut: string | undefined;
+  if (withLead) {
+    const l = top.lead;
+    if (typeof l !== "object" || l === null || Array.isArray(l)) return undefined;
+    const lm = l as Record<string, unknown>;
+    if (Object.keys(lm).length !== 1 || typeof lm.model !== "string" || !TEAM_MODEL_RE.test(lm.model)) return undefined; // exactly { model }
+    leadOut = lm.model;
+  }
   const out: CatalogRole[] = [];
   for (const e of top.roles) {
     if (typeof e !== "object" || e === null || Array.isArray(e)) return undefined;
@@ -51,7 +61,7 @@ export function parseRolesJson(stdout: string): CatalogRole[] | undefined {
     if (four === undefined || four.length !== 1) return undefined;
     out.push({ ...four[0]!, persona: r.persona, thinking: r.thinking, tab: r.tab });
   }
-  return out;
+  return leadOut === undefined ? { roles: out } : { roles: out, lead: leadOut };
 }
 
 /** The child environment: the childEnv allowlist plus PATH (the config's) and HERDR_BIN. */
@@ -71,7 +81,10 @@ export interface TakeToken {
 export interface TeamService {
   enabled(): boolean;
   catalog(): Promise<CatalogRole[] | null>;
-  prepare(roles: readonly string[]): Promise<{ ok: true; roles: string[] } | { ok: false; why: "off" | "roles" }>;
+  /** [lc51] the catalogue's lead default (cached with the catalogue); undefined for an old script or a dead catalogue. */
+  leadModel(): Promise<string | undefined>;
+  prepare(roles: readonly string[], models?: Record<string, string>):
+    Promise<{ ok: true; roles: string[]; models?: Record<string, string>; lead?: string } | { ok: false; why: "off" | "roles" | "model" }>; // [lc51 t4b] lead resolved HERE once
   /** [secrev m4] the start budget: 3 per hour per login AND 6 per hour overall; nothing
    *  consumed on a refusal. Returns a TOKEN on success, undefined when refused. */
   take(fp: string): TakeToken | undefined;
@@ -82,7 +95,7 @@ export interface TeamService {
    *  [lc40] T5] `runner`: a CONTAINER session's exec runner - with it the prep (catalogue,
    *  persona trust, the late marker, the deadline arithmetic) runs the same and the run
    *  itself is the runner's; the host `up` spawn is never made. */
-  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number; runner?: (o: { roles: readonly string[]; deadlineMs: number }) => Promise<Run | undefined> }): Promise<Run | { late: true } | undefined>;
+  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number; models?: Record<string, string>; runner?: (o: { roles: readonly string[]; deadlineMs: number; models?: Record<string, string> }) => Promise<Run | undefined> }): Promise<Run | { late: true } | undefined>;
 }
 
 // a PATH lookup without exec: pi and jq must be findable, else the catalogue is null
@@ -118,7 +131,7 @@ export function createTeamService(d: {
   const pathDirs = (d.cfg.sessionPath ?? "").split(":").filter((x) => x !== "");
 
   // ONE cache for successes and failures (60 s), single-flight
-  let cached: { at: number; roles: CatalogRole[] | null } | undefined;
+  let cached: { at: number; roles: CatalogRole[] | null; lead?: string } | undefined;
   let flight: Promise<CatalogRole[] | null> | undefined;
   let lastAuditWhy: string | undefined;
   const unavailable = (why: string): void => {
@@ -154,6 +167,7 @@ export function createTeamService(d: {
         return null;
       };
       let roles: CatalogRole[] | null = null;
+      let leadDefault: string | undefined;
       const missingTool = why();
       if (missingTool !== null) {
         unavailable(missingTool);
@@ -167,8 +181,11 @@ export function createTeamService(d: {
             const res = await r.result;
             if (res.code === 0 && !res.truncated && res.stdout !== "") {
               const parsed = parseRolesJson(res.stdout);
-              if (parsed !== undefined) roles = parsed;
-              else unavailable("parse");
+              if (parsed === undefined) unavailable("parse");
+              else {
+                roles = parsed.roles;
+                leadDefault = parsed.lead;
+              }
             } else if (res.code === 0) {
               unavailable("parse"); // truncated or empty: the answer cannot be trusted as a whole
             } else {
@@ -179,7 +196,7 @@ export function createTeamService(d: {
           }
         }
       }
-      cached = { at: now(), roles };
+      cached = { at: now(), roles, lead: leadDefault };
       return roles;
     })();
     try {
@@ -224,7 +241,11 @@ export function createTeamService(d: {
   return {
     enabled: () => script !== undefined,
     catalog,
-    async prepare(roles) {
+    async leadModel() {
+      await catalog(); // the lead default lives inside the catalogue cache; a dead catalogue is undefined
+      return cached?.lead;
+    },
+    async prepare(roles, models) {
       const cat = await catalog();
       if (cat === null) return { ok: false, why: "off" };
       const byKey = new Map(cat.map((r) => [r.key, r]));
@@ -235,13 +256,32 @@ export function createTeamService(d: {
         picked.push(key);
       }
       if (picked.length === 0) return { ok: false, why: "roles" };
+      // [lc51] the model contract BEFORE the persona trust: an unknown model never starts a
+      // trust walk. value ∈ TEAM_ALLOWED_MODELS or equals that role's (or the lead's) own
+      // catalogue default; the returned models keep only the deviations. Shape re-checked
+      // here: prepare is a trust boundary, the ws parse (validTeamModels) is not the only caller.
+      let outModels: Record<string, string> | undefined;
+      if (models !== undefined) {
+        const leadDefault = cached?.lead;
+        for (const [k, v] of Object.entries(models)) {
+          const def = k === "lead" ? leadDefault : byKey.get(k)?.model;
+          const allowed = typeof v === "string" && TEAM_MODEL_RE.test(v) && (v === def || TEAM_ALLOWED_MODELS.includes(v));
+          if (!allowed || (k !== "lead" && !picked.includes(k))) return { ok: false, why: "model" };
+          if (v !== def) (outModels = outModels ?? {})[k] = v;
+        }
+      }
       const personaFiles = picked.map((key) => personaFileOf(env.HOME ?? "", byKey.get(key)!.persona));
       const trust = await trustWith(personaFiles);
       if (!trust.ok) {
         unavailable(trust.reason);
         return { ok: false, why: "off" };
       }
-      return { ok: true, roles: cat.filter((r) => picked.includes(r.key)).map((r) => r.key) }; // table order
+      const out: { ok: true; roles: string[]; models?: Record<string, string>; lead?: string } = { ok: true, roles: cat.filter((r) => picked.includes(r.key)).map((r) => r.key) }; // table order
+      if (outModels !== undefined) out.models = outModels;
+      // [lc51 t4b] the lead model is resolved HERE once: the request's override else the catalogue default
+      const lead = models?.lead ?? cached?.lead;
+      if (lead !== undefined) out.lead = lead;
+      return out;
     },
     take: (fp: string) => perLoginBudget.takeLogin(fp),
     refund: (token: TakeToken) => perLoginBudget.refundLogin(token),
@@ -272,8 +312,17 @@ export function createTeamService(d: {
         const deadlineMs = o.endsAt - now() - TEAM_POST_RUN_MS;
         if (deadlineMs < TEAM_MIN_MS) return { late: true };
         // [lc40] T5] a container session hands the run to the exec runner (same prep, no host up)
-        if (o.runner !== undefined) return o.runner({ roles: o.roles, deadlineMs });
-        return run(["up", "--session", o.name, "--dir", o.dir, "--roles", o.roles.join(",")], deadlineMs);
+        // [lc51] models ride as --model key=value pairs, roles order, lead last; start trusts
+        // prepare's validation (like roles: the lifecycle's prepare already validated this)
+        const overrides: string[] = [];
+        if (o.models !== undefined) {
+          for (const k of o.roles) if (Object.hasOwn(o.models, k)) overrides.push("--model", `${k}=${o.models[k]}`);
+          if (Object.hasOwn(o.models, "lead")) overrides.push("--model", `lead=${o.models.lead}`);
+        }
+        if (o.runner !== undefined) {
+          return o.runner({ roles: o.roles, deadlineMs, models: o.models });
+        }
+        return run(["up", "--session", o.name, "--dir", o.dir, "--roles", o.roles.join(","), ...overrides], deadlineMs);
       };
       return make();
     },

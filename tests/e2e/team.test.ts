@@ -1,18 +1,20 @@
 // E2E for starting a team from the web (spec docs/superpowers/specs/2026-12-05-start-team-design.md).
+// [lc51] the picker's presets, rows and model menus (spec docs/superpowers/specs/2026-12-15-team-presets-design.md).
 // Real app, real chromium, THROWAWAY herdr sessions (webui-test-<run id>-*). The app runs the STUB script of teamstub.ts (never the real scripts, never a model call).
 // Three harness groups, one after the other (they share RUN_ID and stop() sweeps the run's throwaways):
 //   1  no `teamSetupDir`: the feature is off                                 (a)
-//   2  the stub script, at most 3 team starts                                (b) (c) (d) (f)
-//   3  the stub in `sleep` mode, one start, killed by Stop                   (g)
+//   2  the stub script, at most 3 team starts                                (b) (c) (d) (f) (k)
+//   3  the stub script again (its own app: 3 team starts per hour per login)(c2) (s)
+//   4  the stub in `sleep` mode, one start, killed by Stop                   (g)
 // The harness config sets `teamAgentCap: 0` (the cap counts the host's REAL running agents). The app's HOME is the harness's temp home: persona files and `pi-args` live there.
 // Cut by the plan's amendments (covered by unit rows): partial starts, logout-all, the hourly rate and the 44 px rows.
 import { describe, test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { BrowserContext, Locator, Page } from "playwright-core";
-import { chooseTeam, openPage, openRolesFold, pgrep, rawClient, sleep, startHarness, throwawayName, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
+import { chooseTeam, openPage, pickModel, pickPreset, pgrep, rawClient, sleep, startHarness, throwawayName, tickRole, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
 import { makeTeamStub, type TeamStub } from "./teamstub.ts";
 
 const contexts: BrowserContext[] = [];
@@ -24,16 +26,22 @@ afterEach(async () => {
 
 const GAP = 2600; // the lifecycle has a global 2 s cooldown between operations
 const gap = () => sleep(GAP);
-const SMALL = ["explorer", "backend", "tests", "reviewer"];
+const SMALL = ["backend", "tests", "senior", "reviewer"]; // the Small preset in the catalogue's order (the script gets the table order)
 
-async function open(h: Harness, size = { width: 1100, height: 900 }) {
+async function open(h: Harness, size = { width: 1100, height: 900 }, o: { drawer?: boolean } = {}) {
   const p = await openPage(h, true, size);
   contexts.push(p.context);
   p.page.setDefaultTimeout(20_000);
   const log = trackWs(p.page);
   const consoleText: string[] = [];
   p.page.on("console", (m) => consoleText.push(m.text()));
-  await h.openWorkspace(p.page);
+  if (o.drawer === true) {
+    // a phone: the sidebar is a drawer, so the workspace route (its hidden session rows) is not opened
+    await p.page.goto(`${h.url}/#/`);
+    await p.page.getByTestId("drawer-toggle").click();
+  } else {
+    await h.openWorkspace(p.page);
+  }
   return { ...p, log, consoleText };
 }
 const audit = (h: Harness, event: string): Record<string, unknown>[] =>
@@ -44,16 +52,18 @@ const stepsOf = (log: WsLog, name: string): string[] => {
   return s.filter((x, i) => x !== s[i - 1]);
 };
 
-/** The dialog with the Team choice set up: directory, name, Team, the given role chips (taps in the given order). */
-async function fillTeamDialog(page: Page, o: { dir: string; name: string; picks?: string[] }): Promise<Locator> {
+/** The dialog with the Team choice set up: directory, name, Team, a preset chip and the model menus [lc51]. */
+async function fillTeamDialog(page: Page, o: { dir: string; name: string; preset?: "small" | "medium" | "full"; models?: Record<string, string> }): Promise<Locator> {
   await page.getByTestId("session-new").click();
   const dlg = page.getByTestId("new-session-dialog");
   await dlg.waitFor();
   await dlg.getByLabel("Start directory").fill(o.dir);
   await dlg.getByLabel("Session name").fill(o.name);
-  await chooseTeam(dlg, "team-mode-team"); // appears once the server's catalogue arrived
-  if ((o.picks ?? []).length > 0) await openRolesFold(dlg); // the role chips sit in a fold, closed until a role was touched [lc46]
-  for (const k of o.picks ?? []) await dlg.getByTestId(`team-role-${k}`).click();
+  await dlg.getByTestId("team-mode-team").waitFor({ state: "visible" }); // the Team choice appears once the server's catalogue arrived
+  await chooseTeam(dlg, "team-mode-team");
+  await dlg.getByTestId("team-picker").waitFor();
+  if (o.preset !== undefined) await pickPreset(dlg, o.preset);
+  for (const [k, m] of Object.entries(o.models ?? {})) await pickModel(dlg, k, m);
   return dlg;
 }
 async function confirmAndStart(dlg: Locator): Promise<void> {
@@ -104,54 +114,27 @@ describe("team e2e, group 2: the stub script", () => {
   });
   after(async () => { await h?.stop(); stub?.cleanup(); });
 
-  test("team (b): the Team choice, the suggestion, the owner's pick, Reset, the confirm screen; Solo sends no team key", async () => {
+  test("team (b): the Small preset fills its four rows, a model change makes it Custom and shows on the confirm screen, Solo sends no team key", async () => {
     const dir = h.mkdir("proj-b");
     const { page, log } = await open(h);
-    await page.getByTestId("session-new").click();
-    const dlg = page.getByTestId("new-session-dialog");
-    await dlg.waitFor();
-    await dlg.getByLabel("Start directory").fill(dir);
     const soloName = throwawayName("tbs");
-    await dlg.getByLabel("Session name").fill(soloName);
-    await dlg.getByTestId("team-mode-team").waitFor({ state: "visible" }); // the Team choice appears with the catalogue
-    await chooseTeam(dlg, "team-mode-team");
-    await dlg.getByTestId("team-picker").waitFor();
-    // feature / backend + UI + data + security / a day or two
-    await chooseTeam(dlg, "team-job-feature");
-    for (const t of ["backend", "ui", "data", "security"]) await chooseTeam(dlg, `team-touch-${t}`);
-    await chooseTeam(dlg, "team-length-days");
-    const label = dlg.getByTestId("team-label");
-    await waitUntil("the suggestion label", async () => (await lines(label)) === "Suggested: Custom (8 workers)", 5000);
-    await openRolesFold(dlg);
-    const pressed = async (k: string) => (await dlg.getByTestId(`team-role-${k}`).getAttribute("aria-pressed")) === "true";
-    for (const k of ["explorer", "planner", "architect", "frontend", "backend", "tests", "reviewer", "secrev"]) assert.equal(await pressed(k), true, `${k} is suggested`);
-    assert.equal(await pressed("debugger"), false, "a fix-only role is not suggested");
-    assert.match(await lines(dlg.getByTestId("team-role-architect")), /three areas touched: design decisions are hard to undo/, "a reason per role");
-    assert.match(await lines(dlg.getByTestId("team-role-frontend")), /UI work/);
-    assert.equal(await dlg.getByTestId("team-reset").isDisabled(), true, "nothing to reset yet");
+    const dlg = await fillTeamDialog(page, { dir, name: soloName, preset: "small" });
+    // the preset chip fills the rows; the status says which preset it is
+    assert.equal(await dlg.getByTestId("team-preset-small").getAttribute("aria-pressed"), "true", "the Small chip is pressed");
+    for (const k of ["backend", "senior", "tests", "reviewer"]) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), true, `${k} is picked by the preset`);
+    for (const k of ["architect", "planner", "explorer", "frontend", "secrev", "debugger"]) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), false, `${k} is not in the Small preset`);
+    await waitUntil("the status", async () => (await lines(dlg.getByTestId("team-status"))) === "Small: 4 workers.", 5000);
 
-    // the owner's tap wins: a later answer change does not move the selection
-    await dlg.getByTestId("team-role-debugger").click();
-    assert.equal(await pressed("debugger"), true);
-    assert.match(await lines(label), /Your pick: Full/, "the pick is labelled");
-    await chooseTeam(dlg, "team-length-hours"); // planner would drop out of the suggestion
-    assert.equal(await pressed("planner"), true, "the owner's selection did not move");
-    assert.equal(await pressed("debugger"), true);
-    assert.match(await lines(label), /Suggested: Custom \(7 workers\)/, "the suggestion itself follows the answers");
-    // Reset restores the suggestion
-    await dlg.getByTestId("team-reset").click();
-    assert.equal(await pressed("planner"), false);
-    assert.equal(await pressed("debugger"), false);
-    assert.doesNotMatch(await lines(label), /Your pick/);
-    // back to the first answers: the (untouched) selection follows again, then the confirm screen
-    await chooseTeam(dlg, "team-length-days");
-    await waitUntil("8 workers again", async () => (await lines(label)) === "Suggested: Custom (8 workers)", 5000);
+    // a model change: the status says Custom and the confirm screen names the chosen model
+    await pickModel(dlg, "backend", "ollama-cloud/glm-5.3");
+    await waitUntil("the Custom status", async () => (await lines(dlg.getByTestId("team-status"))) === "Custom: 4 workers.", 5000);
     await dlg.getByTestId("new-session-submit").click();
-    const confirm = dlg.getByTestId("team-confirm");
-    await confirm.waitFor();
-    assert.equal(await lines(confirm),
-      "Start 9 agents (the lead + 8 workers)? Models: Opus x3, Sonnet x2, other x3 (+ the lead). They cost money while they work. Roles: architect, planner, explorer, backend, frontend, tests, reviewer, secrev Back Start 9 agents",
-      "the confirm text: workers + the lead, with the model tally");
+    await dlg.getByTestId("team-confirm").waitFor();
+    const lis = (await dlg.getByTestId("team-confirm-lines").locator("li").allInnerTexts()).map((l) => l.trim());
+    assert.ok(lis.includes("Main developer: ollama-cloud/glm-5.3"), `the confirm screen names the changed model: ${JSON.stringify(lis)}`);
+    assert.ok(lis.includes("Lead: claude-bridge/claude-sonnet-5-5"), `the confirm screen names the lead's model: ${JSON.stringify(lis)}`);
+    assert.ok(lis.includes("Senior developer: claude-bridge/claude-sonnet-5-5"), `the confirm screen names every role: ${JSON.stringify(lis)}`);
+    assert.equal(lis.length, 5, "the lead + four workers");
     await dlg.getByTestId("team-confirm-back").click();
     assert.equal(stub.calls().length, 0, "nothing ran");
 
@@ -166,13 +149,13 @@ describe("team e2e, group 2: the stub script", () => {
     assert.equal(stub.calls().length, 0, "the script was never run for Solo");
   });
 
-  test("team (c): a Small team: one `up` call, the lead's name, the result panel, the audit line", async () => {
+  test("team (c): a Small team: one `up` call WITHOUT a model, the lead's name, the result panel, the audit line", async () => {
     await gap();
     const dir = h.mkdir("proj-c");
     const name = throwawayName("tc");
     const { page, log } = await open(h);
-    const dlg = await fillTeamDialog(page, { dir, name, picks: ["reviewer", "explorer", "tests", "backend"] }); // scrambled
-    assert.match(await lines(dlg.getByTestId("team-label")), /Your pick: Small/);
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
+    assert.equal(await lines(dlg.getByTestId("team-status")), "Small: 4 workers.");
     const before = stub.calls().length;
     await confirmAndStart(dlg);
     await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 60_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
@@ -181,9 +164,10 @@ describe("team e2e, group 2: the stub script", () => {
     assert.deepEqual(steps.slice(0, 3), ["server", "workspace", "agent"]);
     const up = stub.calls().slice(before);
     assert.equal(up.length, 1, "exactly one up call");
-    assert.deepEqual(up[0], ["up", "--session", name, "--dir", realpathSync(dir), "--roles", SMALL.join(",")], "the argument array: canonical role order, resolved dir");
+    assert.deepEqual(up[0], ["up", "--session", name, "--dir", realpathSync(dir), "--roles", SMALL.join(",")], "the argument array: canonical role order, resolved dir, NO model override");
     const piArgs = readFileSync(join(h.home, "pi-args"), "utf8");
     assert.ok(piArgs.split("\n").some((l) => l.includes(`--name ${name}.lead`)), `the lead is started as ${name}.lead (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
+    assert.ok(piArgs.split("\n").some((l) => l.includes("--model claude-bridge/claude-sonnet-5-5")), `the lead got the catalogue's lead model (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
     const panel = await lines(dlg.getByTestId("team-result"));
     assert.match(panel, /Team started: 4 workers\./);
     assert.match(panel, /Ask the lead to read \.herdr-team\/lead-guidelines\.md\./);
@@ -198,18 +182,35 @@ describe("team e2e, group 2: the stub script", () => {
     assert.ok(!text.includes(dir) && !text.includes(stub.dir) && !text.includes(h.home), "no path in the audit line");
   });
 
+  test("team (p): Full + senior on a 390 px phone: no horizontal overflow, the dialog scrolls", async () => {
+    await gap();
+    const { page } = await open(h, { width: 390, height: 800 }, { drawer: true });
+    const dlg = await fillTeamDialog(page, { dir: h.mkdir("proj-phone"), name: throwawayName("tph"), preset: "full" });
+    await tickRole(dlg, "senior"); // the Full preset has no senior: the owner adds it
+    await waitUntil("the Custom status", async () => (await lines(dlg.getByTestId("team-status"))) === "Custom: 10 workers.", 5000);
+    const m = await dlg.evaluate((el) => {
+      const de = el as HTMLElement;
+      const body = de.querySelector(".dialog-body") as HTMLElement | null;
+      return { scrollW: de.scrollWidth, clientW: de.clientWidth, scrollH: de.scrollHeight, clientH: de.clientHeight, overflowY: getComputedStyle(de).overflowY, bodyScrollW: body?.scrollWidth ?? 0, bodyClientW: body?.clientWidth ?? 0 };
+    });
+    assert.ok(m.scrollW <= m.clientW, `the dialog has no horizontal overflow: ${JSON.stringify(m)}`);
+    assert.ok(m.bodyScrollW <= m.bodyClientW, `the body has no horizontal overflow: ${JSON.stringify(m)}`);
+    assert.ok(m.scrollH > m.clientH, `the dialog body scrolls: ${JSON.stringify(m)}`);
+    assert.equal(m.overflowY, "auto", "the dialog scrolls on the Y axis");
+  });
+
   test("team (d): a failing script: all roles named, the session and its lead stay, the stderr marker appears nowhere", async () => {
     await gap();
     stub.setMode("fail");
     const dir = h.mkdir("proj-d");
     const name = throwawayName("td");
     const { page, log, consoleText } = await open(h);
-    const dlg = await fillTeamDialog(page, { dir, name, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     const before = stub.calls().length;
     await confirmAndStart(dlg);
-    await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 120_000);
+    await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 120_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
     const panel = await lines(dlg.getByTestId("team-result"));
-    assert.match(panel, /These roles did not start: explorer, backend, tests, reviewer\. The session and its lead are fine\./);
+    assert.match(panel, /These roles did not start: backend, tests, senior, reviewer\. The session and its lead are fine\./);
     assert.match(panel, /The team script reported a failure\./);
     assert.equal(stub.calls().length, before + 1);
     assert.equal(h.sessionList()[name]?.running, true, "the session is still running");
@@ -238,7 +239,7 @@ describe("team e2e, group 2: the stub script", () => {
     mkdirSync(join(dir, ".herdr-team"));
     writeFileSync(join(dir, ".herdr-team", "state.json"), "{}\n");
     const name = throwawayName("tf1");
-    const dlg = await fillTeamDialog(page, { dir, name, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     await confirmAndStart(dlg);
     await waitUntil("the refusal text", async () => /already has a team/.test(await dlg.innerText()), 30_000);
     noSession(name, "existing state.json", callsBefore);
@@ -255,7 +256,7 @@ describe("team e2e, group 2: the stub script", () => {
     writeFileSync(join(dir, ".herdr-team", "board.md"), "x\n");
     assert.equal(git("add", "-f", ".herdr-team/board.md").status, 0);
     const name = throwawayName("tf2");
-    const dlg = await fillTeamDialog(page, { dir, name, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     await confirmAndStart(dlg);
     await waitUntil("the refusal text", async () => /tracks a \.herdr-team folder in git/.test(await dlg.innerText()), 30_000).catch(async (e) => {
       throw new Error(`${e.message} (session created: ${JSON.stringify(h.sessionList()[name])}, units: ${unitsOf(h, name).length}, script runs since the test began: ${stub.calls().length - callsBefore}, ${await diag(dlg, log, name)})`);
@@ -273,7 +274,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.equal(git("add", "README.md").status, 0);
     const before = stub.calls().length;
     const name = throwawayName("tk");
-    const dlg = await fillTeamDialog(page, { dir, name, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     await confirmAndStart(dlg);
     await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 120_000);
     assert.match(await lines(dlg.getByTestId("team-result")), /Team started: 4 workers\./);
@@ -288,7 +289,7 @@ describe("team e2e, group 2: the stub script", () => {
     const frames = sent();
     const long = `${throwawayName("x").slice(0, 20)}${"n".repeat(22)}`;
     assert.equal(long.length, 42);
-    const dlg = await fillTeamDialog(page, { dir: h.mkdir("proj-f-long"), name: long, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir: h.mkdir("proj-f-long"), name: long, preset: "small" });
     await dlg.getByTestId("new-session-submit").click();
     await dlg.locator("#new-name-err").waitFor();
     assert.equal(await dlg.getByTestId("team-confirm").count(), 0, "no confirm screen");
@@ -303,9 +304,60 @@ describe("team e2e, group 2: the stub script", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// group 3: Stop during a team start
+// group 3: the model cases [lc51] - their OWN harness: the app allows 3 team starts per hour per login
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-describe("team e2e, group 3: Stop during a team start", () => {
+describe("team e2e, group 3: the model cases", () => {
+  let h: Harness;
+  let stub: TeamStub;
+  before(async () => {
+    stub = makeTeamStub();
+    h = await startHarness({ config: { teamSetupDir: stub.dir, teamAgentCap: 0, sessionPath: stub.sessionPath } });
+    stub.installPersonas(h.home);
+  });
+  after(async () => { await h?.stop(); stub?.cleanup(); });
+
+  test("team (c2): a changed model reaches the script as `--model backend=...` and the audit line", async () => {
+    await gap();
+    const dir = h.mkdir("proj-c2");
+    const name = throwawayName("tc2");
+    const { page, log } = await open(h);
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small", models: { backend: "ollama-cloud/glm-5.3" } });
+    const before = stub.calls().length;
+    await confirmAndStart(dlg);
+    await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 60_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
+    const up = stub.calls().slice(before);
+    assert.equal(up.length, 1, "exactly one up call");
+    assert.deepEqual(up[0], ["up", "--session", name, "--dir", realpathSync(dir), "--roles", SMALL.join(","), "--model", "backend=ollama-cloud/glm-5.3"], "the model rides as one --model pair");
+    const line = audit(h, "team_start").find((o) => o.name === name);
+    assert.ok(line, "a team_start audit line");
+    assert.equal(line.models, "backend=ollama-cloud/glm-5.3", "the audit line names the model");
+  });
+
+  test("team (s): 'Use this path' after a symlink keeps the roles AND the model", async () => {
+    await gap();
+    const real = realpathSync(h.mkdir("proj-s-real"));
+    const link = `${real}-link`;
+    symlinkSync(real, link);
+    const name = throwawayName("ts");
+    const { page, log } = await open(h);
+    const dlg = await fillTeamDialog(page, { dir: link, name, preset: "small", models: { backend: "ollama-cloud/glm-5.3" } });
+    await confirmAndStart(dlg);
+    await dlg.getByText("This directory resolves to").waitFor({ timeout: 30_000 });
+    await sleep(400); // past the refusal guard, inside the lifecycle's 2 s cooldown
+    await dlg.getByRole("button", { name: "Use this path" }).click();
+    await waitUntil("the second session.new frame", () => log.sent.filter((m) => m.t === "session.new" && m.name === name).length === 2, 30_000);
+    const frames = log.sent.filter((m) => m.t === "session.new" && m.name === name);
+    assert.deepEqual(frames[1]!.team, { roles: SMALL, models: { backend: "ollama-cloud/glm-5.3" } }, "the resend keeps the roles and the model");
+    await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 120_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
+    const up = stub.calls();
+    assert.ok(up.some((c) => c.includes("--model") && c.includes("backend=ollama-cloud/glm-5.3")), `the script got the model: ${JSON.stringify(up)}`);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// group 4: Stop during a team start
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+describe("team e2e, group 4: Stop during a team start", () => {
   let h: Harness;
   let stub: TeamStub;
   before(async () => {
@@ -320,7 +372,7 @@ describe("team e2e, group 3: Stop during a team start", () => {
     const dir = h.mkdir("proj-g");
     const name = throwawayName("tg");
     const { page, log } = await open(h);
-    const dlg = await fillTeamDialog(page, { dir, name, picks: SMALL });
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     await confirmAndStart(dlg);
     await waitUntil("the team step", () => stepsOf(log, name).includes("team"), 120_000);
     await waitUntil("the sleeping script", () => pgrep(stub.sleepMarker).length > 0, 20_000);

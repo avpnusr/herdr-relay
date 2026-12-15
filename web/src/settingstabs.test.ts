@@ -1,4 +1,4 @@
-// The four settings tabs [lc46 U4]: where every row lives, and which tab a section request opens.
+// The five settings tabs [lc46 U4]: where every row lives, and which tab a section request opens.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,16 +15,24 @@ function realSections(): { id: string; title: string; rows: { id: string }[] }[]
   }));
 }
 
-test("the four tabs, in order, with test ids", () => {
-  assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies"]);
-  assert.deepEqual(TABS.map((t) => t.title), ["Look", "Alerts", "Quota", "Replies"]);
+test("the five tabs, in order (the old four unchanged, Diagnostics last)", () => {
+  assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies", "diagnostics"]);
+  assert.deepEqual(TABS.map((t) => t.title), ["Look", "Alerts", "Quota", "Replies", "Diagnostics"]);
+  assert.deepEqual(TABS.slice(0, 4).map((t) => t.sections), [["appearance", "text", "background"], ["notifications"], ["usage"], ["quickreplies"]]);
+});
+
+test("the diagnostics tab: one section, one row, resolved by tabFor and rowTab", () => {
+  assert.equal(tabFor("diagnostics"), "diagnostics");
+  assert.equal(rowTab("diagnostics", "status"), "diagnostics");
+  const l = layoutTab("diagnostics", realSections());
+  assert.deepEqual(l.map((s) => [s.id, s.rows.map((r) => r.id)]), [["diagnostics", ["status"]]]);
 });
 
 test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
-  assert.equal(sections.length, 6);
+  assert.equal(sections.length, 7);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 14);
+  assert.equal(all.length, 16);
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
   assert.deepEqual([...placed].sort(), sections.flatMap((s) => s.rows.map((r) => r.id)).sort());
   assert.equal(new Set(placed).size, placed.length, "no row twice");
@@ -38,7 +46,7 @@ test("the quota tab holds the readouts and the two quota rows; the alerts tab ke
   assert.equal(rowTab("notifications", "push"), "alerts");
   const q = layoutTab("quota", sections);
   assert.deepEqual(q.map((s) => s.id), ["usage"]);
-  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["claude", "ollama", "radius", "usage-alert", "quota-guard"]);
+  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["claude", "ollama", "radius", "today", "usage-alert", "quota-guard"]);
   const a = layoutTab("alerts", sections);
   assert.deepEqual(a.map((s) => s.id), ["notifications"]);
   assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet"], "Alerts, Snooze, Wait before alerting, Quiet hours");
@@ -60,10 +68,12 @@ test("tabFor: a section request picks its tab; anything else is Look", () => {
 
 test("nextTab: arrows wrap, Home/End jump, other keys do nothing", () => {
   assert.equal(nextTab("look", "ArrowRight"), "alerts");
-  assert.equal(nextTab("replies", "ArrowRight"), "look");
-  assert.equal(nextTab("look", "ArrowLeft"), "replies");
+  assert.equal(nextTab("replies", "ArrowRight"), "diagnostics");
+  assert.equal(nextTab("diagnostics", "ArrowRight"), "look", "wraps over five");
+  assert.equal(nextTab("look", "ArrowLeft"), "diagnostics");
+  assert.equal(nextTab("diagnostics", "ArrowLeft"), "replies");
   assert.equal(nextTab("quota", "Home"), "look");
-  assert.equal(nextTab("quota", "End"), "replies");
+  assert.equal(nextTab("quota", "End"), "diagnostics");
   assert.equal(nextTab("quota", "x"), undefined);
 });
 
@@ -79,8 +89,14 @@ test("SettingsPanel.tsx: tablist with tabs and a tabpanel; only the active tab r
   assert.doesNotMatch(src, /\sstyle=/);
 });
 
-test("app.css: the tab bar is one flex row of equal buttons", () => {
+test("app.css: the tab bar is a flex row that wraps (five tabs: one row on the desktop panel, two on a phone); the labels are whole, never ellipsized", () => {
   const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
   assert.match(css, /\.settings-tabs\s*{[^}]*display:\s*flex/);
-  assert.match(css, /\.settings-tabs button\s*{[^}]*flex:\s*1[^}]*min-width:\s*0/);
+  assert.match(css, /\.settings-tabs\s*{[^}]*flex-wrap:\s*wrap/);
+  const btn = /\.settings-tabs button\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(btn, /flex:\s*1 1 auto/);
+  assert.match(btn, /min-width:\s*0/);
+  assert.match(btn, /overflow:\s*visible/);
+  assert.match(btn, /text-overflow:\s*clip/);
+  assert.doesNotMatch(btn, /overflow:\s*hidden|text-overflow:\s*ellipsis/);
 });

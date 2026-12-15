@@ -18,14 +18,16 @@ export type StubMode = "ok" | "fail" | "sleep";
 
 const OPUS = "claude-bridge/claude-opus-5-5";
 const SONNET = "claude-bridge/claude-sonnet-5-5";
+const LEAD_MODEL = SONNET; // the real script's HT_LEAD_MODEL: the catalogue's optional lead entry
 /** The real table of herdr-team-full.sh (key, persona, model, thinking, tab, lane). */
 export const REAL_ROLES: StubRole[] = [
   { key: "architect", persona: "architect", model: OPUS, thinking: "high", tab: "design", lane: "design, trade-offs, whole-branch review (read-only). Ask: design intent, \"is this the right shape\"", available: true },
   { key: "planner", persona: "planner", model: SONNET, thinking: "high", tab: "design", lane: "plans and task breakdown (read-only). Ask: plan/spec ambiguity, ordering, acceptance wording", available: true },
   { key: "explorer", persona: "explorer", model: "ollama-cloud/glm-5.3-flash", thinking: "low", tab: "design", lane: "fast read-only code lookup on a cheap model. Ask: where is X defined, who calls Y, repo maps", available: true },
-  { key: "backend", persona: "backend-developer", model: "ollama-cloud/glm-5.3", thinking: "high", tab: "build", lane: "server-side code and its unit tests, protocol, lifecycle. Ask: server behaviour, message shapes, CLI wrappers", available: true },
+  { key: "backend", persona: "backend-developer", model: "ollama-cloud/glm-5.3-flash", thinking: "high", tab: "build", lane: "server-side code and its unit tests, protocol, lifecycle. Ask: server behaviour, message shapes, CLI wrappers", available: true },
   { key: "frontend", persona: "frontend-developer", model: SONNET, thinking: "high", tab: "build", lane: "client / UI code. Ask: client behaviour, UI state, layout", available: true },
   { key: "tests", persona: "test-engineer", model: "ollama-cloud/minimax-m3.1-flash", thinking: "medium", tab: "build", lane: "tests, harnesses, fixtures, test and deploy docs. Ask: how to test X, fixture questions", available: true },
+  { key: "senior", persona: "senior-developer", model: SONNET, thinking: "high", tab: "build", lane: "takes over tasks the main developer could not finish; fixes root causes. Ask: a stuck task handed over after two failed attempts", available: true },
   { key: "reviewer", persona: "code-reviewer", model: OPUS, thinking: "high", tab: "verify", lane: "code review of one diff (read-only). Ask: a scoped review", available: true },
   { key: "secrev", persona: "security-reviewer", model: OPUS, thinking: "high", tab: "verify", lane: "security review (read-only). Ask: a scoped opinion on a risky plan or diff", available: true },
   { key: "debugger", persona: "debugger", model: SONNET, thinking: "high", tab: "verify", lane: "root cause of failures and flakes. Ask: repros, why does this fail or flake", available: true },
@@ -76,7 +78,7 @@ export function makeTeamStub(opts: { roles?: StubRole[]; shape?: "plain" | "depl
   mkdirSync(join(dir, "templates"), { mode: 0o700 });
   mkdirSync(join(dir, "bin"), { mode: 0o700 });
   writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: the e2e never sources this\n", { mode: 0o600 });
-  writeFileSync(join(dir, "catalog.json"), JSON.stringify({ roles }), { mode: 0o600 });
+  writeFileSync(join(dir, "catalog.json"), JSON.stringify({ roles, lead: { model: LEAD_MODEL } }), { mode: 0o600 }); // [lc51] the catalogue carries the lead's default
   writeFileSync(join(dir, "mode"), "ok\n", { mode: 0o600 });
   const here = dirname(fileURLToPath(import.meta.url));
   copyFileSync(join(here, "stubs", "pi"), join(dir, "bin", "pi"));
@@ -130,6 +132,7 @@ function makeDeployedStub(roles: StubRole[]): TeamStub {
   mkdirSync(join(dir, "templates"), { mode: 0o700 });
   writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: never sourced\n", { mode: 0o600 });
   writeFileSync(join(dir, "DEPLOYED_FROM"), "from stub\n", { mode: 0o600 });
+  // the DEPLOYED shape keeps the old catalogue (no lead entry): its team start must not hand a model to the container's lead pi (the container e2e runs a pi without credentials)
   const catalog = JSON.stringify({ roles }).replace(/'/g, "'\\''");
   const body = `#!/usr/bin/env bash
 case "$1" in

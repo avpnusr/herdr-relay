@@ -1,74 +1,81 @@
-// The Team section of the New session dialog (start-team spec): three questions, a suggestion with a reason per role, and one chip per catalogue role. The suggestion is a proposal: every
-// available role stays tappable. Everything the catalogue says (key, model, lane) is rendered as TEXT NODES only; no markup, no style attribute. State lives in the dialog (memory only).
-import { useState } from "preact/hooks";
+// The Team section of the New session dialog [lc51]: three preset buttons, one checkbox row per catalogue role with its own model menu, and the lead's model. A preset is a start, the owner
+// then changes roles and models freely ("Custom"). Everything the catalogue says (key, lane, model ids) is rendered as TEXT NODES only; no markup, no style attribute. State lives in the dialog.
 import type { TeamRole } from "../../src/shared/team.ts";
-import type { Job, Length, Touch } from "../../src/shared/teamsuggest.ts";
-import { labelLines, modelLabel, pickedRoles, resetToSuggestion, rolesSummary, setAnswers, toggleRole, type PickerState } from "./team.ts";
+import { applyPreset, modelOptions, pickedRoles, presetOf, roleLabel, setModel, skippedByPreset, toggleRole, type Preset, type PickerState } from "./team.ts";
 
-const JOBS: [Job, string][] = [["new", "New project"], ["feature", "Add a feature"], ["fix", "Fix bugs"], ["cleanup", "Clean up"], ["review", "Review or research"]];
-const TOUCHES: [Touch, string][] = [["backend", "Backend"], ["ui", "UI"], ["data", "Data"], ["security", "Security-sensitive"], ["deploy", "Deploy"]];
-const LENGTHS: [Length, string][] = [["hours", "Hours"], ["days", "A day or two"], ["several", "Several days"]];
+const PRESET_LIST: readonly [Preset, string][] = [["small", "Small"], ["medium", "Medium"], ["full", "Full"]];
 
-export function TeamPicker({ catalog, state, onChange }: { catalog: readonly TeamRole[]; state: PickerState; onChange(next: PickerState): void }) {
-  const lines = labelLines(state, catalog);
-  const [manual, setManual] = useState<boolean | undefined>(); // the owner's own open/close wins over the default (open once a role was touched): a re-render never snaps the fold shut
-  const open = manual ?? state.touched;
-  const reasons = new Map((state.suggestion?.picks ?? []).map((p) => [p.key, p.reason]));
-  const toggleTouch = (t: Touch) => {
-    const has = state.answers.touches.includes(t);
-    onChange(setAnswers(state, { touches: has ? state.answers.touches.filter((x) => x !== t) : [...state.answers.touches, t] }, catalog));
-  };
+export interface TeamPickerProps {
+  catalog: readonly TeamRole[];
+  state: PickerState;
+  onChange(next: PickerState): void;
+  /** The allowed model ids; undefined or empty = an old server: no menus at all. */
+  models?: readonly string[];
+  /** The lead's default model; undefined = no lead menu. */
+  lead?: string;
+}
+
+export function TeamPicker({ catalog, state, onChange, models, lead }: TeamPickerProps) {
+  const list = models ?? [];
+  const menus = models !== undefined && models.length > 0;
+  const preset = presetOf(state, catalog);
+  const picked = pickedRoles(state, catalog);
+  const defs = { roles: catalog, lead };
+  const options = (def: string | undefined) => modelOptions(def, list); // the default first, always an option, even off the list
+  const chosen = (key: string, def: string | undefined): string | undefined => (Object.hasOwn(state.models, key) ? state.models[key] : def);
+  const skipped = preset !== undefined ? skippedByPreset(preset, catalog).map(roleLabel) : [];
+  const status = picked.length === 0 ? "Solo: no team picked." : preset === undefined ? `Custom: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.` : `${PRESET_LIST.find(([id]) => id === preset)![1]}: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.`;
   return (
     <div class="team-picker" data-testid="team-picker">
-      <fieldset class="team-group">
-        <legend>What is the job?</legend>
-        {JOBS.map(([id, text]) => (
-          <label key={id} class="team-choice">
-            <input type="radio" name="team-job" data-testid={`team-job-${id}`} checked={state.answers.job === id} onChange={() => onChange(setAnswers(state, { job: id }, catalog))} /> {text}
-          </label>
+      <div class="team-presets" role="group" aria-label="Team size">
+        {PRESET_LIST.map(([id, text]) => (
+          <button
+            key={id} type="button" class="team-preset" data-testid={`team-preset-${id}`} aria-pressed={preset === id ? "true" : "false"}
+            onClick={() => onChange(applyPreset(id, catalog))}
+          >{text}</button>
         ))}
-      </fieldset>
-      <fieldset class="team-group">
-        <legend>What does it touch?</legend>
-        {TOUCHES.map(([id, text]) => (
-          <label key={id} class="team-choice">
-            <input type="checkbox" data-testid={`team-touch-${id}`} checked={state.answers.touches.includes(id)} onChange={() => toggleTouch(id)} /> {text}
-          </label>
-        ))}
-      </fieldset>
-      <fieldset class="team-group">
-        <legend>How long?</legend>
-        {LENGTHS.map(([id, text]) => (
-          <label key={id} class="team-choice">
-            <input type="radio" name="team-length" data-testid={`team-length-${id}`} checked={state.answers.length === id} onChange={() => onChange(setAnswers(state, { length: id }, catalog))} /> {text}
-          </label>
-        ))}
-      </fieldset>
-      <p class="team-label" data-testid="team-label" role="status">
-        {lines.length === 0 ? "Answer the job and the length for a suggestion." : lines.map((l) => <span key={l} class="team-label-line">{l}</span>)}
+      </div>
+      <p class="team-status" data-testid="team-status" role="status">
+        {status}{skipped.length > 0 && ` Not offered by this server: ${skipped.join(", ")}.`}
       </p>
-      <details class="team-roles-fold" data-testid="team-roles-fold" open={open} onToggle={(e) => setManual((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary>{rolesSummary(pickedRoles(state, catalog))}</summary>
       <div class="team-roles" role="group" aria-label="Roles">
+        {menus && lead !== undefined && (
+          <div class="team-row team-row-lead">
+            <span class="team-row-pick"><span class="team-row-name">Lead</span> <span class="team-row-lane">plans and coordinates the team</span></span>
+            <select
+              class="team-model" data-testid="team-model-lead" aria-label="Model for the lead" value={chosen("lead", lead)}
+              onChange={(e) => onChange(setModel(state, "lead", (e.target as HTMLSelectElement).value, defs))}
+            >
+              {options(lead).map((m) => <option key={m} value={m}>{m}{m === lead ? " (default)" : ""}</option>)}
+            </select>
+          </div>
+        )}
         {catalog.map((r) => {
           const on = state.selected.includes(r.key) && r.available;
-          const why = on ? reasons.get(r.key) : undefined;
+          const def: string | undefined = r.model;
           return (
-            <button
-              key={r.key} type="button" class={`team-chip${r.available ? "" : " unavailable"}`} data-testid={`team-role-${r.key}`}
-              aria-pressed={on ? "true" : "false"} disabled={!r.available} aria-disabled={r.available ? "false" : "true"}
-              onClick={() => onChange(toggleRole(state, r.key, catalog))}
-            >
-              <span class="team-chip-head"><span class="team-chip-key">{r.key}</span> <span class="team-chip-model">{modelLabel(r.model)}</span></span>
-              <span class="team-chip-lane">{r.lane}</span>
-              {why !== undefined && <span class="team-chip-reason">{why}</span>}
-              {!r.available && <span class="team-chip-reason">not available on this server</span>}
-            </button>
+            <div key={r.key} class={`team-row${r.available ? "" : " unavailable"}`}>
+              <label class="team-row-pick">
+                <input type="checkbox" data-testid={`team-role-${r.key}`} checked={on} disabled={!r.available} onChange={() => onChange(toggleRole(state, r.key, catalog))} />
+                <span class="team-row-text">
+                  <span class="team-row-name">{roleLabel(r.key)}</span>
+                  {roleLabel(r.key) !== r.key && <span class="team-row-key">{r.key}</span>}
+                  <span class="team-row-lane">{r.lane}</span>
+                  {!r.available && <span class="team-row-note">not available on this server</span>}
+                </span>
+              </label>
+              {menus && (
+                <select
+                  class="team-model" data-testid={`team-model-${r.key}`} aria-label={`Model for ${roleLabel(r.key)}`} disabled={!on} value={chosen(r.key, def)}
+                  onChange={(e) => onChange(setModel(state, r.key, (e.target as HTMLSelectElement).value, defs))}
+                >
+                  {options(def).map((m) => <option key={m} value={m}>{m}{m === def ? " (default)" : ""}</option>)}
+                </select>
+              )}
+            </div>
           );
         })}
       </div>
-      </details>
-      <button type="button" class="team-reset" data-testid="team-reset" disabled={!state.touched} onClick={() => onChange(resetToSuggestion(state, catalog))}>Reset to suggestion</button>
     </div>
   );
 }

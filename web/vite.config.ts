@@ -1,13 +1,17 @@
 import { defineConfig } from "vite";
 import preact from "@preact/preset-vite";
+import { fileURLToPath } from "node:url";
+import { buildCommit, buildCommitPlugin } from "./buildcommit.ts";
+
+const commit = buildCommit(); // HEAD at build time, 7 hex; undefined when git fails
 
 // The built client lands in ../dist/web, which the Node server serves as its static root.
 export default defineConfig({
   root: "web",
   base: "./",
-  plugins: [preact()],
+  plugins: [preact(), buildCommitPlugin(fileURLToPath(new URL("../dist/build.json", import.meta.url)), commit)],
   // a fresh id per build: main.tsx registers sw.js with it, so every deploy installs a new worker
-  define: { __BUILD_ID__: JSON.stringify(String(Date.now())) },
+  define: { __BUILD_ID__: JSON.stringify(String(Date.now())), __BUILD_COMMIT__: JSON.stringify(commit ?? null) },
   build: { outDir: "../dist/web", emptyOutDir: true },
   server: {
     proxy: {

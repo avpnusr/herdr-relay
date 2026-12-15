@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { nowMs, setServerNow } from "./clock.ts";
 import {
   applyServerMsg, ideasHooks, settingsHooks, tabHooks, promptHooks, pushHooks, replayHooks, dismissProgress, finished, progress, sendDeleteSession, sendNewSession, sendStartSession, markStreamClosed, liveStreams, viewState, diffFollow, followable, setTransport, connection, lastError, nextSid, registerTerminal, resetOnLogout, sessions, sessionsLoaded, setConnection,
-  teamResult, teamCatalog, requestTeamCatalog, trees, unregisterTerminal, usage, UNKNOWN_USAGE, unwantTree, wantedSubs, wantTree, type TerminalHandle,
+  teamResult, teamCatalog, teamMeta, requestTeamCatalog, trees, unregisterTerminal, usage, UNKNOWN_USAGE, unwantTree, wantedSubs, wantTree, type TerminalHandle,
 } from "./store.ts";
 import type { SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { TEAM_WHY } from "../../src/shared/team.ts";
@@ -520,4 +520,50 @@ test("ideas: the push, ideas / ideas:<s> errors, down and logout reach ideasHook
   } finally {
     for (const k of Object.keys(ideasHooks)) delete (ideasHooks as Record<string, unknown>)[k];
   }
+});
+
+// ---- team models [lc51 T6] ----
+const M_OPUS = "claude-bridge/claude-opus-5-5";
+test("teamMeta: a catalogue answer WITHOUT models leaves models [] (feature detection: no menus, never send); with a clean list and lead it keeps both", () => {
+  assert.equal(teamMeta.get(), undefined);
+  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE] });
+  assert.deepEqual(teamMeta.get(), { models: [] });
+  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models: [M_OPUS, "ollama-cloud/glm-5.3"], lead: "claude-bridge/claude-sonnet-5-5" });
+  assert.deepEqual(teamMeta.get(), { models: [M_OPUS, "ollama-cloud/glm-5.3"], lead: "claude-bridge/claude-sonnet-5-5" });
+});
+
+test("teamMeta: hostile models (not an array, a bad id, 33 entries, non-strings) are dropped as a whole; a bad lead is dropped alone", () => {
+  const meta = (models: unknown, lead?: unknown) => { applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models, lead } as never); return teamMeta.get(); };
+  assert.deepEqual(meta("x"), { models: [] });
+  assert.deepEqual(meta({ 0: M_OPUS }), { models: [] });
+  assert.deepEqual(meta([M_OPUS, "a=b"]), { models: [] }, "one bad id drops the list");
+  assert.deepEqual(meta([M_OPUS, 3]), { models: [] });
+  assert.deepEqual(meta(Array.from({ length: 33 }, (_, i) => `m/x${i}`)), { models: [] });
+  assert.equal(meta(Array.from({ length: 32 }, (_, i) => `m/x${i}`))!.models.length, 32, "positive control: 32 is fine");
+  assert.deepEqual(meta([M_OPUS], "a b"), { models: [M_OPUS] }, "a bad lead is dropped, the list stays");
+  assert.deepEqual(meta([M_OPUS], 7), { models: [M_OPUS] });
+});
+
+test("teamMeta is cleared on logout like teamCatalog", () => {
+  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models: [M_OPUS] });
+  assert.ok(teamMeta.get() !== undefined);
+  resetOnLogout();
+  assert.equal(teamMeta.get(), undefined);
+});
+
+test("team models on the wire: none -> team:{roles} exactly as before; with models -> team:{roles, models}, container after team; Solo never carries models", () => {
+  const sent: unknown[] = [];
+  setTransport({ send: (m) => { sent.push(m); return true; } });
+  sendNewSession("a", "/x", ["backend"]);
+  sendNewSession("b", "/x", ["backend"], undefined, {});
+  sendNewSession("c", "/x", ["backend"], undefined, { backend: M_OPUS });
+  sendNewSession("d", "/x", ["backend"], true, { backend: M_OPUS, lead: M_OPUS });
+  sendNewSession("e", "/x", undefined, undefined, { backend: M_OPUS });
+  sendNewSession("f", "/x", [], true, { lead: M_OPUS });
+  assert.equal(JSON.stringify(sent[0]), '{"t":"session.new","name":"a","cwd":"/x","team":{"roles":["backend"]}}');
+  assert.equal(JSON.stringify(sent[1]), JSON.stringify(sent[0]).replace('"a"', '"b"'), "an empty models object is no models");
+  assert.equal(JSON.stringify(sent[2]), `{"t":"session.new","name":"c","cwd":"/x","team":{"roles":["backend"],"models":{"backend":"${M_OPUS}"}}}`);
+  assert.equal(JSON.stringify(sent[3]), `{"t":"session.new","name":"d","cwd":"/x","team":{"roles":["backend"],"models":{"backend":"${M_OPUS}","lead":"${M_OPUS}"}},"container":true}`);
+  assert.equal(JSON.stringify(sent[4]), '{"t":"session.new","name":"e","cwd":"/x"}');
+  assert.equal(JSON.stringify(sent[5]), '{"t":"session.new","name":"f","cwd":"/x","container":true}');
 });

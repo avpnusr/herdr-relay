@@ -27,7 +27,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { chooseTeam, cleanEnv, openSettingsTab, sleep, waitUntil } from "../tests/e2e/harness.ts";
+import { chooseTeam, cleanEnv, openSettingsTab, pickPreset, sleep, waitUntil } from "../tests/e2e/harness.ts";
 import { makeTeamStub, type TeamStub } from "../tests/e2e/teamstub.ts";
 import { appendIdeaLine, ensureIdeasDir, ideasDir } from "../src/server/ideasfile.ts";
 import { encodeEvent, type IdeaBy, type IdeaKind, type IdeaStatus } from "../src/shared/ideas.ts";
@@ -407,8 +407,8 @@ try {
   await shot(qr.page, "phone-quick-replies");
   await qr.ctx.close();
 
-  // 7) desktop: the New session dialog with a team (the answers set, the suggestion and the role chips), then the confirm screen; NEVER confirmed
-  const t = await open(1280, 2400, false, 1.5); // tall: the role list is capped at 40 % of the height, so all nine chips show only in a tall window
+  // 7) desktop: the New session dialog with a team (the preset chips, the rows with their model menus), then the confirm screen; NEVER confirmed
+  const t = await open(1280, 2400, false, 1.5); // tall: the ten rows (the lead + nine) show only in a tall window
   await t.page.goto(tabHash("shop", shop.tab));
   await cells(t.page, 4);
   await t.page.getByTestId("session-new").click();
@@ -417,11 +417,8 @@ try {
   await dlg.getByLabel("Start directory").fill("/home/demo/projects/webshop");
   await dlg.getByLabel("Session name").fill("webshop");
   await chooseTeam(dlg, "team-mode-team");
-  await chooseTeam(dlg, "team-job-feature");
-  for (const x of ["backend", "ui", "data", "security"]) await chooseTeam(dlg, `team-touch-${x}`);
-  await chooseTeam(dlg, "team-length-days");
-  await waitUntil("the suggestion", async () => /Suggested: Custom \(8 workers\)/.test(await dlg.getByTestId("team-label").innerText()));
-  // the role chips sit in a fold that is closed until a role is touched: the shot shows it closed (Roles (8): ...)
+  await pickPreset(dlg, "full"); // the Full preset: nine rows checked, the status says Full
+  // the shot shows the preset chips, the status and the rows with their model menus
   const tb = (await dlg.boundingBox())!;
   await shot(t.page, "team-dialog", { clip: { x: Math.max(0, tb.x - 32), y: Math.max(0, tb.y - 32), width: tb.width + 64, height: tb.height + 64 } });
   await dlg.getByTestId("new-session-submit").click(); // "Review team": the confirm screen. Start is never pressed.

@@ -64,10 +64,8 @@ test("PaneHeader.tsx [fix1]: while open, Escape is taken in the CAPTURE phase an
   assert.match(src, /const kb = e\.detail === 0; close\(\); p\.onZoom\(\); if \(kb\) menuBtn\.current\?\.focus\(\);/);
 });
 
-test("app.css [fix1]: an open pane menu is not clipped by the frame and its cell paints above the neighbours; the roles fold keeps its marker", () => {
+test("app.css [fix1]: an open pane menu is not clipped by the frame and its cell paints above the neighbours", () => {
   const css = read("app.css");
   assert.match(css, /\.term-frame:has\(\.pane-menu-body\)\s*{[^}]*overflow:\s*visible/);
   assert.match(css, /\.cell:has\(\.pane-menu-body\)\s*{[^}]*z-index:\s*5/);
-  assert.match(css, /\.team-roles-fold summary\s*{[^}]*display:\s*list-item/);
-  assert.doesNotMatch(css.match(/\.team-roles-fold summary\s*{[^}]*}/)?.[0] ?? "", /display:\s*flex/);
 });

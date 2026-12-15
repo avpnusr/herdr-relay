@@ -175,12 +175,20 @@ const makeRuntime = (o: {
  * run is the runner's answer (the lifecycle passes containers.execTeam), without one it
  * answers undefined (the host rows live in team-lifecycle.test.ts). */
 let takeSeq = 0; // [lc40] T5-FIX m4] the fake take tokens
-const makeTeamSvc = (o: { calls?: string[]; prepareRoles?: (r: readonly string[]) => string[]; takeOk?: boolean; startLate?: boolean } = {}): { svc: TeamService; calls: unknown[][] } => {
+const makeTeamSvc = (o: { calls?: string[]; prepareRoles?: (r: readonly string[]) => string[]; prepareModels?: (m: Record<string, string>) => Record<string, string> | undefined; takeOk?: boolean; startLate?: boolean } = {}): { svc: TeamService; calls: unknown[][] } => {
   const calls: unknown[][] = o.calls !== undefined ? (o.calls as unknown as unknown[][]) : [];
   const svc: TeamService = {
     enabled: () => true,
     catalog: async () => [],
-    prepare: async (roles) => { const out = o.prepareRoles !== undefined ? o.prepareRoles(roles) : [...roles]; calls.push(["prepare", [...roles]]); return { ok: true, roles: out }; },
+    leadModel: async () => undefined,
+    prepare: async (roles, models) => {
+      calls.push(["prepare", [...roles], models]);
+      const out = o.prepareRoles !== undefined ? o.prepareRoles(roles) : [...roles];
+      // models the real contract: deviations kept ONLY when a test says so (defaults stripped)
+      const dev = o.prepareModels !== undefined ? o.prepareModels(models ?? {}) : models;
+      const lead = (models ?? {})["lead"];
+      return { ok: true as const, roles: out, ...(dev !== undefined && Object.keys(dev).length > 0 ? { models: dev } : {}), ...(lead !== undefined ? { lead } : {}) };
+    },
     take: (fp) => { calls.push(["take", fp]); return o.takeOk !== false ? { fp, at: Date.now(), id: ++takeSeq } : undefined; },
     refund: (token) => { calls.push(["refund", token.fp]); },
     async start(x) {
@@ -220,7 +228,7 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; 
   const stopUnitCalls: string[] = [];
   const deleteCalls: string[] = [];
   const stopCalls: Array<[string, { root: string; dataDir: string } | undefined]> = [];
-  const agentCalls: Array<[string, string, { root: string; dataDir: string } | undefined]> = [];
+  const agentCalls: Array<[string, string, { root: string; dataDir: string } | undefined, string | undefined]> = [];
   const workspaceCalls: Array<[string, string, string, { root: string; dataDir: string } | undefined]> = [];
   const fl = {
     spawnFail: false, unitActive: true, registerOnSpawn: true,
@@ -264,9 +272,9 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; 
       if (fl.workspaceFail) throw new Error("failed");
       return { workspaceId: "w1", rootPane: "w1:p1" };
     },
-    agentStart: async (_bin: string, session: string, pane: string, _n?: string, _t?: number, _l?: string | undefined, reach?: { root: string; dataDir: string }) => {
+    agentStart: async (_bin: string, session: string, pane: string, _n?: string, _t?: number, _l?: string | undefined, reach?: { root: string; dataDir: string }, leadModel?: string) => {
       calls.push("agent");
-      agentCalls.push([session, pane, reach]);
+      agentCalls.push([session, pane, reach, leadModel]);
       await fl.agentHold;
       if (fl.agentFail) throw new Error(fl.agentFail);
     },
@@ -328,7 +336,7 @@ test("T7: a container new session: begin BEFORE spawn, the spawn carries the spe
   assert.ok(g.calls.includes("c-owns"), "the runtime's owns is the one consulted");
   assert.ok(!g.calls.includes("owns"), "the host /proc proof is never consulted for a container session");
   assert.deepEqual(g.workspaceCalls[0], ["webui-test-1", "/home/u/dev", "webui-test-1", { root: "/reach-root", dataDir: "/data" }]);
-  assert.deepEqual(g.agentCalls[0], ["webui-test-1", "w1:p1", { root: "/reach-root", dataDir: "/data" }]);
+  assert.deepEqual(g.agentCalls[0], ["webui-test-1", "w1:p1", { root: "/reach-root", dataDir: "/data" }, undefined]); // [lc51 t4b] no lead model on a solo/container-default start unless resolved
   assert.equal(rt.rec.failedCount, 0, "a success never calls failed()");
   assert.deepEqual(g.progress.map((x) => x.step), ["server", "workspace", "agent", "done"]);
 });
@@ -801,6 +809,47 @@ test("[lc40] T6 (a): team + container happy: progress to done, begin team: roles
   assert.equal(line.fields.container, 1, "the audit carries container: 1");
   assert.equal("cwd" in line.fields || "path" in line.fields || "dir" in line.fields, false, "no path in the audit line");
   assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "refund"), [], "no refund on the happy path");
+});
+
+test("[lc51] a CONTAINER team with a models deviation refuses model AFTER prepare (prep.models), still before take/begin; a default-equal only model is NOT refused", async () => {
+  const g = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
+  await assert.rejects(g.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", container: true, team: { roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } } }, g.P, "fp-1"), /bad_request/);
+  assert.equal(g.progress.at(-1)?.why, "model");
+  assert.equal(g.progress.at(-1)?.container, true, "the discriminator is set");
+  assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "prepare").length, 1, "prepare RAN (the check reads prep.models)");
+  assert.deepEqual(g.teamFake!.calls.filter((c) => c[0] === "take"), [], "still no budget");
+  assert.deepEqual(g.runtime!.rec.beginCalls, [], "begin never called");
+  assert.equal(g.spawnCalls.length, 0, "nothing spawned");
+  // a container request whose only model equals the default is stripped by prepare: NOT refused
+  const gDef = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls, prepareModels: (m) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== "vendor/custom-1")) }) });
+  const proj = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  try {
+    mkdirSync(join(proj, ".herdr-team"), { recursive: true });
+    writeFileSync(join(proj, ".herdr-team", "state.json"), "{}");
+    gDef.addDir(proj);
+    gDef.enterable.add(proj);
+    await gDef.finishDone("webui-test-1", gDef.lc.newSession({ name: "webui-test-1", cwd: proj, container: true, team: { roles: ["backend"], models: { backend: "vendor/custom-1" } } }, gDef.P, "fp-1"));
+  } finally {
+    rmSync(proj, { recursive: true, force: true, maxRetries: 5 });
+  }
+  assert.deepEqual(gDef.progress.at(-1)!.team, { started: 1, failed: [] }, "the default-equal model never reached a refusal");
+  assert.deepEqual(gDef.teamFake!.calls.filter((c) => c[0] === "take").length, 1);
+  // positive control: the same request WITHOUT models still works, the runner call is unchanged
+  const g2 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
+  const proj2 = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  try {
+    mkdirSync(join(proj2, ".herdr-team"), { recursive: true });
+    writeFileSync(join(proj2, ".herdr-team", "state.json"), "{}");
+    g2.addDir(proj2);
+    g2.enterable.add(proj2);
+    await g2.finishDone("webui-test-1", g2.lc.newSession({ name: "webui-test-1", cwd: proj2, container: true, team: { roles: ["explorer", "backend"] } }, g2.P, "fp-1"));
+  } finally {
+    rmSync(proj2, { recursive: true, force: true, maxRetries: 5 });
+  }
+  assert.deepEqual(g2.progress.map((x) => x.step), ["server", "workspace", "agent", "team", "done"]);
+  assert.deepEqual(g2.runtime!.rec.execTeamCalls, [{ name: "webui-test-1", roles: ["explorer", "backend"], deadlineMs: 55_000 }], "the runner call is unchanged (no models reach it)");
+  assert.ok(g2.agentCalls[0]![2] !== undefined, "the container reach arg is set");
+  assert.equal(g2.agentCalls[0]![3], undefined, "no catalogue lead in this fixture (an old script)");
 });
 
 test("[lc40] T6 (b): the pure name/path rules refuse a container team BEFORE any begin", async () => {

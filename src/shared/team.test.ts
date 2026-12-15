@@ -14,9 +14,13 @@ import {
   TEAM_EXTRA_MS,
   TEAM_MS, TEAM_MIN_MS, TEAM_KILL_MS, TEAM_GRACE_MS, TEAM_REFRESH_MS, TEAM_MARGIN_MS,
   TEAM_CEILING, TEAM_POST_RUN_MS,
+  TEAM_MODELS_MAX,
+  TEAM_ALLOWED_MODELS,
+  TEAM_WHY,
   validRoleKeys,
   validCatalogRoles,
   validTeamResult,
+  validTeamModels,
   teamRequestProblem,
 } from "./team.ts";
 
@@ -26,7 +30,16 @@ const role = (key: string, o: Partial<{ model: string; lane: string; available: 
 
 test("constants", () => {
   assert.equal(TEAM_ROLE_RE.source, "^[a-z][a-z0-9]{0,19}$");
-  assert.equal(TEAM_MAX_ROLES, 9);
+  assert.equal(TEAM_MAX_ROLES, 16, "[lc51] presets need up to 16 roles");
+  assert.equal(TEAM_MODELS_MAX, 17, "[lc51] 16 roles + the lead");
+  assert.deepEqual(TEAM_ALLOWED_MODELS, [
+    "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
+    "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
+    "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash",
+    "ollama-cloud/kimi-k3.1-pro",
+    "radius/glm-5.3-flash", "radius/glm-5.3", "radius/deepseek-v4.1-flash", "radius/kimi-k3.1-pro",
+  ], "[lc51] the exact built-in allowlist");
+  assert.equal(TEAM_WHY.indexOf("model"), TEAM_WHY.indexOf("rate") + 1, "model sits after rate");
   assert.equal(TEAM_NAME_MAX, 41);
   assert.equal(TEAM_PATH_RE.source, "^\\/[A-Za-z0-9._/@+:=,-]*$"); // a RegExp literal keeps the / escaped in .source
   assert.equal(TEAM_LANE_MAX, 200);
@@ -48,14 +61,23 @@ test("validRoleKeys: length before elements, pattern, no duplicates", () => {
   assert.deepEqual(validRoleKeys(["backend"]), ["backend"]);
   const nine = Array.from({ length: 9 }, (_, i) => `r${i}`);
   assert.deepEqual(validRoleKeys(nine), nine, "9 ok");
+  const ten = Array.from({ length: 10 }, (_, i) => `r${i}`);
+  assert.deepEqual(validRoleKeys(ten), ten, "[lc51] 10 ok (Full preset needs 9, cap is 16)");
+  const sixteen = Array.from({ length: 16 }, (_, i) => `r${i}`);
+  assert.deepEqual(validRoleKeys(sixteen), sixteen, "[lc51] 16 ok");
+  assert.equal(validRoleKeys(Array.from({ length: 17 }, (_, i) => `r${i}`)), undefined, "[lc51] 17 refused");
   assert.equal(validRoleKeys([]), undefined, "empty");
-  assert.equal(validRoleKeys(Array.from({ length: 10 }, (_, i) => `r${i}`)), undefined, "10");
-  assert.equal(validRoleKeys(Array.from({ length: 10 }, () => 5)), undefined, "10 non-strings refused by LENGTH before elements");
+  assert.equal(validRoleKeys(Array.from({ length: 10 }, () => 5)), undefined, "10 non-strings refused by the pattern");
   for (const bad of [["a", "a"], ["Backend"], ["1a"], ["a-b"], ["a;b"], ["$(x)"], ["-x"], ["a".repeat(21)], ["a\nb"], ["backend tests"], [""], [5], [null]]) {
     assert.equal(validRoleKeys(bad as unknown[]), undefined, JSON.stringify(bad));
   }
   assert.equal(validRoleKeys("backend" as unknown), undefined, "a string is not an array");
   assert.equal(validRoleKeys(null), undefined);
+});
+
+test("[lc51 t4b] the key 'lead' is reserved: a role key 'lead' is refused everywhere", () => {
+  assert.equal(validRoleKeys(["lead"]), undefined, "lead is the override key");
+  assert.deepEqual(validRoleKeys(["backend"]), ["backend"], "positive control: another key works");
 });
 
 test("validCatalogRoles: at most 16 before elements, exact keys, patterns, clean lanes", () => {
@@ -77,13 +99,15 @@ test("validCatalogRoles: at most 16 before elements, exact keys, patterns, clean
   assert.equal(validCatalogRoles([{ ...role("x"), model: "" }]), undefined, "an empty model");
 });
 
-test("validTeamResult: started 0..9, at most 9 unique role keys, reason in the enum, no extras", () => {
+test("validTeamResult: started 0..16, at most 16 unique role keys, reason in the enum, no extras", () => {
   assert.deepEqual(validTeamResult({ started: 3, failed: [] }), { started: 3, failed: [] });
   assert.deepEqual(validTeamResult({ started: 0, failed: ["a", "b"], reason: "timeout" }), { started: 0, failed: ["a", "b"], reason: "timeout" });
-  assert.equal(validTeamResult({ started: 10, failed: [] }), undefined, "started > 9");
+  assert.deepEqual(validTeamResult({ started: 10, failed: [] }), { started: 10, failed: [] }, "[lc51] 10 is a valid result now");
+  assert.deepEqual(validTeamResult({ started: 0, failed: Array.from({ length: 10 }, (_, i) => `r${i}`) }), { started: 0, failed: Array.from({ length: 10 }, (_, i) => `r${i}`) }, "[lc51] 10 failed keys are valid");
+  assert.equal(validTeamResult({ started: 17, failed: [] }), undefined, "[lc51] started 17 refused");
+  assert.equal(validTeamResult({ started: 0, failed: Array.from({ length: 17 }, (_, i) => `r${i}`) }), undefined, "[lc51] 17 failed keys refused");
   assert.equal(validTeamResult({ started: 1.5, failed: [] }), undefined, "non-integer started");
   assert.equal(validTeamResult({ started: -1, failed: [] }), undefined);
-  assert.equal(validTeamResult({ started: 0, failed: Array.from({ length: 10 }, (_, i) => `r${i}`) }), undefined, "10 failed");
   assert.equal(validTeamResult({ started: 0, failed: ["a", "a"] }), undefined, "duplicate failed keys");
   assert.equal(validTeamResult({ started: 0, failed: ["Evil"] }), undefined, "a bad key shape");
   assert.equal(validTeamResult({ started: 0, failed: [], reason: "nope" }), undefined, "reason outside the enum");
@@ -130,4 +154,34 @@ test("LANE_BAD also catches Zl/Zp and the word-joiner family (m8)", () => {
     assert.equal(validCatalogRoles([role("x", { lane: `a${bad}b` })]), undefined, `lane with U+${bad.codePointAt(0)!.toString(16)}`);
   }
   assert.deepEqual(validCatalogRoles([role("x", { lane: "a normal lane" })])!.map((r) => r.lane), ["a normal lane"]);
+});
+
+// --- [lc51] the model-override contract -----------------------------------------------------------
+
+test("[lc51 t4b] the catalogue refuses a role key 'lead'", () => {
+  assert.equal(validCatalogRoles([{ key: "lead", model: "m", lane: "l", available: true }]), undefined, "lead is the override key");
+  assert.equal(validCatalogRoles([{ key: "reviewer", model: "m", lane: "l", available: true }])?.length, 1, "positive control");
+});
+
+test("validTeamModels: shape only, key = lead or in roles, value matches TEAM_MODEL_RE", () => {
+  assert.deepEqual(validTeamModels({ lead: "claude-bridge/claude-opus-5-5" }, ["backend"]), { lead: "claude-bridge/claude-opus-5-5" });
+  assert.deepEqual(validTeamModels({ backend: "ollama-cloud/glm-5.3" }, ["backend"]), { backend: "ollama-cloud/glm-5.3" });
+  assert.equal(validTeamModels({ frontend: "x" }, ["backend"]), undefined, "a key outside roles");
+  for (const bad of ["a=b", "a,b", "-x", "a b", " a", "", "+x"]) {
+    assert.equal(validTeamModels({ backend: bad }, ["backend"]), undefined, `value ${JSON.stringify(bad)}`);
+  }
+  assert.equal(validTeamModels({}, ["backend"]), undefined, "empty object");
+  const names = (n: number): string[] => Array.from({ length: n }, (_, i) => `r${i}`);
+  const entries = (n: number): Record<string, string> => Object.fromEntries(names(n).map((k) => [k, "m"]));
+  assert.equal(validTeamModels(entries(18), names(18)), undefined, "18 entries: over the cap although every key is a role (positive control below)");
+  assert.deepEqual(validTeamModels(entries(17), names(17)), entries(17), "17 entries ok");
+  assert.equal(validTeamModels(5, ["backend"]), undefined, "not an object");
+  assert.equal(validTeamModels({ backend: 5 }, ["backend"]), undefined, "a number value");
+  assert.equal(validTeamModels({ backend: null }, ["backend"]), undefined, "a null value");
+  assert.equal(validTeamModels({ backend: ["m"] }, ["backend"]), undefined, "an array value");
+  // prototype keys are never own-enumerable in a JSON parse, but a hostile object may carry them: refuse
+  const proto = JSON.parse('{"__proto__": {"x": 1}}');
+  assert.equal(validTeamModels(proto, ["__proto__"]), undefined, "__proto__ is not lead and not a role key");
+  assert.equal(validTeamModels({ constructor: "x" }, ["backend"]), undefined, "constructor sits in the prototype");
+  assert.deepEqual(validTeamModels(JSON.parse('{"backend":"ollama-cloud/glm-5.3"}'), ["backend"]), { backend: "ollama-cloud/glm-5.3" }, "a plain JSON object still passes");
 });

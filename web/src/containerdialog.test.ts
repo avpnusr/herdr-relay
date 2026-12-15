@@ -50,25 +50,25 @@ test("dialog source: the checkbox is INSIDE a label (tap-size class), a text nod
 test("dialog source: the status is requested on mount; the submit passes the literal true ONLY when ticked, offered and enabled; without the tick onSubmit is called exactly as before", () => {
   assert.match(dialog, /requestContainersStatus\(\);/);
   assert.match(dialog, /const wantContainer = containerFlag\(container, cstatus\) === true;/, "the one shared rule");
-  assert.match(dialog, /\(c === true \? onSubmit\(n, d, r, true\) : onSubmit\(n, d, r\)\) === false/);
+  assert.match(dialog, /\(m !== undefined \? onSubmit\(n, d, r, c === true \? true : undefined, m\) : c === true \? onSubmit\(n, d, r, true\) : onSubmit\(n, d, r\)\) === false/, "without models the calls are today's, byte for byte");
   assert.match(dialog, /else send\(name, dir, undefined, wantContainer \? true : undefined\);/);
-  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container\);/, "the resolved-path resend keeps the choice");
-  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined\)\}>Start \{view\.agents\} agents/, "the team confirm start carries the container choice");
-  assert.match(dialog, /onSubmit\(name: string, cwd: string, roles\?: string\[\], container\?: true\)/);
+  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models\);/, "the resolved-path resend keeps the choice");
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, models\)\}>Start \{view\.agents\} agents/, "the team confirm start carries the container choice");
+  assert.match(dialog, /onSubmit\(name: string, cwd: string, roles\?: string\[\], container\?: true, models\?: Record<string, string>\)/);
 });
 
 test("dialog source: the team confirm screen shows the fixed container sentence (a text node) ONLY for team && wantContainer && confirming; confirmView is untouched", () => {
-  assert.match(dialog, /import \{ containerChoice, containerFlag, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText \} from "\.\/containers\.ts";/);
+  assert.match(dialog, /import \{ containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText \} from "\.\/containers\.ts";/);
   assert.match(dialog, /\{team && wantContainer && confirming && <p data-testid="team-container-confirm">\{teamContainerConfirmText\(view\.agents\)\}<\/p>\}/);
-  assert.match(dialog, /const view = confirming && team \? confirmView\(roles, Array\.isArray\(catalog\) \? catalog : \[\]\) : undefined;/);
+  assert.match(dialog, /const view = confirming && team \? confirmView\(roles, models, catalog \?\? \[\], listed \? meta\?\.lead : undefined\) : undefined;/);
 });
 
 test("dialog source: a failed container start shows the fixed WHY text (a text node); a team refusal keeps its own table; the generic code text is the fallback", () => {
-  assert.match(dialog, /\{\(entry\?\.container === true \? containerRefusalText\(entry\.why\) : teamRefusalText\(entry\?\.why\)\) \?\? codeText\(entry\?\.code\)\}/);
+  assert.match(dialog, /\{\(entry\?\.container === true \? \(containerRefusalText\(entry\.why\) \?\? \(entry\.why === "model" \? CONTAINER_MODEL_TEXT : teamRefusalText\(entry\.why\)\)\) : teamRefusalText\(entry\?\.why\)\) \?\? codeText\(entry\?\.code\)\}/, "a container team refused for a model never shows the generic or the single-model text");
 });
 
 test("the option is unreachable without the proxy: Shell sends container:true only when containerChoice says show AND not disabled, and asks for the status on every (re)connect", () => {
-  assert.match(shell, /onSubmit=\{\(n, d, r, c\) => sendNewSession\(n, d, r, containerFlag\(c === true, cstatus\)\)\}/, "Shell calls the one rule");
+  assert.match(shell, /onSubmit=\{\(n, d, r, c, m\) => sendNewSession\(n, d, r, containerFlag\(c === true, cstatus\), m\)\}/, "Shell calls the one rule");
   assert.match(shell, /useEffect\(\(\) => \{ if \(conn === "up"\) requestContainersStatus\(\); \}, \[conn\]\);/);
   assert.match(shell, /const cstatus = useSignal\(containersStatus\);/);
 });
@@ -100,4 +100,12 @@ test("CSS: one block, tokens only (no colour literal), tap-size on the checkbox 
   assert.deepEqual(colorLiterals(block), []);
   assert.match(block, /\.container-choice\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.doesNotMatch(block, /backdrop-filter|background-attachment/);
+});
+
+test("[lc51 T9a] dialog source: the model decision comes from modelsView(listed, wantContainer, ...); a container team passes NO models and NO lead to the picker and shows ONE hint (a text node)", () => {
+  assert.match(dialog, /const listed = teamOn && \(meta\?\.models\.length \?\? 0\) > 0;/);
+  assert.match(dialog, /const \{ menus, models, hint \} = modelsView\(listed, wantContainer, team, picker, catalog \?\? \[\]\);/);
+  assert.match(dialog, /models=\{menus \? meta!\.models : undefined\} lead=\{menus \? meta!\.lead : undefined\}/);
+  assert.match(dialog, /\{hint && <p class="hint" data-testid="team-container-models-hint">\{CONTAINER_MODEL_TEXT\}<\/p>\}/);
+  assert.doesNotMatch(dialog, /\sstyle=/);
 });

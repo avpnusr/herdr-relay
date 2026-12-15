@@ -2,79 +2,114 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TeamRole } from "../../src/shared/team.ts";
 import {
-  closeOnDone, confirmView, labelLines, resendArgs, modelFamily, modelLabel, pickedRoles, pickerInit, resetToSuggestion, rolesSummary, setAnswers, teamResultText, toggleRole,
+  PRESETS, applyPreset, closeOnDone, confirmView, modelFamily, modelLabel, modelOptions, modelsView, modelsToSend, pickedRoles, pickerInit, presetOf, resendArgs, roleLabel, setModel, skippedByPreset, teamResultText, toggleRole,
 } from "./team.ts";
 
 const role = (key: string, model: string, available = true): TeamRole => ({ key, model, lane: `${key} lane`, available });
-// the spec sketch catalogue: the models of the real table (explorer, backend and tests run on "other" models)
+const SONNET = "claude-bridge/claude-sonnet-5-5";
+const OPUS = "claude-bridge/claude-opus-5-5";
+// the real table of the script, senior included (catalogue order)
 const CAT: TeamRole[] = [
-  role("explorer", "ollama-cloud/glm-5.3-flash"), role("planner", "claude-bridge/claude-sonnet-5-5"), role("architect", "claude-bridge/claude-opus-5-5"),
-  role("backend", "ollama-cloud/glm-5.3"), role("frontend", "claude-bridge/claude-sonnet-5-5"), role("tests", "ollama-cloud/minimax-m3.1"),
-  role("reviewer", "claude-bridge/claude-opus-5-5"), role("secrev", "claude-bridge/claude-opus-5-5"), role("debugger", "ollama-cloud/glm-5.3-flash"),
+  role("explorer", "ollama-cloud/glm-5.3-flash"), role("planner", SONNET), role("architect", OPUS),
+  role("backend", "ollama-cloud/glm-5.3-flash"), role("senior", SONNET), role("frontend", SONNET), role("tests", "ollama-cloud/minimax-m3.1-flash"),
+  role("reviewer", OPUS), role("secrev", OPUS), role("debugger", "ollama-cloud/glm-5.3-flash"),
 ];
-const SKETCH = { job: "feature" as const, touches: ["backend", "ui", "data", "security"] as ("backend" | "ui" | "data" | "security")[], length: "days" as const };
+const NO_SENIOR = CAT.filter((r) => r.key !== "senior"); // an old script: no senior at all
+const DEFS = { roles: CAT, lead: SONNET };
+const sorted = (a: readonly string[]) => [...a].sort();
 
-test("pickerInit: nothing answered, nothing picked, not touched, no suggestion", () => {
-  assert.deepEqual(pickerInit(), { answers: { touches: [] }, selected: [], touched: false });
+test("the presets: the exact key lists; Full is today's nine and has no senior", () => {
+  assert.deepEqual(PRESETS.small, ["backend", "senior", "tests", "reviewer"]);
+  assert.deepEqual(PRESETS.medium, ["backend", "senior", "tests", "reviewer", "frontend", "secrev"]);
+  assert.deepEqual(PRESETS.full, ["architect", "planner", "explorer", "backend", "frontend", "tests", "reviewer", "secrev", "debugger"]);
+  assert.ok(!PRESETS.full.includes("senior"));
 });
 
-test("no suggestion until the job AND the length are set; touches may stay empty", () => {
-  let s = pickerInit();
-  s = setAnswers(s, { job: "feature" }, CAT);
-  assert.equal(s.suggestion, undefined);
-  assert.deepEqual(s.selected, []);
-  s = setAnswers(s, { length: "days" }, CAT);
-  assert.ok(s.suggestion !== undefined);
-  assert.deepEqual(s.selected, s.suggestion!.picks.map((p) => p.key), "untouched: the selection follows the suggestion");
-  assert.deepEqual(s.answers.touches, []);
+test("applyPreset selects the preset's roles with no model deviation; every preset is recognised as itself", () => {
+  for (const p of ["small", "medium", "full"] as const) {
+    const s = applyPreset(p, CAT);
+    assert.deepEqual(sorted(s.selected), sorted(PRESETS[p]), p);
+    assert.deepEqual(s.models, {});
+    assert.equal(presetOf(s, CAT), p);
+  }
+  assert.equal(applyPreset("full", CAT).selected.includes("senior"), false);
 });
 
-test("untouched: changing an answer changes the selection (the suggestion is recomputed)", () => {
-  let s = setAnswers(pickerInit(), { job: "feature", length: "days" }, CAT);
-  const before = s.selected;
-  s = setAnswers(s, { job: "fix", length: "hours" }, CAT);
-  assert.notDeepEqual(s.selected, before);
-  assert.deepEqual(s.selected, ["explorer", "backend", "tests"]);
-  s = setAnswers(s, { touches: ["ui"] }, CAT);
-  assert.ok(s.selected.includes("frontend"));
+test("a preset resets the models and the old selection", () => {
+  let s = toggleRole(pickerInit(), "debugger", CAT);
+  s = toggleRole(s, "tests", CAT);
+  s = setModel(s, "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS);
+  assert.deepEqual(s.models, { tests: "ollama-cloud/deepseek-v4.1-flash" }, "positive control: the override exists");
+  const p = applyPreset("small", CAT);
+  assert.deepEqual(p.models, {});
+  assert.ok(!p.selected.includes("debugger"));
 });
 
-test("after a toggle the selection never moves with the answers, but the NEW suggestion is available", () => {
-  let s = setAnswers(pickerInit(), { ...SKETCH }, CAT);
-  s = toggleRole(s, "debugger", CAT);
-  assert.equal(s.touched, true);
-  assert.ok(s.selected.includes("debugger"));
-  const mine = s.selected;
-  s = setAnswers(s, { job: "fix", length: "hours", touches: [] }, CAT);
-  assert.deepEqual(s.selected, mine, "the owner's selection is kept");
-  assert.deepEqual(s.suggestion!.picks.map((p) => p.key), ["explorer", "backend", "tests"], "the new suggestion is shown");
+test("unavailable roles are skipped; presetOf compares against the preset MINUS them (positive control: with senior available the same state is Custom)", () => {
+  const cat = CAT.map((r) => (r.key === "senior" ? { ...r, available: false } : r));
+  const s = applyPreset("small", cat);
+  assert.deepEqual(s.selected, ["backend", "tests", "reviewer"]);
+  assert.equal(presetOf(s, cat), "small");
+  assert.deepEqual(skippedByPreset("small", cat), ["senior"]);
+  assert.equal(presetOf(s, CAT), undefined, "senior IS available there, so three roles are no longer Small");
+  assert.deepEqual(skippedByPreset("small", CAT), []);
+  // a role the catalogue does not list at all is skipped the same way
+  assert.deepEqual(applyPreset("small", NO_SENIOR).selected, ["backend", "tests", "reviewer"]);
+  assert.deepEqual(skippedByPreset("small", NO_SENIOR), ["senior"]);
+  assert.equal(presetOf(applyPreset("small", NO_SENIOR), NO_SENIOR), "small");
+  assert.deepEqual(skippedByPreset("full", CAT), []);
 });
 
-test("resetToSuggestion restores the suggestion and clears `touched`", () => {
-  let s = setAnswers(pickerInit(), { ...SKETCH }, CAT);
-  const suggested = s.selected;
-  s = toggleRole(s, "explorer", CAT);
-  s = toggleRole(s, "debugger", CAT);
-  s = resetToSuggestion(s, CAT);
-  assert.deepEqual([s.selected, s.touched], [suggested, false]);
-  s = setAnswers(s, { job: "fix", length: "hours", touches: [] }, CAT);
-  assert.deepEqual(s.selected, ["explorer", "backend", "tests"], "following the suggestion again");
-  assert.deepEqual(resetToSuggestion(pickerInit(), CAT).selected, [], "no suggestion yet: reset empties the picks");
+test("presetOf: nothing picked, an extra role, a missing role or any model deviation is Custom", () => {
+  assert.equal(presetOf(pickerInit(), CAT), undefined);
+  const small = applyPreset("small", CAT);
+  assert.equal(presetOf(toggleRole(small, "debugger", CAT), CAT), undefined);
+  assert.equal(presetOf(toggleRole(small, "tests", CAT), CAT), undefined);
+  assert.equal(presetOf(setModel(small, "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS), CAT), undefined);
+  assert.equal(presetOf(setModel(small, "lead", OPUS, DEFS), CAT), undefined);
+  assert.equal(presetOf(small, CAT), "small", "positive control");
+  assert.equal(presetOf({ selected: ["ghost", ...small.selected], models: {} }, CAT), "small", "a key the catalogue does not have is not picked");
 });
 
-test("toggling an unavailable or unknown key does nothing (not even `touched`)", () => {
+test("setModel: a change keeps only the deviation; setting the default back removes it; the lead has its own key", () => {
+  let s = applyPreset("small", CAT);
+  assert.equal(modelsToSend(s, CAT), undefined, "no deviation: nothing to send");
+  s = setModel(s, "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS);
+  assert.deepEqual(modelsToSend(s, CAT), { tests: "ollama-cloud/deepseek-v4.1-flash" });
+  s = setModel(s, "lead", OPUS, DEFS);
+  assert.deepEqual(modelsToSend(s, CAT), { tests: "ollama-cloud/deepseek-v4.1-flash", lead: OPUS });
+  s = setModel(s, "tests", "ollama-cloud/minimax-m3.1-flash", DEFS); // the default again
+  s = setModel(s, "lead", SONNET, DEFS);
+  assert.deepEqual(s.models, {});
+  assert.equal(modelsToSend(s, CAT), undefined);
+});
+
+test("setModel refuses what cannot be a choice: unknown or unpicked key, a lead with no known default, a malformed id, prototype keys", () => {
+  const s = applyPreset("small", CAT);
+  for (const key of ["ghost", "frontend", "__proto__", "constructor", ""]) assert.equal(setModel(s, key, OPUS, DEFS), s, key);
+  assert.equal(setModel(s, "lead", OPUS, { roles: CAT }), s, "an old server: no lead default, no lead menu");
+  for (const bad of ["a=b", "a,b", "-x", "a b", "", "<b>x</b>"]) assert.equal(setModel(s, "backend", bad, DEFS), s, bad);
+  assert.deepEqual(setModel(s, "backend", OPUS, DEFS).models, { backend: OPUS }, "positive control");
+});
+
+test("toggleRole: an unavailable or unknown key returns the SAME object; unchecking drops that role's override", () => {
   const cat = CAT.map((r) => (r.key === "debugger" ? { ...r, available: false } : r));
-  const s = setAnswers(pickerInit(), { ...SKETCH }, cat);
-  for (const key of ["debugger", "nope", "__proto__", "constructor", ""]) assert.deepEqual(toggleRole(s, key, cat), s, key);
+  const s = applyPreset("small", cat);
+  for (const key of ["debugger", "nope", "__proto__", "constructor", ""]) assert.equal(toggleRole(s, key, cat), s, key);
+  let t = setModel(s, "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS);
+  t = setModel(t, "lead", OPUS, DEFS);
+  const off = toggleRole(t, "tests", cat);
+  assert.deepEqual(off.models, { lead: OPUS }, "the tester's override is gone, the lead's stays");
+  assert.ok(!off.selected.includes("tests"));
+  assert.deepEqual(toggleRole(off, "tests", cat).models, { lead: OPUS }, "checking it again does not bring the override back");
+  assert.ok(toggleRole(s, "frontend", CAT).selected.includes("frontend"), "positive control: a usable key is added");
 });
 
-test("a toggle removes a picked role and adds an unpicked one", () => {
-  let s = setAnswers(pickerInit(), { ...SKETCH }, CAT);
-  assert.ok(s.selected.includes("tests"));
-  s = toggleRole(s, "tests", CAT);
-  assert.ok(!s.selected.includes("tests"));
-  s = toggleRole(s, "tests", CAT);
-  assert.ok(s.selected.includes("tests"));
+test("modelsToSend: only the lead and picked roles, only real deviations, never a stale entry", () => {
+  const s = { selected: ["backend"], models: { backend: OPUS, tests: OPUS, lead: SONNET } };
+  assert.deepEqual(modelsToSend(s, CAT), { backend: OPUS, lead: SONNET }, "tests is not picked; the lead entry is kept as stored");
+  assert.equal(modelsToSend({ selected: ["backend"], models: { backend: "ollama-cloud/glm-5.3-flash" } }, CAT), undefined, "equal to the default is no deviation");
+  assert.equal(modelsToSend({ selected: ["backend"], models: { backend: OPUS } }, CAT.map((r) => (r.key === "backend" ? { ...r, available: false } : r))), undefined, "an unavailable role is not started");
 });
 
 test("pickedRoles: catalogue order, available only, [] = Solo", () => {
@@ -88,6 +123,55 @@ test("pickedRoles: catalogue order, available only, [] = Solo", () => {
   assert.deepEqual(pickedRoles({ ...s, selected: ["ghost", "explorer"] }, CAT), ["explorer"], "a key that is not in the catalogue is dropped");
 });
 
+test("roleLabel: the friendly map and the key as the fallback", () => {
+  assert.deepEqual(["backend", "tests", "senior", "reviewer", "secrev", "frontend"].map(roleLabel), ["Main developer", "Tester", "Senior developer", "Reviewer", "Security reviewer", "Frontend developer"]);
+  assert.deepEqual(["architect", "planner", "explorer", "debugger", "zzz", ""].map(roleLabel), ["architect", "planner", "explorer", "debugger", "zzz", ""]);
+  for (const k of ["__proto__", "constructor", "toString", "hasOwnProperty"]) assert.equal(roleLabel(k), k, k);
+});
+
+test("confirmView: the lead is counted (workers + 1), the exact text with the tally, 3 / 2 / 3 for the real table", () => {
+  const eight = ["explorer", "planner", "architect", "backend", "frontend", "tests", "reviewer", "secrev"];
+  const v = confirmView(eight, undefined, CAT);
+  assert.equal(v.agents, 9);
+  assert.equal(v.text, "Start 9 agents (the lead + 8 workers)? Models: Opus x3, Sonnet x2, other x3 (+ the lead). They cost money while they work.");
+});
+
+test("confirmView with ONE worker is singular", () => {
+  const v = confirmView(["backend"], undefined, CAT);
+  assert.equal(v.agents, 2);
+  assert.equal(v.text, "Start 2 agents (the lead + 1 worker)? Models: Opus x0, Sonnet x0, other x1 (+ the lead). They cost money while they work.");
+});
+
+test("confirmView: lines are '<label>: <model>' with the CHOSEN models, the lead first; the tally follows the choice", () => {
+  const roles = ["backend", "senior", "tests", "reviewer"];
+  const base = confirmView(roles, undefined, CAT, SONNET);
+  assert.deepEqual(base.lines, [`Lead: ${SONNET}`, "Main developer: ollama-cloud/glm-5.3-flash", `Senior developer: ${SONNET}`, "Tester: ollama-cloud/minimax-m3.1-flash", `Reviewer: ${OPUS}`]);
+  assert.match(base.text, /Opus x1, Sonnet x1, other x2/);
+  const v = confirmView(roles, { backend: OPUS, lead: OPUS }, CAT, SONNET);
+  assert.deepEqual(v.lines.slice(0, 2), [`Lead: ${OPUS}`, `Main developer: ${OPUS}`], "the lead's override wins over the default; so does the role's");
+  assert.match(v.text, /Opus x2, Sonnet x1, other x1/, "the tally counts the chosen models");
+  assert.equal(v.agents, 5);
+  assert.ok(!confirmView(roles, undefined, CAT).lines.some((l) => l.startsWith("Lead")), "an unknown lead model is not invented");
+});
+
+test("a model string is returned as plain text, never interpreted (no markup handling, no throw)", () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const v = confirmView(["backend"], { backend: evil }, CAT);
+  assert.equal(v.lines[0], `Main developer: ${evil}`);
+  assert.equal(modelFamily(evil), "other");
+});
+
+test("resendArgs keeps `models` for a team request (the choice survives 'Use this path'); none -> no key", () => {
+  const withM = resendArgs({ name: "crew", cwd: "/link", roles: ["backend", "tests"], models: { tests: "ollama-cloud/deepseek-v4.1-flash" } }, "/real/dir");
+  assert.deepEqual(withM, { ok: true, name: "crew", cwd: "/real/dir", roles: ["backend", "tests"], models: { tests: "ollama-cloud/deepseek-v4.1-flash" } });
+  const without = resendArgs({ name: "crew", cwd: "/link", roles: ["backend"], models: {} }, "/real/dir");
+  assert.equal("models" in without, false);
+  assert.equal("models" in resendArgs({ name: "crew", cwd: "/link", roles: ["backend"] }, "/real/dir"), false);
+  assert.equal("models" in resendArgs({ name: "solo", cwd: "/link", models: { backend: OPUS } }, "/real/dir"), false, "Solo never carries models");
+  const bad = resendArgs({ name: "crew", cwd: "/link", roles: ["backend"], models: { backend: OPUS } }, "/real/my dir");
+  assert.equal(bad.ok, false, "a bad path is still refused");
+});
+
 test("modelLabel is the last path segment; modelFamily matches opus / sonnet / other", () => {
   assert.equal(modelLabel("claude-bridge/claude-opus-5-5"), "claude-opus-5-5");
   assert.equal(modelLabel("ollama-cloud/glm-5.3-flash"), "glm-5.3-flash");
@@ -96,21 +180,6 @@ test("modelLabel is the last path segment; modelFamily matches opus / sonnet / o
   assert.equal(modelFamily("claude-bridge/claude-sonnet-5-5"), "sonnet");
   assert.equal(modelFamily("ollama-cloud/glm-5.3-flash"), "other");
   assert.equal(modelFamily("CLAUDE-OPUS"), "opus");
-});
-
-test("confirmView: the lead is counted (workers + 1), the exact text with the tally, 3 / 2 / 3 for the spec sketch", () => {
-  const eight = ["explorer", "planner", "architect", "backend", "frontend", "tests", "reviewer", "secrev"];
-  assert.deepEqual(confirmView(eight, CAT), {
-    agents: 9,
-    text: "Start 9 agents (the lead + 8 workers)? Models: Opus x3, Sonnet x2, other x3 (+ the lead). They cost money while they work.",
-  });
-});
-
-test("confirmView with ONE worker is singular", () => {
-  assert.deepEqual(confirmView(["backend"], CAT), {
-    agents: 2,
-    text: "Start 2 agents (the lead + 1 worker)? Models: Opus x0, Sonnet x0, other x1 (+ the lead). They cost money while they work.",
-  });
 });
 
 test("teamResultText: success, partial, each reason; the guidelines line is last and only when workers started; plain strings", () => {
@@ -135,20 +204,6 @@ test("teamResultText: success, partial, each reason; the guidelines line is last
   assert.ok(!teamResultText({ started: 0, failed: [] }).lines.some((l) => l.includes("lead-guidelines")));
 });
 
-test("labelLines: `Suggested: <label>` once there is a suggestion, `Your pick: <label>` once a chip was touched", () => {
-  let s = pickerInit();
-  assert.deepEqual(labelLines(s, CAT), []);
-  s = setAnswers(s, { ...SKETCH }, CAT);
-  assert.deepEqual(labelLines(s, CAT), ["Suggested: Custom (8 workers)"]);
-  s = toggleRole(s, "secrev", CAT);
-  assert.deepEqual(labelLines(s, CAT), ["Suggested: Custom (8 workers)", "Your pick: Custom (7 workers)"]);
-  const solo = toggleRole(pickerInit(), "tests", CAT);
-  assert.deepEqual(labelLines(solo, CAT), ["Your pick: Custom (1 worker)"]);
-  let none = setAnswers(pickerInit(), { job: "fix", length: "hours" }, CAT);
-  for (const k of ["explorer", "backend", "tests"]) none = toggleRole(none, k, CAT);
-  assert.equal(labelLines(none, CAT).at(-1), "Your pick: Solo", "all unticked: Solo");
-});
-
 test("closeOnDone: a team start never closes the dialog on done; Solo (no roles) does", () => {
   assert.equal(closeOnDone(undefined), true);
   assert.equal(closeOnDone([]), true);
@@ -169,8 +224,29 @@ test("resendArgs re-checks the TEAM path rule on the resolved path: a space is r
   assert.deepEqual(resendArgs({ name: "solo", cwd: "/link" }, "/real/my dir"), { ok: true, name: "solo", cwd: "/real/my dir" });
 });
 
-test("rolesSummary: the closed fold's one line [lc46 U5]", () => {
-  assert.equal(rolesSummary([]), "Roles (0)");
-  assert.equal(rolesSummary(["lead"]), "Roles (1): lead");
-  assert.equal(rolesSummary(["lead", "backend", "tests"]), "Roles (3): lead, backend, tests");
+test("modelOptions: the default comes FIRST, once, whether or not it is on the list; an unknown default is added; no default = the list", () => {
+  const list = [OPUS, SONNET, "ollama-cloud/glm-5.3"];
+  assert.deepEqual(modelOptions(SONNET, list), [SONNET, OPUS, "ollama-cloud/glm-5.3"], "on the list: moved to the front, not repeated");
+  assert.deepEqual(modelOptions(OPUS, list), [OPUS, SONNET, "ollama-cloud/glm-5.3"], "already first stays first");
+  assert.deepEqual(modelOptions("x/own-default", list), ["x/own-default", ...list], "off the list: added in front");
+  assert.deepEqual(modelOptions(undefined, list), list);
+  assert.deepEqual(list, [OPUS, SONNET, "ollama-cloud/glm-5.3"], "the input list is not changed");
+});
+
+test("modelsView: a container team has no menus, a hint and NO models even with a deviation picked; unticked again the menus and the models are back", () => {
+  let s = applyPreset("small", CAT);
+  s = setModel(s, "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS);
+  const free = modelsView(true, false, true, s, CAT);
+  assert.deepEqual(free, { menus: true, models: { tests: "ollama-cloud/deepseek-v4.1-flash" }, hint: false }, "positive control: without the container the deviation is sent");
+  const boxed = modelsView(true, true, true, s, CAT);
+  assert.deepEqual(boxed, { menus: false, models: undefined, hint: true });
+  assert.deepEqual(modelsView(true, false, true, s, CAT), free, "unticked again: the choice was kept in the picker and comes back");
+  assert.deepEqual(s.models, { tests: "ollama-cloud/deepseek-v4.1-flash" }, "ticking the box does not erase the owner's choice");
+});
+
+test("modelsView: no model list from the server (old server) = no menus, no models, no hint, container or not; Solo sends no models", () => {
+  const s = setModel(applyPreset("small", CAT), "tests", "ollama-cloud/deepseek-v4.1-flash", DEFS);
+  assert.deepEqual(modelsView(false, false, true, s, CAT), { menus: false, models: undefined, hint: false });
+  assert.deepEqual(modelsView(false, true, true, s, CAT), { menus: false, models: undefined, hint: false });
+  assert.deepEqual(modelsView(true, false, false, s, CAT), { menus: true, models: undefined, hint: false }, "no roles picked = Solo");
 });

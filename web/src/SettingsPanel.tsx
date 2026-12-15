@@ -13,11 +13,13 @@ import { setTermText, setUiText, TERM_TEXT_IDS, termText, UI_TEXT_IDS, uiText } 
 import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
 import { ChipGroup } from "./ChipGroup.tsx";
+import { DiagnosticsTab } from "./DiagnosticsTab.tsx";
 import { QuickRepliesEditor } from "./QuickRepliesEditor.tsx";
 import { flushQuick } from "./quickreplies.ts";
 import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl, QuotaSummaryLine } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
+import { TodayUsageControl } from "./TodayUsage.tsx";
 import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
@@ -197,7 +199,8 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
-  { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }, { id: "radius", title: "Radius", Control: RadiusUsageControl }] },
+  { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }, { id: "radius", title: "Radius", Control: RadiusUsageControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }] },
+  { id: "diagnostics", title: "Diagnostics", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 
 export function SettingsPanel() {

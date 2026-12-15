@@ -161,7 +161,7 @@ export function claudeChip(c: ClaudeUsage, nowMs: number): Chip | undefined {
 }
 
 /** Used percent of a credits plan: nothing to divide by without an allowance, and a top-up above it is not negative usage. */
-const creditsUsed = (o: { balanceUsd: number; allowanceUsd: number }): number => (o.allowanceUsd > 0 ? clampPct(((o.allowanceUsd - o.balanceUsd) * 100) / o.allowanceUsd) : 0);
+export const creditsUsed = (o: { balanceUsd: number; allowanceUsd: number }): number => (o.allowanceUsd > 0 ? clampPct(((o.allowanceUsd - o.balanceUsd) * 100) / o.allowanceUsd) : 0);
 
 export function ollamaChip(o: OllamaUsage, nowMs: number): Chip | undefined {
   switch (o.state) {

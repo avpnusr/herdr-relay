@@ -69,7 +69,7 @@ It may be the quota guard: it waits until the quota window is back instead of fa
 **Teams and containers**
 
 **What does "Team" do?**
-It starts a [lead agent](Home.md#agent-lead-and-worker) plus the workers you pick, after three questions and a suggestion. You confirm the number of agents first. See [New sessions and teams](New-sessions-and-teams.md).
+It starts a [lead agent](Home.md#agent-lead-and-worker) plus the workers you pick, after you pick a preset (Small, Medium or Full) and adjust roles and models. You confirm the number of agents first. See [New sessions and teams](New-sessions-and-teams.md).
 
 **Can a team run in a container?**
 Yes: tick **Run in a container** with a team picked. The lead and all workers share ONE container and its tokens, so they are one trust domain (a reviewer's verdict is not independent). It needs a rebuilt image and package tree. See [Container sessions: setup](Container-sessions-setup.md#teams-in-a-container-optional).

@@ -11,6 +11,27 @@ import { WebSocket } from "ws";
 import { initToken } from "./auth.ts";
 import { createServer, type Limits } from "./http.ts";
 import { createAudit } from "./audit.ts";
+import type { Diag } from "../shared/diag.ts";
+import type { DayUsage } from "../shared/usageday.ts";
+
+/** [lc50 T4] the fixture's fake today's-usage: a fixed GOOD DayUsage (sorted names, no paths). */
+export const fakeDay = (): DayUsage => ({
+  totalUsd: 1.25,
+  rows: [ { names: ["backend", "lead"], usd: 1 }, { names: ["frontend"], usd: 0.25 } ],
+  otherUsd: 0,
+  partial: false,
+});
+/** [lc49 T4] the fixture's fake diag collector: a fixed GOOD snapshot (all fields, 7-hex), no paths. */
+export const fakeDiag = (): Diag => ({
+  uptimeS: 63.5,
+  versions: { running: "aaa1111", checkout: "bbb2222", build: "ccc3333" },
+  disks: [ { id: "home", usedB: 12, freeB: 34, totalB: 56 }, { id: "root", usedB: 78, freeB: 90, totalB: 12 } ],
+  load5: 0.25,
+  cores: 8,
+  memFreeB: 512,
+  memTotalB: 4096,
+});
+
 import type { Hub, PromptGate, TabGate } from "./hub.ts";
 import { createSettingsStore, type SettingsStore } from "./settingsstore.ts";
 import { createUsageService, type UsageService } from "./usage.ts"; // SPIKE usage meters
@@ -283,7 +304,9 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string } } = {}) {
+export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+/** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
+/** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>; } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
   const token = initToken(authDir).plaintext!;
@@ -338,7 +361,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
   // the reply-picture store: the same wiring main.ts uses (the fixture's temp home and clock)
   const uploads = over.uploads ?? uploadStoreFor(dir, () => clock.t);
   // the team service: a disabled fake unless a test injects one
-  const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => undefined, refund: () => {}, start: async () => undefined };
+  const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, leadModel: async () => undefined, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => undefined, refund: () => {}, start: async () => undefined };
   const push = over.push ?? createPushService({
     store: pushStore,
     sender: fakePushSender,
@@ -353,6 +376,8 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     push, views, team, ideas, backgrounds, activity, uploads,
     ...(over.containers !== undefined ? { containers: over.containers } : {}), // [T17] the pass-through
     ...(over.conversation !== undefined ? { conversation: over.conversation } : {}), // [lc44] the pane.conversation pass-through
+    ...(over.diag !== undefined ? { diag: over.diag } : {}), // [lc49] the diag.get pass-through
+    ...(over.usageToday !== undefined ? { usageToday: over.usageToday } : {}), // [lc50] the usage.today pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

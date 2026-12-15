@@ -18,6 +18,7 @@
 **Stay informed**
 
 - [Usage and quota](Usage-and-quota.md)
+- [Diagnostics](Diagnostics.md)
 - [Notifications and activity](Notifications-and-activity.md)
 
 **Personalize**

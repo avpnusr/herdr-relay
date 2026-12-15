@@ -22,6 +22,12 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 4. The **Radius** meter shows the percent of the monthly plan credit used (for example 19 % for 21.64 of 114 USD). It is dimmed when its reading is older than 15 minutes, shows "radius key rejected", "radius busy" or "radius unavailable" when the poll has a problem, and is hidden while no Radius key is configured.
 5. Tap a meter to open **Settings > Quota**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
 
+**See which session used today's quota**
+
+1. Open **Settings > Quota**. The **Today by session** row shows the dollar total since midnight and one bar per herdr session with its share in whole percent. The shares always add up to exactly 100 %. A share that is not any running session's folder is listed as **Other**, always last.
+2. The numbers refresh on their own every 30 seconds while the Quota tab is open, and stop when you leave it or hide the page. Nothing is asked while the tab is closed.
+3. A word **incomplete** next to the total means the scan had to skip something (a very large file, too many files, an unreadable folder). The shares are then a lower bound.
+
 **Install the pi extensions (once, for Claude meter and guard)**
 
 1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It copies the guard and the usage exporter into `~/.pi/agent/extensions/`. Details and removal: [deploy/README.md](../../deploy/README.md).
@@ -124,6 +130,13 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 - **One alert per window.** The window has to end in the future and the reading has to be fresh: a reading older than 6 hours never alerts.
 - At most **3 usage alerts per hour**, and the same total budget as the other alerts. **Snooze and quiet hours apply** to them too.
 - After a restart of the service, a window that is still high can alert **once more**.
+
+**How "Today by session" is worked out**
+
+- **It is pi's own estimate.** The server reads the pi session files under `~/.pi/agent/sessions` and adds up the `cost` pi stored with each assistant reply since local midnight of the server. That is the *estimated cost at API prices*, for every provider together. It is **not a bill**: a Claude subscription, an Ollama plan and Radius credits are priced differently, and most of the tokens are cheap cache reads. Cost is used because it is the only fair common unit across providers.
+- **A folder belongs to a session through its panes.** Each pi file records the folder it was started in. A file counts for the herdr session that has a pane in that folder, or in a folder above it; the longest match wins. Two sessions with panes in the same folder share one row, with both names. Spend that matches no session is **Other**. A session that stopped earlier today keeps its share until midnight.
+- **It reads only what it should.** Files are opened read-only, never through a link, only when they belong to the service's own user and lie inside the sessions folder. Only session names and dollar amounts ever reach the browser, never a folder, a file name or any text from a conversation.
+- **It is cheap to ask.** One scan serves every open page, runs at most once every 5 seconds, and re-reads only what was added to a file since the last time.
 
 ## Settings
 

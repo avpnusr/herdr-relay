@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { CONTAINER_WHY, type ContainersStatus } from "../../src/shared/containers.ts";
-import { containerChoice, containerFlag, containerRefusalText, containersStatus, isContainerSession, requestContainersStatus, teamContainerConfirmText, validContainersStatus, WHY_TEXT } from "./containers.ts";
+import { containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalText, containersStatus, isContainerSession, requestContainersStatus, teamContainerConfirmText, validContainersStatus, WHY_TEXT } from "./containers.ts";
 import { GIT_TAMPER_TEXT } from "../../src/server/gitguard.ts";
 import { applyServerMsg, containersHooks, lastError, progress, resetOnLogout, sendNewSession, setTransport } from "./store.ts";
 
@@ -139,4 +139,10 @@ test("containerFlag: ONE rule for the literal true (the dialog and Shell use it)
 test("teamContainerConfirmText: the exact fixed sentence with the agent count", () => {
   assert.equal(teamContainerConfirmText(5), "5 agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists.");
   assert.equal(teamContainerConfirmText(2), "2 agents in one container; they share one Claude token and one Ollama key; project problems appear after the session exists.");
+});
+
+test("CONTAINER_MODEL_TEXT: the one fixed sentence for 'models cannot change in a container team'; it is NOT a WHY_TEXT token (that table mirrors CONTAINER_WHY exactly)", () => {
+  assert.equal(CONTAINER_MODEL_TEXT, "Models can't be changed for container teams yet.");
+  assert.equal(containerRefusalText("model"), undefined);
+  assert.ok(!("model" in WHY_TEXT));
 });

@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ROOT="$(dirname "$HERE")"
 FULL="$ROOT/herdr-team-full.sh"; SMALL="$ROOT/herdr-team-small.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/agents" "$TMP/proj" "$TMP/home"
-for p in architect planner explorer backend-developer frontend-developer test-engineer code-reviewer security-reviewer debugger; do echo "# $p" > "$TMP/agents/$p.md"; done
+for p in architect planner explorer backend-developer frontend-developer test-engineer code-reviewer security-reviewer debugger senior-developer; do echo "# $p" > "$TMP/agents/$p.md"; done
 export FAKE_HERDR_LOG="$TMP/herdr.log" FAKE_CWD="$TMP/proj" HERDR_TEAM_AGENTS_DIR="$TMP/agents" HOME="$TMP/home"
 REAL_GIT="$(command -v git)"; export REAL_GIT   # the fake git in tests/fakebin execs it
 export PATH="$HERE/fakebin:$PATH"
@@ -25,17 +25,17 @@ rcN()  { [ "$rc" != 0 ] && ok "$1" || bad "$1 (rc=0, wanted failure)"; }
 echo "# full plan"
 run "$FULL" plan --session T --dir "$TMP/proj"
 rc0 "full plan exits 0"
-cnt "full: 9 agent starts" 9 'agent start [a-z]+ --kind pi'
-for r in architect planner explorer backend frontend tests reviewer secrev debugger; do has "full: intercom name T.$r" "--name T.$r"; done
+cnt "full: 10 agent starts" 10 'agent start [a-z]+ --kind pi'
+for r in architect planner explorer backend frontend tests senior reviewer secrev debugger; do has "full: intercom name T.$r" "--name T.$r"; done
 cnt "full: 3 tabs created" 3 'tab create --workspace w1'
 for t in design build verify; do has "full: tab $t" "--label $t"; done
 cnt "full: 3 right splits" 3 'pane split .*--direction right'
-cnt "full: 3 down splits" 3 'pane split .*--direction down'
+cnt "full: 4 down splits (the build tab is a 2x2 with senior)" 4 'pane split .*--direction down'
 cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom'
-cnt "full: --provider-qualified models" 9 '--model (claude-bridge|ollama-cloud)/'
+cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
 has "full: backend model" "ollama-cloud/glm-5.3-flash"
 has "full: architect model" "claude-bridge/claude-opus-5-5"
-[ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 18 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
+[ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 20 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
 has "full: rendered protocol path" "$TMP/proj/.herdr-team/intercom-protocol.T.md"
 has "full: architect gets the left tall pane" "agent start architect --kind pi --pane <pane:design:1>"
@@ -146,16 +146,31 @@ rc0 "roles --json exits 0 with no session at all"
 [ ! -s "$FAKE_HERDR_LOG" ] && ok "roles --json makes no herdr call" || bad "roles --json called herdr: $(head -2 "$FAKE_HERDR_LOG")"
 RJ="$out"
 jq -e . >/dev/null 2>&1 <<<"$RJ" && ok "roles --json: stdout parses (stderr merged in)" || bad "roles --json is not JSON: ${RJ:0:200}"
-[ "$(jq -r '.roles | map(.key) | join(" ")' <<<"$RJ")" = "architect planner explorer backend frontend tests reviewer secrev debugger" ] && ok "roles --json: 9 roles in table order" || bad "role keys: $(jq -c '[.roles[].key]' <<<"$RJ")"
+[ "$(jq -r '.roles | map(.key) | join(" ")' <<<"$RJ")" = "architect planner explorer backend frontend tests senior reviewer secrev debugger" ] && ok "roles --json: 10 roles in table order" || bad "role keys: $(jq -c '[.roles[].key]' <<<"$RJ")"
 [ "$(jq -r '[.roles[] | keys | join(",")] | unique | join(";")' <<<"$RJ")" = "available,key,lane,model,persona,tab,thinking" ] && ok "roles --json: every entry has exactly the seven fields" || bad "fields: $(jq -c '[.roles[] | keys] | unique' <<<"$RJ")"
 [ "$(jq -r '[.roles[].available] | all' <<<"$RJ")" = true ] && ok "roles --json: all available with the test personas" || bad "available: $(jq -c '[.roles[].available]' <<<"$RJ")"
-[ "$(jq -r '[.roles[].tab] | join(" ")' <<<"$RJ")" = "design design design build build build verify verify verify" ] && ok "roles --json: tabs design x3, build x3, verify x3" || bad "tabs: $(jq -c '[.roles[].tab]' <<<"$RJ")"
+[ "$(jq -r '[.roles[].tab] | join(" ")' <<<"$RJ")" = "design design design build build build build verify verify verify" ] && ok "roles --json: tabs design x3, build x4, verify x3" || bad "tabs: $(jq -c '[.roles[].tab]' <<<"$RJ")"
 [ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/glm-5.3-flash" ] && ok "roles --json: backend model from the table" || bad "backend model"
 [ "$(jq -r '.roles[] | select(.key == "backend") | .persona' <<<"$RJ")" = "backend-developer" ] && ok "roles --json: persona name without .md" || bad "backend persona"
 [ "$(jq -r '.roles[] | select(.key == "architect") | .thinking' <<<"$RJ")" = "high" ] && ok "roles --json: thinking level" || bad "thinking"
 [ "$(jq -r '[.roles[] | select(.lane | type != "string" or length == 0)] | length' <<<"$RJ")" = 0 ] && ok "roles --json: every lane is a non-empty string" || bad "lane"
 HERDR_TEAM_MODEL_BACKEND="claude-bridge/x" run env -u HERDR_SESSION "$FULL" roles --json
 [ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$out")" = "claude-bridge/x" ] && ok "roles --json: HERDR_TEAM_MODEL_<ROLE> is honoured" || bad "env model override not in roles --json"
+# [lc51] the senior role and the lead entry
+[ "$(jq -r '.roles[] | select(.key == "senior") | [.persona,.model,.thinking,.tab] | join(" ")' <<<"$RJ")" = "senior-developer claude-bridge/claude-sonnet-5-5 high build" ] && ok "roles --json: senior row" || bad "senior row: $(jq -c '.roles[] | select(.key == "senior")' <<<"$RJ")"
+[ "$(jq -c '.lead' <<<"$RJ")" = '{"model":"claude-bridge/claude-sonnet-5-5"}' ] && ok "roles --json: lead entry carries the lead model" || bad "lead entry: $(jq -c '.lead' <<<"$RJ")"
+[ "$(jq -r 'keys | join(",")' <<<"$RJ")" = "lead,roles" ] && ok "roles --json: top-level keys are exactly roles and lead" || bad "top-level keys: $(jq -c 'keys' <<<"$RJ")"
+HERDR_TEAM_MODEL_LEAD="claude-bridge/claude-opus-5-5" run env -u HERDR_SESSION "$FULL" roles --json
+[ "$(jq -r '.lead.model' <<<"$out")" = "claude-bridge/claude-opus-5-5" ] && ok "roles --json: the lead entry follows HERDR_TEAM_MODEL_LEAD" || bad "lead env: $out"
+run "$FULL" plan --session T --dir "$TMP/proj" --roles backend,senior
+rc0 "plan --roles backend,senior exits 0"
+has "senior has an agent start line" "agent start senior --kind pi"
+has "senior gets its intercom name" "--name T.senior"
+has "senior model" "--model claude-bridge/claude-sonnet-5-5 --thinking high --name T.senior"
+run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=ollama-cloud/glm-5.3
+has "up --dry-run shows the overridden model in the plan" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
+run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend
+has "positive control: without --model the plan shows the table model" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
 mv "$TMP/agents/security-reviewer.md" "$TMP/agents/sr.bak"
 run env -u HERDR_SESSION "$FULL" roles --json
 rc0 "roles --json with a missing persona still exits 0"
@@ -163,7 +178,7 @@ rc0 "roles --json with a missing persona still exits 0"
 mv "$TMP/agents/sr.bak" "$TMP/agents/security-reviewer.md"
 env -u HERDR_SESSION "$FULL" roles --json >"$TMP/roles.out" 2>"$TMP/roles.err"
 [ ! -s "$TMP/roles.err" ] && ok "roles --json: stderr stays empty" || bad "roles --json wrote to stderr: $(head -c 200 "$TMP/roles.err")"
-[ "$(wc -l < "$TMP/roles.out")" = 1 ] && jq -e 'type == "object" and (keys == ["roles"])' "$TMP/roles.out" >/dev/null && ok "roles --json: exactly one JSON object on stdout" || bad "roles --json shape"
+[ "$(wc -l < "$TMP/roles.out")" = 1 ] && jq -e 'type == "object" and (keys == ["lead","roles"])' "$TMP/roles.out" >/dev/null && ok "roles --json: exactly one JSON object on stdout" || bad "roles --json shape"
 run env -u HERDR_SESSION "$FULL" roles;                              rcN "roles without --json is refused"
 run env -u HERDR_SESSION "$FULL" roles --json --session T;           rcN "roles --json --session is refused"
 run env -u HERDR_SESSION "$FULL" roles --json --dir /x;              rcN "roles --json --dir is refused"
@@ -221,8 +236,8 @@ hasnt "--roles 5: no verify tab" "--label verify"
 cnt "--roles 5: two tabs" 2 'tab create --workspace w1'
 cnt "--roles 5: 5 starts" 5 'agent start [a-z]+ --kind pi'
 run "$FULL" plan --session T --dir "$TMP/proj"; PLAIN="$out"
-run "$FULL" plan --session T --dir "$TMP/proj" --roles debugger,secrev,reviewer,tests,frontend,backend,explorer,planner,architect
-[ "$out" = "$PLAIN" ] && ok "--roles with all nine = the plain plan" || bad "--roles with all nine differs from the plain plan"
+run "$FULL" plan --session T --dir "$TMP/proj" --roles debugger,secrev,reviewer,senior,tests,frontend,backend,explorer,planner,architect
+[ "$out" = "$PLAIN" ] && ok "--roles with all ten = the plain plan" || bad "--roles with all ten differs from the plain plan"
 run "$SMALL" plan --session T --dir "$TMP/proj" --roles explorer,reviewer
 rc0 "small script: --roles subset exits 0"
 cnt "small --roles 2: 2 starts" 2 'agent start [a-z]+ --kind pi'
@@ -378,7 +393,7 @@ fx_new; sj '.roles.evil={pane:"w1:p2",tab_id:"w1:t2",terminal:"term_2"}'
 fxrun "$SMALL" status --session T --dir "$PROJ2"
 rcN "a role key outside the role table is refused"
 has "refusal names the key" "evil"
-fx_new; sj '.roles.builder.persona="/etc/passwd" | .roles.explorer.tools="" | .roles.explorer.model="x/y"'
+fx_new; sj '.roles.builder.persona="/etc/passwd" | .roles.explorer.tools=""'  # [lc51] a recorded model is now honoured (own test below); persona and tools never are
 fxrun "$SMALL" relaunch builder explorer --force --session T --dir "$PROJ2" --dry-run
 rc0 "persona/tools in state.json are ignored"
 hasnt "no persona from state.json" "/etc/passwd"
@@ -547,18 +562,111 @@ cnt "down closes exactly the 4 recorded panes" 4 '^closed [a-z]+ [(]'
 RF
 fxrun "$FULL" up --session T --dir "$PROJ2"
 rc0 "plain up (full) exits 0"
-[ "$(jq -c '.selected_roles | length' "$ST")" = 9 ] && ok "plain up records all nine in selected_roles" || bad "plain up selected_roles: $(jq -c .selected_roles "$ST")"
+[ "$(jq -c '.selected_roles | length' "$ST")" = 10 ] && ok "plain up records all ten in selected_roles" || bad "plain up selected_roles: $(jq -c .selected_roles "$ST")"
 sj 'del(.selected_roles)'
 fxrun "$FULL" up --session T --dir "$PROJ2"
 rc0 "plain up over an OLD state (no selected_roles) exits 0"
-cnt "old state: everything is skipped" 9 '^SKIP  '
+cnt "old state: everything is skipped" 10 '^SKIP  '
 fxrun "$FULL" up --session T --dir "$PROJ2" --roles explorer
 rcN "up --roles over an OLD state without selected_roles is refused"
 has "old state: run down first" "run 'down' first"
 nolog "old state: nothing changed" ' agent start | tab create '
 fxrun "$FULL" status --session T --dir "$PROJ2"
 rc0 "status over an OLD state exits 0 (full table)"
-cnt "old state: status lists the 9 roles" 9 '^(architect|planner|explorer|backend|frontend|tests|reviewer|secrev|debugger) '
+cnt "old state: status lists the 10 roles" 10 '^(architect|planner|explorer|backend|frontend|tests|senior|reviewer|secrev|debugger) '
+# [lc51] state.json records each role's model and relaunch reuses it
+RF
+fxrun "$FULL" up --session T --dir "$PROJ2" --roles backend,senior --model backend=ollama-cloud/glm-5.3
+rc0 "up with a model override exits 0"
+ST="$PROJ2/.herdr-team/state.json"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "state records the overridden model" || bad "state backend model: $(jq -c .roles "$ST")"
+[ "$(jq -r '.roles.senior.model' "$ST")" = "claude-bridge/claude-sonnet-5-5" ] && ok "state records the table model of a role without an override" || bad "state senior model: $(jq -c .roles.senior "$ST")"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
+rc0 "relaunch --dry-run exits 0"
+has "relaunch without --model reuses the recorded model" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run --model backend=ollama-cloud/glm-5.3-flash
+has "relaunch --model wins over the recorded one" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+sj '.roles.backend.model = "bad model;rm"'
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
+rc0 "relaunch with a malformed recorded model exits 0"
+has "a malformed recorded model falls back to the table model" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+sj 'del(.roles.backend.model)'
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
+has "an old state without a model falls back to the table model (positive control)" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+# [lc51 t2c] a state from before the senior role (no selected_roles, no senior pane) is a 9-role team: nothing may need senior-developer.md
+rm -f "$TMP/agents/senior-developer.md"
+sj 'del(.selected_roles) | del(.roles.senior)'
+fxrun "$FULL" up --session T --dir "$PROJ2" --dry-run
+rc0 "old 9-role state: plain up --dry-run exits 0 without the senior persona"
+hasnt "old 9-role state: up does not start senior" "agent start senior"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
+rc0 "old 9-role state: relaunch --dry-run exits 0 without the senior persona"
+has "old 9-role state: relaunch plans backend" "agent start backend --kind pi"
+fxrun "$FULL" status --session T --dir "$PROJ2"
+rc0 "old 9-role state: status exits 0 without the senior persona"
+hasnt "old 9-role state: status lists no senior row" "T.senior"
+fxrun "$FULL" up --session T --dir "$PROJ2" --dry-run --roles backend
+rcN "old 9-role state: up --roles is still refused (run down first)"
+# positive controls: a state that records senior needs its persona; a selection listing senior (no pane yet) starts it
+sj '.roles.senior = {pane:"w1:p4",tab_id:"w1:t2",terminal:"term_4"}'
+fxrun "$FULL" relaunch senior --session T --dir "$PROJ2" --dry-run
+rcN "recorded senior without its persona file: relaunch dies"
+has "...with the missing-persona message" "missing persona files"
+echo "# senior" > "$TMP/agents/senior-developer.md"
+fxrun "$FULL" relaunch senior --session T --dir "$PROJ2" --dry-run
+rc0 "recorded senior with its persona file: relaunch exits 0"
+# status shows the model the state recorded (valid only), else the table model
+sj 'del(.selected_roles) | .roles.backend.model = "ollama-cloud/glm-5.3"'
+fxrun "$FULL" status --session T --dir "$PROJ2"
+cnt "status shows the recorded model" 1 '^backend .*ollama-cloud/glm-5.3 '
+sj '.roles.backend.model = "bad model;rm"'
+fxrun "$FULL" status --session T --dir "$PROJ2"
+cnt "status: a malformed recorded model shows the table model" 1 '^backend .*ollama-cloud/glm-5.3-flash '
+sj 'del(.roles.backend.model)'
+fxrun "$FULL" status --session T --dir "$PROJ2"
+cnt "status: no recorded model shows the table model (positive control)" 1 '^backend .*ollama-cloud/glm-5.3-flash '
+sj '.roles = {} | .panes = [] | .tabs = [] | .selected_roles = ["senior"]'
+fxrun "$FULL" up --session T --dir "$PROJ2" --dry-run --roles senior
+rc0 "selected_roles listing senior (no pane yet): up --dry-run exits 0"
+has "...and senior is started" "agent start senior"
+fxrun "$FULL" down --session T --dir "$PROJ2" --yes
+
+# [lc51 t9b] relaunch --model records the model in state.json; a plain relaunch reuses it, status shows it
+RF
+fxrun "$FULL" up --session T --dir "$PROJ2" --roles backend,tests
+rc0 "t9b: up --roles backend,tests exits 0"
+ST="$PROJ2/.herdr-team/state.json"
+rm -f "$FD/agent/backend"   # the fake never ends a pi: a missing agent = a pi that already quit
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run --model backend=ollama-cloud/dry
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3-flash" ] && ok "relaunch --dry-run records nothing" || bad "dry-run recorded: $(jq -c .roles.backend "$ST")"
+fxrun env FAKE_FAIL_AGENT=backend "$FULL" relaunch backend --session T --dir "$PROJ2" --model backend=ollama-cloud/failed
+rcN "t9b: relaunch with a failing start fails"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3-flash" ] && ok "a failed start does not record the model" || bad "failed start recorded: $(jq -c .roles.backend "$ST")"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --model backend=ollama-cloud/glm-5.3
+rc0 "t9b: relaunch backend --model exits 0"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "relaunch --model records the model" || bad "not recorded: $(jq -c .roles.backend "$ST")"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --model backend='bad model;x'
+rcN "relaunch --model with a malformed model is refused"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "a refused model is not recorded" || bad "bad model recorded: $(jq -c .roles.backend "$ST")"
+rm -f "$FD/agent/backend"
+fxrun "$FULL" relaunch backend --session T --dir "$PROJ2"
+rc0 "t9b: plain relaunch exits 0"
+cnt "a plain relaunch starts with the recorded model" 1 '^OK    backend .* ollama-cloud/glm-5.3$'
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "positive control: a plain relaunch keeps the recorded model" || bad "plain relaunch changed it: $(jq -c .roles.backend "$ST")"
+[ "$(jq -r '.roles.tests.model' "$ST")" = "ollama-cloud/minimax-m3.1-flash" ] && ok "the other role keeps its own model" || bad "tests model: $(jq -c .roles.tests "$ST")"
+fxrun "$FULL" status --session T --dir "$PROJ2"
+cnt "status prints the relaunched model" 1 '^backend .*ollama-cloud/glm-5.3 '
+fxrun "$FULL" down --session T --dir "$PROJ2" --yes
+
+# [lc51 t2c] a role key `lead` in the table is refused (the lead is not a worker row)
+sed 's/"architect|architect|/"lead|architect|/' "$FULL" > "$ROOT/.leadtab.tmp.sh"; chmod +x "$ROOT/.leadtab.tmp.sh"
+run env -u HERDR_SESSION "$ROOT/.leadtab.tmp.sh" roles --json
+rcN "a table with a role named lead is refused"
+has "the refusal names lead" "lead"
+rm -f "$ROOT/.leadtab.tmp.sh"
+run env -u HERDR_SESSION "$FULL" roles --json
+rc0 "positive control: the real table is accepted"
+
 # a team created with --rename keeps working with its recorded selection
 RF
 fxrun "$FULL" up --session T --dir "$PROJ2" --rename backend=maker

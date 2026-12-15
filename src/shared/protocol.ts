@@ -2,7 +2,7 @@ import { isPaneId, isSessionName, isTabId } from "../server/ids.ts";
 import { isAuth, isEndpointShape, isP256dh } from "./push.ts";
 import { GEN_RE, PROMPT_RAW_MAX } from "./prompt.ts";
 import { RENAME_NEEDS_FROM, TAB_LABEL_RAW_MAX } from "./tablabel.ts";
-import { teamRequestProblem, validRoleKeys, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import { teamRequestProblem, validRoleKeys, validTeamModels, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
 import type { ContainersStatus } from "./containers.ts";
 import type { ContainerWhy } from "./containers.ts";
 import {
@@ -12,6 +12,8 @@ import {
 import { type Settings, MAX_SETTING_VALUE_CHARS, validPut, validSessionOrder, type PutKey, type PutValues } from "./settings.ts";
 import type { Usage } from "./usage.ts";
 import type { ActivityEvent } from "./activity.ts";
+import type { Diag } from "./diag.ts";
+import type { DayUsage } from "./usageday.ts";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -101,6 +103,8 @@ export type ClientMsg =
   | { t: "activity.sub" } // activity feed spec: answered with a head at once, ONE listener per connection
   | { t: "activity.list" } // the view's ask: answered from memory
   | { t: "activity.clear" } // [lc48] the ONE write message of the feed: empties the log (login + the activity.list 4/s window)
+  | { t: "diag.get" } // [lc49] the Diagnostics tab's snapshot ask: read-only, its own 4/s window (answer: diag)
+  | { t: "usage.today" } // [lc50] the Quota tab's "today by session" ask: read-only, its own 4/s window (answer: usage.day)
   | { t: "push.sub"; endpoint?: string }
   | { t: "push.add"; endpoint: string; p256dh: string; auth: string }
   | { t: "push.remove" | "push.test"; endpoint: string }
@@ -139,10 +143,12 @@ export type ServerMsg =
   | { t: "pane.conversation"; session: string; pane: string; text: string; truncated: boolean; version: string } // deep history [lc44]
   | { t: "pane.conversation"; session: string; pane: string; same: true; version: string }
   | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
-  | { t: "team.catalog"; roles: TeamRole[] | null }
+  | { t: "team.catalog"; roles: TeamRole[] | null; models?: string[]; lead?: string } // [lc51] the catalogue tells the built-in list
   | { t: "settings"; settings: Settings }
   | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
   | { t: "activity"; events: ActivityEvent[]; newest: number }
+  | { t: "usage.day"; day: DayUsage } // [lc50] today's spend per session: names and dollars only
+  | { t: "diag"; diag: Diag } // [lc49] the snapshot the Diagnostics tab renders; nothing but the Diag itself
   | { t: "containers"; status: ContainersStatus } // [lc35 T18] the status answer + the push // the last ACTIVITY_LIST events ascending, built from memory
   | { t: "usage"; usage: Usage; serverNow?: number } // [lc39] serverNow = the server clock (epoch ms) at send time, so a client with a wrong device clock can correct itself
   | { t: "push.state"; available: boolean; publicKey?: string; subscribed: boolean }
@@ -239,13 +245,20 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (typeof m.team !== "object" || m.team === null || Array.isArray(m.team)) return undefined;
       {
         const team = m.team as Record<string, unknown>;
-        if (Object.keys(team).length !== 1 || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles"])
+        const tk = Object.keys(team);
+        if (tk.some((k) => k !== "roles" && k !== "models") || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles","models"?])
         const roles = validRoleKeys(team.roles);
         if (roles === undefined) return undefined;
+        // [lc51] optional model overrides; {} and bad shapes refuse the WHOLE message, never silently dropped
+        let models: Record<string, string> | undefined;
+        if (tk.includes("models")) {
+          models = validTeamModels(team.models, roles);
+          if (models === undefined) return undefined;
+        }
         if (teamRequestProblem(m.name, m.cwd) !== undefined) return undefined; // the team-only name/path rule
         return container === true
-          ? { t: "session.new", name: m.name, cwd: m.cwd, team: { roles }, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
-          : { t: "session.new", name: m.name, cwd: m.cwd, team: { roles } };
+          ? { t: "session.new", name: m.name, cwd: m.cwd, team: models === undefined ? { roles } : { roles, models }, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
+          : { t: "session.new", name: m.name, cwd: m.cwd, team: models === undefined ? { roles } : { roles, models } };
       }
     case "team.catalog":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
@@ -303,6 +316,12 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
     case "activity.clear":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "activity.clear" };
+    case "usage.today":
+      if (!hasOnlyKeys(m, ["t"])) return undefined; // read-only ask: only the type, no extras (a malformed one maps to ref 'usage.today' in the ws handler)
+      return { t: "usage.today" };
+    case "diag.get":
+      if (!hasOnlyKeys(m, ["t"])) return undefined; // read-only ask: only the type, no extras (a malformed one maps to ref 'diag' in the ws handler)
+      return { t: "diag.get" };
     case "settings.set":
       if (!hasOnlyKeys(m, ["t", "key", "value"])) return undefined; // strict: no extra fields
       if (!isStr(m.key) || !isStr(m.value)) return undefined;

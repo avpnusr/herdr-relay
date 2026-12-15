@@ -22,6 +22,10 @@ Workers that can run commands and write files (every role without the read-only 
 
 **Read-only roles** (the ones that only have `read, grep, find, ls, intercom`) cannot write the board or a report file. They report ONLY by `intercom send` to `{S}.lead`, with the findings in the message (file:line, evidence, smallest fix, verdict); the lead records it on the board. Keep it compact and complete: the lead cannot ask your tools for more.
 
+## Escalation
+- After **two failed attempts at the same task** (the tests are still red, or the reviewer rejected it twice), stop retrying. If the team has a senior (`{S}.senior`), `send` it the task with what you tried and the exact error, tell `{S}.lead` in one line, and wait: the senior takes the task over and reports to the lead. If there is no senior, tell `{S}.lead` instead.
+- The senior does not escalate further; it tells the lead what it knows and what it needs.
+
 ## Talking to peers
 - **Ask the owner directly** when you need a fact from another lane (a message shape, a fixture, why code behaves this way, a repro). Make the message self-contained (file:line, what you tried, the exact question). One `ask` at a time; the default timeout is 10 minutes, so for anything slower `send` and carry on with other work.
 - **Hand findings to the owner, copy the lead.** Review finding or bug in someone else's lane: `send` it to that worker with file:line and a repro, and a one-line copy to `{S}.lead`. Never edit files outside your lane; never "just fix" a peer's code.

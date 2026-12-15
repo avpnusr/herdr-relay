@@ -93,8 +93,23 @@ the data the app stores:
   terminal text.
 - **Containers.** It can create container sessions within your `roots`, the forbidden-folder rules and the cap. It cannot change mounts, the image,
   limits or the allowlist: those live in `config.json` only.
+- **Diagnostics.** It can ask for a health snapshot (the Settings > Diagnostics tab, its own window of at most 4 asks per second, next to the activity
+  feed's - the server answers an over-ask with one limit error). The answer carries only fixed words, integers and the four 7-character commit ids of the
+  codebase: uptime, free/total bytes of each distinct filesystem, load average, memory, and the service is asked at most once per second across all
+  browsers. Never a path, a hostname or a user name. The commit ids are read hardened: `.git` and ref files cannot be links or FIFOs, sizes are capped,
+  only a well-formed `refs/…` ref with a 40-hex id counts, and only the first 7 hex characters of a validated id ever leave. The build id file
+  (`dist/build.json`) sits one level above the served web directory; note that the same id is **also baked into the web bundle itself**, which is served
+  without a login - see [Known limits](Known-limits-and-untested-cases.md). [Diagnostics](Diagnostics.md).
 
 **What to do:** press **Log out all browsers** in the sidebar, then run `rotate` and restart the service, then check the `token_fingerprint` line.
+
+## Today by session
+
+The Quota tab's *Today by session* row makes the server read pi's session files (`~/.pi/agent/sessions`) on demand. The reader only opens regular `.jsonl` files that belong to the service's user, never follows a link, checks that the real path stays inside the sessions folder, caps the number of files, folders, line length and bytes read per scan, and treats every byte of a file as hostile (a broken line is skipped and the tab says *incomplete*). The answer to the browser carries session names (from herdr) and dollar amounts only: no path, no file name, no conversation text. A folder written into a file can only decide which of your own sessions a cost is shown under, or *Other*. Container sessions are never matched. The ask is read-only, has its own 4-per-second limit and needs the same login as everything else.
+
+## Team models
+
+A team start can carry a model choice per role and for the lead. The browser sends only ids that match a strict pattern (letters, digits and `. _ : / @ + -`, no spaces, no `=`, no `,`, no leading dash), only for the lead or a role it picked, at most 17. The server then checks each against a built-in list (plus the role's own default) **before** it takes the start budget or creates a unit; a stranger refuses the whole start with a bare code. Accepted ids reach the team script and herdr as single argument elements, never through a shell. The audit line names the changed ids and nothing else. The persona file for the senior developer is installed by the deploy script with mode 0644 and only if it is absent; the persona trust check (owner, no group or world write) stays.
 
 ## Push notifications and privacy
 

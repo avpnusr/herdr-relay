@@ -1,6 +1,6 @@
 # New sessions and teams
 
-> Start, stop and delete herdr sessions from the browser, and start a whole team of agents with three questions.
+> Start, stop and delete herdr sessions from the browser, and start a whole team of agents from a preset.
 
 ## What it is
 
@@ -26,13 +26,13 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 **Start a team**
 
 1. Open **new**. If the server has a team script set up, the dialog has a **Team** choice with **Solo** and **Team**.
-2. Choose **Team**. The app asks three questions, each as one compact row of chips: what the job is, what it touches and how long it takes.
-3. It proposes roles, each with the reason it was suggested, in a **Roles (n): ...** fold under the questions. The fold is closed until you tap a role chip; from then on it stays open. Tap a chip to add or remove a role. **Reset to suggestion** puts the proposal back.
-4. Tap **Review team**. A confirm screen names the number of agents (the workers **plus the lead**) and the models they use. Tap **Start N agents** or **Back**.
+2. Choose **Team** and tap a preset: **Small**, **Medium** or **Full**. The preset ticks its roles and puts every role on its default model.
+3. Then change what you like. Every role is one row with a checkbox, a short description and its own **model menu**; the **Lead** has a model menu too. Roles and models are independent: untick a role, pick another model for a role, add a role the preset left out. The line under the presets says **Small: 4 workers.**, or **Custom: N workers.** once your choice matches no preset.
+4. Tap **Review team**. A confirm screen names the number of agents (the workers **plus the lead**) and lists every role with the model it will use. Tap **Start N agents** or **Back**.
 5. The dialog shows the steps, now with **starting the team**. When it finishes a result panel says what happened. **Open session** takes you there.
 6. Ask the lead to read `.herdr-team/lead-guidelines.md`; the result panel says so. Nothing is typed into the lead for you. The workers get their task from the team script.
 
-![The new session dialog with the Team choice: the three questions as chip rows, the suggestion line and the closed Roles fold](../screenshots/team-dialog.png)
+![The new session dialog with the Team choice: the three presets, the status line and one row per role with its model menu](../screenshots/team-dialog.png)
 
 ![The confirm screen: the number of agents, the model tally, the role list and the Back and Start buttons](../screenshots/team-confirm.png)
 
@@ -49,22 +49,21 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 
 **Teams**
 
-- **Roles and when they are suggested** (the roles your team script offers today):
+- **The presets** (the roles your team script offers today; the lead is always on):
 
-| Role | Suggested when |
+| Preset | Workers |
 |---|---|
-| architect | a new project, several days, or three areas touched |
-| planner | a new project, a feature or a cleanup that lasts more than hours |
-| explorer | everything but a new project |
-| frontend | the job touches the UI |
-| backend | the job touches the backend, the data or the deploy; otherwise it builds something |
-| tests | everything but a review |
-| reviewer | everything but a short bug fix |
-| secrev | the job is security-sensitive, or it is a new project that deploys |
-| debugger | a bug fix that lasts more than hours |
+| **Small** | main developer (`backend`, GLM 5.3 flash), senior developer (Sonnet 5.5), tester (`tests`, minimax-m3.1-flash), reviewer (Opus 5.5) |
+| **Medium** | Small plus the frontend developer (Sonnet 5.5) and the security reviewer (`secrev`, Opus 5.5) |
+| **Full** | the nine roles: architect, planner, explorer, backend, frontend, tests, reviewer, secrev, debugger (no senior; you can still tick it) |
 
-- A **review** keeps only the explorer, the reviewer, the security review (when the job is security-sensitive) and the architect (when it lasts several days). A role the server cannot offer is grayed out and never suggested.
-- **The size label** counts the workers: **Solo** (nothing picked), **Small** (exactly explorer, backend, tests and reviewer), **Full** (all nine roles) or **Custom (N workers)**.
+  A role the server cannot offer is grayed out ("not available on this server"); a preset skips it and the status line says so.
+- **The senior developer** is a role of its own, in any team. The protocol tells the main developer and the frontend developer: after **two failed attempts at the same task** (tests still red, or the reviewer rejected it twice), hand the task to the senior over intercom with what was tried and the error, and tell the lead. The senior takes it over and does not escalate further. With no senior in the team they tell the lead. This is a rule in the team's protocol text, not something the server enforces.
+- **Models.** Each menu offers a fixed list of models: Claude Sonnet 5.5 and Opus 5.5, GLM 5.3 and GLM 5.3 flash, minimax-m3.1-flash, deepseek-v4.1-flash and kimi-k3.1-pro (also under the `radius/` provider where there is one). A role's default is always allowed. The server checks every choice against that list before anything starts; an unknown model refuses the whole start with "That model is not available". The browser sends only the choices that differ from the defaults.
+- **The lead's model.** Every team start now starts the lead on the catalogue's lead model (Sonnet 5.5), or on the one you pick. A Solo start is unchanged.
+- **Relaunch keeps your models.** The script records each role's model when the team starts, and `relaunch` reuses it unless you pass `--model`.
+- **Containers.** A team in a container uses the preset's default models; changing a model there is refused for now.
+- **An older server.** If the server app is older (no model list in its answer), the model menus are hidden and only roles are sent. An older team script only lacks the lead's row and the senior role (the senior is then grayed out). Update the server first, then run `scripts/deploy-team-setup.sh` (it also installs the senior persona into `~/.pi/agent/agents/` when it is not there yet; an existing file is never overwritten).
 - **Limits.** At most **3 team starts per hour** for one login and **6 per hour** over the whole server. The agent cap counts the agents already running on the host plus the new team and its lead; the default cap is 30 (`teamAgentCap`, 0 turns the guard off).
 - **With a team** the session name can have at most 41 characters, and the path may only contain letters, digits and `. _ / @ + : = , -`.
 - **The lead** is started as `<session>.lead`.

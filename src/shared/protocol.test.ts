@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg } from "./protocol.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
+import type { Diag } from "./diag.ts";
 
 const ok = (raw: string, expected: ClientMsg) => {
   const got = parseClientMsg(raw);
@@ -324,7 +325,19 @@ test("session.new without team is byte-identical to today; with team it is stric
   bad(JSON.stringify({ t: "session.new", name: "webui-test-1", cwd: "/a b", team: { roles: ["a"] } }));
   ok('{"t":"session.new","name":"webui-test-1","cwd":"/a b"}', { t: "session.new", name: "webui-test-1", cwd: "/a b" }); // a space without a team: today's rule
   // every invalid team shape is a parse failure, never Solo
-  for (const team of [null, [], {}, { roles: [] }, { roles: ["a", "a"] }, { roles: "a" }, { roles: ["Evil"] }, { roles: ["-x"] }, { roles: Array.from({ length: 10 }, (_, i) => `r${i}`) }, { roles: ["a"], extra: 1 }] as unknown[]) {
+  for (const team of [null, [], {}, { roles: [] }, { roles: ["a", "a"] }, { roles: "a" }, { roles: ["Evil"] }, { roles: ["-x"] }, { roles: Array.from({ length: 17 }, (_, i) => `r${i}`) }, { roles: ["a"], extra: 1 }] as unknown[]) {
+    bad(JSON.stringify({ t: "session.new", name: "webui-test-1", cwd: "/x", team }));
+  }
+  // [lc51] models ride along on the team key: kept when well-shaped, the whole message refused otherwise
+  ok(JSON.stringify({ t: "session.new", name: "webui-test-1", cwd: "/x", team: { roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } } }),
+    { t: "session.new", name: "webui-test-1", cwd: "/x", team: { roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } } });
+  for (const team of [
+    { roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" }, extra: 1 }, // a third team key
+    { roles: ["backend"], models: { lead: "a=b" } },      // a bad model value
+    { roles: ["backend"], models: { frontend: "m" } },    // a key outside roles
+    { roles: ["backend"], models: {} },                   // an empty override map
+    { roles: ["backend"], models: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`r${i}`, "m"])) }, // keys outside the roles (the cap itself is pinned in team.test.ts)
+  ] as unknown[]) {
     bad(JSON.stringify({ t: "session.new", name: "webui-test-1", cwd: "/x", team }));
   }
   const prog: ServerMsg = { t: "session.progress", name: "webui-test-1", step: "team", why: "off", team: { started: 0, failed: [], reason: "timeout" } };
@@ -459,6 +472,39 @@ test("parseClientMsg: activity.clear is the ONE write message and carries nothin
   bad('{"t":"activity.clear","confirm":true}');
   bad('{"t":"activity.clearx"}');
   bad('{"t":"activity.Clear"}');
+});
+
+// --- diagnostics (diagnostics spec, [lc49]): one read-only ask, nothing but t
+// The Diag type is validated in diag.test.ts; here only the MESSAGE shape.
+const _diagShape: Diag = { uptimeS: 0, versions: {}, disks: [], cores: 0, memFreeB: 0, memTotalB: 0 };
+void _diagShape;
+
+test("parseClientMsg: diag.get carries nothing but t (type-level assignment)", () => {
+  const m: ClientMsg = JSON.parse('{"t":"diag.get"}');
+  assert.equal(m.t, "diag.get");
+});
+
+test("parseClientMsg: usage.today carries nothing but t (type-level assignment), extra keys refuse, non-exact usage.* cousins refuse", () => {
+  const m: ClientMsg = JSON.parse('{"t":"usage.today"}');
+  assert.equal(m.t, "usage.today");
+  ok('{"t":"usage.today"}', { t: "usage.today" });
+  bad('{"t":"usage.today","x":1}'); // extra key: answers the attributable error in the ws handler, not a silent parse
+  bad('{"t":"usage.todayx"}');
+  bad('{"t":"usage.todayy","detail":true}');
+  bad('{"t":"usage.clear"}'); // read-only surface: no usage.* write exists
+});
+
+test("parseClientMsg: diag.get is refused with any extra key, and diag.* cousins stay refused", () => {
+  ok('{"t":"diag.get"}', { t: "diag.get" });
+  bad('{"t":"diag.get","x":1}');
+  bad('{"t":"diag.getx"}');
+  bad('{"t":"diag.get","detail":true}');
+  bad('{"t":"diag.clear"}'); // read-only surface: no diag.* write exists
+});
+
+test("diag server message compiles as ServerMsg", () => {
+  const s: ServerMsg = { t: "diag", diag: _diagShape };
+  assert.equal(s.t, "diag");
 });
 
 test("activity server messages compile as ServerMsg", () => {

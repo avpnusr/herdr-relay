@@ -141,6 +141,8 @@ test("teamRefusalText: one fixed English text per why, all non-empty and distinc
   assert.equal(teamRefusalText("cap"), "Too many agents are running already (at most 30 including the new team).");
   assert.equal(teamRefusalText("state_exists"), "This project already has a team (.herdr-team/state.json). Run down in a terminal first, or use another folder.");
   assert.equal(teamRefusalText("bogus" as never), undefined);
+  assert.equal(typeof teamRefusalText("model"), "string", "[lc51] model has a text");
+  assert.ok((teamRefusalText("model") as string).length > 15, "[lc51] the model text is a real sentence");
 });
 
 test("the `full` code has its own text (the ideas list is full)", () => {
