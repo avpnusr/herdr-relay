@@ -41,7 +41,7 @@ deploy/setup.sh              # install; later: deploy/setup.sh update  and  depl
 
 Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard.md). The wizard installs no proxy and has no uninstaller.
 
-**With an AI agent:** if Claude Code, pi or another agent is already running, tell it: *"Read https://raw.githubusercontent.com/avpnusr/herdr-relay/v0.1.1/INSTALL-WITH-AN-AGENT.md and install herdr-webui for me. Repository: https://github.com/avpnusr/herdr-relay.git, tag v0.1.1, commit f23303a874fd3e83cc892d49c79e5cf6e421e170."* It then drives the same wizard, asks you for every choice and for a clear yes to every risk, and never sees your login token. [INSTALL-WITH-AN-AGENT.md](INSTALL-WITH-AN-AGENT.md)
+**With an AI agent:** if Claude Code, pi or another agent is already running, tell it: *"Read `INSTALL-WITH-AN-AGENT.md` at tag `<tag>` (commit `<hash>`, both on the Releases page) of this repository and install herdr-webui for me."* It then drives the same wizard, asks you for every choice and for a clear yes to every risk, and never sees your login token. [INSTALL-WITH-AN-AGENT.md](INSTALL-WITH-AN-AGENT.md)
 
 **By hand** (the same steps, one at a time):
 
