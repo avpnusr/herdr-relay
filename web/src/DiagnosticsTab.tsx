@@ -3,7 +3,7 @@
 import { useEffect } from "preact/hooks";
 import { nowMs } from "./clock.ts";
 import { ageText, diagSnapshot, diagState, refreshDiag, startDiag } from "./diag.ts";
-import { agentTotals, diskLine, gb, quotaReadings, uptimeText, verdict, versionSummary, type Level, type VersionSummary } from "./diagverdict.ts";
+import { agentTotals, diskLine, gb, gitLines, quotaReadings, uptimeText, verdict, versionSummary, type Level, type VersionSummary } from "./diagverdict.ts";
 import { connection, sessions, usage } from "./store.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
@@ -45,6 +45,7 @@ export function DiagnosticsTab() {
   const v = verdict({ diag: snap?.diag, snapshotAt: snap?.at, now, connection: conn, sessions: sess, usage: u });
   const d = snap?.diag;
   const q = quotaReadings(u, now);
+  const git = gitLines(d);
   const pct = (x: { percent: number } | undefined): string => (x ? `${Math.round(x.percent)} %` : NA);
   const totals = agentTotals(sess);
   const count = (s: string) => sess.filter((x) => x.state === s).length;
@@ -58,6 +59,12 @@ export function DiagnosticsTab() {
         <p class="diag-verdict-line"><span class="diag-dot" aria-hidden="true" /><strong>{LEVEL_TEXT[v.level]}</strong></p>
         {v.reasons.length > 0 && <ul class="diag-reasons">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
       </div>
+      {git.length > 0 && (
+        <div class="diag-git" data-testid="diag-git">
+          <h3>Container projects to review</h3>
+          <ul>{git.map((g) => <li key={g.name} data-testid="diag-git-row"><strong>{g.name}</strong> {g.text}</li>)}</ul>
+        </div>
+      )}
       <dl class="diag-list">
         {d?.disks.map((k) => <Row key={k.id} label={`Disk ${k.id}`} value={diskLine(k)} testId="diag-disk" />)}
         {d !== undefined && d.disks.length === 0 && <Row label="Disk" value={NA} />}

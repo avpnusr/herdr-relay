@@ -36,8 +36,9 @@ import { backgroundStoreFor } from "./backgroundstore.ts";
 import { uploadStoreFor } from "./uploadstore.ts";
 import { activityFor } from "./activityrecorder.ts";
 import { readCheckoutCommit } from "./gitcommit.ts";
-import { createDiag } from "./diagnostics.ts";
+import { createDiag, gitFlagsOf } from "./diagnostics.ts";
 import { createDayScanner } from "./usagetoday.ts";
+import { createTimelineService } from "./timelineservice.ts";
 import { createDayMapper, panesOfHost, type PaneDirs } from "./usagemap.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 
@@ -192,7 +193,7 @@ async function serve(): Promise<void> {
   // ONCE at boot, so a later pull in the checkout makes checkout differ from running -
   // that difference is exactly what the Diagnostics tab must surface.
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-  const diag = createDiag({ running: readCheckoutCommit(repoRoot), repoRoot, buildFile: fileURLToPath(new URL("../../dist/build.json", import.meta.url)) });
+  const diag = createDiag({ running: readCheckoutCommit(repoRoot), repoRoot, buildFile: fileURLToPath(new URL("../../dist/build.json", import.meta.url)), ...(containers !== undefined ? { gitFlags: () => gitFlagsOf(containers.modes) } : {}) });
   // [lc50] the Quota tab's "today by session": ONE scanner over the pi sessions root (the
   // conversation reader's root) and ONE mapper; panesOf maps the RUNNING sessions' pane cwds
   // to their session names (never SessionSummary.directory: that is herdr's own session folder).
@@ -215,9 +216,12 @@ async function serve(): Promise<void> {
   // anyone opened the Quota tab still owns its spend (observe is the memory half of map).
   const usageTimer = setInterval(() => { usageMapper.observe(panesOf()); }, 60_000);
   usageTimer.unref(); // the timer never holds the process open
+  // [lc54 B6] the work timeline: ONE scanner over the pi sessions root, the activity log as
+  // the alert source (snapshot().events carries exactly {kind, ts, session?} rows)
+  const timeline = createTimelineService({ root: sessionsRoot, alerts: () => activity.snapshot().events });
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }

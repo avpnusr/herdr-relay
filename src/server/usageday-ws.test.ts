@@ -117,3 +117,97 @@ test("the usage.day answer never carries a path: names and dollars only", async 
   assert.ok(!json.includes("/"), "no slash anywhere in the usage.day message");
   assert.ok(json.includes('"totalUsd"') && json.includes('"lead"'), "positive control: the day content really left");
 });
+
+// [lc54 B6] the timeline.get ws surface: the same rules as usage.today - its OWN 4/s window,
+// absent dep = silent, rejected dep = nothing but usable, malformed = attributable by EXACT name.
+const isTlLimit = (x: Frame) => x.t === "error" && x.code === "limit" && x.ref === "timeline.get"; // the limit and the malformed ask share ONE ref: the client settles its ask on it
+const tlFrames = (c: Client) => c.frames.filter((x) => x.t === "timeline");
+
+test("timeline.get answers one timeline frame that passes parseTimelineAnswer", async () => {
+  const f = await start({ timeline: async () => ({ from: 1, to: 2, partial: false, reading: false, skipped: 0, lanes: [], links: [] }) });
+  const c = await wsOpen(f);
+  c.send({ t: "timeline.get", range: "today" });
+  await until(() => tlFrames(c).length >= 1, "the timeline answer");
+  const a = tlFrames(c)[0] as unknown as { t: string; from: number; to: number };
+  assert.equal(a.t, "timeline");
+  assert.deepEqual({ from: a.from, to: a.to }, { from: 1, to: 2 }, "the dep answer spreads onto the wire frame");
+});
+
+test("timeline has its OWN window: interleaved asks do not share the usage.today budget", async () => {
+  const dep = async () => ({ from: 1, to: 2, partial: false, reading: false, skipped: 0, lanes: [], links: [] });
+  const f = await start({ usageToday: async () => fakeDay(), timeline: dep });
+  const c = await wsOpen(f);
+  for (let i = 0; i < 4; i++) {
+    c.send({ t: "usage.today" });
+    c.send({ t: "timeline.get", range: "today" });
+  }
+  await until(() => tlFrames(c).length >= 4, "all four timeline asks answer");
+  assert.equal(dayFrames(c).length, 4, "usage.today was not starved by the timeline window");
+  assert.equal(c.frames.filter(isUsageLimit).length, 0);
+  assert.equal(c.frames.filter(isTlLimit).length, 0);
+});
+
+test("the 5th timeline.get inside the window answers the limit error with ref timeline.get - once", async () => {
+  const dep = async () => ({ from: 1, to: 2, partial: false, reading: false, skipped: 0, lanes: [], links: [] });
+  const f = await start({ timeline: dep });
+  const c = await wsOpen(f);
+  for (let i = 0; i < 4; i++) c.send({ t: "timeline.get", range: "today" });
+  await until(() => tlFrames(c).length >= 4, "the first four answer");
+  const before = c.frames.length;
+  c.send({ t: "timeline.get", range: "today" });
+  await until(() => c.frames.slice(before).some(isTlLimit), "the limit error for the 5th ask");
+  assert.equal(c.frames.filter(isTlLimit).length, 1, "sent once per window");
+  c.send({ t: "timeline.get", range: "today" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(c.frames.filter(isTlLimit).length, 1, "a further ask in the SAME window: refused silently");
+});
+
+test("a server without the timeline dep answers nothing and stays usable", async () => {
+  const f = await start({}); // no timeline dep: the surface is off
+  const c = await wsOpen(f);
+  const before = c.frames.length;
+  c.send({ t: "timeline.get", range: "today" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(c.frames.slice(before), [], "no dep, no error, nothing");
+  c.send({ t: "activity.list" });
+  await until(() => c.frames.slice(before).some((x) => x.t === "activity"), "still usable");
+});
+
+test("a rejected timeline dep answers nothing and the connection stays usable", async () => {
+  const f = await start({ timeline: () => Promise.reject(new Error("dep failed")) });
+  const c = await wsOpen(f);
+  const before = c.frames.length;
+  c.send({ t: "timeline.get", range: "today" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(c.frames.slice(before), [], "a rejected dep answers nothing");
+  c.send({ t: "activity.list" });
+  await until(() => c.frames.slice(before).some((x) => x.t === "activity"), "still usable");
+});
+
+test("a malformed timeline.get answers bad_request with ref timeline.get, never bare; a timeline.getx stays bare", async () => {
+  const dep = async () => ({ from: 1, to: 2, partial: false, reading: false, skipped: 0, lanes: [], links: [] });
+  const f = await start({ timeline: dep });
+  const c = await wsOpen(f);
+  let before = c.frames.length;
+  c.send({ t: "timeline.get", range: "today", x: 1 } as never); // an extra key
+  await until(() => c.frames.slice(before).some((x) => x.t === "error"), "the attributable error");
+  let e = c.frames.slice(before).find((x) => x.t === "error") as { code: string; ref: string };
+  assert.deepEqual(e, { t: "error", code: "bad_request", ref: "timeline.get" });
+  before = c.frames.length;
+  c.send({ t: "timeline.get", range: "bogus" } as never); // a bad range
+  await until(() => c.frames.slice(before).some((x) => x.t === "error"), "the bad-range error");
+  e = c.frames.slice(before).find((x) => x.t === "error") as { code: string; ref: string };
+  assert.deepEqual(e, { t: "error", code: "bad_request", ref: "timeline.get" });
+  before = c.frames.length;
+  c.send({ t: "timeline.get" } as never); // a missing range
+  await until(() => c.frames.slice(before).some((x) => x.t === "error"), "the missing-range error");
+  e = c.frames.slice(before).find((x) => x.t === "error") as { code: string; ref: string };
+  assert.deepEqual(e, { t: "error", code: "bad_request", ref: "timeline.get" });
+  before = c.frames.length;
+  c.send({ t: "timeline.getx", x: 1 } as never); // NOT attributable: no prefix remap
+  await until(() => c.frames.slice(before).some((x) => x.t === "error"), "the plain bad_request");
+  e = c.frames.slice(before).find((x) => x.t === "error") as { code: string; ref: string };
+  assert.ok(e.ref === undefined, `timeline.getx is not remapped: got ref ${e.ref ?? "none"}`);
+  c.send({ t: "timeline.get", range: "today" }); // positive control: the clean ask still answers
+  await until(() => tlFrames(c).length >= 1, "still usable after three malformed asks");
+});

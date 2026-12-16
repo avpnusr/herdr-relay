@@ -62,7 +62,7 @@ test("CSS: the attach block uses only .attach-* / .reply-dialog .attach-* select
 });
 
 test("CSS: the block comes after every existing block (it restyles nothing that exists)", () => {
-  assert.ok(rawCss.indexOf("/* attach picture") > rawCss.indexOf("/* end activity entries */"));
+  assert.ok(rawCss.indexOf("/* attach picture") > rawCss.indexOf("/* end timeline entry */"));
 });
 
 test("source: the limits note sits beside the pick in one row, is always rendered (not tied to the status), is linked with aria-describedby and is a text node", () => {

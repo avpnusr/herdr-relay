@@ -3,7 +3,7 @@
 // (never a throw), the result passes parseDiag, and no path-looking seam value escapes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { collectDiag, createDiag, type DiagSeams } from "./diagnostics.ts";
+import { collectDiag, createDiag, gitFlagsOf, type DiagSeams } from "./diagnostics.ts";
 import { parseDiag, type Diag } from "../shared/diag.ts";
 
 const seam = (over: Partial<DiagSeams> = {}): DiagSeams => ({
@@ -136,4 +136,55 @@ test("createDiag caches the snapshot server-wide for 1 s (deterministic via the 
 test("the collected snapshot survives a JSON roundtrip through parseDiag unchanged", () => {
   const d = collectDiag(seam());
   assert.deepEqual(parseDiag(JSON.parse(JSON.stringify(d))), d);
+});
+
+// ---- [lc54 B8] the .git guard flags of the container projects ----------------------------
+
+test("gitFlags: flagged names appear sorted, deduped and validated; read once per collect", () => {
+  let calls = 0;
+  const many = Array.from({ length: 25 }, (_, i) => `proj-${String(i).padStart(2, "0")}`);
+  const d = collectDiag(seam({
+    gitFlags: () => {
+      calls++;
+      return { tamper: ["zeta", "alpha", "zeta", "bad name", "../up", 42 as unknown as string, ...many], unverified: ["beta", "alpha"] };
+    },
+  }));
+  assert.deepEqual(d.git?.tamper, ["alpha", ...many.slice(0, 19)], "sorted, deduped, invalid dropped, cut to the first 20");
+  assert.equal(d.git?.tamper.length, 20, "the cap");
+  assert.deepEqual(d.git?.unverified, ["alpha", "beta"], "sorted, deduped, invalid entries dropped; a name in both lists stays in both");
+  assert.equal(calls, 1, "the seam is read exactly once per collect");
+});
+
+test("gitFlags: a throwing seam and two empty lists both give no git key", () => {
+  assert.equal("git" in collectDiag(seam({ gitFlags: () => { throw new Error("boom"); } })), false, "a throw = no git key");
+  assert.equal("git" in collectDiag(seam({ gitFlags: () => ({ tamper: [], unverified: [] }) })), false, "nothing flagged: no git key");
+});
+
+test("gitFlagsOf: corrupt state = empty lists; tamper outranks unverified; a host session (no entry) is ignored", () => {
+  const modes = (over: Partial<Pick<import("./sessionmodes.ts").SessionModes, "state" | "names" | "get">> = {}) => ({
+    state: () => "ok" as const,
+    names: () => ["shop", "blog", "host1"],
+    get: (n: string) => (n === "shop" ? { backend: "podman" as const, dir: "/d/shop", gitTamper: true, gitUnverified: true }
+      : n === "blog" ? { backend: "podman" as const, dir: "/d/blog", gitUnverified: true }
+      : undefined), // host1 has no entry
+    ...over,
+  });
+  assert.deepEqual(gitFlagsOf(modes()), { tamper: ["shop"], unverified: ["blog"] }, "tamper wins for shop; blog stays unverified; host1 ignored");
+  assert.deepEqual(gitFlagsOf(modes({ state: () => "corrupt" as const })), { tamper: [], unverified: [] }, "corrupt = no reliable reading");
+});
+
+test("createDiag passes gitFlags through: within the 1 s cache the seam is read once", () => {
+  let calls = 0;
+  const get = createDiag({
+    running: "abc1234",
+    repoRoot: "/fake",
+    buildFile: "/fake/build.json",
+    now: () => 1_000_000,
+    seams: seam({ gitFlags: () => { calls++; return { tamper: ["shop"], unverified: [] }; } }),
+  });
+  const a = get();
+  const b = get(); // inside the 1 s window
+  assert.deepEqual(a.git, { tamper: ["shop"], unverified: [] });
+  assert.deepEqual(b.git, { tamper: ["shop"], unverified: [] });
+  assert.equal(calls, 1, "the 1 s cache covers the flag seam too");
 });

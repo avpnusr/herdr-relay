@@ -11,7 +11,7 @@ export type Resolved =
   | { kind: "redirect"; hash: string } // apply once with location.replace
   | { kind: "view"; session: string; tab: string; pane?: string }
   | { kind: "ideas"; session: string } // the idea list of a running session: it needs no tree
-  | { kind: "activity" } // the alert feed: no session, no tree, never redirected
+  | { kind: "timeline" } // the work timeline: no session, no tree, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions
   | { kind: "wait" }; // the tree this route needs has not arrived yet
 
@@ -52,7 +52,7 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
     return tab === undefined ? { kind: "empty" } : { kind: "redirect", hash: tabHref(t.name, tab) };
   };
 
-  if (route.name === "activity") return { kind: "activity" }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
+  if (route.name === "timeline") return { kind: "timeline" }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
 
   if (route.name === "home") {
     if (order === undefined) return { kind: "wait" };

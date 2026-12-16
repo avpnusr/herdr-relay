@@ -8,7 +8,7 @@ The server can push an alert to your phone when the **lead agent** of a [session
 
 Only the [lead agent](Home.md#agent-lead-and-worker) alerts. A lead [pane](Home.md#pane) is an agent pane whose herdr agent name is empty or exactly `lead`. A team has many workers and they finish all the time, so alerts for all of them would be spam.
 
-There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). The **Activity** feed is the memory of these alerts, with the ones that were held back.
+There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). Every alert, and every one that was held back, is written to a small **activity log**. The log is not a screen of its own any more: its alerts show as markers on the lead's row of the [Work timeline](Work-timeline.md).
 
 ![The settings panel on a phone with the four tabs Look, Alerts, Quota and Replies: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
 
@@ -43,18 +43,10 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 1. On the same tab, row **Quiet hours**: turn the switch on and set **From** and **To**. The window can be at most **16 hours** long. The default is 22:00 to 07:00, off.
 2. While it applies the status bar shows "Quiet hours now". A tap on either indicator opens **Settings > Alerts**.
 
-**Read the Activity feed**
+**Look back at what you missed**
 
-1. In the sidebar tap **activity** (a row that is always there, with a count of new items). The route is `#/activity`.
-2. Rows are grouped by day, newest first, up to the last **200**. Each says what happened, in which session, and whether the alert went out or was held back.
-3. Tap a **blocked** or **finished** row to open that session and tab. A **usage** row only says which limit was reached.
-4. A **"New above"** divider marks what you had not seen in the feed on this device before this visit.
-
-**Clear the Activity feed**
-
-1. Open the Activity view (sidebar **activity**). While the feed has entries, a **clear all** chip sits at the right of the "Activity" heading.
-2. Tap it. The chip changes to **tap again to clear all**. Tap it again within 4 seconds: every entry is deleted, on the server and on every device at once; their Activity views show the empty state, the chip goes away and the counts go to zero.
-3. Waiting 4 seconds, tapping elsewhere or leaving the view cancels it. There is no undo. Nothing else changes: settings, snooze and push stay as they are. New events start the list again.
+1. Open the [Work timeline](Work-timeline.md) (sidebar **Timeline**). A diamond on the lead's row marks each alert: orange for **Needs your input**, green for **Finished, waiting for you**.
+2. The markers cover the last **500** alerts. The older feed screen with its **clear all** chip is gone; the log itself is still kept and still backed up.
 
 ## Good to know
 
@@ -77,30 +69,31 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 
 - The text is fixed ("Needs your input", "Finished, waiting for you"), the title is the session name, and nothing else is sent: no terminal text, no prompt, no pane title, no directory. Push keys and endpoints never reach the [journal](Home.md#journal).
 - **A tap carries only ids.** The link of a tapped alert holds the ids of the session, the tab and the pane, nothing else. The tap itself sends nothing: it only opens the pane.
-- **Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never alert (default `["webui-test-"]`; `[]` watches everything; at most 20 entries). An ignored session gets no push, no cooldown and no feed row. Usage alerts are not affected.
+- **Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never alert (default `["webui-test-"]`; `[]` watches everything; at most 20 entries). An ignored session gets no push, no cooldown and no log row. Usage alerts are not affected.
 - **Logs.** `journalctl --user -u herdr-webui` shows the journal (the service log); see [Troubleshooting](Troubleshooting.md) if alerts do not arrive.
 - **Revoking.** "Log out all browsers" deletes every stored push subscription. `rotate` plus a restart empties the store as well. A device whose endpoint died is removed on the next send that answers 404 or 410.
 
 **Snooze and quiet hours**
 
-- While alerts are quiet, **no push goes to any device**. A suppressed alert is **dropped, not queued**: a lead that finished during the night stays silent at 07:00. The feed still shows it.
+- While alerts are quiet, **no push goes to any device**. A suppressed alert is **dropped, not queued**: a lead that finished during the night stays silent at 07:00. The activity log still records it, and the timeline shows it as a marker.
 - The time zone is the one of the **device that saved last** (a phone abroad moves the window with it).
 - A snooze further than 7 days ahead is stored as "no snooze". "Log out all browsers" clears a standing snooze; quiet hours stay, because they are a setting.
 - The **test notification** is never suppressed.
 - A device clock that is much wrong can show "Not confirmed" for a snooze, or hide the indicator while the server still mutes.
 
-## The Activity feed
+## The activity log
 
 - **What it lists.** The decisions of the alert paths: a lead that **needs input**, one that **finished**, and **usage alerts**. A row is either **pushed** (handed to the push service; it does not prove a device got it) or **held back: snooze** / **held back: quiet hours**.
-- **No feed without push.** The alert paths exist only when push is configured; without it the Activity view says so.
-- **Clearing** deletes the whole log (the file is emptied, not only hidden). Any logged-in browser can do it, and each clear writes one audit line without any entry text. A clear of an already empty log does nothing.
-- A row of a session you deleted opens an empty state ("Session ... was not found"), never a loop.
-- **What a stolen login can read:** the last 200 events of any age (session names, when your agents finished, your snooze and quiet-hours schedule). The pushes themselves never reach a thief. The remedy is **Log out all browsers**, then change the token.
+- **Where you see it.** Only the **blocked** and **finished** rows of the last 500 events, as markers on the [Work timeline](Work-timeline.md). The Activity screen, its unread count, its **clear all** chip and the dot on the phone's menu button were removed. Usage rows are not shown anywhere in the app now; they stay in the file. The container `.git` warnings are on the [Diagnostics](Diagnostics.md) tab.
+- **No log without push.** The alert paths exist only when push is configured; without it there are no markers.
+- **A bridge for later.** The server still answers `activity.list` and `activity.clear` over the websocket, but no screen in the app sends them. To empty the log, stop the service and remove the file (see the operator notes below).
+- A marker of a session you deleted simply stays on its row until it leaves the window.
+- **What a stolen login can read:** the last 200 events of any age (session names, when your agents finished, your snooze and quiet-hours schedule), and the same from the markers. The pushes themselves never reach a thief. The remedy is **Log out all browsers**, then change the token.
 - **Fake `view` reports can keep rows out:** a client that claims "the owner is looking at that tab" suppresses that alert and its row.
 
 ## The app icon badge
 
-- The Home Screen icon shows how many events happened since you last had the app open. Opening the app clears it. Held-back events count too.
+- The Home Screen icon only ever shows how many events happened while the app was closed. Opening the app clears it. Held-back events count too.
 - The badge is **per device** and needs the notification permission: iOS 16.4 or newer (and the per-app **Badges** switch in iOS Settings). Android and desktop browsers have no or only a partial Badging API; the icon then stays empty.
 - After the service is updated, swipe the app away and open it once on each device. The badge starts after that first open.
 
@@ -123,7 +116,7 @@ Files next to `config.json`: `push.json` (device subscriptions) and `vapid.json`
 - **Brakes.** A held-back row is logged at most once per pane and kind per 10 minutes (a usage row once per window), with a global budget of 30 held-back rows per minute and 200 per hour. They stop accidents such as a flapping pane. **They are not a security record**: any program of your user can edit the log or fake a status.
 - **One server per home.** A second instance would write its own numbers into the same file; there is no lock yet.
 - **If the log is lost,** numbering starts again at 1 and a device whose cursor is above the new number counts every event as new.
-- Two cursors per device live in the browser's IndexedDB (`hw-activity`): `badgeSeq` (what the app had seen when last open) and `feedSeq` (what you saw in the feed). That is why opening the app clears the icon while the feed still shows what was new.
+- Two cursors per device live in the browser's IndexedDB (`hw-activity`): `badgeSeq` (what the app had seen when last open) and `feedSeq` (what you saw in the feed). `feedSeq` was the cursor of the removed feed screen; it is still kept so that older devices and the log stay compatible.
 
 ## See also
 

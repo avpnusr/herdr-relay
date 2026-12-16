@@ -60,7 +60,7 @@ The service always accepts the loopback names and its own bind address on its po
 | `systemctlBin` | absolute path | `/usr/bin/systemctl` | used to stop and inspect units. Never looked up through `PATH` |
 | `sessionPath` | colon-separated absolute directories, at most 2048 characters | the service's `PATH`, plus `~/.linuxbrew/bin` if it exists | the `PATH` inside sessions you start from the browser. It must contain the directory of your `pi` launcher (`~/.local/bin`), and the directories of `sops` and `jq` if your pi launcher needs them |
 | `sessionNamePrefix` | `""` or a name prefix | `""` | when set, new, start, stop and delete refuse every session name that does not start with it. A prefix is a letter or digit, then up to 40 letters, digits, `.`, `_`, `-` |
-| `alertIgnoreSessions` | list of up to 20 name prefixes (same form as above) | `["webui-test-"]` | sessions whose names start with one of these never produce push alerts or activity-feed rows. `[]` watches every session |
+| `alertIgnoreSessions` | list of up to 20 name prefixes (same form as above) | `["webui-test-"]` | sessions whose names start with one of these never produce push alerts or activity-log rows. `[]` watches every session |
 
 ### Usage meters and push
 

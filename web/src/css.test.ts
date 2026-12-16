@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { colorLiterals, stripComments } from "./colortest.ts";
+import { AXIS_H, GROUP_H, ROW_H } from "./timelinelayout.ts";
 
 const dir = new URL("./", import.meta.url);
 const css = readFileSync(new URL("app.css", dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -601,52 +602,76 @@ test("background settings: the picture label is positioned, so its absolutely pl
   assert.match(swatchBlock, /(?:^|\n)\.bg-pick\s*{[^}]*position:\s*relative/);
 });
 
-// --- activity view (T7) ---
-const actStart = rawCss.indexOf("/* activity view");
-const actBlock = stripComments(rawCss.slice(actStart, rawCss.indexOf("/* end activity view */")));
-test("activity view CSS: its own block, only .activity-* / a.activity-row selectors, tokens only, rows tap-size, no existing selector changed", () => {
-  assert.ok(actStart > rawCss.indexOf("/* end background settings */"));
-  const rules = rulesOf(actBlock);
-  assert.ok(rules.length >= 10);
+// --- timeline view and entry [lc54] (the activity feed screen and its unread count are gone) ---
+const tlStart = rawCss.indexOf("/* timeline view");
+const tlBlock = stripComments(rawCss.slice(tlStart, rawCss.indexOf("/* end timeline view */")));
+const entStart = rawCss.indexOf("/* timeline entry");
+const entBlock = stripComments(rawCss.slice(entStart, rawCss.indexOf("/* end timeline entry */")));
+test("timeline view CSS: its own block, only .timeline-view / .tl-* selectors, tokens only", () => {
+  assert.ok(tlStart > rawCss.indexOf("/* end background settings */"));
+  const rules = rulesOf(tlBlock);
+  assert.ok(rules.length >= 2);
   for (const { sel, body } of rules) {
-    for (const part of topLevel(sel)) assert.match(part, /^(?:\.activity-|a\.activity-row)/, part);
+    for (const part of topLevel(sel)) assert.match(part, /^\.(?:timeline-view|tl-)/, part);
     assert.deepEqual(colorLiterals(body), [], sel);
   }
-  assert.match(actBlock, /\.activity-row\s*{[^}]*min-height:\s*var\(--tap\)/);
-  assert.doesNotMatch(actBlock, /backdrop-filter|background-attachment/);
+  assert.doesNotMatch(tlBlock, /backdrop-filter|background-attachment/);
+  assert.doesNotMatch(rawCss, /\.activity-(?:view|head|row|list|day|time|text|session|tag|divider|clear|status|empty|entry)|\.drawer-dot/, "the feed screen's CSS is gone");
 });
 
-// --- activity entries (T8) ---
-const entStart = rawCss.indexOf("/* activity entries");
-const entBlock = stripComments(rawCss.slice(entStart, rawCss.indexOf("/* end activity entries */")));
-test("activity entries: the sidebar row is ALWAYS present (only the count hides at 0), before settings, labelled by activityLabel; the drawer toggle keeps its test id and its dot is aria-hidden", () => {
+test("timeline chart: the HTML label rows are as high as the SVG rows (ROW_H, GROUP_H, AXIS_H), nothing in the view sets a style attribute or innerHTML", () => {
+  const h = (cls: string): { height: number; line: number } => {
+    const m = new RegExp(`(?:^|\\n)\\.${cls}\\s*{([^}]*)}`).exec(tlBlock);
+    assert.ok(m, `.${cls} rule exists`);
+    const px = (prop: string): number => Number(new RegExp(`(?:^|[;\\s])${prop}:\\s*(\\d+)px`).exec(m[1]!)?.[1]);
+    return { height: px("height"), line: px("line-height") };
+  };
+  assert.equal(h("tl-label-lane").height, ROW_H);
+  assert.equal(h("tl-label").line, ROW_H, "a lane label is one line of ROW_H");
+  assert.equal(h("tl-label-group").height, GROUP_H);
+  assert.equal(h("tl-label-group").line, GROUP_H);
+  assert.equal(h("tl-label-axis").height, AXIS_H);
+  const view = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
+  assert.doesNotMatch(view, /\sstyle=|innerHTML|dangerouslySetInnerHTML/);
+  assert.match(view, /startTimeline\(\)/);
+});
+
+test("timeline bars: SVG attributes are case-sensitive, so the bar uses lowercase tabindex (tabIndex leaves rect.tabIndex at -1) and a focus selects it", () => {
+  const view = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
+  assert.match(view, /tabindex=\{0\}/);
+  assert.doesNotMatch(view, /tabIndex=/);
+  assert.match(view, /onFocus=\{\(\) => pick\(r\.lane, b\.s\)\}/);
+});
+
+test("timeline entry: the sidebar row is ALWAYS present, before settings, a plain link without a count; the drawer toggle keeps its test id and its fixed label and has no dot; Shell passes no count", () => {
   const side = readFileSync(new URL("Sidebar.tsx", dir), "utf8");
-  const a = side.indexOf('data-testid="activity-open"');
-  const s = side.indexOf('data-testid="settings-open"');
-  assert.ok(a > 0 && s > a, "activity-open sits before settings-open in the footer");
-  assert.match(side, /<a class="link activity-entry" data-testid="activity-open" href=\{activityHref\} aria-label=\{activityLabel\(p\.activityCount\)\} aria-current=\{p\.sel\.activity \? "page" : undefined\} onClick=\{p\.onNavigate\}>activity\{p\.activityCount > 0 \? ` · \$\{p\.activityCount\}` : ""\}<\/a>/);
+  const a = side.indexOf('data-testid="timeline-open"');
+  const st = side.indexOf('data-testid="settings-open"');
+  assert.ok(a > 0 && st > a, "timeline-open sits before settings-open in the footer");
+  assert.match(side, /<a class="link timeline-entry" data-testid="timeline-open" href=\{timelineHref\} aria-current=\{p\.sel\.timeline \? "page" : undefined\} onClick=\{p\.onNavigate\}>Timeline<\/a>/);
   const strip = readFileSync(new URL("TabStrip.tsx", dir), "utf8");
-  assert.match(strip, /data-testid="drawer-toggle" aria-label=\{drawerLabel\(activityCount\)\} aria-expanded=\{drawerOpen\}/);
-  assert.match(strip, /<span class="drawer-dot" data-testid="drawer-dot" aria-hidden="true" \/>/);
-  assert.match(strip, /activityCount > 0 && <span class="drawer-dot"/, "the dot only exists while something is new");
+  assert.match(strip, /data-testid="drawer-toggle" aria-label="Sessions and agents" aria-expanded=\{drawerOpen\}/);
   const shell = readFileSync(new URL("Shell.tsx", dir), "utf8");
-  assert.match(shell, /const activityCount = useSignal\(feedUnread\)/);
-  assert.equal((shell.match(/activityCount=\{activityCount\}/g) ?? []).length, 2, "both the Sidebar and the TabStrip get it");
+  const gone = new RegExp(["activity" + "Count", "feed" + "Unread", "drawer-dot", "activity-open", "activity" + "Label", "drawer" + "Label"].join("|")); // joined so the removed names stay out of a repo-wide grep
+  for (const f of [side, strip, shell]) assert.doesNotMatch(f, gone);
   for (const f of [side, strip]) assert.doesNotMatch(f, /\sstyle=/);
   assert.match(css, /data-testid="settings-open"|settings-entry/, "GUARD: the settings entry is still there");
+  const view = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
+  assert.match(view, /<div class="main-area timeline-view" data-testid="timeline-view">/);
+  assert.match(view, /<h2>Timeline<\/h2>/);
+  assert.doesNotMatch(view, /\sstyle=|dangerouslySetInnerHTML/);
+  assert.match(shell, /resolved\.kind === "timeline" \? <TimelineView \/>/, "the route renders the view");
 });
 
-test("activity entries CSS: its own block, tap-size row, the dot positioned with tokens and no colour literal; the only existing selector touched is `.drawer-toggle`, which gains `position: relative`", () => {
-  assert.ok(entStart > rawCss.indexOf("/* end activity view */"));
+test("timeline entry CSS: its own block, a tap-size row, no colour literal", () => {
+  assert.ok(entStart > tlStart);
   const rules = rulesOf(entBlock);
-  assert.ok(rules.length >= 3);
+  assert.ok(rules.length >= 1);
   for (const { sel, body } of rules) {
-    assert.match(sel, /^\.(?:activity-entry|drawer-toggle|drawer-dot)$/, sel);
+    assert.match(sel, /^\.timeline-entry$/, sel);
     assert.deepEqual(colorLiterals(body), [], sel);
   }
-  assert.match(entBlock, /\.activity-entry\s*{[^}]*min-height:\s*var\(--tap\)/);
-  assert.match(entBlock, /\.drawer-dot\s*{[^}]*position:\s*absolute[^}]*background:\s*var\(--accent\)/);
-  assert.match(entBlock, /\.drawer-toggle\s*{\s*position:\s*relative;\s*}/);
+  assert.match(entBlock, /\.timeline-entry\s*{[^}]*min-height:\s*var\(--tap\)/);
 });
 
 test("agent row age [lc47]: one rule, tokens only, never wraps or shrinks (the title ellipsizes first), the selected row keeps its contrast colour", () => {

@@ -193,7 +193,7 @@ test("home with the settings not loaded (order undefined) waits; every other rou
   assert.deepEqual(go("#/s/a/t/w1:t1", trees(tree("a")), [sum("a")], undefined), { kind: "view", session: "a", tab: "w1:t1" });
 });
 
-test("activity: #/activity is its own view, NEVER a redirect to the first session and never a wait (running session present, none, order unknown, no trees)", () => {
+test("timeline: #/timeline (and the old #/activity) is its own view, NEVER a redirect to the first session and never a wait (running session present, none, order unknown, no trees)", () => {
   const t1 = tree("a");
   for (const [name, t, s, order] of [
     ["a running session", trees(t1), [sum("a")], [] as readonly string[] | undefined],
@@ -202,7 +202,8 @@ test("activity: #/activity is its own view, NEVER a redirect to the first sessio
     ["empty tree map with a session", trees(), [sum("a")], [] as readonly string[] | undefined],
     ["only a stopped session", trees(), [sum("a", "stopped")], [] as readonly string[] | undefined],
   ] as const) {
-    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "activity" }, name);
+    assert.deepEqual(go("#/timeline", t, [...s], order), { kind: "timeline" }, name);
+    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "timeline" }, `${name} (old bookmark)`);
   }
   assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects to the first running session");
 });

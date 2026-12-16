@@ -7,8 +7,7 @@ import { isContainerSession, containersStatus } from "./containers.ts";
 import { Dot } from "./Dot.tsx";
 import { rowAge } from "./age.ts";
 import { agentRows, groupAgentRows } from "./nav.ts";
-import { activityLabel } from "./activityview.ts";
-import { activityHref, sessionHref, tabHref } from "./route.ts";
+import { sessionHref, tabHref, timelineHref } from "./route.ts";
 import { canDelete, canStart, pendingRows, sortSessions } from "./sessions.ts";
 import { stepText } from "./lifecycle.ts";
 import type { Progress } from "./store.ts";
@@ -39,8 +38,6 @@ export interface SidebarProps {
   onSettings(): void;
   /** the server time, ticking (Shell): the age of an agent in its state */
   now: number;
-  /** the unread count of the activity feed on this device (0 = nothing new) */
-  activityCount: number;
 }
 
 interface RowProps { s: SessionSummary; container: boolean; selected: boolean; starting: boolean; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
@@ -221,7 +218,7 @@ export function Sidebar(p: SidebarProps) {
         </section>
       )}
       <div class="sidebar-foot">
-        <a class="link activity-entry" data-testid="activity-open" href={activityHref} aria-label={activityLabel(p.activityCount)} aria-current={p.sel.activity ? "page" : undefined} onClick={p.onNavigate}>activity{p.activityCount > 0 ? ` · ${p.activityCount}` : ""}</a>
+        <a class="link timeline-entry" data-testid="timeline-open" href={timelineHref} aria-current={p.sel.timeline ? "page" : undefined} onClick={p.onNavigate}>Timeline</a>
         <button type="button" class="link settings-entry" data-testid="settings-open" onClick={p.onSettings}>settings</button>
         <button type="button" class="link" onClick={() => p.onLogout(false)}>log out</button>
         <button type="button" class="link" onClick={() => p.onLogout(true)}>log out all browsers{p.browsers > 0 ? ` (${p.browsers})` : ""}</button>

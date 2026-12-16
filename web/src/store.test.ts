@@ -567,3 +567,22 @@ test("team models on the wire: none -> team:{roles} exactly as before; with mode
   assert.equal(JSON.stringify(sent[4]), '{"t":"session.new","name":"e","cwd":"/x"}');
   assert.equal(JSON.stringify(sent[5]), '{"t":"session.new","name":"f","cwd":"/x","container":true}');
 });
+
+// ---- [lc54] the `timeline` message ----
+test("timeline: a valid body reaches timelineHooks.snapshot (model checked with TEAM_MODEL_RE), an invalid one is a bad_request error, a bad model too", async () => {
+  const { timelineHooks } = await import("./store.ts");
+  const snaps: unknown[] = [];
+  const errs: unknown[][] = [];
+  const old = { ...timelineHooks };
+  timelineHooks.snapshot = (a) => { snaps.push(a); };
+  timelineHooks.error = (...a) => { errs.push(a); };
+  try {
+    const ok = { t: "timeline", from: 1, to: 9, partial: false, reading: false, skipped: 0, lanes: [{ group: "g", role: "r", bars: [{ s: 1, e: 2, n: 1, usd: 0, model: "claude-opus-4" }], marks: [] }], links: [] };
+    applyServerMsg(ok as never);
+    assert.equal(snaps.length, 1);
+    assert.deepEqual((snaps[0] as { lanes: { bars: { model: string }[] }[] }).lanes[0]!.bars[0]!.model, "claude-opus-4");
+    for (const bad of [{ ...ok, to: 0 }, { ...ok, lanes: "x" }, { ...ok, lanes: [{ ...ok.lanes[0], bars: [{ s: 1, e: 2, n: 1, usd: 0, model: "bad model <b>" }] }] }, { t: "timeline" }]) applyServerMsg(bad as never);
+    assert.equal(snaps.length, 1, "nothing invalid became a snapshot");
+    assert.deepEqual(errs, [["bad_request"], ["bad_request"], ["bad_request"], ["bad_request"]]);
+  } finally { Object.assign(timelineHooks, old); }
+});

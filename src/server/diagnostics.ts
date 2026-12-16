@@ -7,6 +7,9 @@ import * as os from "node:os";
 import { readCheckoutCommit, readBuildCommit } from "./gitcommit.ts";
 import type { Diag, DiskDiag } from "../shared/diag.ts";
 
+import { SESSION_NAME_RE, GIT_FLAGS_MAX } from "../shared/diag.ts";
+import type { SessionModes } from "./sessionmodes.ts";
+
 const HEX7 = /^[0-9a-f]{7}$/;
 
 export interface DiagSeams {
@@ -21,6 +24,8 @@ export interface DiagSeams {
   checkout(): string | undefined;
   build(): string | undefined;
   running: string | undefined;
+  /** [lc54 B8] the .git guard flags of the container projects (names only) */
+  gitFlags?(): { tamper: string[]; unverified: string[] };
 }
 
 // only a validated 7-hex commit survives; a stray path-shaped seam value never does
@@ -99,6 +104,21 @@ export function collectDiag(s: DiagSeams): Diag {
   if (ru !== undefined) versions.running = ru; // a rejected commit is ABSENT, never an undefined key
   if (co !== undefined) versions.checkout = co;
   if (bu !== undefined) versions.build = bu;
+  let git: Diag["git"];
+  try {
+    if (s.gitFlags !== undefined) {
+      const f = s.gitFlags(); // read ONCE per collect; a throw = no git key
+      const clean = (arr: unknown): string[] =>
+        Array.isArray(arr)
+          ? [...new Set(arr.filter((v): v is string => typeof v === "string" && SESSION_NAME_RE.test(v)))].sort().slice(0, GIT_FLAGS_MAX)
+          : [];
+      const tamper = clean(f?.tamper);
+      const unverified = clean(f?.unverified);
+      if (tamper.length > 0 || unverified.length > 0) git = { tamper, unverified }; // names only, sorted
+    }
+  } catch {
+    /* the flags are unknown: no git key */
+  }
   try {
     return {
       uptimeS: safe(s.uptime),
@@ -108,10 +128,26 @@ export function collectDiag(s: DiagSeams): Diag {
       cores: safe(s.cores),
       memFreeB: safe(s.freemem),
       memTotalB: safe(s.totmem),
+      ...(git !== undefined ? { git } : {}),
     };
   } catch {
     return { uptimeS: 0, versions: {}, disks: [], cores: 0, memFreeB: 0, memTotalB: 0 }; // never throws
   }
+}
+
+/** [lc54 B8] the flagged container projects from the persisted modes: corrupt = no reliable
+ * reading (empty lists); tamper outranks unverified for the same session; a host session
+ * (no entry) is ignored. The collector re-validates every name. */
+export function gitFlagsOf(modes: Pick<SessionModes, "state" | "names" | "get">): { tamper: string[]; unverified: string[] } {
+  if (modes.state() !== "ok") return { tamper: [], unverified: [] };
+  const tamper: string[] = [];
+  const unverified: string[] = [];
+  for (const n of modes.names()) {
+    const e = modes.get(n);
+    if (e?.gitTamper === true) tamper.push(n);
+    else if (e?.gitUnverified === true) unverified.push(n);
+  }
+  return { tamper, unverified };
 }
 
 /** The real seams (prod): freemem() is MemAvailable on Linux (what the verdict wants). */
@@ -124,6 +160,8 @@ export function createDiag(
     now?: () => number;
     /** [T3b] a seams override for tests; default = the real OS seams below */
     seams?: DiagSeams;
+    /** [lc54 B8] the flagged container projects; omitted without containers */
+    gitFlags?: DiagSeams["gitFlags"];
   },
 ): () => Diag {
   const now = o.now ?? Date.now;
@@ -142,6 +180,7 @@ export function createDiag(
     checkout: () => readCheckoutCommit(o.repoRoot),
     build: () => readBuildCommit(o.buildFile),
     running: o.running,
+    ...(o.gitFlags !== undefined ? { gitFlags: o.gitFlags } : {}),
   };
   // [T3b] a server-wide 1 s cache: the ws limit gates the asks (4/s per connection), this
   // gates the COST, so parallel connections inside one second share one collected snapshot

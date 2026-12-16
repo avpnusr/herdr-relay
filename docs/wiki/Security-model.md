@@ -87,15 +87,15 @@ the data the app stores:
 
 - **Pictures.** It can fill the upload store (64 files), learn your absolute home path from the answer, and look at the background pictures
   you uploaded (those are served to every logged-in browser). It **cannot read the reply pictures back**: no route serves them.
-- **Activity.** It can read the last 200 events of the activity feed: the session names, when your agents finished, and your snooze and quiet-hours
-  schedule (held-back alerts are marked). There is no time limit on how old those events may be. It can also **delete the whole feed** with one message (no entry is ever changed, only all removed; audited). [Notifications and activity](Notifications-and-activity.md).
+- **Activity.** It can read the last 200 events of the activity log (the app itself asks for them no more, the server still answers): the session names, when your agents finished, and your snooze and quiet-hours
+  schedule (held-back alerts are marked). There is no time limit on how old those events may be. It can also **delete the whole log** with one message (no entry is ever changed, only all removed; audited). [Notifications and activity](Notifications-and-activity.md).
 - **Push.** It can subscribe its own device (up to 20) and then receive the same short alerts you get: session name and the kind of alert, no
   terminal text.
 - **Containers.** It can create container sessions within your `roots`, the forbidden-folder rules and the cap. It cannot change mounts, the image,
   limits or the allowlist: those live in `config.json` only.
 - **Diagnostics.** It can ask for a health snapshot (the Settings > Diagnostics tab, its own window of at most 4 asks per second, next to the activity
-  feed's - the server answers an over-ask with one limit error). The answer carries only fixed words, integers and the four 7-character commit ids of the
-  codebase: uptime, free/total bytes of each distinct filesystem, load average, memory, and the service is asked at most once per second across all
+  log's - the server answers an over-ask with one limit error). The answer carries only fixed words, integers and the four 7-character commit ids of the
+  codebase: uptime, free/total bytes of each distinct filesystem, load average, memory, the names of container sessions whose `.git` guard flagged a project (at most 20 per list, each checked against the session-name pattern; herdr session names are shown everywhere in the app anyway), and the service is asked at most once per second across all
   browsers. Never a path, a hostname or a user name. The commit ids are read hardened: `.git` and ref files cannot be links or FIFOs, sizes are capped,
   only a well-formed `refs/…` ref with a 40-hex id counts, and only the first 7 hex characters of a validated id ever leave. The build id file
   (`dist/build.json`) sits one level above the served web directory; note that the same id is **also baked into the web bundle itself**, which is served
@@ -106,6 +106,10 @@ the data the app stores:
 ## Today by session
 
 The Quota tab's *Today by session* row makes the server read pi's session files (`~/.pi/agent/sessions`) on demand. The reader only opens regular `.jsonl` files that belong to the service's user, never follows a link, checks that the real path stays inside the sessions folder, caps the number of files, folders, line length and bytes read per scan, and treats every byte of a file as hostile (a broken line is skipped and the tab says *incomplete*). The answer to the browser carries session names (from herdr) and dollar amounts only: no path, no file name, no conversation text. A folder written into a file can only decide which of your own sessions a cost is shown under, or *Other*. Container sessions are never matched. The ask is read-only, has its own 4-per-second limit and needs the same login as everything else.
+
+## Work timeline
+
+The Timeline makes the server read the same pi session files as *Today by session*, with the same hardened reader: regular `.jsonl` files of the service's user, never a link, the real path inside the sessions folder, only the two levels `<folder>/*.jsonl`, a cap on files, line length and bytes per scan (the rest of a cold scan continues on the next one). Every line is hostile input: a broken or oversized line is skipped and counted. The answer carries only lane names that pass a fixed pattern, times, counts, a cost and a model name that passes a pattern; never a path, a file name, a prompt or an answer text, and the alert markers are routed by the session name only. A name written in a file only decides under which of your own agents a bar is shown: files of your own user are trusted labels, so anybody who can write them can put work on another agent's row. The ask is read-only, has its own limit of 4 per second, its answer is at most 1 MiB, and it needs the same login as everything else.
 
 ## Team models
 

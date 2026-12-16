@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CURSOR_DB, CURSOR_STORE, cursorsOnHead, cursorsOnViewMount, idbCursorStore } from "./cursors.ts";
+import { CURSOR_DB, CURSOR_STORE, cursorsOnHead, idbCursorStore } from "./cursors.ts";
 import { fakeIdb } from "./fakeidb.ts";
 
 const asIdb = (f: ReturnType<typeof fakeIdb>) => f as unknown as IDBFactory;
@@ -124,22 +124,6 @@ test("cursorsOnHead: one missing cursor takes the other's value; junk values cou
   assert.deepEqual(cursorsOnHead({ badgeSeq: "x" as never, feedSeq: -1 }, 9, false), { badgeSeq: 9, feedSeq: 9 });
 });
 
-test("cursorsOnViewMount: feed 4 / badge 4, newest 9 -> seenUpTo 4 and both cursors 9", () => {
-  assert.deepEqual(cursorsOnViewMount({ feedSeq: 4, badgeSeq: 4 }, 9), { next: { feedSeq: 9, badgeSeq: 9 }, seenUpTo: 4 });
-});
-
-test("cursorsOnViewMount: missing cursors -> seenUpTo = newest (nothing is new); restart -> seenUpTo 0", () => {
-  assert.equal(cursorsOnViewMount({}, 9).seenUpTo, 9);
-  assert.equal(cursorsOnViewMount({ feedSeq: 500, badgeSeq: 500 }, 3).seenUpTo, 0);
-  assert.deepEqual(cursorsOnViewMount({ feedSeq: 500, badgeSeq: 500 }, 3).next, { feedSeq: 3, badgeSeq: 3 });
-});
-
-test("cursorsOnViewMount never lowers a valid badgeSeq below newest and keeps the invariant", () => {
-  const { next } = cursorsOnViewMount({ feedSeq: 2, badgeSeq: 7 }, 5);
-  assert.ok(next.badgeSeq! >= next.feedSeq!);
-  assert.equal(next.badgeSeq, 5, "a badge cursor above newest is a restart: reset to newest");
-});
-
 test("source: cursors.ts writes nothing at import and shares no code with the worker (no import of sw.js)", () => {
   const src = readFileSync(new URL("cursors.ts", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
   assert.doesNotMatch(src, /sw\.js|localStorage|sessionStorage|document\.cookie|^import .*sw/m);
@@ -149,11 +133,5 @@ test("a nonsense newest (NaN, negative, float, string) changes nothing", () => {
   for (const bad of [NaN, -1, 1.5, "9", undefined, null] as unknown as number[]) {
     const c = { badgeSeq: 4, feedSeq: 2 };
     assert.deepEqual(cursorsOnHead(c, bad, true), c);
-    assert.deepEqual(cursorsOnViewMount(c, bad).next, c);
   }
-});
-
-test("cursorsOnViewMount moves BOTH cursors to newest", () => {
-  assert.deepEqual(cursorsOnViewMount({ feedSeq: 2, badgeSeq: 7 }, 5).next, { feedSeq: 5, badgeSeq: 5 });
-  assert.deepEqual(cursorsOnViewMount({ feedSeq: 2, badgeSeq: 3 }, 5).next, { feedSeq: 5, badgeSeq: 5 });
 });

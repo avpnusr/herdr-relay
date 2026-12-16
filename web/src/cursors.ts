@@ -87,10 +87,3 @@ export function cursorsOnHead(c: Cursors, newest: number, visible: boolean): Cur
   if (visible) badge = Math.max(badge, newest);
   return { badgeSeq: badge, feedSeq: feed };
 }
-
-/** Opening the feed: `seenUpTo` = the feed cursor BEFORE the write (a restart counts as 0, a missing cursor as `newest`: nothing is new); the write moves both cursors to `newest`. */
-export function cursorsOnViewMount(c: Cursors, newest: number): { next: Cursors; seenUpTo: number } {
-  if (!isCursor(newest)) return { next: c, seenUpTo: 0 };
-  const seenUpTo = !isCursor(c.feedSeq) ? newest : c.feedSeq > newest ? 0 : c.feedSeq;
-  return { next: { feedSeq: newest, badgeSeq: newest }, seenUpTo }; // newest is >= every valid cursor, or the log restarted: either way both move to it
-}

@@ -513,3 +513,15 @@ test("activity server messages compile as ServerMsg", () => {
   const list: ServerMsg = { t: "activity", events: [], newest: 7 };
   assert.equal(list.t, "activity");
 });
+
+// --- work timeline ([lc54]): one read-only ask with a closed range
+test("parseClientMsg: timeline.get takes exactly t + a known range", () => {
+  ok('{"t":"timeline.get","range":"today"}', { t: "timeline.get", range: "today" });
+  ok('{"t":"timeline.get","range":"7d"}', { t: "timeline.get", range: "7d" });
+  ok('{"t":"timeline.get","range":"30d"}', { t: "timeline.get", range: "30d" });
+  bad('{"t":"timeline.get"}');
+  bad('{"t":"timeline.get","range":"90d"}');
+  bad('{"t":"timeline.get","range":7}');
+  bad('{"t":"timeline.get","range":"today","x":1}');
+  bad('{"t":"timeline.Get","range":"today"}');
+});

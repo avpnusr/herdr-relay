@@ -5,10 +5,9 @@ import { stillAuthed } from "./auth.ts";
 import "./settingsstore.ts"; // registers the handlers of the settings messages (the palette follows the server)
 import { chipCounts, followIdeas, ideaLists } from "./ideas.ts";
 import { chipCount } from "./ideasview.ts";
-import { ActivityView } from "./ActivityView.tsx";
-import { feedUnread } from "./activity.ts";
 import { containerFlag, containersStatus, requestContainersStatus } from "./containers.ts";
 import { IdeasView } from "./IdeasView.tsx";
+import { TimelineView } from "./TimelineView.tsx";
 import { MainArea } from "./MainArea.tsx";
 import { resolveRoute } from "./nav.ts";
 import { closeRenameUnlessRoute } from "./tabrename.ts";
@@ -68,7 +67,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const [drawer, setDrawer] = useState(false);
   const open = useSignal(panelOpen); // the settings panel: not a route, an overlay outside .shell; .shell is inert while it is open
   useEffect(() => initPanel(window), []);
-  useEffect(() => startBadgeSync(realBadgeEnv), []); // the cursors and the app icon badge (the activity message handlers register when activity.ts is imported, which badge.ts does)
+  useEffect(() => startBadgeSync(realBadgeEnv), []); // the cursors and the app icon badge (the activity head handler registers when activity.ts is imported, which badge.ts does)
   useEffect(() => startViewReporter(realEnv), []); // tells the server which tab is on screen, so a push is not sent for it
   const wasOpen = useRef(false);
   useEffect(() => { // focus goes back to where the panel was opened: the entry button, or on a phone (the drawer is closed by then) the drawer toggle
@@ -111,7 +110,6 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const [notSent, setNotSent] = useState(false);
   const cstatus = useSignal(containersStatus); // the pre-flight status of container sessions (undefined until the first answer): the sidebar tag, the dialog row, the reply dialog
   useEffect(() => { if (conn === "up") requestContainersStatus(); }, [conn]); // every (re)connect asks for the status: the server pushes later changes itself
-  const activityCount = useSignal(feedUnread); // the unread alerts of the feed on this device: the sidebar row and the drawer dot
 
   // one connection per login; it replays only the read subscriptions after a reconnect (never term.*)
   useEffect(() => {
@@ -195,7 +193,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
       <Sidebar
         sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} items={items} now={now} open={drawer} browsers={browsers}
         progress={prog} onNavigate={() => setDrawer(false)} onStop={(n) => ask("stop", n)} onDelete={(n) => ask("delete", n)}
-        onStart={start} onNew={() => setNewOpen(true)} onLogout={onLogout} onSettings={() => { setDrawer(false); openPanel(); }} activityCount={activityCount}
+        onStart={start} onNew={() => setNewOpen(true)} onLogout={onLogout} onSettings={() => { setDrawer(false); openPanel(); }}
       />
       {showHandle(vw) && (
         <ResizeHandle
@@ -229,10 +227,10 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
             <span>{sanitizeLabel(name)}: {codeText(p.code)}</span> <button type="button" onClick={() => dismissProgress(name)}>Dismiss</button>
           </p>
         ))}
-        <TabStrip session={sel.session} tabs={tabRows(tree, sel)} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} activityCount={activityCount} ideas={sel.session !== undefined ? { session: sel.session, count: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), active: sel.ideas === true } : undefined} />
+        <TabStrip session={sel.session} tabs={tabRows(tree, sel)} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} ideas={sel.session !== undefined ? { session: sel.session, count: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), active: sel.ideas === true } : undefined} />
         {view ? <MainArea session={view.session} tab={view.tab} pane={view.pane} />
           : resolved.kind === "ideas" ? <IdeasView session={resolved.session} />
-          : resolved.kind === "activity" ? <ActivityView />
+          : resolved.kind === "timeline" ? <TimelineView />
           : resolved.kind === "empty" ? (
             <div class="main-area" data-testid="empty-state">
               <div class="empty">

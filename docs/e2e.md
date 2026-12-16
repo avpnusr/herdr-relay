@@ -395,32 +395,27 @@ no session.
 | backgrounds (k): two devices that change different scopes at the same time converge | one page changes the session scope, the other the default (at the same time): both end up with the **same** background (the server is the authority) and no stale picture URL |
 | backgrounds (l): a placeholder cell keeps its own background while the picture shows around it | a 5-pane tab shows 4 live cells and one placeholder; the placeholder's background **is** `--surface` (the same colour, not transparent) |
 
-## Activity feed and badge (`tests/e2e/activity.test.ts`)
+## Work timeline and badge (`tests/e2e/timeline.test.ts`, `tests/e2e/badge.test.ts`)
 
-**No model call.** The harness app runs with `config: { pushSubject }` and `alertDelay: "0"` (the notifier needs a push to exist at all; the default 2 min
-delay would outlast the test) and with `HOME=<h.home>`, so the log is `<h.home>/.local/share/herdr-webui/activity/events.jsonl` - the **real**
-`~/.local/share/herdr-webui/activity` of the owner is never touched. The harness writes **`alertIgnoreSessions: []`** into its config (the live default is
-`["webui-test-"]`, so the throwaway sessions of the e2e would be silent otherwise). The app watches **every** herdr session of the host, so the owner's real sessions can
-add rows to the same log: every row here is **filtered by the throwaway session name**, and every **count** is computed against the server's own list (the
-events above the cursor the page keeps in IndexedDB), never against a literal like "activity · 1". The snooze row copies **push.test.ts's fake device**, so
-the pushed rows really produce `push_sent` lines (without a subscriber `deliver` returns before any audit line and "no push_sent" would mean nothing).
-**No worker row**: a spike found the CDP push delivery inconclusive (`docs/spike-activity-badge.md`), so the service worker is covered by the node:vm tests.
+**No model call.** Both files run the harness app with `HOME=<h.home>` (a temp dir): the timeline reads **planted** pi files under `<h.home>/.pi/agent/sessions/<dir>/*.jsonl` (invented names, times and costs; the real `~/.pi` is never read), the activity log is `<h.home>/.local/share/herdr-webui/activity/events.jsonl` (the real one is never touched). The alert marker and the log hygiene case need a notifier, so the harness app runs with `config: { pushSubject }`, `alertDelay: "0"` and `alertIgnoreSessions: []` (the live default `["webui-test-"]` would silence the throwaway sessions). The feed screen is gone, so `tests/e2e/activity.test.ts` was replaced by these two files: the cases that never needed the view (cursors, the icon badge, the logout wipe, no push = no crash, the log file) live on in `badge.test.ts`; the rows, divider, unread count and clear button no longer exist.
 
 | Test | Checks |
 |---|---|
-| activity (a): the cursors and the divider | a context that connects **after** the events starts at the newest (the missing-cursor rule): no count; a context that connected **before** the first event keeps its own cursor and counts more; the phone shows the drawer dot and the count in its `aria-label` ("Sessions and agents, N new in activity"); the view is opened **cold** (a fresh document, so the first head comes after the mount) and shows exactly **one** divider with the new rows above it; leaving and coming back shows none and the count is gone. The count is checked against the server's own list **at check time** |
-| activity (b): a blocked lead appears live, and so does a finished one | the row says "Needs your input" with the session name, no outcome tag and the link `#/s/<session>/t/<tab>`; then "Finished, waiting for you"; the tap opens that tab |
-| activity (c): a reload restores the rows, and the log file holds only ids and the fixed vocabulary | the rows are the same after the reload; the log file is **0600** in a **0700** dir, every line is at most 512 bytes and holds exactly the fixed fields, and the file contains no terminal text and no token |
-| activity (d): a flapping lead under snooze logs exactly ONE held-back row | a **fresh** throwaway lead pane (the recorder's brake is 10 min per session+pane+kind) flips blocked -> working -> blocked three times, every "blocked" waiting out the 3 s debounce, so the alert really fires **three** times: the brake keeps it to **one** row with the tag "held back: snooze" (mutation-checked: without the brake the row fails) |
-| activity (e): under snooze the row is held back and no push goes out | with the fake device subscribed, a pushed row produces a `push_sent` line; under snooze the next alert is held back and **no** `push_sent` line appears. The whole sequence **retries once** with a fresh session (the audit carries no session and the harness watches every session of the host, so a real lead finishing in the window fails the attempt) |
-| activity (f): the cursors are stored per device and the logout wipes them | after the view was opened `feedSeq === badgeSeq === newest` in the page's IndexedDB (`hw-activity` / `cursors`); the logout button leaves neither key |
-| activity (g): `#/activity` is not redirected to a session | the URL loaded directly (fresh context) stays on `#/activity` |
-| activity (h): without push there is no feed, no crash and no count | a second harness without `pushSubject`: the empty text (and, once the Settings row has asked the server, the note "(Needs push to be set up.)"), no page error, the sidebar row shows no count |
-| activity (i): a row of a vanished session shows the empty state and the URL settles | the session of a row is deleted and the row is tapped: the app shows its empty state ("Session ... was not found"), the URL stays on the row's tab and does not move again (no redirect loop) |
+| timeline (a): an empty root | the empty notice, the sidebar row reads exactly "Timeline" with no count, `drawer-dot` and `activity-open` are gone, the old `#/activity` opens the timeline |
+| timeline (b): the planted lanes | lanes `lead`, `backend`, `pi`, three bars, one handoff line, the aborted bar is drawn cancelled, a tapped bar opens the card with time and cost |
+| timeline (b2): the keyboard | a bar is focusable (SVG needs lowercase `tabindex`) and Enter opens its card |
+| timeline (c): the range chips | the chips switch; only 7 days shows the three-day-old lane; back on Today the old lane is gone again |
+| timeline (d): hostile planting | an invalid name with `<script>`, a symlink and a 2 MB line create no lane, no injected text, and no "incomplete" for one skipped line |
+| timeline (e): the raw ws surface | 5 asks in a second give exactly one `limit` error with `ref: "timeline.get"`; a malformed range gives `bad_request` with the same ref; the answer holds only whitelisted keys and no path |
+| timeline (f): a 390 px phone | the group select is there and the page does not overflow sideways |
+| timeline (g): an alert marker | a blocked lead of a throwaway session puts a `blocked` mark on its `<session>.lead` lane, and the marker is drawn |
+| badge (a): the cursors | a context that connects after the events starts at the newest; an early one keeps its own cursor |
+| badge (b): the icon badge | with a stubbed Badging API the page only ever clears the icon (0), also after a new event |
+| badge (f): the cursors and the logout | `badgeSeq` and `feedSeq` sit in IndexedDB `hw-activity`; the logout wipes both |
+| badge (i): the log file | the file is 0600 in a 0700 dir, every line is at most 512 bytes with only the fixed keys, and no terminal text, token or path is in it (the secret-looking text is really printed on the pane first) |
+| badge (h): without push | a second harness without `pushSubject`: no crash, the push row says "unavailable", no count |
 
-**Not checked here** (the owner's manual list): the real iPhone badge (it appears on a push, is cleared when the app is opened and counts the held-back events
-with the next push), the **Badges** permission in iOS Settings, quiet hours over a whole night, the view and the drawer dot on a phone, and Android/desktop
-(which have no or only a partial Badging API).
+**Not checked here** (the owner's manual list): the real iPhone badge (it appears on a push, is cleared when the app is opened and counts the held-back events with the next push), the **Badges** permission in iOS Settings, quiet hours over a whole night, and Android/desktop (which have no or only a partial Badging API). The page with a real month of pi files and a real team is also a manual look.
 
 ## Attach a picture (`tests/e2e/attach.test.ts`)
 

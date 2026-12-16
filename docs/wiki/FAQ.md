@@ -58,7 +58,7 @@ You need iOS 16.4 or newer, HTTPS, and the app opened from the Home Screen icon 
 The "Finished" alert waits until the whole team is quiet, by default 2 minutes. Change **Wait before alerting** in Settings, down to **Right away**. See [Notifications and activity](Notifications-and-activity.md).
 
 **How do I stop alerts at night?**
-Use **Snooze alerts** (1 h or until 07:00) or **Quiet hours** in Settings > Alerts. A muted alert is dropped, not saved for later, but the Activity feed still lists it. See [Notifications and activity](Notifications-and-activity.md).
+Use **Snooze alerts** (1 h or until 07:00) or **Quiet hours** in Settings > Alerts. A muted alert is dropped, not saved for later, but the activity log still records it and the [Work timeline](Work-timeline.md) shows it as a marker. See [Notifications and activity](Notifications-and-activity.md).
 
 **Why does the Claude meter show an old value or `0% · reset`?**
 Claude has no polling interface; the meter updates when some pi [session](Home.md#session) gets a Claude reply. After the reset time of a window it shows `0% · reset` until the next reply brings a new reading. See [Usage and quota](Usage-and-quota.md).

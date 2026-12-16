@@ -10,6 +10,7 @@ import type { RawData, WebSocket } from "ws";
 import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
+import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
 import { isSessionName } from "./ids.ts";
 import { IDEA_NOTE_MAX, IDEA_TEXT_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
 import type { Hub } from "./hub.ts";
@@ -173,6 +174,8 @@ export function runConnection(ws: WebSocket, ctx: {
   diag?: () => Diag;
   /** [lc50 T4] today's usage collector: absent = every usage.today is answered with nothing */
   usageToday?: () => Promise<DayUsage>;
+  /** [lc54 B6] the work timeline: absent = every timeline.get is answered with nothing */
+  timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
   activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
@@ -238,6 +241,8 @@ export function runConnection(ws: WebSocket, ctx: {
   const diagAskAllowed = askWindow("diag", 4);
   // [lc50] usage.today has its OWN counter, never shared with the diag or activity windows
   const usageAskAllowed = askWindow("usage.today", 4);
+  // [lc54] timeline.get has its OWN counter, never shared with the usage.today window
+  const timelineAskAllowed = askWindow("timeline.get", 4);
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -510,6 +515,14 @@ export function runConnection(ws: WebSocket, ctx: {
         if (ctx.usageToday === undefined) return;
         if (!usageAskAllowed()) return;
         void ctx.usageToday().then((day) => send({ t: "usage.day", day }), () => undefined); // send is the ONE safe path (cap + closed-socket no-op)
+        return;
+      }
+      case "timeline.get": {
+        // [lc54] the Timeline page's ask: its OWN 4/s window; absent dep = silent
+        // (the surface is off); a rejected dep answers nothing and the connection stays usable
+        if (ctx.timeline === undefined) return;
+        if (!timelineAskAllowed()) return;
+        void ctx.timeline(m.range).then((a) => send({ t: "timeline", ...a }), () => undefined); // send is the ONE safe path (cap + closed-socket no-op)
         return;
       }
       case "diag.get": {
@@ -894,6 +907,8 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("diag.")) ref = "diag"; // [lc49] diag.get is read-only: anything else malformed under diag.* is attributable too
         // [lc50] usage.today is read-only, attributable by EXACT name (a usage.todayx never remaps)
         else if (raw && typeof raw === "object" && r.t === "usage.today") ref = "usage.today";
+        // [lc54] timeline.get is read-only, attributable by EXACT name (a timeline.getx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "timeline.get") ref = "timeline.get";
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */

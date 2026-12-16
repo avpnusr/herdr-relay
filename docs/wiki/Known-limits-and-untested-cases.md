@@ -119,21 +119,39 @@ Feature pages: [Sessions and the pane grid](Sessions-and-the-pane-grid.md) and [
 - An old push of a session that herdr restarted can name a pane id that another agent has now. The Reply box then shows the name of that pane, and sending goes through the usual checks.
 - A pane that briefly reports `unknown` keeps its old age: a glitch is not a new state.
 
-## Activity feed and the icon badge
+## Activity log and the icon badge
 
-Feature page: [Notifications and activity](Notifications-and-activity.md#the-activity-feed).
+Feature page: [Notifications and activity](Notifications-and-activity.md#the-activity-log).
 
 **Not tried yet**
 
 - The real iPhone badge: it appears on a push, is cleared when the app opens, and a push while the app is open leaves it at 0.
 - The **Badges** permission in iOS Settings > Notifications.
 - The held-back rows of quiet hours over a whole night.
-- The Activity view and the drawer dot on a phone.
 - Android and desktop browsers: they have no or only a partial Badging API.
 
 **Good to know**
 
+- The Activity screen is gone: usage rows are written to the log file but shown nowhere in the app. The container **.git** warnings moved to the [Diagnostics](Diagnostics.md) tab (read from the persisted container state, not from the log). The server still answers `activity.list` and `activity.clear`, but no screen sends them, so the log can only be emptied by removing the file.
 - If the activity log is lost and the new running number passes a device's old cursor before that device reconnects, that device **under-counts** (it misses some events in its badge). The other way round, a device counts every event of the new log as new.
+
+## Work timeline
+
+Feature page: [Work timeline](Work-timeline.md).
+
+**Not tried yet**
+
+- The page with a full month of a real team on a phone, and a 30-day cold read on a much larger home folder than the one it was tuned on.
+- Pi session names written by `pi --name` or an alias on every code path: the page trusts the last `session_info` entry of a file.
+
+**Good to know**
+
+- **Bars are an estimate.** A pause of up to 3 minutes after a finished reply and up to 30 minutes while a tool or the model runs stay in one bar. A tool that runs longer than 30 minutes without writing anything splits the bar.
+- **Alert markers** exist only for the last 500 alerts and only on the **lead** row of a team whose name equals the herdr session. A team without a lead row, or a lead whose pi session has no name (it shows as a plain `pi` row), gets no marker.
+- **Not shown:** container agents (their pi files live in the container), the runs of pi's sub-agents, a handoff whose other end is outside the range or the scanned files, and a file that is older than the longest range.
+- **Same name, one row.** Two agents with the same name merge into one row; a file named like another agent joins that agent's row (the names are labels in your own files).
+- **Caps.** At most 60 rows, 800 handoffs, a bounded number of bars (the oldest go first) and 300 files; a cut is shown as **incomplete**. A 30-day view of many teams will often say so: pick one team.
+- **Cost** is pi's own estimate, as in Today by session. No hover card: a bar opens on tap, click or Enter.
 
 ## The Reply box
 

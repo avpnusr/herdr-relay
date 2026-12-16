@@ -88,3 +88,37 @@ test("garbage shapes are undefined (not an object, a missing versions of the wro
   assert.deepEqual(parseDiag(noVersions)!.versions, {}, "versions entirely absent is fine (every read may fail)");
   assert.equal(parseDiag({ ...good(), disks: [{ ...disk("home"), totalB: {} } as never] }), undefined);
 });
+
+// ---- [lc54 B8] git guard flags: which container projects are flagged --------------------
+
+test("git flags: a valid git object parses and keeps both lists; a snapshot without git has no git key", () => {
+  const withGit = parseDiag({ ...good(), git: { tamper: ["shop"], unverified: [] } })!;
+  assert.deepEqual(withGit.git, { tamper: ["shop"], unverified: [] }, "the flags survive");
+  const withoutGit = parseDiag(good())!;
+  assert.equal("git" in withoutGit, false, "no git key without git input");
+});
+
+test("git flags: an invalid entry is dropped, never fatal", () => {
+  const d = parseDiag({ ...good(), git: { tamper: ["a b", "../x", "x".repeat(100), 42, "ok-name"], unverified: [] } })!;
+  assert.deepEqual(d.git?.tamper, ["ok-name"], "only the valid name survives");
+});
+
+test("git flags: duplicates are removed and more than 20 are cut to the first 20", () => {
+  const many = Array.from({ length: 30 }, (_, i) => `proj-${i}`);
+  const d = parseDiag({ ...good(), git: { tamper: ["a", "a", "a", ...many], unverified: [] } })!;
+  assert.deepEqual(d.git?.tamper, ["a", ...Array.from({ length: 19 }, (_, i) => `proj-${i}`)], "deduped then cut to 20");
+  assert.equal(d.git?.tamper.length, 20);
+});
+
+test("git flags: a hostile git shape refuses the whole snapshot", () => {
+  assert.equal(parseDiag({ ...good(), git: "x" }), undefined, "git as a string refuses");
+  assert.equal(parseDiag({ ...good(), git: { tamper: "x" } }), undefined, "tamper as a string refuses");
+  assert.equal(parseDiag({ ...good(), git: { tamper: ["ok"], unverified: "x" } }), undefined, "unverified as a string refuses");
+});
+
+test("git flags: unknown keys inside git never appear in the output; git with both lists empty is absent", () => {
+  const d = parseDiag({ ...good(), git: { tamper: [], unverified: [], path: "/etc" } })!;
+  assert.equal("git" in d, false, "both lists empty: no git key at all");
+  const d2 = parseDiag({ ...good(), git: { tamper: ["a"], unverified: [], path: "/etc" } })!;
+  assert.deepEqual(d2.git, { tamper: ["a"], unverified: [] }, "the unknown key never rides along");
+});

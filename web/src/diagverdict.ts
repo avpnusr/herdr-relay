@@ -1,6 +1,7 @@
 // [lc49 T7] The pure verdict and version summary of the Diagnostics tab. No signals, no DOM, no clock of its own: `now` is the corrected clock, passed in.
 // The quota percent is derived like the quota tab does it (usageformat.ts), so the two never disagree.
 import type { Diag } from "../../src/shared/diag.ts";
+import { ACTIVITY_KIND_TEXT } from "../../src/shared/activity.ts";
 import type { SessionSummary } from "../../src/shared/protocol.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import { creditsUsed, radiusIsStale, windowAt } from "./usageformat.ts";
@@ -67,8 +68,18 @@ export function verdict(i: VerdictInput): Verdict {
   if (quotas.length && quotas.every((q) => q.percent >= 100 && !q.moneyLeft)) notready.push("All quotas are used up");
   else if (quotas.some((q) => q.percent > 90)) busy.push("A quota is nearly used up");
 
+  if (d.git !== undefined && d.git.tamper.length > 0) notready.push("A container project was flagged: review it before its next start");
+  if (d.git !== undefined && d.git.unverified.length > 0) busy.push("A container project could not be checked: review it before its next start");
+
   const reasons = [...notready, ...busy];
   return { level: notready.length ? "notready" : busy.length ? "busy" : "ready", reasons };
+}
+
+/** The flagged container projects for the Diagnostics tab: tamper first, then unverified; a name in both lists once, as tamper. Names are returned as given (the view shows text nodes). */
+export function gitLines(d: Diag | undefined): { name: string; text: string }[] {
+  const tamper = d?.git?.tamper ?? [];
+  const unverified = (d?.git?.unverified ?? []).filter((n) => !tamper.includes(n));
+  return [...tamper.map((name) => ({ name, text: ACTIVITY_KIND_TEXT.git_tamper })), ...unverified.map((name) => ({ name, text: ACTIVITY_KIND_TEXT.git_unverified }))];
 }
 
 /** Agents working / blocked, summed over the running sessions (the hub fills counts for every session). */

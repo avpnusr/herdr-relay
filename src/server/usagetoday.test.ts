@@ -618,3 +618,38 @@ test("t4b P2-C: partial is sticky for the rest of the day once a file lost bytes
     assert.deepEqual(r3?.dirs, [], "yesterday's replies are gone");
   });
 });
+
+test("mtime slack [lc54 B3]: a file last touched 30 s before midnight is read, one touched 2 minutes before is not", async () => {
+  await tmp(async (root) => {
+    const near = write(root, "p/near.jsonl", [headerLine("/near", NOW.mid - 86_400_000), replyLine(noon(NOW.mid), 0.1)]);
+    const far = write(root, "p/far.jsonl", [headerLine("/far", NOW.mid - 86_400_000), replyLine(noon(NOW.mid), 0.2)]);
+    utimesSync(near, new Date(NOW.mid - 30_000), new Date(NOW.mid - 30_000)); // Date objects: numbers would be read as seconds
+    utimesSync(far, new Date(NOW.mid - 120_000), new Date(NOW.mid - 120_000));
+    const r = await rescan(root);
+    assert.deepEqual(r?.dirs, [{ cwd: "/near", usd: 0.1 }]);
+  });
+});
+
+// [lc54 B7.7c] a file whose first line was empty (or dropped) never delivered a header:
+// it is dead and remembered, never re-read every scan
+test("B7: a leading empty line before the header kills the file (not counted, not re-read)", async () => {
+  await tmp(async (root) => {
+    write(root, "proj/f.jsonl", ["", headerLine("/proj", NOW.mid), replyLine(noon(NOW.mid), 0.5)]);
+    let readBytes = 0;
+    const counter = (s: DaySeams): DaySeams => ({
+      ...s,
+      read: async (fd, buf, pos, len) => {
+        const r = await s.read(fd, buf, pos, len);
+        readBytes += r.bytes;
+        return r;
+      },
+    });
+    const sc = mkScanner(root, counter);
+    const r1 = await sc.scan();
+    assert.deepEqual(r1?.dirs, [], "the file without a first-line header is not counted");
+    const afterFirst = readBytes;
+    clock.t += 6_000; // past the cache
+    await sc.scan();
+    assert.equal(readBytes - afterFirst, 0, "the dead file was remembered, not re-read");
+  });
+});

@@ -33,6 +33,8 @@ The rules and their exact numbers (each disk rule takes the smaller of its two l
 | Memory | free below 10 % of the total | Busy - *Low free memory* |
 | herdr sessions | no session is running **and** one is lost (disconnected or incompatible) | Not ready |
 | herdr sessions | a lost session next to running ones | Busy - *A herdr session is lost* |
+| Container `.git` | a container project was flagged as changed (its next start is refused) | Not ready - *A container project was flagged: review it before its next start* |
+| Container `.git` | a container project could not be checked at its stop | Busy - *A container project could not be checked: review it before its next start* |
 
 A GB is 1024³ bytes and the disk row is shown like `df`: *412.3 GB free of 931.5 GB (519.2 GB used, 56 %)*. A provider is not called exhausted while
 money is left to spend (an Ollama credit purchase, or a Radius overflow allowance). Stopped sessions are deliberately ignored by the verdict.
@@ -47,6 +49,7 @@ money is left to spend (an Ollama credit purchase, or a Radius overflow allowanc
 - **herdr:** running / stopped / lost session counts.
 - **Agents:** how many agents are working or blocked, over the running sessions.
 - **Uptime:** how long the web service has been up.
+- **Container projects to review:** a box that appears only when a [container session](Container-sessions-daily-use.md)'s `.git` guard has flagged a project. It lists the session names with the same sentence the app showed in the old Activity feed: *Container session flagged a .git change* or *Container session stopped without the .git review completing*. The names are herdr session names; the box shows no path. It comes from the persisted container state, so it stays until you have reviewed the project and the mark is cleared (see the container page).
 
 ## The versions
 

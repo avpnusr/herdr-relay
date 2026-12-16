@@ -81,3 +81,14 @@ test("diagnostics CSS: its own block of .diag-* rules, tokens only (colour per l
   }
   assert.match(block, /overflow-wrap:\s*anywhere/);
 });
+
+test("[lc54] the flagged container projects block: only with lines, between the verdict and the numbers, rows are text nodes from gitLines", () => {
+  for (const id of ["diag-git", "diag-git-row"]) assert.match(tab, new RegExp(`"${id}"`), id);
+  assert.match(tab, /git\.length > 0 && \(/);
+  assert.match(tab, /<strong>\{g\.name\}<\/strong> \{g\.text\}/);
+  const v = tab.indexOf('data-testid="diag-verdict"'), g = tab.indexOf('data-testid="diag-git"'), l = tab.indexOf('<dl class="diag-list">');
+  assert.ok(v > 0 && g > v && l > g, "verdict, then the git block, then the numbers");
+  const block = stripComments(rawCss.slice(rawCss.indexOf(".diag-git {"), rawCss.indexOf(".diag-list {")));
+  assert.match(block, /border: 1px solid var\(--danger\)/, "the colour of the notready dot, no new token");
+  assert.deepEqual(colorLiterals(block), []);
+});

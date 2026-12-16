@@ -16,6 +16,7 @@ import { renderIndex } from "./indexpage.ts";
 import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
+import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
 import type { Hub } from "./hub.ts";
 import { createCodeAuditLimiter, type Lifecycle } from "./lifecycle.ts";
 import type { StreamManager } from "./streams.ts";
@@ -61,6 +62,8 @@ export interface ServerDeps {
   diag?: () => Diag;
   /** [lc50 T4] today's usage collector: OPTIONAL; absent = every usage.today answers nothing. */
   usageToday?: () => Promise<DayUsage>;
+  /** [lc54 B6] the work timeline: OPTIONAL; absent = every timeline.get answers nothing. */
+  timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -470,6 +473,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.conversation !== undefined ? { conversation: deps.conversation } : {}), // [lc44] the pane.conversation surface
         ...(deps.diag !== undefined ? { diag: deps.diag } : {}), // [lc49] the diag.get surface
         ...(deps.usageToday !== undefined ? { usageToday: deps.usageToday } : {}), // [lc50] the usage.today surface
+        ...(deps.timeline !== undefined ? { timeline: deps.timeline } : {}), // [lc54] the timeline.get surface
         prompts,
         settingsLimiter,
         tabRenames,

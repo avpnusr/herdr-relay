@@ -7,6 +7,7 @@
 // sessions-desktop.png, phone-terminal.png, phone-settings.png (Notifications: push, wait before alert, snooze, quiet hours, usage alerts), phone-snooze.png (the snooze chip
 // beside the Settings rows), phone-quick-replies.png (the reply dialog with its chip row), team-dialog.png and team-confirm.png (the New session dialog with a team; the
 // confirm screen is NEVER confirmed: no team starts), palettes.png, phone-ideas.png (390x1000 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
+// The Timeline shots: timeline-desktop.png (1100 px, the planted lanes of the demo shop with a bar's card open) and timeline-phone.png (390 px, the group select on `shop`).
 // With DOCS_BG_PICTURE: background-desktop.png (the 2x2 grid of `shop` with the picture at the "Strong" chip), background-strengths.png (the phone terminal at
 // Strong / Medium / Faint side by side) and phone-background-settings.png (the Settings > Background section of a phone).
 // The ideas are seeded through the real file rules (ideasfile.ts: ideasDir / ensureIdeasDir / appendIdeaLine) into the DEMO home, fake texts about the demo shop.
@@ -208,6 +209,86 @@ async function fakeOllama(page: Page): Promise<void> {
     ws.onClose((code, reason) => { void server.close({ code, reason }); });
     server.onClose((code, reason) => { void ws.close({ code, reason }); });
   });
+}
+
+// ---- the Timeline picture: the fake pi session files of the demo shop ----
+
+/** A stretch of agent work in the picture: the lane, when it starts (minutes before now), how long it lasts (minutes), the last reply's stop reason and the handoff it sends or receives. */
+interface Stretch { lane: string; start: number; len: number; stop?: "stop" | "aborted"; send?: string; recv?: string }
+
+/** The day's picture: the lead works in four stretches and hands off to the backend three times, the backend in three stretches (one aborted reply), the frontend and the reviewer in two each, the plain lane in one. The times are minutes before now. */
+const DAY_PICTURE: Stretch[] = [
+  { lane: "lead", start: 300, len: 20, send: "m-1" },
+  { lane: "backend", start: 278, len: 16, recv: "m-1" },
+  { lane: "lead", start: 270, len: 30, send: "m-2" },
+  { lane: "backend", start: 238, len: 16, recv: "m-2" },
+  { lane: "lead", start: 230, len: 15, send: "m-3" },
+  { lane: "backend", start: 212, len: 16, recv: "m-3", stop: "aborted" },
+  { lane: "lead", start: 180, len: 20 },
+  { lane: "frontend", start: 258, len: 14 },
+  { lane: "frontend", start: 190, len: 14 },
+  { lane: "reviewer", start: 236, len: 12 },
+  { lane: "reviewer", start: 150, len: 10 },
+  { lane: "plain", start: 200, len: 10 },
+];
+
+/** Plants the invented pi session files of the demo shop into the DEMO home (the app's HOME: .pi/agent/sessions/<dir>/<time>_<id>.jsonl). Names, times and costs are invented; nothing of the real machine is in them. */
+function plantTimeline(): void {
+  const now = Date.now();
+  const MIN = 60_000;
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const winStart = Math.max(midnight.getTime(), now - 8 * 3600_000); // today, never before the local midnight
+  const room = (now - winStart) / MIN; // the minutes of the window
+  let picture = DAY_PICTURE.filter((s) => now - s.start * MIN >= winStart + MIN);
+  if (picture.length < 4) {
+    // right after midnight: the same picture, compressed into the room left today
+    const len = Math.max(1.5, Math.min(6, room / 8));
+    const n = Math.max(3, Math.min(6, Math.floor((room - 2) / (len + 4))));
+    const first = 2 + (n - 1) * (len + 4) + len; // the earliest stretch, in minutes before now
+    const lanes = ["lead", "backend", "frontend", "reviewer"];
+    picture = [];
+    for (let i = 0; i < n; i++) {
+      const lane = lanes[i % lanes.length]!;
+      picture.push({
+        lane,
+        start: Math.round(first - i * (len + 4)),
+        len: Math.round(len * 10) / 10,
+        stop: "stop",
+        send: lane === "lead" && i + 1 < n ? `m-${i + 1}` : undefined,
+        recv: lane === "backend" && i > 0 ? `m-${i}` : undefined,
+      });
+    }
+  }
+  const at = (min: number): number => now - min * MIN;
+  const iso = (ts: number): string => new Date(ts).toISOString();
+  const line = (o: unknown): string => JSON.stringify(o);
+  const model = (lane: string): string => (lane === "backend" ? "claude-haiku-4-5" : "claude-sonnet-4-5");
+  const root = join(DEMO, ".pi", "agent", "sessions");
+  for (const lane of ["lead", "backend", "frontend", "reviewer", "plain"]) {
+    const mine = picture.filter((s) => s.lane === lane).sort((a, b) => b.start - a.start); // the earliest first
+    if (mine.length === 0) continue;
+    const plain = lane === "plain";
+    const cwd = plain ? join(DEMO, "projects", "notes") : join(DEMO, "projects", "shop-api");
+    const dir = join(root, plain ? "notes" : "shop");
+    mkdirSync(dir, { recursive: true });
+    const first = at(mine[0]!.start);
+    const lines: string[] = [line({ type: "session", version: 3, id: `demo-${lane}`, timestamp: iso(first), cwd })];
+    if (!plain) lines.push(line({ type: "session_info", name: `shop.${lane}`, timestamp: iso(first) }));
+    for (const s of mine) {
+      const s0 = at(s.start);
+      const mid = at(s.start - s.len * 0.15); // the tool runs: the bar may stretch over 30 minutes
+      const end = at(s.start - s.len);
+      lines.push(s.recv !== undefined
+        ? line({ type: "custom_message", customType: "intercom_message", timestamp: iso(s0), details: { from: { name: "lead" }, message: { id: s.recv } } })
+        : line({ type: "message", timestamp: iso(s0), message: { role: "user" } }));
+      lines.push(line({ type: "message", timestamp: iso(mid), message: { role: "assistant", stopReason: "toolUse", model: model(lane), usage: { cost: { total: 0.03 } } } }));
+      lines.push(line({ type: "message", timestamp: iso(end), message: { role: "assistant", stopReason: s.stop ?? "stop", model: model(lane), usage: { cost: { total: 0.05 } } } }));
+      if (s.send !== undefined) lines.push(line({ type: "custom", customType: "intercom_sent", timestamp: iso(end + 30_000), data: { messageId: s.send, to: "backend" } }));
+    }
+    const stamp = iso(first).replace(/[:.]/g, "-").slice(0, 19);
+    writeFileSync(join(dir, `${stamp}_${lane}.jsonl`), lines.join("\n") + "\n");
+  }
 }
 
 // ---- main ----
@@ -557,6 +638,38 @@ try {
     await shot(bset.page, "phone-background-settings", { clip: { x: 0, y: Math.max(0, bb.y - 8), width: 390, height: Math.min(1200, bb.height + 16) } });
     await bset.ctx.close();
   }
+
+  // 11) the Timeline page: the planted lanes of the demo shop (the desktop with a bar's card open, the phone with the group select on `shop`)
+  plantTimeline();
+  // the blocked marker on the lead's lane: the demo's own states were set BEFORE the app started (only its baseline), so the alert needs a transition of its own.
+  // Only a LEAD pane is watched (shared/push.ts: isLeadPane), so the lead pane blocks - the marker lands on the session's lead lane.
+  agent("shop", tl, "claude", "lead", "working");
+  await sleep(1500);
+  agent("shop", tl, "claude", "lead", "blocked");
+  await sleep(6000); // the alert's debounce, then the row is in the activity log
+  const tld = await open(1100, 900, false);
+  await tld.page.goto(`${url}/#/timeline`);
+  await tld.page.getByTestId("timeline-view").waitFor();
+  await waitUntil("the planted bars", async () => (await tld.page.locator('[data-testid="timeline-bar"]').count()) >= 10, 30_000);
+  const bars = tld.page.locator('[data-testid="timeline-bar"]');
+  for (let i = 0; i < (await bars.count()); i++) { // the card of the lead's first stretch
+    await bars.nth(i).click();
+    if ((await tld.page.getByTestId("timeline-card").locator("h3").innerText()) === "shop.lead") break;
+  }
+  await waitUntil("the card", async () => (await tld.page.getByTestId("timeline-card").count()) === 1);
+  const tv = (await tld.page.locator('[data-testid="timeline-view"]').boundingBox())!;
+  const tlg = (await tld.page.locator('[data-testid="timeline-legend"]').boundingBox())!;
+  await shot(tld.page, "timeline-desktop", { clip: { x: Math.max(0, tv.x), y: Math.max(0, tv.y), width: Math.min(1100 - Math.max(0, tv.x), tv.width), height: Math.min(900 - Math.max(0, tv.y), tlg.y + tlg.height + 12 - tv.y) } });
+  await tld.ctx.close();
+
+  const tlp = await open(390, 844, true, 2);
+  await tlp.page.goto(`${url}/#/timeline`);
+  await tlp.page.getByTestId("timeline-view").waitFor();
+  await waitUntil("the planted bars", async () => (await tlp.page.locator('[data-testid="timeline-bar"]').count()) >= 4, 30_000);
+  await tlp.page.getByTestId("timeline-group").selectOption({ label: "shop" });
+  const plg = (await tlp.page.locator('[data-testid="timeline-legend"]').boundingBox())!; // the picture ends with the legend (the page below it is empty)
+  await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: 0, width: 390, height: Math.min(844, plg.y + plg.height + 16) } });
+  await tlp.ctx.close();
 } finally {
   await browser?.close().catch(() => {});
   cleanup();

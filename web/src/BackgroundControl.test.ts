@@ -108,6 +108,6 @@ test("the picture-strength labels read in the order of how visible the picture i
   assert.match(BG_DIM_HELP, /how visible the picture/i);
 });
 
-test("scopeSessionOf: the activity feed has no session (no session chip in Settings > Background)", () => {
-  assert.equal(scopeSessionOf(parseRoute("#/activity")), undefined);
+test("scopeSessionOf: the timeline has no session (no session chip in Settings > Background)", () => {
+  assert.equal(scopeSessionOf(parseRoute("#/timeline")), undefined);
 });

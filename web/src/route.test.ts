@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activityHref, ideasHref, parseRoute, replyHref, sessionHref, tabHref } from "./route.ts";
+import { ideasHref, parseRoute, replyHref, sessionHref, tabHref, timelineHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -48,16 +48,20 @@ test("ideasHref round-trips through parseRoute", () => {
   assert.deepEqual(parseRoute(ideasHref("webui-test-1")), { name: "ideas", session: "webui-test-1" });
 });
 
-test("the activity route: #/activity parses; a trailing slash, extra segments, a query, another case go home; a session called `activity` is a session route; every other route is unchanged", () => {
-  assert.deepEqual(parseRoute("#/activity"), { name: "activity" });
-  for (const h of ["#/activity/", "#/activity/x", "#/activity?a=1", "#/Activity", "#/activity#x", "#/activityx", "#/ activity"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
-  assert.deepEqual(parseRoute("#/s/activity"), { name: "session", session: "activity" });
-  assert.deepEqual(parseRoute("#/s/activity/ideas"), { name: "ideas", session: "activity" });
+test("the timeline route: #/timeline parses, and an OLD #/activity bookmark opens it too; a trailing slash, extra segments, a query, another case go home; a session called `timeline` or `activity` is a session route; every other route is unchanged", () => {
+  assert.deepEqual(parseRoute("#/timeline"), { name: "timeline" });
+  assert.deepEqual(parseRoute("#/activity"), { name: "timeline" }, "the feed screen is gone: an old bookmark lands on the timeline");
+  for (const base of ["timeline", "activity"]) {
+    for (const h of [`#/${base}/`, `#/${base}/x`, `#/${base}?a=1`, `#/${base[0]!.toUpperCase()}${base.slice(1)}`, `#/${base}#x`, `#/${base}x`, `#/ ${base}`]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+    assert.deepEqual(parseRoute(`#/s/${base}`), { name: "session", session: base });
+    assert.deepEqual(parseRoute(`#/s/${base}/ideas`), { name: "ideas", session: base });
+  }
   assert.deepEqual(parseRoute("#/"), { name: "home" });
 });
 
-test("activityHref round-trips through parseRoute", () => {
-  assert.deepEqual(parseRoute(activityHref), { name: "activity" });
+test("timelineHref round-trips through parseRoute", () => {
+  assert.equal(timelineHref, "#/timeline");
+  assert.deepEqual(parseRoute(timelineHref), { name: "timeline" });
 });
 
 // ---- the push tap marker: #/s/S/t/T?reply=P (lc47) ----
@@ -91,7 +95,7 @@ test("reply marker: after /p/Q it is dropped (the plain zoomed route); other rou
   assert.deepEqual(parseRoute("#/s/S?reply=w1%3Ap2"), { name: "home" }); // as before: an unknown query on a session route is home
   assert.deepEqual(parseRoute("#/s/S/ideas?reply=w1%3Ap2"), { name: "home" });
   assert.deepEqual(parseRoute("#/s/S/p/w1%3Ap1?reply=w1%3Ap2"), { name: "home" });
-  assert.deepEqual(parseRoute("#/activity?reply=w1%3Ap2"), { name: "home" });
+  assert.deepEqual(parseRoute("#/timeline?reply=w1%3Ap2"), { name: "home" });
   assert.deepEqual(parseRoute("#/s/S/t/w1%3At1?reply=w1%3Ap2#x"), { name: "home" });
 });
 

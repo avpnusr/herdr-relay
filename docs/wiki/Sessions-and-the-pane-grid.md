@@ -65,7 +65,7 @@ The agents list puts **blocked** agents first, then agents that **finished in th
 - **The field stays open until herdr answers.** A refusal shows its reason next to the field. If nothing comes back within 12 seconds you see "Not confirmed: check the tab". The tab may have been renamed anyway, so look at it before you try again.
 - **Scripts that find tabs by name break** when you rename such a tab. Rename those tabs on purpose only.
 - **A session row has a state too**: `running`, `stopped`, `incompatible` or `disconnected`. Only a running session opens; the `⋯` menu of a row offers Stop, Start or Delete and opens over the list instead of pushing it down (see [New sessions and teams](New-sessions-and-teams.md)).
-- **Activity, Settings and Log out sit at the bottom of the sidebar** and stay there while the list above scrolls; on a phone drawer they are always on screen.
+- **Timeline, Settings and Log out sit at the bottom of the sidebar** and stay there while the list above scrolls; on a phone drawer they are always on screen.
 
 ## Settings
 

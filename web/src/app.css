@@ -674,30 +674,58 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .bg-status[data-kind="saved"] { color: var(--st-done); }
 /* end background settings */
 
-/* activity view (activity feed spec rev 2): the alert feed. Text nodes only; every colour is a palette token. */
-.activity-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
-.activity-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.activity-clear { flex: none; max-width: none; min-height: var(--tap); padding: 0 12px; background: none; cursor: pointer; } /* a real tap target, not the 20px readout chip */
-.activity-clear[data-armed] { color: var(--st-wait); border-color: var(--st-wait); }
-.activity-head h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
-.activity-status, .activity-empty { margin: 0; color: var(--muted); }
-.activity-day h3 { margin: 0 0 var(--space-1); font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
-.activity-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.activity-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--tap); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--fg); text-decoration: none; }
-a.activity-row:hover { background: var(--hover); }
-.activity-time { color: var(--muted); font-size: var(--fs-sm); }
-.activity-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.activity-session { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.activity-tag { padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); font-size: var(--fs-xs); color: var(--muted); }
-.activity-divider { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); color: var(--accent); }
-.activity-divider::before, .activity-divider::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
-/* end activity view */
+/* timeline view [lc54]: the page chrome of the work timeline (the same wrapper the alert feed had). Text nodes only; every colour is a palette token. */
+.timeline-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
+.timeline-view h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
+.timeline-view p { margin: 0; color: var(--muted); }
+.tl-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.tl-head h2 { margin-right: var(--space-2); }
+.tl-ranges, .tl-zoom { display: inline-flex; gap: var(--space-1); }
+.tl-group select { min-height: var(--tap); max-width: 100%; padding: 0 var(--space-2); font: inherit; font-size: max(16px, var(--fs-md)); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.timeline-view .tl-help { font-size: var(--fs-xs); }
+.timeline-view .tl-notice { padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-sm); }
+.tl-body { display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); min-width: 0; }
+.tl-labels { flex: none; max-width: 40%; position: sticky; left: 0; z-index: 1; background: var(--surface); border-right: 1px solid var(--line-strong); } /* rows share ROW_H / GROUP_H / AXIS_H with the SVG (css.test.ts pins the numbers) */
+.tl-label-axis { height: 28px; }
+.tl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-2); font-size: var(--fs-sm); line-height: 28px; }
+.tl-label-lane { height: 28px; color: var(--fg); }
+.tl-label-group { height: 24px; line-height: 24px; color: var(--accent); font-weight: 600; background: var(--surface-2); }
+.tl-scroll { flex: 1; min-width: 0; overflow-x: auto; }
+.tl-svg { display: block; }
+.tl-band { fill: var(--surface); }
+.tl-band-alt { fill: var(--surface-2); }
+.tl-band-group { fill: var(--surface-2); }
+.tl-tick { stroke: var(--line); stroke-width: 1; }
+.tl-tick-major { stroke: var(--line-strong); stroke-width: 2; }
+.tl-tick-label { fill: var(--muted); font-size: 11px; font-family: var(--font-mono); }
+.tl-bar { fill: var(--st-run); stroke: var(--st-run); cursor: pointer; }
+.tl-bar-delegated { fill: var(--st-idle); stroke: var(--st-idle); }
+.tl-bar-cancelled { fill: var(--st-wait-bg); stroke: var(--st-wait); stroke-dasharray: 3 2; }
+.tl-bar-selected, .tl-bar:focus-visible { stroke: var(--fg); stroke-width: 2; outline: none; }
+.tl-link { stroke: var(--muted); stroke-width: 1.5; }
+.tl-link-hot { stroke: var(--accent); stroke-width: 2.5; }
+.tl-mark { stroke: var(--bg); stroke-width: 1; }
+.tl-mark-blocked { fill: var(--st-wait); }
+.tl-mark-finished { fill: var(--st-done); }
+.tl-now { stroke: var(--danger); stroke-width: 2; }
+.tl-card { padding: var(--space-2) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); }
+.tl-card h3 { margin: 0; font-size: var(--fs-md); color: var(--accent); overflow-wrap: anywhere; }
+.timeline-view .tl-card p { color: var(--fg); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.tl-card-actions { display: flex; gap: var(--space-3); align-items: center; margin-top: var(--space-1); }
+.tl-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: var(--fs-xs); }
+.tl-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.tl-key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; border: 1px solid var(--line-strong); }
+.tl-key-work { background: var(--st-run); border-color: var(--st-run); }
+.tl-key-delegated { background: var(--st-idle); border-color: var(--st-idle); }
+.tl-key-cancelled { background: var(--st-wait-bg); border: 1px dashed var(--st-wait); }
+.tl-key-mark-blocked { background: var(--st-wait); transform: rotate(45deg) scale(0.8); }
+.tl-key-mark-finished { background: var(--st-done); transform: rotate(45deg) scale(0.8); }
+.tl-key-now { width: 2px; background: var(--danger); border-color: var(--danger); }
+/* end timeline view */
 
-/* activity entries (activity feed spec rev 2): the sidebar footer row and the dot on the phone drawer toggle. The count lives in the aria-labels; the dot is colour-only decoration. */
-.activity-entry { display: inline-flex; align-items: center; min-height: var(--tap); text-decoration: none; }
-.drawer-toggle { position: relative; }
-.drawer-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--accent); }
-/* end activity entries */
+/* timeline entry [lc54]: the sidebar footer row (no count: the unread count went with the feed screen). */
+.timeline-entry { display: inline-flex; align-items: center; min-height: var(--tap); text-decoration: none; }
+/* end timeline entry */
 
 /* attach picture (attach picture spec rev 2): the row under the reply textarea. The file input is visually hidden but focusable (the label is the control); every colour is a token. */
 .attach-pick { position: relative; display: inline-flex; align-items: center; align-self: flex-start; min-height: var(--tap); margin: 0; padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--fg); font-size: var(--fs-md); cursor: pointer; }
@@ -728,6 +756,10 @@ a.activity-row:hover { background: var(--hover); }
 .diag-verdict[data-level="notready"] .diag-dot { background: var(--danger); }
 .diag-verdict[data-level="unknown"] .diag-dot { background: var(--muted); }
 .diag-reasons { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--muted); }
+.diag-git { padding: var(--space-2) var(--space-3); border: 1px solid var(--danger); border-radius: var(--radius-sm); background: var(--surface); }
+.diag-git h3 { margin: 0 0 var(--space-1); font-size: var(--fs-md); color: var(--danger); }
+.diag-git ul { margin: 0; padding-left: var(--space-4); }
+.diag-git li { overflow-wrap: anywhere; }
 .diag-list { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; }
 .diag-row { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .diag-row dt { flex: none; min-width: 9ch; color: var(--muted); }

@@ -28,7 +28,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 - `config.json`: the service configuration
 - `settings.json`: your settings (palettes, text size, order, backgrounds)
 - the ideas files of every session
-- the activity feed
+- the activity log (the alerts behind the timeline markers)
 - the background pictures
 
 **Inside only when you do not use `--no-secrets`:**

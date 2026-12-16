@@ -1,8 +1,8 @@
 import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { badgeFor } from "../../src/shared/activity.ts";
-import { feedUnread, cursorsReady } from "./activity.ts";
-import { clearBadgeQuiet, onViewHead, onViewMount, onViewUnmount, realBadgeEnv, startBadgeSync, type BadgeEnv } from "./badge.ts";
+import { cursorsReady } from "./activity.ts";
+import { clearBadgeQuiet, realBadgeEnv, startBadgeSync, type BadgeEnv } from "./badge.ts";
 import { idbCursorStore, type CursorStore } from "./cursors.ts";
 import { fakeIdb } from "./fakeidb.ts";
 import { applyServerMsg, resetOnLogout, setTransport } from "./store.ts";
@@ -34,17 +34,16 @@ afterEach(() => { stop?.(); stop = undefined; mock.timers.reset(); resetOnLogout
 const start = async (r: Rig) => { stop = startBadgeSync(r.env); await flush(); };
 const cursors = async (r: Rig) => ({ badgeSeq: await r.store.get("badgeSeq"), feedSeq: await r.store.get("feedSeq") });
 
-test("the first head with NO cursors: both = newest, nothing is new (feedUnread 0), the icon is cleared (visible)", async () => {
+test("the first head with NO cursors: both = newest, nothing is new, the icon is cleared (visible)", async () => {
   const r = rig();
   await start(r);
   head(9);
   await flush();
   assert.deepEqual(await cursors(r), { badgeSeq: 9, feedSeq: 9 });
-  assert.equal(feedUnread.get(), 0);
   assert.ok(r.clears >= 1);
 });
 
-test("a head while HIDDEN does not clear and does not move badgeSeq; the feed count grows", async () => {
+test("a head while HIDDEN does not clear and does not move badgeSeq", async () => {
   const r = rig({ seed: { badgeSeq: 3, feedSeq: 3 } });
   r.vis.v = false;
   await start(r);
@@ -52,10 +51,9 @@ test("a head while HIDDEN does not clear and does not move badgeSeq; the feed co
   await flush();
   assert.equal(r.clears, 0);
   assert.deepEqual(await cursors(r), { badgeSeq: 3, feedSeq: 3 });
-  assert.equal(feedUnread.get(), 4);
 });
 
-test("becoming visible clears the icon and sets badgeSeq = newest; the feed cursor stays (the feed still shows what was new)", async () => {
+test("becoming visible clears the icon and sets badgeSeq = newest; the feed cursor stays", async () => {
   const r = rig({ seed: { badgeSeq: 3, feedSeq: 3 } });
   r.vis.v = false;
   await start(r);
@@ -66,7 +64,19 @@ test("becoming visible clears the icon and sets badgeSeq = newest; the feed curs
   await flush();
   assert.equal(r.clears, 1);
   assert.deepEqual(await cursors(r), { badgeSeq: 7, feedSeq: 3 });
-  assert.equal(feedUnread.get(), 4);
+});
+
+test("[lc54] with NO view mounted (the feed screen is gone) a head while the app is visible still moves badgeSeq to newest and clears the icon; the feed cursor stays", async () => {
+  const r = rig({ seed: { badgeSeq: 4, feedSeq: 4 } });
+  await start(r);
+  const before = r.clears;
+  head(9);
+  await flush();
+  assert.deepEqual(await cursors(r), { badgeSeq: 9, feedSeq: 4 });
+  assert.ok(r.clears > before, "the icon was cleared by the head");
+  head(12);
+  await flush();
+  assert.deepEqual(await cursors(r), { badgeSeq: 12, feedSeq: 4 }, "and again on the next head");
 });
 
 test("push-then-head and head-then-push both end with badgeSeq === newest and the icon cleared after the head", async () => {
@@ -108,7 +118,6 @@ test("no badge API at all is fine (the real env in node has no clearAppBadge / s
   await start(r);
   head(3);
   await flush();
-  assert.equal(feedUnread.get(), 0);
 });
 
 test("the returned unlisten removes every listener: no more clears, no more cursor writes", async () => {
@@ -135,7 +144,6 @@ test("logout (reset) clears the badge once, empties both cursors in the store an
   await flush();
   assert.equal(r.clears, before + 1, "exactly one clear");
   assert.deepEqual(await cursors(r), { badgeSeq: undefined, feedSeq: undefined });
-  assert.equal(feedUnread.get(), 0);
   setTransport({ send: () => true });
   head(12); // the next login: no cursor -> both = newest
   await flush();
@@ -150,91 +158,7 @@ test("the cursors survive in a (fake) IndexedDB the worker can read", async () =
   assert.deepEqual(await cursors(r), { badgeSeq: 6, feedSeq: 6 });
 });
 
-test("onViewMount: undefined before any head, and before the cursors are loaded", async () => {
-  const r = rig();
-  assert.equal(onViewMount(), undefined, "not started");
-  stop = startBadgeSync(r.env);
-  assert.equal(onViewMount(), undefined, "cursors not loaded yet");
-  await flush();
-  assert.equal(cursorsReady.get(), true);
-  assert.equal(onViewMount(), undefined, "no head yet");
-});
-
-test("onViewMount after the head: the restart-adjusted seenUpTo, and feedSeq = newest is persisted AT ONCE (the page may be killed with the view open)", async () => {
-  const r = rig({ seed: { badgeSeq: 4, feedSeq: 4 } });
-  r.vis.v = false;
-  await start(r);
-  head(9);
-  await flush();
-  assert.equal(feedUnread.get(), 5);
-  const m = onViewMount();
-  assert.deepEqual(m, { seenUpTo: 4 });
-  await flush();
-  assert.deepEqual(await cursors(r), { badgeSeq: 9, feedSeq: 9 });
-  assert.equal(feedUnread.get(), 0);
-  onViewUnmount();
-});
-
-test("onViewMount with a restarted log (cursor above newest) -> seenUpTo 0", async () => {
-  const r = rig({ seed: { badgeSeq: 500, feedSeq: 500 } });
-  r.vis.v = false;
-  await start(r);
-  head(3);
-  await flush();
-  assert.deepEqual(onViewMount(), { seenUpTo: 0 });
-  await flush();
-  assert.deepEqual(await cursors(r), { badgeSeq: 3, feedSeq: 3 });
-});
-
-test("a mounted view advances feedSeq on every head only while VISIBLE (onViewHead); unmounted it does not", async () => {
-  const r = rig({ seed: { badgeSeq: 4, feedSeq: 4 } });
-  await start(r);
-  head(5);
-  await flush();
-  onViewMount();
-  r.vis.v = false;
-  head(6);
-  await flush();
-  assert.equal((await cursors(r)).feedSeq, 5, "hidden: not advanced");
-  r.vis.v = true;
-  head(7);
-  await flush();
-  assert.equal((await cursors(r)).feedSeq, 7, "visible: advanced");
-  onViewHead();
-  onViewUnmount();
-  head(8);
-  await flush();
-  assert.equal((await cursors(r)).feedSeq, 7, "unmounted: the feed cursor stays");
-  assert.equal(feedUnread.get(), 1);
-});
-
-test("a mounted, visible view re-lists on every head and when the page becomes visible; an unmounted one never asks", async () => {
-  const sent: string[] = [];
-  setTransport({ send: (m) => { sent.push(m.t); return true; } });
-  const lists = () => sent.filter((t) => t === "activity.list").length;
-  const answer = (n: number) => applyServerMsg({ t: "activity", events: [], newest: n });
-  const r = rig({ seed: { badgeSeq: 1, feedSeq: 1 } });
-  await start(r);
-  head(2);
-  await flush();
-  assert.equal(lists(), 0, "view not mounted: no list");
-  onViewMount();
-  head(3);
-  assert.equal(lists(), 1, "a head while mounted and visible");
-  answer(3); // nothing in flight any more
-  r.vis.v = false;
-  head(4);
-  assert.equal(lists(), 1, "hidden: nothing");
-  r.vis.v = true;
-  r.fire();
-  assert.equal(lists(), 2, "becoming visible: EXACTLY one more list");
-  answer(4);
-  onViewUnmount();
-  r.fire();
-  assert.equal(lists(), 2, "unmounted: never");
-});
-
-test("an IndexedDB that HANGS: after the store's timeout the first head clears the icon, the cursors are loaded, feedUnread works and onViewMount returns a value", async () => {
+test("an IndexedDB that HANGS: after the store's timeout the first head clears the icon, the cursors are loaded and the cursor rules apply", async () => {
   const store = idbCursorStore(fakeIdb({ mode: "hang" }) as unknown as IDBFactory, 30);
   const r = rig({ store });
   stop = startBadgeSync(r.env);
@@ -249,8 +173,7 @@ test("an IndexedDB that HANGS: after the store's timeout the first head clears t
   r.vis.v = false;
   head(9);
   await flush();
-  assert.equal(feedUnread.get(), 4);
-  assert.deepEqual(onViewMount(), { seenUpTo: 5 });
+  assert.deepEqual(await cursors(r), { badgeSeq: 5, feedSeq: 5 }, "hidden: the cursors stay");
 });
 
 test("an IndexedDB that ERRORS: the same, at once (no timeout needed)", async () => {
@@ -264,8 +187,7 @@ test("an IndexedDB that ERRORS: the same, at once (no timeout needed)", async ()
   r.vis.v = false;
   head(9);
   await flush();
-  assert.equal(feedUnread.get(), 4);
-  assert.deepEqual(onViewMount(), { seenUpTo: 5 });
+  assert.deepEqual(await cursors(r), { badgeSeq: 5, feedSeq: 5 }, "hidden: the cursors stay");
 });
 
 test("cursor writes and the logout clear run in ONE chain: a slow set issued before the logout cannot land after the clear", async () => {

@@ -194,10 +194,10 @@ test("Shell: the ideas resolution renders IdeasView instead of MainArea and reme
   assert.doesNotMatch(stub, /\sstyle=|innerHTML|localStorage/);
 });
 
-test("activity: the selection highlights no session (only the activity flag) and the status bar text is empty", () => {
+test("timeline: the selection highlights no session (only the timeline flag) and the status bar text is empty", () => {
   const t = tree("a");
-  const route = parseRoute("#/activity");
+  const route = parseRoute("#/timeline");
   const resolved = resolveRoute(route, trees(t), [sum("a")], []);
-  assert.deepEqual(selectionOf(route, resolved, trees(t)), { activity: true });
+  assert.deepEqual(selectionOf(route, resolved, trees(t)), { timeline: true });
   assert.equal(statusBarText(undefined, selectionOf(route, resolved, trees(t))), "");
 });

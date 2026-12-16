@@ -3,12 +3,13 @@
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
-import { ACTIVITY_MAX, SEQ_MAX, validActivityEvent, type ActivityEvent } from "../../src/shared/activity.ts";
+import { SEQ_MAX } from "../../src/shared/activity.ts";
 import { CONTAINER_WHY, type ContainerWhy } from "../../src/shared/containers.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
 import { parseDiag, type Diag } from "../../src/shared/diag.ts";
 import { parseDayUsage, type DayUsage } from "../../src/shared/usageday.ts";
+import { parseTimelineAnswer, type TimelineAnswer } from "../../src/shared/timeline.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import type { Connection } from "./ws.ts";
 import { setServerNow } from "./clock.ts";
@@ -226,13 +227,16 @@ export const tabHooks: { result?(m: { session: string; tab: string }): void; err
 /** containers.ts registers its handlers here (container sessions spec: the pre-flight status; same reason as settingsHooks). `status` gets the raw wire value and validates it itself. */
 export const containersHooks: { status?(raw: unknown): void; error?(code: ErrorCode): void; reset?(): void } = {};
 
-/** activity.ts registers its handlers here (activity feed spec: a tiny head after every append, the list on request; same reason as settingsHooks). */
-export const activityHooks: { head?(newest: number): void; list?(events: ActivityEvent[], newest: number): void; error?(code: ErrorCode): void; reset?(): void; down?(): void } = {};
+/** activity.ts registers its handlers here (activity feed spec: a tiny head after every append; same reason as settingsHooks; lc54: the list, its errors and the down hook went with the feed screen). */
+export const activityHooks: { head?(newest: number): void; reset?(): void } = {};
 
 /** diag.ts registers its handlers here (Diagnostics tab [lc49]: a snapshot per ask; same reason as settingsHooks). `snapshot` gets an already validated Diag. */
 /** `inFlight`: a diag ask is waiting for its answer. `error(code, bare)`: `bare` = the refusal carried no ref (an OLD server that does not know diag.get answers a bare bad_request). */
 /** usagetoday.ts registers its handlers here (the Quota tab's "today by session" [lc50]; same shape as diagHooks). `snapshot` gets an already validated DayUsage. */
 export const dayHooks: { snapshot?(d: DayUsage): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
+
+/** timeline.ts registers its handlers here ([lc54] the work timeline page: the same shape and the same reason as dayHooks). */
+export const timelineHooks: { snapshot?(a: TimelineAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 
 /** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
@@ -293,11 +297,12 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
-      if (m.ref === "activity") { activityHooks.error?.(m.code); return; } // belongs to the Activity view (a refused list): never the banner, never lastError
       if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
+      if (m.ref === "timeline.get") { timelineHooks.error?.(m.code); return; } // a refused timeline.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
       if (m.ref === "usage.today") { dayHooks.error?.(m.code); return; } // a refused usage.today (the 4/s limiter or a malformed ask): BEFORE failInFlight, like diag
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && m.code === "bad_request" && diagHooks.inFlight?.()) { diagHooks.error?.(m.code, true); return; } // version skew: an old server answers diag.get with a bare bad_request; while an ask is in flight it is that one: never the banner, never an open dialog
+      if (m.ref === undefined && m.code === "bad_request" && timelineHooks.inFlight?.()) { timelineHooks.error?.(m.code, true); return; } // the same version skew for timeline.get (an old server)
       if (m.ref === undefined && m.code === "bad_request" && dayHooks.inFlight?.()) { dayHooks.error?.(m.code, true); return; } // the same version skew for usage.today (an old server)
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
       if (m.ref?.startsWith("history:") || m.ref?.startsWith("conversation:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
@@ -327,13 +332,16 @@ export function applyServerMsg(m: ServerMsg): void {
     case "activity.head":
       if (isSeq(m.newest)) activityHooks.head?.(m.newest); // a malformed head (version skew, hostile) is dropped
       return;
-    case "activity":
-      if (Array.isArray(m.events) && isSeq(m.newest)) activityHooks.list?.(m.events.map(validActivityEvent).filter((e): e is ActivityEvent => e !== undefined).slice(-ACTIVITY_MAX), m.newest); // a malformed event is dropped, never thrown
-      return;
     case "usage.day": {
       const d = parseDayUsage(m.day); // a malformed body (version skew, hostile) keeps the last one
       if (d !== undefined) dayHooks.snapshot?.(d);
       else dayHooks.error?.("bad_request"); // the ask is answered, just unusable: settle it (never "noanswer"), the next tick asks again
+      return;
+    }
+    case "timeline": {
+      const a = parseTimelineAnswer(m, (x) => TEAM_MODEL_RE.test(x)); // a malformed body (version skew, hostile) keeps the last one
+      if (a !== undefined) timelineHooks.snapshot?.(a);
+      else timelineHooks.error?.("bad_request"); // answered but unusable: settle the ask (never "noanswer"), the next tick asks again
       return;
     }
     case "diag": {
@@ -375,7 +383,6 @@ export function setConnection(c: "up" | "down"): void {
     const kept = new Map([...progress.get()].filter(([, p]) => p.step === "failed"));
     if (kept.size !== progress.get().size) progress.set(kept);
   }
-  if (c === "down") activityHooks.down?.(); // a list that was in flight will not be answered on the dead socket
   if (c === "down") ideasHooks.down?.(); // a write that was sent may or may not have been saved
   if (c === "down") catalogDone(); // a catalogue answer cannot arrive on the dead socket
   if (c === "down") scrollHooks.down?.();
@@ -412,6 +419,7 @@ export function resetOnLogout(): void {
   activityHooks.reset?.();
   diagHooks.reset?.();
   dayHooks.reset?.();
+  timelineHooks.reset?.();
   containersHooks.reset?.();
   promptHooks.reset?.();
   tabHooks.reset?.();

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentTotals, diskLine, uptimeText, gb, quotaReadings, verdict, versionSummary, type VerdictInput } from "./diagverdict.ts";
+import { agentTotals, diskLine, gitLines, uptimeText, gb, quotaReadings, verdict, versionSummary, type VerdictInput } from "./diagverdict.ts";
 import type { Diag } from "../../src/shared/diag.ts";
+import { ACTIVITY_KIND_TEXT } from "../../src/shared/activity.ts";
 import type { SessionSummary } from "../../src/shared/protocol.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 
@@ -202,4 +203,41 @@ test("source pin: no Date.now, no DOM, no signals in the verdict module", async 
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("./diagverdict.ts", import.meta.url), "utf8");
   assert.ok(!/Date\.now|document\.|window\.|@preact/.test(src));
+});
+
+// ---- [lc54 F4] flagged container projects ----
+const TAMPER_REASON = "A container project was flagged: review it before its next start";
+const UNVERIFIED_REASON = "A container project could not be checked: review it before its next start";
+const withGit = (tamper: string[], unverified: string[]) => verdict(input({ diag: healthy({ git: { tamper, unverified } }) }));
+
+test("git: a tamper flag is notready with its reason; positive control: no git key is ready with no reasons", () => {
+  assert.deepEqual(verdict(input()), { level: "ready", reasons: [] });
+  assert.deepEqual(withGit(["shop"], []), { level: "notready", reasons: [TAMPER_REASON] });
+});
+
+test("git: unverified alone is busy with its reason; both is notready with both reasons (tamper first)", () => {
+  assert.deepEqual(withGit([], ["lab"]), { level: "busy", reasons: [UNVERIFIED_REASON] });
+  assert.deepEqual(withGit(["shop"], ["lab"]), { level: "notready", reasons: [TAMPER_REASON, UNVERIFIED_REASON] });
+});
+
+test("git: empty lists add nothing, and the git reasons come after the other reasons of their level", () => {
+  assert.deepEqual(withGit([], []), { level: "ready", reasons: [] });
+  const v = verdict(input({ diag: healthy({ load5: 8, git: { tamper: [], unverified: ["lab"] } }) }));
+  assert.deepEqual(v, { level: "busy", reasons: ["High load", UNVERIFIED_REASON] });
+});
+
+test("gitLines: tamper names first, then unverified; a name in both only once (as tamper); the texts are the fixed ACTIVITY_KIND_TEXT lines", () => {
+  const d = healthy({ git: { tamper: ["b", "a"], unverified: ["c", "a", "d"] } });
+  assert.deepEqual(gitLines(d), [
+    { name: "b", text: ACTIVITY_KIND_TEXT.git_tamper }, { name: "a", text: ACTIVITY_KIND_TEXT.git_tamper },
+    { name: "c", text: ACTIVITY_KIND_TEXT.git_unverified }, { name: "d", text: ACTIVITY_KIND_TEXT.git_unverified },
+  ]);
+});
+
+test("gitLines: nothing without a snapshot, without git, with empty lists; hostile names come back as given (the view renders text nodes)", () => {
+  assert.deepEqual(gitLines(undefined), []);
+  assert.deepEqual(gitLines(healthy()), []);
+  assert.deepEqual(gitLines(healthy({ git: { tamper: [], unverified: [] } })), []);
+  const hostile = "<img src=x onerror=alert(1)>";
+  assert.equal(gitLines(healthy({ git: { tamper: [hostile], unverified: [] } }))[0]!.name, hostile);
 });
