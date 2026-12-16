@@ -59,6 +59,9 @@ export function tabRows(tree: SessionTree | undefined, sel: Selection): TabRow[]
   return (ws?.tabs ?? []).map((t) => ({ tabId: t.tabId, label: text(t.label, t.tabId), dot: rollup(statusesOf(tree, t)), selected: t.tabId === sel.tab }));
 }
 
+/** The dot of a session row: a running session shows its worst agent state (blocked, then working, else the green "running" dot); stopped and disconnected keep their own icon (their counts are empty or stale). */
+export const sessionDot = (s: SessionSummary): string => s.state !== "running" ? s.state : s.counts.blocked > 0 ? "blocked" : s.counts.working > 0 ? "working" : "running";
+
 /** Blocked agents of a session, from the server's summary (not recounted on the client). */
 export const blockedBadge = (s: SessionSummary): number => s.counts.blocked;
 

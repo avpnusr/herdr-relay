@@ -14,11 +14,14 @@ echo "from $rev" > "$tmp/DEPLOYED_FROM"
 chmod -R go-w "$tmp"; chmod 0755 "$tmp"
 rm -rf "$dest.old"; [ ! -e "$dest" ] || mv "$dest" "$dest.old"
 mv "$tmp" "$dest"; rm -rf "$dest.old"
-# the senior persona lives in the user's pi agents dir (not in the deploy dir): 0644 (the persona trust check refuses group-writable files), only when absent so the user's edits survive
-persona="$HOME/.pi/agent/agents/senior-developer.md"
+# the personas live in the user's pi agents dir (not in the deploy dir): 0644 (the persona trust check refuses group-writable files), each only when absent so the user's edits survive
+agents="$HOME/.pi/agent/agents"
 # a missing parent is created 0755 whatever the umask (a group-writable chain makes the trust check refuse every persona), and a symlink (even a dangling one) is never written through
-if [ ! -e "$persona" ] && [ ! -L "$persona" ]; then
-  (umask 022; install -d -m 0755 "${persona%/*}")
-  install -m 0644 "$src/personas/senior-developer.md" "$persona"; echo "installed $persona"
-fi
+(umask 022; install -d -m 0755 "$agents")
+for src_persona in "$src"/personas/*.md; do
+  persona="$agents/${src_persona##*/}"
+  if [ ! -e "$persona" ] && [ ! -L "$persona" ]; then
+    install -m 0644 "$src_persona" "$persona"; echo "installed $persona"
+  fi
+done
 echo "deployed $rev -> $dest"

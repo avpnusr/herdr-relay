@@ -6,6 +6,8 @@
 
 Up to three small **meters** sit in the status bar (the bottom line; on a phone the line under the status texts): one for **Claude**, one for **Ollama** and, with a Radius key, one for **Radius**. A tap opens **Settings** on its **Quota** tab, which shows them in full. A meter turns **amber from 80 % used** and **red from 95 %**. A source that is not configured is hidden.
 
+The meters are sorted by **severity**: a red one comes first, then amber, then the rest. The bar has room for **four** meters on a wide screen and **two** on a phone; any others fold into a **+N** chip (red or amber when one of the hidden meters is). A tap on it opens the same Quota tab. The tab lists every meter as its own block under the row **Quotas**.
+
 The **Radius** block on the same tab shows the plan credit you used and what is left, in dollars, and when the billing period ends; its status-bar meter shows the share of the plan credit used. With that key the guard can also **move an agent to Radius** when its provider is used up (see **Provider failover** below).
 
 Two extras build on the meters: the **quota guard** makes agents wait when a window is nearly used up, and **usage alerts** send a push when a limit passes 90 %.
@@ -17,10 +19,10 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 **Read the meters**
 
 1. Look at the status bar. The **Claude** meter shows the 5-hour window as a percent used (the 7-day window only when there is no 5-hour reading).
-2. A thin **tick** on the bar marks how much of the window has passed. A tick **behind** the fill means you are using the window faster than the clock. A **▲** after the percent means that at this rate the limit is reached before the reset.
+2. A thin **tick** on the bar marks how much of the window has passed (Claude, and Ollama when its reset time says how far into the window you are). A tick **behind** the fill means you are using the window faster than the clock. A **▲** after the percent means that at this rate the limit is reached before the reset.
 3. The **Ollama** meter shows the percent used of the session limit on a legacy plan. On a credits plan it shows the dollars left, with the bar showing the share used.
 4. The **Radius** meter shows the percent of the monthly plan credit used (for example 19 % for 21.64 of 114 USD). It is dimmed when its reading is older than 15 minutes, shows "radius key rejected", "radius busy" or "radius unavailable" when the poll has a problem, and is hidden while no Radius key is configured.
-5. Tap a meter to open **Settings > Quota**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, and the Ollama session and week bars (percent left) or the included credits.
+5. Tap a meter (or the **+N** chip) to open **Settings > Quota**: the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, the Ollama session and week bars (percent left) or the included credits, and the Radius credit. Each block has its own title.
 
 **See which session used today's quota**
 
@@ -92,7 +94,8 @@ The service only **reads** that file (never writes to `~/.claude`, never refresh
 - **`0% · reset`.** Once the reset time of a window has passed, the meter shows `0% · reset` until the next reading arrives (a Claude reply, or the next poll). The old percent is gone because a new window starts empty.
 - **The meter flips at the reset itself.** The status bar refreshes once at the next known reset time (plus a moment), so `0% · reset` appears when the window really resets instead of at the next 30 s tick.
 - **The meters use the server's clock.** The server sends its own time with every usage update, and the browser computes the "as of" age, the reset countdowns and the `0% · reset` flip against that clock: a phone whose clock is minutes off still flips a window at the right moment. The correction is learned from the first usage update after connecting; until then, and for up to 30 s after it, the device clock is shown. A device clock off by more than 24 hours is treated as garbage and ignored, and an older server that sends no such field changes nothing.
-- **Pace** exists for Claude only. There is no verdict in the first 5 % of a window, for an old reading or without a reset time. Ollama has no tick because its legacy session length is not published.
+- **Pace** (the tick and the ▲) needs a window length and a reset time that is still ahead. Claude has both. Ollama gets a tick on its session (5 hours) and week windows once the reset time fits the window, and on a credits plan from the length of the credit period. **Radius** gets one too, taking its billing period as a fixed **31 days** before the end of the period (the Radius reading carries only the end date). A reset time that has already passed or lies farther away than the window gives no tick. There is no verdict in the first 5 % of a window or for an old reading.
+- **The order of the meters can change** between two readings, because the worst one goes first. On a phone a red or amber meter can push a healthy one behind the **+N** chip.
 - **Ollama** needs an API key in a file that only the server reads (`ollamaKeyFile`). The server asks `https://ollama.com/api/balance` every 5 minutes, and once a minute while an Ollama window is within 10 points of the quota-guard threshold; never more than once a minute, and it honors `Retry-After` (capped at 10 minutes). The key goes only to that address, never into a log, an error or a message to the browser. A refused key, a rate limit or an unreachable API shows a short text instead of a bar. Without the key file the panel says "Not configured: set `ollamaKeyFile` in config.json".
 
 **Quota guard**

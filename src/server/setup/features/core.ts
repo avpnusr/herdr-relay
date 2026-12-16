@@ -135,7 +135,7 @@ export const feature: Feature = {
     if (!ctx.flags.noStart && a["core.enable"] !== false) { // [secrev o2] the mapped id only
       steps.push({ ...base, phase: "start", kind: "run", label: "enable and start the service", argv: [ctx.bins.systemctl!, "--user", "enable", "--now", "herdr-webui"], timeoutMs: 60_000, network: false });
     }
-    if (a["core.linger"] === true) {
+    if (!ctx.flags.noStart && a["core.linger"] === true) { // --no-start skips the question and its consent gate
       // a failure is reported, never retried with privileges (the row)
       steps.push({ ...base, phase: "start", kind: "run", label: "enable linger", argv: [ctx.bins.loginctl!, "enable-linger"], timeoutMs: 30_000, network: false, optional: true });
     }

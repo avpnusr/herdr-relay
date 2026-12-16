@@ -31,7 +31,7 @@ export interface Flags {
 export type ParseResult = { ok: true; flags: Flags } | { ok: false; usage: string };
 
 const COMMANDS = ["install", "update", "status", "adopt"] as const;
-const CONSENT_TOKENS = ["containers", "claude", "signing-key", "linger", "lan-bind", "ollama-create"] as const;
+export const CONSENT_TOKENS = ["containers", "claude", "signing-key", "linger", "lan-bind", "ollama-create"] as const;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const ANSWERS_MAX = 64 * 1024;
 

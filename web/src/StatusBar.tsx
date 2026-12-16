@@ -2,14 +2,16 @@
 import { useEffect } from "preact/hooks";
 import { connection, liveStreams, usage, viewState } from "./store.ts";
 import { openPanel } from "./panelstate.ts";
-import { claudeChip, ollamaChip, radiusChip, refreshAtNextReset, type Chip } from "./usageformat.ts";
+import { refreshAtNextReset, type Chip, type Level } from "./usageformat.ts";
+import { metersOf } from "./meteradapters.ts";
+import { KEEP_PHONE, KEEP_WIDE, orderedChips, overflowOf } from "./meters.ts";
 import { STREAM_CAP } from "./mainstate.ts";
 import { alertChip, msUntilSnoozeEnds, quietHours, snooze } from "./snooze.ts";
 import { nowMs } from "./clock.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
-/** SPIKE (throwaway): a usage meter pill (label, thin bar, percent or remaining); a tap opens the Settings panel at "Usage". Hidden while its source is unconfigured. */
+/** SPIKE (throwaway): a usage meter pill (label, thin bar, percent or remaining); a tap opens the Settings panel at "Usage". */
 function UsageChip({ id, chip }: { id: string; chip: Chip | undefined }) {
   if (!chip) return null;
   const meter = chip.percent !== undefined;
@@ -24,6 +26,14 @@ function UsageChip({ id, chip }: { id: string; chip: Chip | undefined }) {
       )}
       {chip.value && <span>{chip.value}</span>}
     </button>
+  );
+}
+
+/** The `+N` chip for the meters that do not fit: two of them are rendered (phone and wide count) and the CSS hides the wrong one per width. */
+function MoreChip({ testid, extra, n, level }: { testid: string; extra: string; n: number; level: Level }) {
+  const label = `${n} more usage meter${n === 1 ? "" : "s"}${level === "ok" ? "" : level === "crit" ? ", one nearly used up" : ", one running high"}`; // the level is not only a colour
+  return (
+    <button type="button" class={`usage-chip usage-more ${extra} level-${level}`} data-level={level} data-testid={testid} aria-label={label} title={label} onClick={() => openPanel("usage")}>+{n}</button>
   );
 }
 
@@ -45,21 +55,23 @@ export function StatusBar({ where }: { where: string }) {
   // a window's "0% · reset" flip comes AT the next reset (server clock), not up to 30 s later; `now` in the deps re-arms it for the next reset after it fired
   useEffect(() => refreshAtNextReset(u.claude, nowMs(), refreshNow), [u.claude, now]);
   const alert = alertChip({ snooze: sn, quietHours: qh }, now);
-  const claude = claudeChip(u.claude, now);
-  const ollama = ollamaChip(u.ollama, now);
-  const radius = radiusChip(u.radius, u.radiusPoll, now);
+  const chips = orderedChips(metersOf(u, now), now);
+  const phone = overflowOf(chips, KEEP_PHONE);
+  const wide = overflowOf(chips, KEEP_WIDE);
   const controlling = view.focused !== undefined && view.focused === view.controlled;
   return (
     <div class="statusbar" data-testid="status-bar" role="contentinfo">
       <span class="sb-sel">{where || "herdr-webui"}</span>
       <span role="status" class="sb-conn" data-conn={conn}><span class="sb-dot" aria-hidden="true" /><span class="sb-conn-text">{conn === "up" ? "connected" : "disconnected"}</span></span> {/* the only live region: stream counts do not chatter; on a phone the text is for screen readers and a dot shows it */}
       <span>streams {live}/{STREAM_CAP}</span>
-      {(alert || claude || ollama || radius) && (
+      {(alert || chips.length > 0) && (
         <span class="sb-usage">
           {alert && <button type="button" class="alert-chip" data-testid="alert-chip" data-kind={alert.kind} aria-label={alert.text} onClick={() => openPanel("notifications")}>{alert.text}</button>}
-          <UsageChip id="claude" chip={claude} />
-          <UsageChip id="ollama" chip={ollama} />
-          <UsageChip id="radius" chip={radius} />
+          <span class="meter-chips">
+            {chips.map((c) => <UsageChip key={c.id} id={c.id} chip={c.chip} />)}
+          </span>
+          {phone && <MoreChip testid="usage-more-phone" extra="usage-more-phone" n={phone.n} level={phone.level} />}
+          {wide && <MoreChip testid="usage-more-wide" extra="usage-more-wide" n={wide.n} level={wide.level} />}
         </span>
       )}
       <span class="sb-end sb-ctl">{view.focused === undefined ? "" : controlling ? "controlling" : "read-only"}</span>

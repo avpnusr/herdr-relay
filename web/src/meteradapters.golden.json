@@ -1,0 +1,7915 @@
+[
+ {
+  "name": "claude: unconfigured @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "claude: unconfigured @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "claude: unconfigured @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "claude: 5h 35% / 7d 18% @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.35,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.18,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "35%",
+   "percent": 35,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 35 % used, resets in 1h 0m. 35% used, 80% of the window gone, projected 44% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 35,
+    "level": "ok",
+    "text": "35% used",
+    "raw": "0.35",
+    "pace": "35% used, 80% of the window gone, projected 44% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 18,
+    "level": "ok",
+    "text": "18% used",
+    "raw": "0.18",
+    "pace": "18% used, 86% of the window gone, projected 21% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 35% / 7d 18% @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.35,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.18,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "35%",
+   "percent": 35,
+   "tick": 0.8016666666666666,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 35 % used, resets in 59m. 35% used, 80% of the window gone, projected 44% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 35,
+    "level": "ok",
+    "text": "35% used",
+    "raw": "0.35",
+    "pace": "35% used, 80% of the window gone, projected 44% at the reset: on pace.",
+    "tick": 0.8016666666666666,
+    "reset": "resets in 59m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 18,
+    "level": "ok",
+    "text": "18% used",
+    "raw": "0.18",
+    "pace": "18% used, 86% of the window gone, projected 21% at the reset: on pace.",
+    "tick": 0.8571924603174603,
+    "reset": "resets in 23h 59m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 35% / 7d 18% @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.35,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.18,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800003600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 18,
+    "level": "ok",
+    "text": "18% used",
+    "raw": "0.18",
+    "pace": "18% used, 87% of the window gone, projected 21% at the reset: on pace.",
+    "tick": 0.8690476190476191,
+    "reset": "resets in 22h 0m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 80% @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.8,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "80% ▲",
+   "percent": 80,
+   "tick": 0.8,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 80 % used, resets in 1h 0m. Ahead of pace: 80% used after 80% of the window; at this rate the limit is reached in 1 h, 0 min before the reset."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 80,
+    "level": "warn",
+    "text": "80% used",
+    "raw": "0.8",
+    "pace": "Ahead of pace: 80% used after 80% of the window; at this rate the limit is reached in 1 h, 0 min before the reset.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 80% @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.8,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "80%",
+   "percent": 80,
+   "tick": 0.8016666666666666,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 80 % used, resets in 59m. 80% used, 80% of the window gone, projected 100% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 80,
+    "level": "warn",
+    "text": "80% used",
+    "raw": "0.8",
+    "pace": "80% used, 80% of the window gone, projected 100% at the reset: on pace.",
+    "tick": 0.8016666666666666,
+    "reset": "resets in 59m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 80% @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.8,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800003600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 170% (clamped) @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1.7,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 100 % used, resets in 1h 0m. Limit reached, resets in 1h 0m."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 100,
+    "level": "crit",
+    "text": "100% used",
+    "raw": "1.7",
+    "pace": "Limit reached, resets in 1h 0m.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 170% (clamped) @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1.7,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8016666666666666,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 100 % used, resets in 59m. Limit reached, resets in 59m."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 100,
+    "level": "crit",
+    "text": "100% used",
+    "raw": "1.7",
+    "pace": "Limit reached, resets in 59m.",
+    "tick": 0.8016666666666666,
+    "reset": "resets in 59m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 170% (clamped) @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1.7,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800003600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: only 7d 30% @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "7d": {
+      "utilization": 0.3,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.8571428571428572,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 30 % used, resets in 1d 0h. 30% used, 86% of the window gone, projected 35% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 86% of the window gone, projected 35% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: only 7d 30% @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "7d": {
+      "utilization": 0.3,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.8571924603174603,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 30 % used, resets in 23h 59m. 30% used, 86% of the window gone, projected 35% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 86% of the window gone, projected 35% at the reset: on pace.",
+    "tick": 0.8571924603174603,
+    "reset": "resets in 23h 59m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: only 7d 30% @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "7d": {
+      "utilization": 0.3,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.8690476190476191,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 30 % used, resets in 22h 0m. 30% used, 87% of the window gone, projected 35% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 87% of the window gone, projected 35% at the reset: on pace.",
+    "tick": 0.8690476190476191,
+    "reset": "resets in 22h 0m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h NaN, 7d 20% @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": {
+       "$num": "NaN"
+      },
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.2,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "20%",
+   "percent": 20,
+   "tick": 0.8571428571428572,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 20 % used, resets in 1d 0h. 20% used, 86% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 20,
+    "level": "ok",
+    "text": "20% used",
+    "raw": "0.2",
+    "pace": "20% used, 86% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h NaN, 7d 20% @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": {
+       "$num": "NaN"
+      },
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.2,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "20%",
+   "percent": 20,
+   "tick": 0.8571924603174603,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 20 % used, resets in 23h 59m. 20% used, 86% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 20,
+    "level": "ok",
+    "text": "20% used",
+    "raw": "0.2",
+    "pace": "20% used, 86% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8571924603174603,
+    "reset": "resets in 23h 59m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h NaN, 7d 20% @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": {
+       "$num": "NaN"
+      },
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.2,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "20%",
+   "percent": 20,
+   "tick": 0.8690476190476191,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 20 % used, resets in 22h 0m. 20% used, 87% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 20,
+    "level": "ok",
+    "text": "20% used",
+    "raw": "0.2",
+    "pace": "20% used, 87% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8690476190476191,
+    "reset": "resets in 22h 0m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 12 min old @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999280,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.9,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% · 12m",
+   "percent": 42,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit 42 % used, resets in 1h 0m, as of 12m"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 12 min old @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999280,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.9,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% · 12m",
+   "percent": 42,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit 42 % used, resets in 59m, as of 12m"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "reset": "resets in 59m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 23h 59m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 12 min old @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999280,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.9,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit reset at <T:1800003600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 22h 0m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 42% reset in 4 h (fast) @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% ▲",
+   "percent": 42,
+   "tick": 0.19999999999999996,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 4h 0m. Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 23 min, 2 h 37 min before the reset."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 23 min, 2 h 37 min before the reset.",
+    "tick": 0.19999999999999996,
+    "reset": "resets in 4h 0m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 42% reset in 4 h (fast) @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% ▲",
+   "percent": 42,
+   "tick": 0.20166666666666666,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 3h 59m. Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 24 min, 2 h 36 min before the reset."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 24 min, 2 h 36 min before the reset.",
+    "tick": 0.20166666666666666,
+    "reset": "resets in 3h 59m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 42% reset in 4 h (fast) @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42%",
+   "percent": 42,
+   "tick": 0.6,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 2h 0m. 42% used, 60% of the window gone, projected 70% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "42% used, 60% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.6,
+    "reset": "resets in 2h 0m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 30% reset in 3 h (on pace) @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.3,
+      "resetsAt": 1800010800
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.4,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 30 % used, resets in 3h 0m. 30% used, 40% of the window gone, projected 75% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 40% of the window gone, projected 75% at the reset: on pace.",
+    "tick": 0.4,
+    "reset": "resets in 3h 0m",
+    "resetAtMs": 1800010800000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 30% reset in 3 h (on pace) @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.3,
+      "resetsAt": 1800010800
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.4016666666666666,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 30 % used, resets in 2h 59m. 30% used, 40% of the window gone, projected 75% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 40% of the window gone, projected 75% at the reset: on pace.",
+    "tick": 0.4016666666666666,
+    "reset": "resets in 2h 59m",
+    "resetAtMs": 1800010800000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 30% reset in 3 h (on pace) @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.3,
+      "resetsAt": 1800010800
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "30%",
+   "percent": 30,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 30 % used, resets in 1h 0m. 30% used, 80% of the window gone, projected 37% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 80% of the window gone, projected 37% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800010800000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 10% too early @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800017500
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 4h 51m. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 4h 51m",
+    "resetAtMs": 1800017500000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 10% too early @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800017500
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 4h 51m. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 4h 51m",
+    "resetAtMs": 1800017500000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 10% too early @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800017500
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "tick": 0.4277777777777778,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 2h 51m. 10% used, 43% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "10% used, 43% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.4277777777777778,
+    "reset": "resets in 2h 51m",
+    "resetAtMs": 1800017500000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 100% limit reached @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1,
+      "resetsAt": 1800007140
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.6033333333333333,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 100 % used, resets in 1h 59m. Limit reached, resets in 1h 59m."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 100,
+    "level": "crit",
+    "text": "100% used",
+    "raw": "1",
+    "pace": "Limit reached, resets in 1h 59m.",
+    "tick": 0.6033333333333333,
+    "reset": "resets in 1h 59m",
+    "resetAtMs": 1800007140000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 100% limit reached @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1,
+      "resetsAt": 1800007140
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.605,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 100 % used, resets in 1h 58m. Limit reached, resets in 1h 58m."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 100,
+    "level": "crit",
+    "text": "100% used",
+    "raw": "1",
+    "pace": "Limit reached, resets in 1h 58m.",
+    "tick": 0.605,
+    "reset": "resets in 1h 58m",
+    "resetAtMs": 1800007140000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 100% limit reached @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1,
+      "resetsAt": 1800007140
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800007140000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800007140000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale fast window @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90% · 1m",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Claude 5-hour limit 90 % used, resets in 4h 0m, as of 1m"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 4h 0m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale fast window @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90% · 1m",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Claude 5-hour limit 90 % used, resets in 3h 59m, as of 1m"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 3h 59m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale fast window @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800014400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90% · 2h",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Claude 5-hour limit 90 % used, resets in 2h 0m, as of 2h"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 2h 0m",
+    "resetAtMs": 1800014400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h without resetsAt @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h without resetsAt @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h without resetsAt @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h resetsAt NaN @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": {
+       "$num": "NaN"
+      }
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h resetsAt NaN @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": {
+       "$num": "NaN"
+      }
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h resetsAt NaN @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": {
+       "$num": "NaN"
+      }
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset exactly now @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000000
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000000000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset exactly now @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000000
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000000000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset exactly now @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000000
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000000000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000000000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 5h reset an hour ago @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799996400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit reset at <T:1799996400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799996400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 5h reset an hour ago @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799996400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit reset at <T:1799996400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799996400000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 5h reset an hour ago @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799996400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit reset at <T:1799996400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799996400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset a minute ago, 7d running @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999940
+     },
+     "7d": {
+      "utilization": 0.6,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999940000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   },
+   {
+    "label": "7-day window",
+    "percent": 60,
+    "level": "ok",
+    "text": "60% used",
+    "raw": "0.6",
+    "pace": "60% used, 86% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset a minute ago, 7d running @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999940
+     },
+     "7d": {
+      "utilization": 0.6,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999940000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   },
+   {
+    "label": "7-day window",
+    "percent": 60,
+    "level": "ok",
+    "text": "60% used",
+    "raw": "0.6",
+    "pace": "60% used, 86% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.8571924603174603,
+    "reset": "resets in 23h 59m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset a minute ago, 7d running @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999940
+     },
+     "7d": {
+      "utilization": 0.6,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999940000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   },
+   {
+    "label": "7-day window",
+    "percent": 60,
+    "level": "ok",
+    "text": "60% used",
+    "raw": "0.6",
+    "pace": "60% used, 87% of the window gone, projected 69% at the reset: on pace.",
+    "tick": 0.8690476190476191,
+    "reset": "resets in 22h 0m",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h running, 7d reset (mirror) @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.8,
+      "resetsAt": 1799999940
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 1h 0m. 50% used, 80% of the window gone, projected 63% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "50% used, 80% of the window gone, projected 63% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h running, 7d reset (mirror) @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.8,
+      "resetsAt": 1799999940
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "tick": 0.8016666666666666,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 59m. 50% used, 80% of the window gone, projected 62% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "50% used, 80% of the window gone, projected 62% at the reset: on pace.",
+    "tick": 0.8016666666666666,
+    "reset": "resets in 59m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h running, 7d reset (mirror) @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.8,
+      "resetsAt": 1799999940
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800003600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h and 7d both far in the future @+0s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     },
+     "7d": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 5d 0h. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   },
+   {
+    "label": "7-day window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Ahead of pace: 50% used after 29% of the window; at this rate the limit is reached in 2 d, 3 d before the reset.",
+    "tick": 0.2857142857142857,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h and 7d both far in the future @+30s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     },
+     "7d": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 4d 23h. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 4d 23h",
+    "resetAtMs": 1800432000000
+   },
+   {
+    "label": "7-day window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Ahead of pace: 50% used after 29% of the window; at this rate the limit is reached in 2 d, 2 d 23 h before the reset.",
+    "tick": 0.28576388888888893,
+    "reset": "resets in 4d 23h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h and 7d both far in the future @+7200s",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     },
+     "7d": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     }
+    }
+   }
+  },
+  "nowMs": 1800007200000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 4d 22h. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 4d 22h",
+    "resetAtMs": 1800432000000
+   },
+   {
+    "label": "7-day window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Ahead of pace: 50% used after 30% of the window; at this rate the limit is reached in 2 d 2 h, 2 d 20 h before the reset.",
+    "tick": 0.29761904761904767,
+    "reset": "resets in 4d 22h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 42% / 7d 90%",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.9,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42%",
+   "percent": 42,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 1h 0m. 42% used, 80% of the window gone, projected 52% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "42% used, 80% of the window gone, projected 52% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "pace": "Ahead of pace: 90% used after 86% of the window; at this rate the limit is reached in 16 h, 8 h before the reset.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 42.4%",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.424,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42%",
+   "percent": 42.4,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 1h 0m. 42% used, 80% of the window gone, projected 53% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.424",
+    "pace": "42% used, 80% of the window gone, projected 53% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 10% / 7d 99%",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.99,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 1h 0m. 10% used, 80% of the window gone, projected 13% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "10% used, 80% of the window gone, projected 13% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 99,
+    "level": "crit",
+    "text": "99% used",
+    "raw": "0.99",
+    "pace": "Ahead of pace: 99% used after 86% of the window; at this rate the limit is reached in 1 h 27 min, 22 h 33 min before the reset.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 95%",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.95,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "95% ▲",
+   "percent": 95,
+   "tick": 0.8,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 95 % used, resets in 1h 0m. Ahead of pace: 95% used after 80% of the window; at this rate the limit is reached in 13 min, 47 min before the reset."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 95,
+    "level": "crit",
+    "text": "95% used",
+    "raw": "0.95",
+    "pace": "Ahead of pace: 95% used after 80% of the window; at this rate the limit is reached in 13 min, 47 min before the reset.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h -20% (clamped)",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": -0.2,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0%",
+   "percent": 0,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 0 % used, resets in 1h 0m. 0% used, 80% of the window gone, projected 0% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "0% used",
+    "raw": "-0.2",
+    "pace": "0% used, 80% of the window gone, projected 0% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: ok without windows",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999999,
+    "windows": {}
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "claude: with status text",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "status": "allowed",
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800003600
+     },
+     "7d": {
+      "utilization": 0.2,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "tick": 0.8,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 1h 0m. 10% used, 80% of the window gone, projected 13% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "10% used, 80% of the window gone, projected 13% at the reset: on pace.",
+    "tick": 0.8,
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   },
+   {
+    "label": "7-day window",
+    "percent": 20,
+    "level": "ok",
+    "text": "20% used",
+    "raw": "0.2",
+    "pace": "20% used, 86% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: only 5h 90% no resetsAt (guard)",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9"
+   }
+  ]
+ },
+ {
+  "name": "claude: pace sentences: 5h 42% reset in 2 h, 7d 10% in 6 d",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800007200
+     },
+     "7d": {
+      "utilization": 0.1,
+      "resetsAt": 1800518400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42%",
+   "percent": 42,
+   "tick": 0.6,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 2h 0m. 42% used, 60% of the window gone, projected 70% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "42% used, 60% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.6,
+    "reset": "resets in 2h 0m",
+    "resetAtMs": 1800007200000
+   },
+   {
+    "label": "7-day window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "10% used, 14% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.1428571428571429,
+    "reset": "resets in 6d 0h",
+    "resetAtMs": 1800518400000
+   }
+  ]
+ },
+ {
+  "name": "claude: ticks: 5h 42% in 4 h, 7d 10% in 3.5 d",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800014400
+     },
+     "7d": {
+      "utilization": 0.1,
+      "resetsAt": 1800302400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% ▲",
+   "percent": 42,
+   "tick": 0.19999999999999996,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 42 % used, resets in 4h 0m. Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 23 min, 2 h 37 min before the reset."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "pace": "Ahead of pace: 42% used after 20% of the window; at this rate the limit is reached in 1 h 23 min, 2 h 37 min before the reset.",
+    "tick": 0.19999999999999996,
+    "reset": "resets in 4h 0m",
+    "resetAtMs": 1800014400000
+   },
+   {
+    "label": "7-day window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "10% used, 50% of the window gone, projected 20% at the reset: on pace.",
+    "tick": 0.5,
+    "reset": "resets in 3d 12h",
+    "resetAtMs": 1800302400000
+   }
+  ]
+ },
+ {
+  "name": "claude: ticks: too early 5h, 7d without reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.1,
+      "resetsAt": 1800017800
+     },
+     "7d": {
+      "utilization": 0.1
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "10%",
+   "percent": 10,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 10 % used, resets in 4h 56m. Too early to judge the pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "pace": "Too early to judge the pace.",
+    "reset": "resets in 4h 56m",
+    "resetAtMs": 1800017800000
+   },
+   {
+    "label": "7-day window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1"
+   }
+  ]
+ },
+ {
+  "name": "claude: stale with both windows running",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1800000000,
+    "windows": {
+     "5h": {
+      "utilization": 0.42,
+      "resetsAt": 1800014400
+     },
+     "7d": {
+      "utilization": 0.1,
+      "resetsAt": 1800302400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "42% · just now",
+   "percent": 42,
+   "level": "ok",
+   "dim": true,
+   "aria": "Claude 5-hour limit 42 % used, resets in 4h 0m, as of just now"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 42,
+    "level": "ok",
+    "text": "42% used",
+    "raw": "0.42",
+    "reset": "resets in 4h 0m",
+    "resetAtMs": 1800014400000
+   },
+   {
+    "label": "7-day window",
+    "percent": 10,
+    "level": "ok",
+    "text": "10% used",
+    "raw": "0.1",
+    "reset": "resets in 3d 12h",
+    "resetAtMs": 1800302400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 7d 50% reset in 5 d",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1800000000,
+    "windows": {
+     "7d": {
+      "utilization": 0.5,
+      "resetsAt": 1800432000
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "50% ▲",
+   "percent": 50,
+   "tick": 0.2857142857142857,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 50 % used, resets in 5d 0h. Ahead of pace: 50% used after 29% of the window; at this rate the limit is reached in 2 d, 3 d before the reset."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "Ahead of pace: 50% used after 29% of the window; at this rate the limit is reached in 2 d, 3 d before the reset.",
+    "tick": 0.2857142857142857,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset 1 s before it",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000001
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "tick": 0.9999444444444444,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used, resets in under a minute. 90% used, 100% of the window gone, projected 90% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "pace": "90% used, 100% of the window gone, projected 90% at the reset: on pace.",
+    "tick": 0.9999444444444444,
+    "reset": "resets in under a minute",
+    "resetAtMs": 1800000001000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset 1 s ago",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999999
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999999000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999999000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset a day ago",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799913600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799913600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799913600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset an hour ago",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799996400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799996400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799996400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset 10 min ago",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h reset 10 min ago, 7d 30% in 4 d",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999400
+     },
+     "7d": {
+      "utilization": 0.3,
+      "resetsAt": 1800345600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999400000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999400000
+   },
+   {
+    "label": "7-day window",
+    "percent": 30,
+    "level": "ok",
+    "text": "30% used",
+    "raw": "0.3",
+    "pace": "30% used, 43% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.4285714285714286,
+    "reset": "resets in 4d 0h",
+    "resetAtMs": 1800345600000
+   }
+  ]
+ },
+ {
+  "name": "claude: only 7d, running",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "7d": {
+      "utilization": 0.6,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "60%",
+   "percent": 60,
+   "tick": 0.8571428571428572,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 60 % used, resets in 1d 0h. 60% used, 86% of the window gone, projected 70% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 60,
+    "level": "ok",
+    "text": "60% used",
+    "raw": "0.6",
+    "pace": "60% used, 86% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h NaN already past, 7d running",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": {
+       "$num": "NaN"
+      },
+      "resetsAt": 1799999940
+     },
+     "7d": {
+      "utilization": 0.6,
+      "resetsAt": 1800086400
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 7d",
+   "value": "60%",
+   "percent": 60,
+   "tick": 0.8571428571428572,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 7-day limit 60 % used, resets in 1d 0h. 60% used, 86% of the window gone, projected 70% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "7-day window",
+    "percent": 60,
+    "level": "ok",
+    "text": "60% used",
+    "raw": "0.6",
+    "pace": "60% used, 86% of the window gone, projected 70% at the reset: on pace.",
+    "tick": 0.8571428571428572,
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "claude: both windows reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1799999940
+     },
+     "7d": {
+      "utilization": 0.8,
+      "resetsAt": 1799999970
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999940000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999940000
+   },
+   {
+    "label": "7-day window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999970000
+   }
+  ]
+ },
+ {
+  "name": "claude: stale 5h running",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "stale",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800003600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90% · 1h",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Claude 5-hour limit 90 % used, resets in 1h 0m, as of 1h"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "reset": "resets in 1h 0m",
+    "resetAtMs": 1800003600000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 100% already reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 1,
+      "resetsAt": 1799999999
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1799999999000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1799999999000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 130% limit reached",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 1.3,
+      "resetsAt": 1800007140
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.6033333333333333,
+   "level": "crit",
+   "dim": false,
+   "aria": "Claude 5-hour limit 100 % used, resets in 1h 59m. Limit reached, resets in 1h 59m."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 100,
+    "level": "crit",
+    "text": "100% used",
+    "raw": "1.3",
+    "pace": "Limit reached, resets in 1h 59m.",
+    "tick": 0.6033333333333333,
+    "reset": "resets in 1h 59m",
+    "resetAtMs": 1800007140000
+   }
+  ]
+ },
+ {
+  "name": "claude: 5h 90% reset 20 s ahead",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000020
+     }
+    }
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "90%",
+   "percent": 90,
+   "tick": 0.9988888888888889,
+   "level": "warn",
+   "dim": false,
+   "aria": "Claude 5-hour limit 90 % used, resets in under a minute. 90% used, 100% of the window gone, projected 90% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 90,
+    "level": "warn",
+    "text": "90% used",
+    "raw": "0.9",
+    "pace": "90% used, 100% of the window gone, projected 90% at the reset: on pace.",
+    "tick": 0.9988888888888889,
+    "reset": "resets in under a minute",
+    "resetAtMs": 1800000020000
+   }
+  ]
+ },
+ {
+  "name": "claude: clock alone: reset 20 s ahead, 30 s later",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799996400,
+    "windows": {
+     "5h": {
+      "utilization": 0.9,
+      "resetsAt": 1800000020
+     }
+    }
+   }
+  },
+  "nowMs": 1800000030000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000020000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000020000
+   }
+  ]
+ },
+ {
+  "name": "claude: skewed clock: server 60000 ms before the reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800000600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000540000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "tick": 0.9966666666666667,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in 1m. 50% used, 100% of the window gone, projected 50% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "50% used, 100% of the window gone, projected 50% at the reset: on pace.",
+    "tick": 0.9966666666666667,
+    "reset": "resets in 1m",
+    "resetAtMs": 1800000600000
+   }
+  ]
+ },
+ {
+  "name": "claude: skewed clock: server 1000 ms before the reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800000600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000599000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "50%",
+   "percent": 50,
+   "tick": 0.9999444444444444,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit 50 % used, resets in under a minute. 50% used, 100% of the window gone, projected 50% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 50,
+    "level": "ok",
+    "text": "50% used",
+    "raw": "0.5",
+    "pace": "50% used, 100% of the window gone, projected 50% at the reset: on pace.",
+    "tick": 0.9999444444444444,
+    "reset": "resets in under a minute",
+    "resetAtMs": 1800000600000
+   }
+  ]
+ },
+ {
+  "name": "claude: skewed clock: server 0 ms before the reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800000600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000600000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000600000
+   }
+  ]
+ },
+ {
+  "name": "claude: skewed clock: server -5000 ms before the reset",
+  "meter": "claude",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "ok",
+    "updatedAt": 1799999940,
+    "windows": {
+     "5h": {
+      "utilization": 0.5,
+      "resetsAt": 1800000600
+     }
+    }
+   }
+  },
+  "nowMs": 1800000605000,
+  "chip": {
+   "label": "claude 5h",
+   "value": "0% · reset",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Claude 5-hour limit reset at <T:1800000600000>, new reading with the next request"
+  },
+  "rows": [
+   {
+    "label": "5-hour window",
+    "percent": 0,
+    "level": "ok",
+    "text": "Reset",
+    "pace": "Reset; the next reading arrives with the next Claude request.",
+    "reset": "reset",
+    "resetAtMs": 1800000600000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 72 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 72,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$72",
+   "percent": 76,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $72 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 76,
+    "level": "ok",
+    "text": "$72 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 60 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 60,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$60",
+   "percent": 80,
+   "level": "warn",
+   "dim": false,
+   "aria": "Ollama credits $60 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 80,
+    "level": "warn",
+    "text": "$60 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 61 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 61,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$61",
+   "percent": 79.66666666666667,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $61 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 80,
+    "level": "ok",
+    "text": "$61 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 15 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 15,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$15",
+   "percent": 95,
+   "level": "crit",
+   "dim": false,
+   "aria": "Ollama credits $15 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 95,
+    "level": "crit",
+    "text": "$15 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 0 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 0,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$0.00",
+   "percent": 100,
+   "level": "crit",
+   "dim": false,
+   "aria": "Ollama credits $0.00 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 100,
+    "level": "crit",
+    "text": "$0.00 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 300 of 0",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 300,
+    "allowanceUsd": 0,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$300",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $300 of $0.00 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 0,
+    "level": "ok",
+    "text": "$300 of $0.00 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 500 of 300",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 500,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$500",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $500 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 0,
+    "level": "ok",
+    "text": "$500 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 65% / week 40% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 65,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 40,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "35%",
+   "percent": 35,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 35 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 35,
+    "level": "ok",
+    "text": "65% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 60,
+    "level": "ok",
+    "text": "40% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 20% / week 90% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 20,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 90,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "80%",
+   "percent": 80,
+   "level": "warn",
+   "dim": false,
+   "aria": "Ollama session limit 80 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 80,
+    "level": "warn",
+    "text": "20% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 10,
+    "level": "ok",
+    "text": "90% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 5% / week 90% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 5,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 90,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "95%",
+   "percent": 95,
+   "level": "crit",
+   "dim": false,
+   "aria": "Ollama session limit 95 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 95,
+    "level": "crit",
+    "text": "5% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 10,
+    "level": "ok",
+    "text": "90% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 75% / week 1% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 75,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 1,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "25%",
+   "percent": 25,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 25 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 25,
+    "level": "ok",
+    "text": "75% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 99,
+    "level": "crit",
+    "text": "1% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 120% / week -4% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 120,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": -4,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "0%",
+   "percent": 0,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 0 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 0,
+    "level": "ok",
+    "text": "100% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 100,
+    "level": "crit",
+    "text": "0% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session 75% / week 15% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 75,
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 15,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "25%",
+   "percent": 25,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 25 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 25,
+    "level": "ok",
+    "text": "75% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 85,
+    "level": "warn",
+    "text": "15% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy session NaN% / week 5% left (past reset dates)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": {
+      "$num": "NaN"
+     },
+     "resetsAt": "2026-12-01T00:00:00Z"
+    },
+    "weekly": {
+     "remainingPercent": 5,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "100%",
+   "percent": 100,
+   "level": "crit",
+   "dim": false,
+   "aria": "Ollama session limit 100 % used, resets now"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 100,
+    "level": "crit",
+    "text": "0% left",
+    "reset": "resets now",
+    "resetAtMs": 1796083200000
+   },
+   {
+    "label": "Week",
+    "percent": 95,
+    "level": "crit",
+    "text": "5% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy with an unparsable date",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 65,
+     "resetsAt": "nope"
+    },
+    "weekly": {
+     "remainingPercent": 40,
+     "resetsAt": "nope"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "35%",
+   "percent": 35,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 35 % used"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 35,
+    "level": "ok",
+    "text": "65% left"
+   },
+   {
+    "label": "Week",
+    "percent": 60,
+    "level": "ok",
+    "text": "40% left"
+   }
+  ]
+ },
+ {
+  "name": "ollama: state unconfigured",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "ollama: state unauthorized",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "unauthorized"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "ollama key rejected"
+  },
+  "rows": []
+ },
+ {
+  "name": "ollama: state rate_limited",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "rate_limited"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "ollama busy"
+  },
+  "rows": []
+ },
+ {
+  "name": "ollama: state unavailable",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "unavailable"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "ollama unavailable"
+  },
+  "rows": []
+ },
+ {
+  "name": "ollama: credits with purchased dollars",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 72,
+    "allowanceUsd": 300,
+    "purchasedUsd": 25,
+    "from": "2026-12-01T00:00:00Z",
+    "until": "2026-12-31T00:00:00Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$72",
+   "percent": 76,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $72 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 76,
+    "level": "ok",
+    "text": "$72 of $300 left",
+    "reset": "resets now",
+    "resetAtMs": 1798675200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: legacy 65% left, session in 1h59m, week past: now a tick",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 65,
+     "resetsAt": "2027-01-15T09:59:00.000Z"
+    },
+    "weekly": {
+     "remainingPercent": 40,
+     "resetsAt": "2026-12-08T00:00:00Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "35%",
+   "percent": 35,
+   "tick": 0.6033333333333333,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 35 % used, resets in 1h 59m. 35% used, 60% of the window gone, projected 58% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 35,
+    "level": "ok",
+    "text": "65% left",
+    "pace": "35% used, 60% of the window gone, projected 58% at the reset: on pace.",
+    "tick": 0.6033333333333333,
+    "reset": "resets in 1h 59m",
+    "resetAtMs": 1800007140000
+   },
+   {
+    "label": "Week",
+    "percent": 60,
+    "level": "ok",
+    "text": "40% left",
+    "reset": "resets now",
+    "resetAtMs": 1796688000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "ollama: legacy 65% / 40%, session in 2 h, week in 3.5 d",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 65,
+     "resetsAt": "2027-01-15T10:00:00.000Z"
+    },
+    "weekly": {
+     "remainingPercent": 40,
+     "resetsAt": "2027-01-18T20:00:00.000Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "35%",
+   "percent": 35,
+   "tick": 0.6,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 35 % used, resets in 2h 0m. 35% used, 60% of the window gone, projected 58% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 35,
+    "level": "ok",
+    "text": "65% left",
+    "pace": "35% used, 60% of the window gone, projected 58% at the reset: on pace.",
+    "tick": 0.6,
+    "reset": "resets in 2h 0m",
+    "resetAtMs": 1800007200000
+   },
+   {
+    "label": "Week",
+    "percent": 60,
+    "level": "ok",
+    "text": "40% left",
+    "pace": "Ahead of pace: 60% used after 50% of the window; at this rate the limit is reached in 2 d 8 h, 1 d 4 h before the reset.",
+    "tick": 0.5,
+    "reset": "resets in 3d 12h",
+    "resetAtMs": 1800302400000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "ollama: legacy: session 6 h, week 8 d away (no tick)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "legacy",
+    "checkedAt": 1800000000000,
+    "purchasedUsd": 0,
+    "session": {
+     "remainingPercent": 65,
+     "resetsAt": "2027-01-15T14:00:00.000Z"
+    },
+    "weekly": {
+     "remainingPercent": 40,
+     "resetsAt": "2027-01-23T08:00:00.000Z"
+    }
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "35%",
+   "percent": 35,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama session limit 35 % used, resets in 6h 0m"
+  },
+  "rows": [
+   {
+    "label": "Session",
+    "percent": 35,
+    "level": "ok",
+    "text": "65% left",
+    "reset": "resets in 6h 0m",
+    "resetAtMs": 1800021600000
+   },
+   {
+    "label": "Week",
+    "percent": 60,
+    "level": "ok",
+    "text": "40% left",
+    "reset": "resets in 8d 0h",
+    "resetAtMs": 1800691200000
+   }
+  ]
+ },
+ {
+  "name": "ollama: credits 72 of 300 with a window from a day ago to 3 d ahead",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 72,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2027-01-14T08:00:00.000Z",
+    "until": "2027-01-18T08:00:00.000Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$72",
+   "percent": 76,
+   "tick": 0.25,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $72 of $300 left. Ahead of pace: 76% used after 25% of the window; at this rate the limit is reached in 7 h 35 min, 2 d 16 h before the reset."
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 76,
+    "level": "ok",
+    "text": "$72 of $300 left",
+    "pace": "Ahead of pace: 76% used after 25% of the window; at this rate the limit is reached in 7 h 35 min, 2 d 16 h before the reset.",
+    "tick": 0.25,
+    "reset": "resets in 3d 0h",
+    "resetAtMs": 1800259200000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "ollama: credits with until before from (no tick)",
+  "meter": "ollama",
+  "usage": {
+   "ollama": {
+    "state": "ok",
+    "plan": "credits",
+    "checkedAt": 1800000000000,
+    "balanceUsd": 72,
+    "allowanceUsd": 300,
+    "purchasedUsd": 0,
+    "from": "2027-01-18T08:00:00.000Z",
+    "until": "2027-01-16T08:00:00.000Z"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "ollama",
+   "value": "$72",
+   "percent": 76,
+   "level": "ok",
+   "dim": false,
+   "aria": "Ollama credits $72 of $300 left"
+  },
+  "rows": [
+   {
+    "label": "Included credits",
+    "percent": 76,
+    "level": "ok",
+    "text": "$72 of $300 left",
+    "reset": "resets in 1d 0h",
+    "resetAtMs": 1800086400000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h. 13% used, 84% of the window gone, projected 15% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "pace": "13% used, 84% of the window gone, projected 15% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 80%, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "80%",
+   "percent": 80,
+   "tick": 0.8387096774193549,
+   "level": "warn",
+   "dim": false,
+   "aria": "Radius plan credit $80 of $100 used, resets in 5d 0h. 80% used, 84% of the window gone, projected 95% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "pace": "80% used, 84% of the window gone, projected 95% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 130%, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8387096774193549,
+   "level": "crit",
+   "dim": false,
+   "aria": "Radius plan credit $130 of $100 used, resets in 5d 0h. Limit reached, resets in 5d 0h."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "pace": "Limit reached, resets in 5d 0h.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: no allowance, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "0%",
+   "percent": 0,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $3.00 of $0.00 used, resets in 5d 0h. 0% used, 84% of the window gone, projected 0% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "pace": "0% used, 84% of the window gone, projected 0% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: server stale 90%, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Radius plan credit $90 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Radius plan credit $90 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "level": "ok",
+   "dim": true,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "19%",
+   "percent": 18.982456140350877,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $22 of $114 used, resets in 5d 0h. 19% used, 84% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "pace": "19% used, 84% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 100%, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8387096774193549,
+   "level": "crit",
+   "dim": false,
+   "aria": "Radius plan credit $100 of $100 used, resets in 5d 0h. Limit reached, resets in 5d 0h."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "pace": "Limit reached, resets in 5d 0h.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 14 min old, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h. 13% used, 84% of the window gone, projected 15% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "pace": "13% used, 84% of the window gone, projected 15% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 40 min old stale, poll off",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "level": "ok",
+   "dim": true,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h. 13% used, 84% of the window gone, projected 15% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "pace": "13% used, 84% of the window gone, projected 15% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 80%, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "80%",
+   "percent": 80,
+   "tick": 0.8387096774193549,
+   "level": "warn",
+   "dim": false,
+   "aria": "Radius plan credit $80 of $100 used, resets in 5d 0h. 80% used, 84% of the window gone, projected 95% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "pace": "80% used, 84% of the window gone, projected 95% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 130%, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8387096774193549,
+   "level": "crit",
+   "dim": false,
+   "aria": "Radius plan credit $130 of $100 used, resets in 5d 0h. Limit reached, resets in 5d 0h."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "pace": "Limit reached, resets in 5d 0h.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: no allowance, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "0%",
+   "percent": 0,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $3.00 of $0.00 used, resets in 5d 0h. 0% used, 84% of the window gone, projected 0% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "pace": "0% used, 84% of the window gone, projected 0% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: server stale 90%, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Radius plan credit $90 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "90%",
+   "percent": 90,
+   "level": "warn",
+   "dim": true,
+   "aria": "Radius plan credit $90 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "level": "ok",
+   "dim": true,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "19%",
+   "percent": 18.982456140350877,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $22 of $114 used, resets in 5d 0h. 19% used, 84% of the window gone, projected 23% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "pace": "19% used, 84% of the window gone, projected 23% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 100%, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "100% ▲",
+   "percent": 100,
+   "tick": 0.8387096774193549,
+   "level": "crit",
+   "dim": false,
+   "aria": "Radius plan credit $100 of $100 used, resets in 5d 0h. Limit reached, resets in 5d 0h."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "pace": "Limit reached, resets in 5d 0h.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 14 min old, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "tick": 0.8387096774193549,
+   "level": "ok",
+   "dim": false,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h. 13% used, 84% of the window gone, projected 15% at the reset: on pace."
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "pace": "13% used, 84% of the window gone, projected 15% at the reset: on pace.",
+    "tick": 0.8387096774193549,
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ],
+  "intended": true
+ },
+ {
+  "name": "radius: 40 min old stale, poll ok",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "ok",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius",
+   "value": "13%",
+   "percent": 12.5,
+   "level": "ok",
+   "dim": true,
+   "aria": "Radius plan credit $13 of $100 used, resets in 5d 0h, reading is old"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 80%, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 130%, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no allowance, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: server stale 90%, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 100%, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 14 min old, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 40 min old stale, poll no_key",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "no_key",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": null,
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 80%, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 130%, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no allowance, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: server stale 90%, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 100%, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 14 min old, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 40 min old stale, poll unauthorized",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unauthorized",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius key rejected",
+   "value": "",
+   "level": "crit",
+   "dim": false,
+   "aria": "radius key rejected"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 80%, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 130%, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no allowance, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: server stale 90%, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 100%, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 14 min old, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 40 min old stale, poll rate_limited",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "rate_limited",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius busy",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius busy"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no reading, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: unconfigured reading, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "unconfigured"
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": []
+ },
+ {
+  "name": "radius: fresh 12.5/100, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 80%, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 80,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 80,
+    "level": "warn",
+    "text": "80.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 130%, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 130,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "130.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: no allowance, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 0,
+    "used": 3,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 0,
+    "level": "ok",
+    "text": "3.00 / 0.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: server stale 90%, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 16 min old 90%, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999040000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 90,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 90,
+    "level": "warn",
+    "text": "90.00 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: reading from the future, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1800000360000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 21.64 of 114, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 114,
+    "used": 21.64,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 19,
+    "level": "ok",
+    "text": "21.64 / 114.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 100%, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999940000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 100,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 100,
+    "level": "crit",
+    "text": "100.00 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 14 min old, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "ok",
+    "checkedAt": 1799999160000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ },
+ {
+  "name": "radius: 40 min old stale, poll unavailable",
+  "meter": "radius",
+  "usage": {
+   "ollama": {
+    "state": "unconfigured"
+   },
+   "claude": {
+    "state": "unconfigured"
+   },
+   "radius": {
+    "state": "stale",
+    "checkedAt": 1799997600000,
+    "periodEnd": 1800432000000,
+    "allowance": 100,
+    "used": 12.5,
+    "overflow": false,
+    "available": 0
+   },
+   "radiusPoll": {
+    "state": "unavailable",
+    "checkedAt": 1800000000000
+   }
+  },
+  "nowMs": 1800000000000,
+  "chip": {
+   "label": "radius unavailable",
+   "value": "",
+   "level": "warn",
+   "dim": true,
+   "aria": "radius unavailable"
+  },
+  "rows": [
+   {
+    "label": "Plan credit",
+    "percent": 13,
+    "level": "ok",
+    "text": "12.50 / 100.00 USD (stale)",
+    "reset": "resets in 5d 0h",
+    "resetAtMs": 1800432000000
+   }
+  ]
+ }
+]

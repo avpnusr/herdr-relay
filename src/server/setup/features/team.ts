@@ -36,11 +36,11 @@ export const feature: Feature = {
     const agents = join(ctx.home, ".pi", "agent", "agents");
     const st = await ctx.fs.lstat(agents).catch(() => undefined);
     if (st === undefined || !st.isDirectory()) {
-      out.push({ id: "team.personas", ok: true, level: "warn", text: "the persona directory (~/.pi/agent/agents) is missing: the team will have no personas until you create them" });
+      out.push({ id: "team.personas", ok: true, level: "warn", text: "the persona directory (~/.pi/agent/agents) is missing: this step creates it and installs the ten bundled team personas" });
     } else {
       const names = await ctx.fs.readdir(agents).catch(() => [] as string[]);
       const md = names.filter((n) => n.endsWith(".md"));
-      out.push({ id: "team.personas", ok: true, level: "warn", text: md.length > 0 ? `the persona directory holds ${md.length} persona files` : "the persona directory is empty: the team will have no personas until you add them" });
+      out.push({ id: "team.personas", ok: true, level: "warn", text: md.length > 0 ? `the persona directory holds ${md.length} persona files (this step adds the bundled ones that are absent and keeps yours)` : "the persona directory is empty: this step installs the ten bundled team personas" });
     }
     return out;
   },

@@ -157,9 +157,9 @@ form button { margin-top: var(--space-3); }
 }
 .pill-text { min-width: 0; }
 
-/* the state dot: a ring like the CLI's "o", filled once an agent works or needs you */
+/* the state dot: a ring like the CLI's "o", filled once an agent works or needs you, and for a running session (its worst agent state: blocked, working, else green) */
 .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--st, var(--line-strong)); background: transparent; }
-.dot[data-st="blocked"], .dot[data-st="working"], .dot[data-st="done"] { background: var(--st); }
+.dot[data-st="blocked"], .dot[data-st="working"], .dot[data-st="done"], .dot[data-st="running"] { background: var(--st); }
 /* "needs you" pulses gently; prefers-reduced-motion turns it off below */
 @keyframes pulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
@@ -506,7 +506,18 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .usage-tick::-webkit-progress-value { background: transparent; border-right: 2px solid var(--fg); }
 .usage-tick::-moz-progress-bar { background: transparent; border-right: 2px solid var(--fg); }
 .usage-chip.level-warn, .usage-chip.level-crit { border: 1px solid var(--lv); border-radius: var(--radius-sm); }
+/* the status bar shows 4 meter chips (2 on a phone) worst level first, then a `+N` chip; the phone rules come AFTER the wide defaults (equal specificity: the later one wins); the hide rules need the `.meter-chips >` prefix so their specificity (0,3,0) beats `.usage-chip.meter { display: inline-flex }` */
+.statusbar .meter-chips { display: contents; }
+.meter-chips > .usage-chip:nth-child(n+5) { display: none; }
+.usage-more-phone { display: none; }
+@media (max-width: 719px) {
+  .meter-chips > .usage-chip:nth-child(n+3) { display: none; }
+  .usage-more-wide { display: none; }
+  .usage-more-phone { display: inline-flex; }
+}
 .usage-block { display: flex; flex-direction: column; gap: var(--space-2); }
+.usage-meter-title { margin: 0; font-size: var(--fs-md); font-weight: 600; } /* one heading per meter, the look of a row title */
+.usage-block + .usage-meter-title { margin-top: var(--space-3); } /* all meters are items of one flex column: space the next heading from the block above */
 .usage-row { display: flex; flex-direction: column; gap: var(--space-1); }
 .usage-row-head { display: flex; justify-content: space-between; gap: var(--space-3); }
 .usage-text { color: var(--lv, var(--muted)); font-weight: 600; }

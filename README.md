@@ -20,7 +20,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** pick a preset (Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze, quiet hours and an activity feed you can clear from its view. A tap on an alert opens that agent's pane and its Reply box. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
-- **Usage meters:** your Claude (5-hour and 7-day, with a pace tick), Ollama and Radius limits, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Usage meters:** your Claude (5-hour and 7-day), Ollama and Radius limits with a pace tick, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Today by session:** in Settings > Quota, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, and the four version ids compared, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
@@ -40,6 +40,8 @@ deploy/setup.sh              # install; later: deploy/setup.sh update  and  depl
 ```
 
 Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard.md). The wizard installs no proxy and has no uninstaller.
+
+**With an AI agent:** if Claude Code, pi or another agent is already running, tell it: *"Read `INSTALL-WITH-AN-AGENT.md` at tag `<tag>` (commit `<hash>`, both on the Releases page) of this repository and install herdr-webui for me."* It then drives the same wizard, asks you for every choice and for a clear yes to every risk, and never sees your login token. [INSTALL-WITH-AN-AGENT.md](INSTALL-WITH-AN-AGENT.md)
 
 **By hand** (the same steps, one at a time):
 

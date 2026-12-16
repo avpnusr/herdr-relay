@@ -1,6 +1,7 @@
 // The settings panel: a fixed overlay over the current view (a side panel on a desktop, a full-screen sheet on a phone), rendered OUTSIDE .shell, which is
 // inert while the panel is open. It is not a route; terminals, streams and control leases underneath stay as they are. A list of settings, so a later
 // setting is one more row. A palette choice applies at once (optimistic) and is saved on the server; the status line says "Saved" or why not.
+import { Fragment } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ALERT_DELAY_IDS, PALETTE_IDS, PALETTES, type AlertDelayId, type PaletteId } from "../../src/shared/settings.ts";
 import { closePanel, handlePanelKey, takePanelSection } from "./panelstate.ts";
@@ -8,7 +9,9 @@ import { alertDelay, palette, setAlertDelay, setPalette, settingsStatus } from "
 import { push } from "./pushstore.ts";
 import { delayLabel, pushRowView } from "./pushview.ts";
 import { usage } from "./store.ts";
-import { claudeRows, claudeStatusText, formatAsOf, localTime, ollamaRows, ollamaStatusText, radiusRows, radiusStatusText, usd, type Row } from "./usageformat.ts";
+import { localTime, type Row } from "./usageformat.ts";
+import { metersOf } from "./meteradapters.ts";
+import { meterRows } from "./meters.ts";
 import { setTermText, setUiText, TERM_TEXT_IDS, termText, UI_TEXT_IDS, uiText } from "./textsize.ts";
 import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
@@ -81,47 +84,32 @@ function UsageBar({ row }: { row: Row }) {
   );
 }
 
-function ClaudeUsageControl() {
-  const u = useSignal(usage).claude;
-  const [now] = useNow(30_000); // the same clock as the status bar chip: a countdown, an "as of" and a reset flip while the panel stays open
-  const note = claudeStatusText(u, now);
-  const rows = claudeRows(u, now);
-  return (
-    <div class="usage-block" data-testid="usage-panel-claude">
-      {rows.map((r) => <UsageBar key={r.label} row={r} />)}
-      {rows.some((r) => r.tick !== undefined) && <p class="usage-small">tick = time elapsed in the window</p>}
-      {u.state === "ok" && <p class="usage-small">as of {formatAsOf(now, u.updatedAt * 1000)}{u.status ? ` · ${u.status}` : ""}</p>}
-      <QuotaSummaryLine source="claude" />
-      {note && <p class="usage-note">{note}</p>}
-    </div>
-  );
-}
+/** The meters with a quota-failover summary line (the guard knows these three sources only); a generated meter has none. */
+const LEGACY = ["claude", "ollama", "radius"] as const;
+const isLegacy = (id: string): id is typeof LEGACY[number] => (LEGACY as readonly string[]).includes(id);
 
-function OllamaUsageControl() {
-  const u = useSignal(usage).ollama;
-  const [now] = useNow(30_000);
-  const note = ollamaStatusText(u);
-  return (
-    <div class="usage-block" data-testid="usage-panel-ollama">
-      {ollamaRows(u, now).map((r) => <UsageBar key={r.label} row={r} />)}
-      {u.state === "ok" && <p class="usage-small">checked {formatAsOf(now, u.checkedAt)}{u.purchasedUsd > 0 ? ` · purchased ${usd(u.purchasedUsd)}` : ""}</p>}
-      <QuotaSummaryLine source="ollama" />
-      {note && <p class="usage-note">{note}</p>}
-    </div>
-  );
-}
-
-function RadiusUsageControl() {
+/** The Usage readouts, one block per meter from metersOf(): rows, tick footnote, the adapter's lines, the guard summary, the status note. */
+function MetersControl() {
   const u = useSignal(usage);
-  const [now] = useNow(30_000);
-  const note = radiusStatusText(u.radius, u.radiusPoll, now);
+  const [now] = useNow(30_000); // the same clock as the status bar chips: a countdown, an "as of" and a reset flip while the panel stays open
   return (
-    <div class="usage-block" data-testid="usage-panel-radius">
-      {radiusRows(u.radius, now).map((r) => <UsageBar key={r.label} row={r} />)}
-      {u.radius !== undefined && u.radius.state !== "unconfigured" && <p class="usage-small">checked {formatAsOf(now, u.radius.checkedAt)}</p>}
-      <QuotaSummaryLine source="radius" />
-      {note && <p class="usage-note">{note}</p>}
-    </div>
+    <>
+      {metersOf(u, now).map((m) => {
+        const rows = meterRows(m, now);
+        return (
+          <Fragment key={m.id}>
+            <h5 class="usage-meter-title">{m.title}</h5>
+            <div class="usage-block" data-testid={`usage-panel-${m.id}`}>
+              {rows.map((r) => <UsageBar key={r.label} row={r} />)}
+              {rows.some((r) => r.tick !== undefined) && <p class="usage-small">tick = time elapsed in the window</p>}
+              {m.lines?.map((l) => <p key={l} class="usage-small">{l}</p>)}
+              {isLegacy(m.id) && <QuotaSummaryLine source={m.id} />}
+              {m.note && <p class="usage-note">{m.note}</p>}
+            </div>
+          </Fragment>
+        );
+      })}
+    </>
   );
 }
 
@@ -199,7 +187,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
-  { id: "usage", title: "Usage", rows: [{ id: "claude", title: "Claude", Control: ClaudeUsageControl }, { id: "ollama", title: "Ollama", Control: OllamaUsageControl }, { id: "radius", title: "Radius", Control: RadiusUsageControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }] },
+  { id: "usage", title: "Usage", rows: [{ id: "meters", title: "Quotas", Control: MetersControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }] },
   { id: "diagnostics", title: "Diagnostics", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 

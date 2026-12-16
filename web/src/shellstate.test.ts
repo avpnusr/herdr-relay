@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockedBadge, emptyMessage, RedirectGate, selectionOf, shouldApplyRedirect, spaceRows, statusBarText, tabRows } from "./shellstate.ts";
+import { blockedBadge, emptyMessage, sessionDot, RedirectGate, selectionOf, shouldApplyRedirect, spaceRows, statusBarText, tabRows } from "./shellstate.ts";
 import { resolveRoute } from "./nav.ts";
 import { parseRoute } from "./route.ts";
 import { readFileSync } from "node:fs";
@@ -53,6 +53,22 @@ test("spaces and tabs get a rolled-up dot (shells never count)", () => {
   assert.equal(spaces[0].firstTab, "w1:t1");
   assert.deepEqual(tabRows(t, { session: "a", workspaceId: "w1", tab: "w1:t2" }).map((r) => [r.label, r.dot, r.selected]), [["one", "blocked", false], ["two", "working", true]]);
   assert.deepEqual(tabRows(t, { session: "a" }), []); // no selected space, no strip
+});
+
+test("the session dot shows the worst agent state: blocked, then working, else green; other session states keep their own dot", () => {
+  const at = (state: SessionState, over: Partial<SessionSummary["counts"]>): SessionSummary => ({ name: "a", state, directory: "/x", counts: { ...counts, ...over } });
+  assert.equal(sessionDot(at("running", { idle: 3 })), "running"); // every agent idle = the green filled dot
+  assert.equal(sessionDot(at("running", { idle: 2, done: 1, unknown: 1 })), "running"); // done and unknown are not work
+  assert.equal(sessionDot(at("running", {})), "running"); // no agents (shells only): as before
+  assert.equal(sessionDot(at("running", { idle: 2, working: 1 })), "working");
+  assert.equal(sessionDot(at("running", { working: 2, blocked: 1 })), "blocked"); // blocked wins over working
+  assert.equal(sessionDot(at("stopped", { blocked: 1, working: 1 })), "stopped"); // positive control: a stopped session keeps its icon whatever the counts say
+  assert.equal(sessionDot(at("disconnected", { blocked: 1 })), "disconnected"); // the counts of a lost link are stale
+});
+
+test("the session row draws its dot with sessionDot (source pin: the Sidebar wiring)", () => {
+  const src = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+  assert.match(src, /<Dot state=\{sessionDot\(s\)\} \/>/);
 });
 
 test("blocked badge counts come from the session summary", () => {

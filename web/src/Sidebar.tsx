@@ -12,7 +12,7 @@ import { activityHref, sessionHref, tabHref } from "./route.ts";
 import { canDelete, canStart, pendingRows, sortSessions } from "./sessions.ts";
 import { stepText } from "./lifecycle.ts";
 import type { Progress } from "./store.ts";
-import { blockedBadge, spaceRows, type Selection } from "./shellstate.ts";
+import { blockedBadge, sessionDot, spaceRows, type Selection } from "./shellstate.ts";
 import { useDismiss } from "./useDismiss.ts";
 import { focusAfterMove, movedText, orderRowView } from "./orderview.ts";
 import { beginEdit, doneEdit, moveSession, orderDraft, orderStatus, resetOrder, settingsLoaded } from "./sessionorder.ts";
@@ -63,7 +63,7 @@ function SessionRow({ s, container, selected, starting, onNavigate, onStop, onSt
   const blocked = blockedBadge(s);
   const body = (
     <>
-      <Dot state={s.state} />
+      <Dot state={sessionDot(s)} />
       <span class="row-main"><span class="row-title">{name}</span>{starting ? <span class="row-sub">starting…</span> : !up && <span class="row-sub">{s.state}</span>}</span>
       {container && <span class="container-tag" data-testid="container-tag">container</span>}
       {blocked > 0 && <span class="badge badge-wait" title={`${blocked} blocked`}>{blocked}<span class="sr-only"> blocked</span></span>}

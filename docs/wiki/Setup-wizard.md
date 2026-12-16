@@ -23,6 +23,8 @@ You do not have to use it. Everything it does can still be done by hand: see "By
 
 ### Install
 
+An AI agent that is already running can drive this wizard for you: [INSTALL-WITH-AN-AGENT.md](../../INSTALL-WITH-AN-AGENT.md) is its runbook (answers file, token file, consent per risk, identical dry run and apply).
+
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
 deploy/setup.sh                 # asks, shows the plan, applies it
@@ -79,7 +81,7 @@ Unknown options and unknown feature ids are a usage error (exit 2). The two opti
 | `ideas` | the `herdr-ideas` command and its pi skill (`deploy/ideas/install.sh`). Needs pi | off |
 | `ollama` | the Ollama usage meter: either point `config.json` at an existing key file, or create the key file from pi's `auth.json` (consent `ollama-create`) | off |
 | `claude` | the Claude usage meter (consent `claude`); points `config.json` at the Claude Code credentials file (never read by the wizard) | off |
-| `team` | the team start: runs `scripts/deploy-team-setup.sh` (needs a git checkout, `git`, `jq`, `pi`) and writes `teamSetupDir` | off |
+| `team` | the team start: runs `scripts/deploy-team-setup.sh` (needs a git checkout, `git`, `jq`, `pi`), installs the ten bundled team personas into `~/.pi/agent/agents` when absent, and writes `teamSetupDir` | off |
 | `containers` | container sessions: builds the image, builds the package tree when the pi packages are installed, creates the shared signing key (consents `containers` and `signing-key`), writes the `containers` block with one project root. Needs rootless Podman, `newuidmap`, `newgidmap`, `pasta` or `slirp4netns`, cgroup v2. See [Container sessions](Container-sessions.md) | off |
 
 A selected feature that cannot be installed (a blocking prerequisite check such as `claude` without a credentials file, a plan error, or a consent that is missing or declined) is **dropped alone**: it is listed as failed in the final report with the reason, everything else is installed, and the run exits 3. If the dropped feature was the only thing the run was going to apply (for example `install --yes --features core,claude` on a host that already has `core` installed, without the `claude` token), nothing is applied at all and a missing consent is a **refusal**: `refused: ...` and exit 2. It is never recorded in `install.json`. A dry run says `would skip: <feature>: <reason>` and exits 0.

@@ -50,4 +50,4 @@ Never touch a session other than the target; never `herdr server stop`; never de
 - `bash -n` on every script; `shellcheck` if installed.
 
 ## Non-goals
-The scripts contain no web UI code (herdr-relay only calls `roles --json` and `up`); no installation into `~/.local/bin`, no management of the persona files or the model routing, no automatic model selection, no editing of the project's tracked files.
+The scripts contain no web UI code (herdr-relay only calls `roles --json` and `up`); no installation into `~/.local/bin`, no management of the persona files after their first install or of the model routing, no automatic model selection, no editing of the project's tracked files.

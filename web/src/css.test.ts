@@ -60,6 +60,12 @@ test("a pane cell is positioned by the --x --y --w --h variables (set through a 
   for (const [prop, v] of [["left", "--x"], ["top", "--y"], ["width", "--w"], ["height", "--h"]]) assert.match(cell, new RegExp(`${prop}:[^;]*var\\(${v}`), `${prop} from ${v}`);
 });
 
+test("the dots of agent states and of a running session are FILLED; idle, unknown, stopped stay rings", () => {
+  const filled = /([^{}]*)\{\s*background:\s*var\(--st\);?\s*\}/.exec(css.replace(/\/\*[\s\S]*?\*\//g, ""))?.[1] ?? "";
+  for (const st of ["blocked", "working", "done", "running"]) assert.ok(filled.includes(`.dot[data-st="${st}"]`), `filled: ${st}`);
+  for (const st of ["idle", "unknown", "stopped", "disconnected", "incompatible"]) assert.ok(!filled.includes(`.dot[data-st="${st}"]`), `ring: ${st}`);
+});
+
 test("the blocked pulse is disabled under prefers-reduced-motion", () => {
   assert.match(css, /@keyframes pulse/);
   assert.match(css, /\.dot\[data-st="blocked"\][^{]*{[^}]*animation:[^;}]*pulse/);
@@ -202,9 +208,8 @@ test("settings panel wiring: outside .shell, .shell inert while open, entry in t
 test("SPIKE usage meters: chips in the status bar, a read-only Usage section, bars are <progress> elements coloured by level classes (no style attributes)", () => {
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
   assert.match(read("StatusBar.tsx"), /data-testid=\{`usage-\${id}`\}/);
-  assert.match(read("StatusBar.tsx"), /<UsageChip id="claude"[^>]*\/>\s*\n\s*<UsageChip id="ollama"/);
-  assert.match(read("StatusBar.tsx"), /<UsageChip id="ollama"[^>]*\/>\s*\n\s*<UsageChip id="radius" chip=\{radius\} \/>/);
-  assert.match(read("StatusBar.tsx"), /\(alert \|\| claude \|\| ollama \|\| radius\)/);
+  assert.match(read("StatusBar.tsx"), /<UsageChip key=\{c\.id\} id=\{c\.id\} chip=\{c\.chip\} \/>/);
+  assert.match(read("StatusBar.tsx"), /\(alert \|\| chips\.length > 0\)/);
   assert.match(read("SettingsPanel.tsx"), /data-section=\{s\.id\}/);
   assert.match(read("SettingsPanel.tsx"), /<progress class=\{`usage-progress level-/);
   assert.match(css, /\.level-warn\s*{[^}]*--lv:\s*var\(--st-wait\)/);
@@ -232,6 +237,20 @@ test("SPIKE usage meters: chips in the status bar, a read-only Usage section, ba
   assert.match(/(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "", /font-size:\s*var\(--fs-pill\)/);
 });
 
+test("lc52 Settings usage tab: one heading per meter, styled like a row title from tokens", () => {
+  const panel = readFileSync(new URL("SettingsPanel.tsx", dir), "utf8");
+  assert.match(panel, /<h5 class="usage-meter-title">\{m\.title\}<\/h5>/);
+  assert.match(panel, /<p class="usage-small">tick = time elapsed in the window<\/p>/);
+  const at = (needle: string) => panel.indexOf(needle, panel.indexOf("function MetersControl"));
+  const order = ["rows.map(", "tick = time elapsed", "m.lines?.map(", "<QuotaSummaryLine", "usage-note"].map(at);
+  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1]!)), `block order: rows, tick footnote, lines, summary, note (${order})`);
+  const rule = /(?:^|\n)\.usage-meter-title\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(rule, /font-size:\s*var\(--fs-md\)/);
+  assert.match(rule, /font-weight:\s*600/);
+  assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgba?\(|\bpx\b/, "tokens only");
+  assert.match(css, /(?:^|\n)\.usage-block \+ \.usage-meter-title\s*{\s*margin-top:\s*var\(--space-3\);\s*}/, "the blocks sit in one flex column: the gap between a block and the next heading");
+});
+
 test("SPIKE usage chips on a phone: they get their own full-width status-bar line (wrapping inside it, ellipsis as the last resort), the other status items never wrap by themselves", () => {
   assert.match(readFileSync(new URL("StatusBar.tsx", dir), "utf8"), /<span class="sb-usage">/);
   assert.match(/(?:^|\n)\.statusbar \.sb-usage\s*{([^}]*)}/.exec(css)?.[1] ?? "", /display:\s*contents/); // a desktop: the chips sit in the one line as before
@@ -247,6 +266,38 @@ test("SPIKE usage chips on a phone: they get their own full-width status-bar lin
   const chip = /(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "";
   assert.match(chip, /max-width:\s*100%/);
   assert.match(chip, /text-overflow:\s*ellipsis/);
+});
+
+test("lc52 status bar: the chips come from the meters (one metersOf, one orderedChips), sit in a `meter-chips` wrapper with the alert chip outside it, and two +N chips are shown by CSS per width", () => {
+  const bar = readFileSync(new URL("StatusBar.tsx", dir), "utf8");
+  assert.equal(bar.match(/metersOf\(/g)?.length, 1);
+  assert.equal(bar.match(/orderedChips\(/g)?.length, 1);
+  assert.match(bar, /orderedChips\(metersOf\(u, now\), now\)/);
+  assert.doesNotMatch(bar, /(?:claude|ollama|radius)Chip/, "no per-source chip any more");
+  assert.match(bar, /refreshAtNextReset\(u\.claude, nowMs\(\), refreshNow\)/);
+  assert.match(bar, /\{\(alert \|\| chips\.length > 0\) && \(/, "a bare `chips.length` would render a literal 0 in the bar when there is nothing to show");
+  assert.match(bar, /\{alert && <button type="button" class="alert-chip"[^\n]*<\/button>\}\s*\n\s*<span class="meter-chips">\s*\n\s*\{chips\.map\(/);
+  assert.match(bar, /<\/span>\s*\n\s*\{phone && <MoreChip testid="usage-more-phone" extra="usage-more-phone" n=\{phone\.n\} level=\{phone\.level\} \/>\}\s*\n\s*\{wide && <MoreChip testid="usage-more-wide" extra="usage-more-wide" n=\{wide\.n\} level=\{wide\.level\} \/>\}/);
+  assert.match(bar, /const phone = overflowOf\(chips, KEEP_PHONE\);/);
+  assert.match(bar, /const wide = overflowOf\(chips, KEEP_WIDE\);/);
+  assert.match(bar, /class=\{`usage-chip usage-more \$\{extra\} level-\$\{level\}`\} data-level=\{level\} data-testid=\{testid\} aria-label=\{label\} title=\{label\} onClick=\{\(\) => openPanel\("usage"\)\}/);
+  assert.match(bar, /const label = `\$\{n\} more usage meter\$\{n === 1 \? "" : "s"\}\$\{level === "ok" \? "" : level === "crit" \? ", one nearly used up" : ", one running high"\}`;/);
+  assert.match(bar, /\+\{n\}/);
+  assert.doesNotMatch(bar, /style=/);
+  // wide defaults next to the usage rules; the phone rules in their own block AFTER them (equal specificity: the later rule wins)
+  assert.match(css, /(?:^|\n)\.statusbar \.meter-chips\s*{\s*display:\s*contents;\s*}/);
+  assert.match(css, /(?:^|\n)\.meter-chips > \.usage-chip:nth-child\(n\+5\)\s*{\s*display:\s*none;\s*}/);
+  assert.match(css, /(?:^|\n)\.usage-more-phone\s*{\s*display:\s*none;\s*}/);
+  const wideAt = css.indexOf("\n.usage-more-phone {");
+  const phoneBlock = css.indexOf("@media (max-width: 719px) {\n  .meter-chips");
+  assert.ok(wideAt > 0 && phoneBlock > wideAt, "the phone block comes after the wide defaults");
+  const phone = /@media \(max-width: 719px\) {\n  \.meter-chips([\s\S]*?)\n}\n/.exec(css)?.[0] ?? "";
+  assert.match(phone, /\.meter-chips > \.usage-chip:nth-child\(n\+3\)\s*{\s*display:\s*none;\s*}/);
+  assert.match(phone, /\.usage-more-wide\s*{\s*display:\s*none;\s*}/);
+  assert.match(phone, /\.usage-more-phone\s*{\s*display:\s*inline-flex;\s*}/);
+  assert.doesNotMatch(css.slice(css.indexOf(".meter-chips")), /nth-of-type/);
+  assert.ok(phoneBlock > css.indexOf("\n.usage-chip.level-warn, .usage-chip.level-crit"), "after the usage chip rules, not before");
+  assert.doesNotMatch(css.slice(wideAt, wideAt + 900).replace(/\/\*[\s\S]*?\*\//g, ""), /#[0-9a-fA-F]{3,8}\b|rgba?\(/, "tokens only");
 });
 
 test("settings Notifications row: tap-size buttons, no style attributes, no colour literals in its classes", () => {
@@ -380,14 +431,15 @@ test("quota guard row: switch and chip testids, status line, summary lines in th
   const panel = read("SettingsPanel.tsx");
   assert.match(panel, /id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl/);
   assert.match(src, /data-testid=\{`quota-summary-\$\{source\}`\}/);
-  assert.match(panel, /<QuotaSummaryLine source="claude" \/>/);
-  assert.match(panel, /<QuotaSummaryLine source="ollama" \/>/);
+  assert.match(panel, /const LEGACY = \["claude", "ollama", "radius"\] as const;/);
+  assert.match(panel, /const isLegacy = \(id: string\): id is typeof LEGACY\[number\] => \(LEGACY as readonly string\[\]\)\.includes\(id\);/);
+  assert.match(panel, /\{isLegacy\(m\.id\) && <QuotaSummaryLine source=\{m\.id\} \/>\}/);
   assert.match(src, /role="radiogroup" aria-label="When a quota is used up" aria-describedby="quota-failover-note"/);
   assert.match(src, /data-testid=\{`quota-failover-\$\{m\}`\}/);
   assert.match(src, /role="status" data-testid="quota-failover-status"/);
-  assert.match(panel, /id: "radius", title: "Radius", Control: RadiusUsageControl/);
-  assert.match(panel, /data-testid="usage-panel-radius"/);
-  assert.match(panel, /<QuotaSummaryLine source="radius" \/>/);
+  assert.match(panel, /id: "meters", title: "Quotas", Control: MetersControl/);
+  assert.match(panel, /data-testid=\{`usage-panel-\$\{m\.id\}`\}/);
+  assert.doesNotMatch(panel, /ClaudeUsageControl|OllamaUsageControl|RadiusUsageControl/);
   for (const f of ["QuotaGuardControl.tsx", "quotaguard.ts"]) assert.doesNotMatch(read(f), /\bstyle=|dangerouslySetInnerHTML/, f);
   for (const sel of [".quota-guard-switch", ".quota-guard-chip"]) assert.match(css, new RegExp(`(?:^|\\n)\\${sel}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
   const rules = [...css.matchAll(/(?:^|\n)(\.quota-guard-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");

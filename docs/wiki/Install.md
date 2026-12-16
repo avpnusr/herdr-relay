@@ -50,6 +50,8 @@ deploy/setup.sh install --yes --features core,quota --no-start --token-file ~/we
 
 Exit codes: 0 done, 1 refused or a core step failed (a failed `npm ci`, build, unit, swap or restart included), 2 usage error, a refusal for lack of a consent token or of a login token (non-interactive), a misplaced option or config directory, 3 applied but a non-core feature failed (also a risky feature selected without its consent token) or the final verification failed, 130 interrupted. Every option, every question with a risk, the update flow and its rollback are in [Setup wizard](Setup-wizard.md).
 
+**With an AI agent instead of a terminal:** a running Claude Code or pi can do these steps for you from [INSTALL-WITH-AN-AGENT.md](../../INSTALL-WITH-AN-AGENT.md). It uses the same wizard, asks you for every choice and for a yes to every risk, and never reads your login token.
+
 The wizard never installs a proxy and has no uninstaller. If you prefer to see every step, the manual path below does the same.
 
 ### 3. By hand: get it, build it, create your login token
@@ -202,6 +204,28 @@ Your herdr sessions keep running while the web UI restarts.
    for the Claude bridge) again, then stop and start the container sessions so they use the new image (the app does not compare image ids; see
    [updating the image](Container-sessions-setup.md#updating-the-image)).
 7. A phone app that looks stale: close it and open it again.
+
+## pi and its add-ons
+
+The project installs **none** of pi's packages or skills. It needs [pi](https://pi.dev) itself, and pi installs its own add-ons: `pi install <source>` adds one, `pi list` shows what you have, `pi update --extensions` reconciles them. The packages below are the ones the author runs. Only the first row is needed by a project feature; the rest give you the same working style.
+
+| Package (`pi install ...`) | What it gives you | Needed for |
+|---|---|---|
+| `npm:pi-intercom` | the `intercom` tool and a `pi-intercom` skill: sessions send each other messages | **teams** (the lead and its workers talk through it; the team script refuses without it) |
+| `npm:@tsubus/pi-superpowers` | skills: `brainstorming`, `writing-plans`, `executing-plans`, `subagent-driven-development`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review`, `dispatching-parallel-agents`, `using-git-worktrees`, `finishing-a-development-branch`, `writing-skills`, `diagnosing-superpowers`, `using-superpowers` | optional: the lead's way of working |
+| `git:github.com/nicobailon/pi-subagents` | the `subagent` tool for delegating to specialist agents, and the `council-mode` skill | optional |
+| `npm:@dietrichgebert/ponytail` | skills: `ponytail`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`, `ponytail-help`, `ponytail-review` (small-change mode and repo audits) | optional |
+| `git:github.com/avpnusr/pi-memory-md` | memory across sessions and the skills `memory-init`, `memory-import`, `memory-digest`, `planning-with-files` | optional |
+| `npm:pi-claude-bridge`, `npm:pi-ollama-cloud` | Claude (through Claude Code) and Ollama Cloud as model providers | the models of the team presets |
+| `npm:pi-plan`, `npm:pi-aia-browser` | a read-only plan mode, and browser automation | optional |
+| `npm:@narumitw/pi-statusline`, `npm:@monotykamary/pi-tps`, `npm:@firstpick/pi-extension-cd`, `npm:pi-logo`, `npm:pi-gh-dark-theme` | status line, tokens-per-second, directory switching, logo, theme | cosmetic |
+
+What the setup wizard does install for pi: the quota guard and usage exporter (`quota`), the `herdr-ideas` command and its skill (`ideas`), and the ten team personas (`team`, see [New sessions and teams](New-sessions-and-teams.md)). Everything else above you add yourself.
+
+Two things to know:
+
+- **Workers are normal pi sessions.** The team script starts each one as `pi` with its persona and the team protocol appended to the system prompt (`--append-system-prompt`), so the add-ons installed in your pi apply to the workers too. The one limit is the role's `--tools` allowlist: it hides every extension tool it does not name (that is why `intercom` is in every list).
+- **Check the provider names.** The team presets name models such as `claude-bridge/claude-sonnet-5-5` and `ollama-cloud/glm-5.3-flash`. With a different set of providers, pi may not know such an id: a worker then fails to start (see [Known limits](Known-limits-and-untested-cases.md#teams)).
 
 ## Good to know
 

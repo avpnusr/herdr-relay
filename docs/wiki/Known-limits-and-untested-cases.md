@@ -29,6 +29,22 @@ Feature page: [Usage and quota](Usage-and-quota.md).
 - A waiting agent shows the status line "Waiting for Claude quota until ...".
 - A usage alert needs a fresh reading; one older than 6 hours never alerts.
 
+## Usage meters
+
+Feature page: [Usage and quota](Usage-and-quota.md).
+
+**Not built yet**
+
+- Meters for other providers, and a cost-based **budget** meter for a provider that has no quota API: the status bar and the Settings tab are generated from a provider-neutral meter list, but only Claude, Ollama and Radius feed it.
+
+**Good to know**
+
+- The **Radius** pace tick assumes the billing period is always **31 days**; the reading carries only its end date. A period that is longer or shorter would make the tick and the pace wrong.
+
+**Not tested**
+
+- The new status bar and Settings tab were checked in a headless browser against faked readings (wide and phone width), not on a real phone.
+
 ## Provider failover (Radius)
 
 Feature page: [Usage and quota](Usage-and-quota.md). Live check: [docs/live-provider-failover.md](../live-provider-failover.md).

@@ -45,9 +45,9 @@ test("the status line is a polite live region", () => {
   assert.match(tab, /<p class="usage-small" data-testid="today-status" role="status">/);
 });
 
-test("SettingsPanel: the today row sits in the usage section right after Radius, the three old rows are unchanged", () => {
+test("SettingsPanel: the today row sits in the usage section right after the generated Quotas row", () => {
   assert.match(panel, /import \{ TodayUsageControl \} from "\.\/TodayUsage\.tsx"/);
-  assert.match(panel, /\{ id: "claude", title: "Claude", Control: ClaudeUsageControl \}, \{ id: "ollama", title: "Ollama", Control: OllamaUsageControl \}, \{ id: "radius", title: "Radius", Control: RadiusUsageControl \}, \{ id: "today", title: "Today by session", Control: TodayUsageControl \}\] \}/);
+  assert.match(panel, /id: "usage", title: "Usage", rows: \[\{ id: "meters", title: "Quotas", Control: MetersControl \}, \{ id: "today", title: "Today by session", Control: TodayUsageControl \}\] \}/);
   assert.equal((panel.match(/id: "today"/g) ?? []).length, 1);
 });
 

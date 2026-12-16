@@ -83,6 +83,12 @@ test("enable/start skipped with --no-start", async () => {
   assert.deepEqual(feature.questions(ctx).map((q) => q.id), ["core.writeSessionPath"], "no enable/linger questions under --no-start");
 });
 
+test("--no-start with linger:true in the answers never plans enable-linger (the question, and so its consent gate, is skipped)", async () => {
+  const { ctx } = mkCtx({ flags: { noStart: true }, answers: { "core.linger": true } });
+  const steps = await feature.plan(ctx.answers, ctx);
+  assert.ok(!steps.some((s) => s.kind === "run" && s.argv.includes("enable-linger")), "no linger step without its consent gate");
+});
+
 test("a failing loginctl is reported not retried", async () => {
   const { ctx, log } = mkCtx({ answers: { "core.linger": true, "core.enable": true }, consent: ["linger"], runner: (r) => (r.opts.argv.includes("enable-linger") ? { code: 1, stdout: "", stderr: "nope" } : { code: 0 }) });
   const plan = await buildPlan(ctx, ["core"]);
