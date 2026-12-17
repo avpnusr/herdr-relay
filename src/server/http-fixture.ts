@@ -14,6 +14,7 @@ import { createAudit } from "./audit.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
+import type { BudgetAnswer } from "../shared/budgets.ts";
 
 /** [lc50 T4] the fixture's fake today's-usage: a fixed GOOD DayUsage (sorted names, no paths). */
 export const fakeDay = (): DayUsage => ({
@@ -308,7 +309,8 @@ export interface PushF {
 export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
-  /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>; } = {}) {
+  /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
+  /** [lc55 T4] the budget service: undefined by default (the surface off, byte for byte) */ budget?: () => Promise<BudgetAnswer>; } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
   const token = initToken(authDir).plaintext!;
@@ -381,6 +383,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     ...(over.diag !== undefined ? { diag: over.diag } : {}), // [lc49] the diag.get pass-through
     ...(over.usageToday !== undefined ? { usageToday: over.usageToday } : {}), // [lc50] the usage.today pass-through
     ...(over.timeline !== undefined ? { timeline: over.timeline } : {}), // [lc54] the timeline pass-through
+    ...(over.budget !== undefined ? { budget: over.budget } : {}), // [lc55] the budget pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

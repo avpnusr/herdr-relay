@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,7 +26,7 @@ const alive = (pid: number) => {
 };
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-ptysize-"));
+  dir = tmpDir("herdr-ptysize-");
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");
   chmodSync(fakeBin, 0o755);

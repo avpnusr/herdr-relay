@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { serveStatic } from "./static.ts";
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-static-"));
+  const d = tmpDir("hw-static-");
   dirs.push(d);
   mkdirSync(join(d, "assets"), { recursive: true });
   writeFileSync(join(d, "index.html"),

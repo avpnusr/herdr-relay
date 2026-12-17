@@ -1,4 +1,5 @@
 // main.ts as a real child process: a temp HOME, a fake herdr binary, nothing of the user's touched.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -36,7 +37,7 @@ after(async () => {
 
 /** A temp HOME with a config dir and a fake herdr binary that reports no sessions. */
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), "hw-main-"));
+  const root = tmpDir("hw-main-");
   dirs.push(root);
   const home = join(root, "home");
   const configDir = join(home, ".config", "herdr-webui");

@@ -5,6 +5,7 @@
 // in-container run is bounded by its own inner timeout - the T0 spike: killing the
 // client never stops it). Real tiny shell scripts in a temp dir as the bin, like
 // teamrun.test.ts. No podman, no systemd.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runExec } from "./teamexec.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "hw-teamexec-"));
+const dir = tmpDir("hw-teamexec-");
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 
 const bin = (name: string, body: string): string => {

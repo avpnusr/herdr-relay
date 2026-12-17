@@ -1,4 +1,5 @@
 // readBounded: the shared bounded reader of the exporter and the guard. Fixtures are 0600 via chmod (umask-proof).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,7 +11,7 @@ import { readBounded } from "./readbounded.ts";
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-rb-"));
+  const d = tmpDir("hw-rb-");
   dirs.push(d);
   return d;
 };
@@ -76,4 +77,19 @@ test("the module imports only node:fs", async () => {
   const src = readFileSync(new URL("./readbounded.ts", import.meta.url), "utf8");
   const imports = [...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1]);
   assert.deepEqual(imports, ["node:fs"]);
+});
+
+// [lc55 T6] the optional modeMask: the budget guard demands an EXACTLY owner-only state file (0o077),
+// the quota guard and the exporter keep today's behaviour with the default mask (group/world WRITABLE refused).
+test("modeMask 0o077 refuses 0640 and 0644 and accepts 0600", () => {
+  const d = tmp();
+  assert.equal(readBounded(put(join(d, "a"), "x", 0o640), 10, me, 0o077), undefined);
+  assert.equal(readBounded(put(join(d, "b"), "x", 0o644), 10, me, 0o077), undefined);
+  assert.equal(readBounded(put(join(d, "c"), "x", 0o600), 10, me, 0o077), "x");
+});
+
+test("the default mask keeps today's behaviour: 0644 is read, a group-writable 0664 is refused", () => {
+  const d = tmp();
+  assert.equal(readBounded(put(join(d, "a"), "x", 0o644), 10, me), "x");
+  assert.equal(readBounded(put(join(d, "b"), "x", 0o664), 10, me), undefined);
 });

@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,7 +9,7 @@ import { readPrivateBuffer, readPrivateFile, writePrivateFile } from "./privatef
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-privfile-"));
+  const d = tmpDir("hw-privfile-");
   dirs.push(d);
   return d;
 };

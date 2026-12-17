@@ -1,3 +1,4 @@
+import { tmpDir } from "../testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -9,7 +10,7 @@ import { readPassphrase, type TtyIn, type TtyOut } from "./passphrase.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-pass-"));
+  const d = tmpDir("hw-pass-");
   dirs.push(d);
   return d;
 };

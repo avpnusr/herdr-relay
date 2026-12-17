@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -9,7 +10,7 @@ import { loadOrCreateVapid } from "./vapid.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-vapid-"));
+  const d = tmpDir("hw-vapid-");
   dirs.push(d);
   return d;
 };

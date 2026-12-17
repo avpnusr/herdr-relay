@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -234,7 +235,7 @@ test("a fixture index without the anchor is served unchanged with one warning", 
 });
 
 test("a hostile settings.json value never reaches any response", async () => {
-  const settingsDir = mkdtempSync(join(tmpdir(), "hw-hostile-"));
+  const settingsDir = tmpDir("hw-hostile-");
   writeFileSync(join(settingsDir, "settings.json"), '{"palette":"<script>alert(1)</script>"}');
   const store = createSettingsStore({ dir: settingsDir, log: () => {} });
   const f = await start({ settings: store });

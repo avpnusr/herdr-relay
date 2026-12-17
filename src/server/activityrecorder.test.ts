@@ -2,6 +2,7 @@
 // (key check -> budget take -> append -> set the key ONLY on success) and the ONE wiring
 // helper `activityFor`. `pushed` is never braked; the brakes never touch anything outside
 // the recorder. Fake clock throughout.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import type { ActivityDraft } from "../shared/activity.ts";
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-actrec-"));
+  const d = tmpDir("hw-actrec-");
   homes.push(d);
   return d;
 };

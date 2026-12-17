@@ -1,6 +1,7 @@
 // [lc41] T5: the team feature. Needs a git checkout, jq and pi on the EFFECTIVE
 // sessionPath (each missing = skipped with the exact tool); the persona dir note; the
 // plan = deploy-team-setup.sh + the teamSetupDir patch; the fingerprint over SOURCES.team.
+import { tmpDir } from "../../testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
@@ -68,7 +69,7 @@ test("plan = deploy-team-setup.sh + teamSetupDir patch", async () => {
 });
 
 test("the fingerprint hashes SOURCES.team from team-setup/ (a real temp checkout)", async () => {
-  const tmp = mkdtempSync(join(tmpdir(), "hw-team-fp-"));
+  const tmp = tmpDir("hw-team-fp-");
   try {
     mkdirSync(join(tmp, "team-setup"), { recursive: true });
     for (const rel of SOURCES.team) {

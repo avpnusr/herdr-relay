@@ -4,6 +4,7 @@
 // table (A2: the session dir lives under <dataDir>/container-sessions, the .hw-container
 // marker is mounted read-only) and the pure gitIntegrity scan (A1: hooks only *.sample,
 // the dangerous config keys) used at every START/STOP.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkProjectDir, containerMounts, gitConfigSha, gitIntegrity, type DirCtx, type FsSeam, type MountInput } from "./containerpaths.ts";
@@ -22,7 +23,7 @@ import { realpathSync } from "node:fs";
 
 const homes: string[] = [];
 const mkHome = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-cpaths-"));
+  const d = tmpDir("hw-cpaths-");
   homes.push(d);
   return d;
 };

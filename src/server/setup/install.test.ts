@@ -2,6 +2,7 @@
 // REAL initToken (it writes the real configDir), so these rows run against a REAL temp
 // HOME with realFs; the canary is the printed plaintext token - it must appear NOWHERE
 // else (stderr, report, state, config, backup, runner log).
+import { tmpDir } from "../testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,7 +18,7 @@ import { fakeRunner, mkCtx } from "./testkit.ts";
 
 const homes: string[] = [];
 const realHome = (): { home: string; configDir: string; dataDir: string; repo: string } => {
-  const root = mkdtempSync(join(tmpdir(), "hw-install-"));
+  const root = tmpDir("hw-install-");
   homes.push(root);
   const home = join(root, "u");
   const configDir = join(home, ".config", "herdr-webui");

@@ -1,3 +1,4 @@
+import { tmpDir } from "../testtmp.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -42,7 +43,7 @@ const nextFrameWhere = (st: TermStream, pred: (f: TermFrame) => boolean) =>
   new Promise<TermFrame>((r) => st.onFrame((f) => { if (pred(f)) r(f); }));
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-stream-"));
+  dir = tmpDir("herdr-stream-");
   setReachDataDir(join(dir, "appdata")); // the trusted data dir for the reach rows
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");

@@ -1,6 +1,7 @@
 // The activity log file (activity feed spec, T2): the ideas-file rules for
 // <home>/.local/share/herdr-webui/activity/events.jsonl. Sync fs only (a source row pins it);
 // nothing is created by a read; the dir check runs WITHOUT mkdir.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { encodeActivityLine, type ActivityEvent } from "../shared/activity.ts";
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-actfile-"));
+  const d = tmpDir("hw-actfile-");
   homes.push(d);
   return d;
 };
@@ -26,8 +27,8 @@ test("activityDir: the ideas dir's parent, one canonicalisation", () => {
   assert.equal(activityDir(h), join(dirname(ideasDir(h)), "activity"));
   assert.equal(activityDir(`${h}/`), activityDir(h), "a trailing slash");
   assert.equal(activityDir(`${h}/x/..`), activityDir(h), "a dot component");
-  const real = mkdtempSync(join(tmpdir(), "hw-actfile-real-"));
-  const link = mkdtempSync(join(tmpdir(), "hw-actfile-link-"));
+  const real = tmpDir("hw-actfile-real-");
+  const link = tmpDir("hw-actfile-link-");
   rmSync(link, { recursive: true, force: true });
   symlinkSync(real, link);
   assert.equal(activityDir(link), activityDir(real), "a symlinked home resolves like ideasDir");
@@ -43,7 +44,7 @@ test("readActivityTail: a missing dir or file is 'missing' and NOTHING is create
 test("readActivityTail: a symlinked, loose or unreadable dir gives 'bad', empty, nothing created", () => {
   // the dir replaced by a symlink
   const h1 = home();
-  const outside = mkdtempSync(join(tmpdir(), "hw-actfile-out-"));
+  const outside = tmpDir("hw-actfile-out-");
   mkdirSync(activityDir(h1), { recursive: true, mode: 0o700 });
   rmSync(activityDir(h1), { recursive: true, force: true });
   symlinkSync(outside, activityDir(h1));

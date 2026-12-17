@@ -1,6 +1,7 @@
 // [lc35] T16 rows: the startup reconcile with fakepodman + a fake systemctl. Every row
 // fails on the pre-T16 code (the module does not exist). The ps argv is asserted to
 // carry THIS instance's label filter; another instance's container never even appears.
+import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { capUsed, reconcile, type ReconcileDeps } from "./containerreconcile.ts";
@@ -10,7 +11,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const root = mkdtempSync(join(tmpdir(), "hw-t16-"));
+const root = tmpDir("hw-t16-");
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const mkModes = (names: string[]): SessionModes => {

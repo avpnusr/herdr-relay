@@ -1,3 +1,4 @@
+import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ test("buildCommit: the real git runs in this repo (7 hex) or answers undefined, 
   assert.ok(c === undefined || /^[0-9a-f]{7}$/.test(c), String(c));
 });
 
-function tmp() { return mkdtempSync(join(tmpdir(), "bc-")); }
+function tmp() { return tmpDir("bc-"); }
 type P = ReturnType<typeof buildCommitPlugin>;
 const hook = (p: P, k: "writeBundle" | "closeBundle") => (p[k] as () => void).call({});
 /** A build that wrote its bundle and closed. */

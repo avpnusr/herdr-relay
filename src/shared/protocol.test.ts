@@ -525,3 +525,9 @@ test("parseClientMsg: timeline.get takes exactly t + a known range", () => {
   bad('{"t":"timeline.get","range":"today","x":1}');
   bad('{"t":"timeline.Get","range":"today"}');
 });
+
+test("parseClientMsg: budget.get takes exactly t [lc55]", () => {
+  ok('{"t":"budget.get"}', { t: "budget.get" });
+  bad('{"t":"budget.get","x":1}');
+  bad('{"t":"budget.Get"}');
+});

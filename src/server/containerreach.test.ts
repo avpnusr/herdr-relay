@@ -2,6 +2,7 @@
 // host-escape defence: a symlink refuses race-free (O_PATH|O_NOFOLLOW + fstat of THE FD),
 // and a swap after the pin still reaches the ORIGINAL inode. The reach root is proven on
 // a real temp filesystem: the hard link lands with nlink 2 and connects.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -16,12 +17,12 @@ import { setReachDataDir } from "./herdr/cli.ts";
 const dirs: string[] = [];
 // the trusted data dir for THIS file's process (node --test runs the whole file in one process):
 // every createReachRoot row derives its reach root from it
-const trustHome = mkdtempSync(join(tmpdir(), "hw-reach-trust-"));
+const trustHome = tmpDir("hw-reach-trust-");
 dirs.push(trustHome);
 setReachDataDir(join(trustHome, "appdata"));
 const trustDir = join(trustHome, "appdata");
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-reach-"));
+  const d = tmpDir("hw-reach-");
   dirs.push(d);
   return d;
 };

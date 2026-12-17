@@ -77,8 +77,8 @@ Unknown options and unknown feature ids are a usage error (exit 2). The two opti
 |---|---|---|
 | `core` | the web UI as a user service: creates the data and config directories (mode 0700), `npm ci --ignore-scripts`, builds the client into `dist/web.next` and swaps it into `dist/web`, writes `herdrBin` (and `cookieSecure: false` unless you chose HTTPS) into `config.json`, runs `deploy/install.sh` for the unit, optionally enables and starts the service and enables linger. Optionally writes the directories where pi, jq and claude were found into `sessionPath` | on |
 | `origin` | phone access behind a TLS proxy: validates and writes your `https://` origin into `allowedOrigins`, optional push subject. It installs **no** proxy; it prints what to do. For a proxy on another machine it also sets `host` and `allowExternalBind` (consent `lan-bind`) | off |
-| `quota` | the quota guard and the usage exporter as pi extensions (`deploy/quota-guard/install.sh`). Needs pi | on when `~/.pi/agent` exists |
-| `ideas` | the `herdr-ideas` command and its pi skill (`deploy/ideas/install.sh`). Needs pi | off |
+| `quota` | the quota guard, the usage exporter and the budget guard ([Spend limits](Spend-limits.md)) as pi extensions (`deploy/quota-guard/install.sh`). Needs pi | on when `~/.pi/agent` exists |
+| `ideas` | the `herdr-ideas` and `herdr-queue` ([Worker queue](Worker-queue.md)) commands and their pi skills (`deploy/ideas/install.sh`). Needs pi | off |
 | `ollama` | the Ollama usage meter: either point `config.json` at an existing key file, or create the key file from pi's `auth.json` (consent `ollama-create`) | off |
 | `claude` | the Claude usage meter (consent `claude`); points `config.json` at the Claude Code credentials file (never read by the wizard) | off |
 | `team` | the team start: runs `scripts/deploy-team-setup.sh` (needs a git checkout, `git`, `jq`, `pi`), installs the ten bundled team personas into `~/.pi/agent/agents` when absent, and writes `teamSetupDir` | off |

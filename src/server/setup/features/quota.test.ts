@@ -45,12 +45,13 @@ test("fingerprint changes when a source byte, the node path or a config path cha
   const e = mkCtx({ entries: srcEntry("v1") });
   e.ctx.configDir = "/home/u/.config/other";
   assert.notEqual((await feature.fingerprint(a.ctx)).sources, (await feature.fingerprint(e.ctx)).sources, "the config path is baked");
-  assert.ok(Object.keys(SOURCES.quota).length === 5);
+  assert.ok(Object.keys(SOURCES.quota).length === 7);
 });
 
 test("detect: both marker files present/missing", async () => {
   const marker = (on: boolean): Record<string, FakeEntry> => ({
     "/home/u/.pi/agent/extensions/quota-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.pi/agent/extensions/budget-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
     ...(on ? { "/home/u/.pi/agent/extensions/usage-export/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" } } : {}),
   });
   const both = mkCtx({ entries: marker(true) });
@@ -59,6 +60,9 @@ test("detect: both marker files present/missing", async () => {
   const one = mkCtx({ entries: marker(false) });
   const d2 = await feature.detect(one.ctx);
   assert.equal(d2.present, false, "one marker missing = not detected");
+  // [lc55] an install made before the budget guard existed (two markers) is not complete: the update re-runs the installer
+  const old = mkCtx({ entries: Object.fromEntries(Object.entries(marker(true)).filter(([k]) => !k.includes("budget-guard"))) });
+  assert.equal((await feature.detect(old.ctx)).present, false, "the budget guard marker missing = not detected");
 });
 
 test("the installer refusing an unowned dir is reported as a feature failure, exit 3, others continue", async () => {

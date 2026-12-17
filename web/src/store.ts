@@ -9,6 +9,7 @@ import type { Idea } from "../../src/shared/ideas.ts";
 import type { Settings } from "../../src/shared/settings.ts";
 import { parseDiag, type Diag } from "../../src/shared/diag.ts";
 import { parseDayUsage, type DayUsage } from "../../src/shared/usageday.ts";
+import { parseBudgetAnswer, type BudgetAnswer } from "../../src/shared/budgets.ts";
 import { parseTimelineAnswer, type TimelineAnswer } from "../../src/shared/timeline.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import type { Connection } from "./ws.ts";
@@ -235,6 +236,9 @@ export const activityHooks: { head?(newest: number): void; reset?(): void } = {}
 /** usagetoday.ts registers its handlers here (the Quota tab's "today by session" [lc50]; same shape as diagHooks). `snapshot` gets an already validated DayUsage. */
 export const dayHooks: { snapshot?(d: DayUsage): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 
+/** budgets.ts registers its handlers here ([lc55] the Quota tab's monthly limits: the same shape and the same reason as dayHooks). */
+export const budgetHooks: { snapshot?(a: BudgetAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
+
 /** timeline.ts registers its handlers here ([lc54] the work timeline page: the same shape and the same reason as dayHooks). */
 export const timelineHooks: { snapshot?(a: TimelineAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
@@ -299,10 +303,12 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
       if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
       if (m.ref === "timeline.get") { timelineHooks.error?.(m.code); return; } // a refused timeline.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
+      if (m.ref === "budget.get") { budgetHooks.error?.(m.code); return; } // a refused budget.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
       if (m.ref === "usage.today") { dayHooks.error?.(m.code); return; } // a refused usage.today (the 4/s limiter or a malformed ask): BEFORE failInFlight, like diag
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && m.code === "bad_request" && diagHooks.inFlight?.()) { diagHooks.error?.(m.code, true); return; } // version skew: an old server answers diag.get with a bare bad_request; while an ask is in flight it is that one: never the banner, never an open dialog
       if (m.ref === undefined && m.code === "bad_request" && timelineHooks.inFlight?.()) { timelineHooks.error?.(m.code, true); return; } // the same version skew for timeline.get (an old server)
+      if (m.ref === undefined && m.code === "bad_request" && budgetHooks.inFlight?.()) { budgetHooks.error?.(m.code, true); return; } // the same version skew for budget.get (an old server)
       if (m.ref === undefined && m.code === "bad_request" && dayHooks.inFlight?.()) { dayHooks.error?.(m.code, true); return; } // the same version skew for usage.today (an old server)
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
       if (m.ref?.startsWith("history:") || m.ref?.startsWith("conversation:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
@@ -332,6 +338,12 @@ export function applyServerMsg(m: ServerMsg): void {
     case "activity.head":
       if (isSeq(m.newest)) activityHooks.head?.(m.newest); // a malformed head (version skew, hostile) is dropped
       return;
+    case "budget": {
+      const b = parseBudgetAnswer(m); // a malformed body (version skew, hostile) keeps the last one
+      if (b !== undefined) budgetHooks.snapshot?.(b);
+      else budgetHooks.error?.("bad_request"); // answered but unusable: settle the ask (never "noanswer"), the next tick asks again
+      return;
+    }
     case "usage.day": {
       const d = parseDayUsage(m.day); // a malformed body (version skew, hostile) keeps the last one
       if (d !== undefined) dayHooks.snapshot?.(d);
@@ -419,6 +431,7 @@ export function resetOnLogout(): void {
   activityHooks.reset?.();
   diagHooks.reset?.();
   dayHooks.reset?.();
+  budgetHooks.reset?.();
   timelineHooks.reset?.();
   containersHooks.reset?.();
   promptHooks.reset?.();

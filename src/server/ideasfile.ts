@@ -85,13 +85,18 @@ export function ensureIdeasDir(dir: string, uid: number = process.getuid?.() ?? 
 export const ideasPath = (dir: string, session: string): string | undefined =>
   isSessionName(session) ? `${dir}/${session}.jsonl` : undefined;
 
+/** The raw result of one bounded log read: ok (never empty: a missing file is "", size 0)
+ *  or too_large (the fd is closed, nothing was read). undefined = unreadable. */
+export type LogText = { state: "ok"; text: string; size: number } | { state: "too_large"; size: number };
+
 /**
- * Read one session's log. undefined = unreadable (a bad dir, a symlink, a FIFO, a
- * directory, an I/O error); a missing file is an EMPTY ok list. The size comes from
- * fstat BEFORE the read and exactly that many bytes are applied (a writer's tail in
- * flight is not). Over the read cap: state too_large, never a blank ok list.
+ * The bounded, symlink-safe log read shared by every session log (ideas, worker queue).
+ * undefined = unreadable (a bad session name, a symlink, a FIFO, a directory, an I/O
+ * error); a missing file is an EMPTY ok text. The size comes from fstat BEFORE the read
+ * and exactly that many bytes are returned (a writer's tail in flight is not). Over the
+ * read cap: state too_large, never the text.
  */
-export function readIdeas(dir: string, session: string, o?: { afterStat?(): void }): IdeasRead | undefined {
+export function readLogText(dir: string, session: string, o?: { afterStat?(): void }): LogText | undefined {
   const p = ideasPath(dir, session);
   if (p === undefined) return undefined;
   let fd: number | undefined;
@@ -99,14 +104,14 @@ export function readIdeas(dir: string, session: string, o?: { afterStat?(): void
     try {
       fd = openSync(p, fsConst.O_RDONLY | fsConst.O_NOFOLLOW | fsConst.O_NONBLOCK);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { items: [], skipped: 0, state: "ok", total: 0, dropped: [], bytes: 0 }; // a missing file is an EMPTY ok list
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { state: "ok", text: "", size: 0 }; // a missing file is an EMPTY ok text
       return undefined; // a symlink (ELOOP), a permission problem: unreadable
     }
     const st = fstatSync(fd); // the fd is checked, not the path: no TOCTOU
     if (!st.isFile()) { closeSync(fd); return undefined; } // a FIFO, a directory, a device
     if (st.size > IDEAS_READ_CAP) {
       closeSync(fd);
-      return { items: [], skipped: 0, state: "too_large", total: 0, dropped: [], bytes: st.size };
+      return { state: "too_large", size: st.size };
     }
     o?.afterStat?.();
     const buf = Buffer.alloc(st.size);
@@ -118,13 +123,26 @@ export function readIdeas(dir: string, session: string, o?: { afterStat?(): void
     }
     closeSync(fd);
     fd = undefined;
-    const fold = foldIdeas(buf.toString("utf8", 0, read), { bytes: st.size });
-    return { ...fold, bytes: st.size };
+    return { state: "ok", text: buf.toString("utf8", 0, read), size: st.size };
   } catch {
     return undefined; // a bad dir, EIO, a vanished file: unreadable, never a throw
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
   }
+}
+
+/**
+ * Read one session's ideas log: the shared readLogText folded into an IdeasRead.
+ * undefined = unreadable (a bad dir, a symlink, a FIFO, a directory, an I/O error);
+ * a missing file is an EMPTY ok list. Over the read cap: state too_large, never a
+ * blank ok list.
+ */
+export function readIdeas(dir: string, session: string, o?: { afterStat?(): void }): IdeasRead | undefined {
+  const r = readLogText(dir, session, o);
+  if (r === undefined) return undefined;
+  if (r.state === "too_large") return { items: [], skipped: 0, state: "too_large", total: 0, dropped: [], bytes: r.size };
+  // no bytes option: too_large is already filtered out above, the fold cannot flip state
+  return { ...foldIdeas(r.text), bytes: r.size };
 }
 
 /**

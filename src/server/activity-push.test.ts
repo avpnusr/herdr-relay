@@ -2,6 +2,7 @@
 // detector record their fire-point decisions, `seq` rides into the delivered alert and the
 // payload, and every existing behaviour without a `record` dep is byte for byte unchanged
 // (GUARD rows). The end-to-end rows run over a REAL activityFor store + recorder.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -347,7 +348,7 @@ const homes: string[] = [];
 after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 
 test("end to end over a real activityFor: 5 fires -> 3 events, the delivered alerts carry exactly the pushed seqs in order", () => {
-  const home = mkdtempSync(join(tmpdir(), "hw-actpush-"));
+  const home = tmpDir("hw-actpush-");
   homes.push(home);
   const audits: string[] = [];
   const audit = { log: (event: string, fields?: Record<string, string | number>) => void audits.push(JSON.stringify({ event, ...fields })) };
@@ -402,7 +403,7 @@ test("end to end over a real activityFor: 5 fires -> 3 events, the delivered ale
 });
 
 test("over a REAL activityFor: a snoozed hold stores one snooze row, the re-block 10 s later delivers with a NEW pushed seq, no cooldown line", () => {
-  const home = mkdtempSync(join(tmpdir(), "hw-actpush-"));
+  const home = tmpDir("hw-actpush-");
   homes.push(home);
   const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
   const audit = { log: (event: string, fields?: Record<string, string | number>) => void audits.push({ event, fields: fields ?? {} }) };

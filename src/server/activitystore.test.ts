@@ -1,6 +1,7 @@
 // The activity store (activity feed spec, T2): a memory ring of the last 500 events backed
 // by events.jsonl, seq continuation with the torn-line rule, the count rewrite, the
 // unreadable-startup refusal, memory-only snapshots and the listener set. Fake clock.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { encodeActivityLine, type ActivityDraft } from "../shared/activity.ts";
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-actstore-"));
+  const d = tmpDir("hw-actstore-");
   homes.push(d);
   return d;
 };
@@ -135,7 +136,7 @@ test("refusals: a symlinked dir, a loose dir, a symlinked or FIFO file -> undefi
     return logs;
   };
   // the dir replaced by a symlink
-  const outside = mkdtempSync(join(tmpdir(), "hw-act-out-"));
+  const outside = tmpDir("hw-act-out-");
   const l1 = one((dir) => { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(dir, { recursive: true, force: true }); symlinkSync(outside, dir); });
   assert.equal(l1.length, 1, "one audit line");
   assert.ok(l1[0]!.includes("activity_write_failed"), l1[0]);

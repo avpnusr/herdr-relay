@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,7 +9,7 @@ import { createPushStore, MAX_SUBS } from "./pushstore.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-pushstore-"));
+  const d = tmpDir("hw-pushstore-");
   dirs.push(d);
   return d;
 };

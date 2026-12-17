@@ -1,5 +1,6 @@
 // runScript through the real /usr/bin/bash (start team spec, B4): argv arrays only, flood-safe
 // streams, process-group kills, and an abort that resolves only after the child is gone.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { join } from "node:path";
 import { runScript, TEAM_BASH } from "./teamrun.ts";
 import { childEnv } from "./herdr/env.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "hw-teamrun-"));
+const dir = tmpDir("hw-teamrun-");
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const script = (name: string, body: string): string => {

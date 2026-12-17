@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { initToken, LoginLimiter, loadTokenHash, rotateToken, SessionStore, verifyToken } from "./auth.ts";
 
 const dirs: string[] = [];
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), "cc-auth-")); dirs.push(d); return d; };
+const tmp = () => { const d = tmpDir("cc-auth-"); dirs.push(d); return d; };
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const mode = (p: string) => statSync(p).mode & 0o777;
 const check = (dir: string, token: string) => verifyToken(loadTokenHash(dir), token);

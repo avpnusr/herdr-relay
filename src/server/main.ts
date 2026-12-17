@@ -9,6 +9,8 @@ import { initToken, rotateToken } from "./auth.ts";
 import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
+import { createWorkerQueue } from "./workerqueue.ts";
+import { queueDir } from "./queuefile.ts";
 import { createConversationReader } from "./conversation.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { collisionEpisodeAudit, containersFor, mergeSessionLists } from "./containers.ts";
@@ -39,6 +41,8 @@ import { readCheckoutCommit } from "./gitcommit.ts";
 import { createDiag, gitFlagsOf } from "./diagnostics.ts";
 import { createDayScanner } from "./usagetoday.ts";
 import { createTimelineService } from "./timelineservice.ts";
+import { createMonthScanner } from "./usagemonth.ts";
+import { createBudgetService } from "./budgetservice.ts";
 import { createDayMapper, panesOfHost, type PaneDirs } from "./usagemap.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 
@@ -163,10 +167,12 @@ async function serve(): Promise<void> {
   // with or without push (T4 wires it into createServer); only `record` feeds the alert paths,
   // and those only exist when push is configured (no feed without push: documented)
   const { store: activity, record } = activityFor(homedir(), audit, Date.now);
+  // [lc55 T4] the quiet gate is HOISTED out of the push block: the notifier, the usage alerts
+  // AND the budget service reuse the SAME instance, with or without push
+  const quietReason = createQuietGate({ settings, now: Date.now, audit: (event, fields) => audit.log(event, fields) });
   let notifier: { close(): void } | undefined;
   let usageAlerts: { close(): void } | undefined;
   if (push.available()) {
-    const quietReason = createQuietGate({ settings, now: Date.now, audit: (event, fields) => audit.log(event, fields) }); // ONE gate for both alert kinds
     notifier = createNotifier({
       hub,
       deliver: (a) => void push.deliver(a),
@@ -219,9 +225,39 @@ async function serve(): Promise<void> {
   // [lc54 B6] the work timeline: ONE scanner over the pi sessions root, the activity log as
   // the alert source (snapshot().events carries exactly {kind, ts, session?} rows)
   const timeline = createTimelineService({ root: sessionsRoot, alerts: () => activity.snapshot().events });
+  const stopTimelineWarm = timeline.warm(); // the first click on Timeline finds the sessions already read
+  // [lc55 T4] the spend limits: ONE monthly scanner over the same sessions root and ONE
+  // service; the state file lives next to the pi extension's usage cache it obeys
+  const budgetService = createBudgetService({
+    scanner: createMonthScanner({ root: sessionsRoot }),
+    settings,
+    stateDir: dirname(cfg.claudeUsageFile),
+    sessions: () => {
+      try {
+        return hub.sessions().map((n) => ({ name: n.name, container: containers?.reachOf(n.name) !== undefined }));
+      } catch { /* a failing hub read yields no rows, never a throw */ }
+      return [];
+    },
+    quietReason,
+    pushAvailable: () => push.available() && push.count() > 0,
+    budget: pushBudget,
+    deliver: (e) => push.deliverBudget(e),
+    audit: (event, fields) => audit.log(event, fields),
+  });
+  const stopBudgetWarm = budgetService.warm(); // the first budget.get finds the month already read
+  // [lc56] the worker-queue delivery service: reads the queue logs, decides, prompts the worker panes.
+  const workerQueue = createWorkerQueue({
+    dir: queueDir(homedir()),
+    hub,
+    now: Date.now,
+    isContainer: (n: string) => containers?.reachOf(n) !== undefined,
+    pausedSessions: () => budgetService.pausedSessions(),
+    audit: (event, fields) => audit.log(event, fields),
+  });
+  const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
+    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }
@@ -246,6 +282,11 @@ async function serve(): Promise<void> {
     try { await settings.flush(); } catch { /* the value stays in memory; never block the exit */ }
     usage.stop(); // SPIKE usage meters: no poll outlives the shutdown
     clearInterval(usageTimer); // the usage observer's background timer is gone before exit
+    stopTimelineWarm();
+    stopBudgetWarm(); // [lc55] the budget loop stops with the timeline loop
+    budgetService.close(); // and the settings subscription goes with it
+    stopWorkerQueue(); // [lc56] the queue timer stops; close makes later ticks no-ops (before the hub closes)
+    workerQueue.close();
     try { server.closeWebSockets(); } catch { /* already closed */ }
     try { server.close(); } catch { /* already closed */ }
     try { server.closeAllConnections(); } catch { /* already closed */ }

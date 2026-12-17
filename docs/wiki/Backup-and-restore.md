@@ -26,7 +26,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 **Always inside:**
 
 - `config.json`: the service configuration
-- `settings.json`: your settings (palettes, text size, order, backgrounds)
+- `settings.json`: your settings (palettes, text size, order, backgrounds, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
 - the ideas files of every session
 - the activity log (the alerts behind the timeline markers)
 - the background pictures
@@ -94,7 +94,7 @@ The passphrase and the key derived from it live in the memory of the command onl
 6. If the restore did not bring a login (an archive made with `--no-secrets`), run `node src/server/main.ts init` and sign in with the new token.
 7. Check the lines the restore prints under **check for the new host**: `host`, `allowExternalBind`, `cookieSecure`, `allowedOrigins`, `allowedHosts`. They are copied verbatim. A source that was bound to `0.0.0.0` behind a firewall is exposed on a host without one.
 8. Start the service.
-9. If you use the quota guard: re-run `deploy/quota-guard/install.sh` and restart the pi sessions.
+9. If you use the quota guard or spend limits: re-run `deploy/quota-guard/install.sh` and restart the pi sessions.
 10. Log in to Claude again (the credentials were not copied).
 11. On the **old** host: stop or disable the service. See [Two hosts at once](#two-hosts-at-once).
 

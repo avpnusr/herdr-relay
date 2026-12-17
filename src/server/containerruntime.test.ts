@@ -3,6 +3,7 @@
 // of unix sockets for the reach). npm test NEVER runs podman (the real-podman rows live
 // in tests/integration/container.test.ts, run by the lead from a build copy). Every row
 // fails on the pre-T9b code (the module does not exist).
+import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
@@ -25,7 +26,7 @@ import type { ContainerWhy } from "../shared/containers.ts";
 import type { PreflightResult } from "./containerpreflight.ts";
 
 // ONE shared data dir per file: setReachDataDir is set-once-trusted (T17 wires it at startup)
-const shared = mkdtempSync(join(tmpdir(), "hw-t9b-"));
+const shared = tmpDir("hw-t9b-");
 const dataDir = join(shared, "appdata");
 const homeDir = join(shared, "uhome");
 setReachDataDir(dataDir);

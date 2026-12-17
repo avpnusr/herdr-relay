@@ -73,6 +73,16 @@ function pushContent(event) {
     if (!ok) return generic;
     return { title: "herdr", options: { body: `${WINDOW_LABELS[d.window]}: ${d.pct} % used`, tag: `hw-usage-${d.window}`, renotify: true, icon: "./icon-192.png" }, seq: seqOf(d) }; // no `data`: nothing from the payload becomes a target
   }
+  // Budget alerts (spend limits spec): the session name appears ONLY in the body as text; no
+  // `data` (a tap only opens the app) and no `seq` (the icon badge is never bumped).
+  if (d.kind === "budget") {
+    const ok = (d.state === "warn" || d.state === "reached") && okId(d.session) && Number.isInteger(d.limit) && d.limit >= 1 && d.limit <= 10_000_000;
+    if (!ok) return generic;
+    const body = d.state === "warn"
+      ? `${d.session}: 80 % of the monthly limit used (estimate)`
+      : `${d.session}: monthly limit of ${(d.limit / 100).toFixed(2)} USD reached (estimate), its agents wait. Open Settings, Quota.`;
+    return { title: "herdr", options: { body, tag: `hw-budget-${d.session}`, renotify: true, icon: "./icon-192.png" } };
+  }
   if (typeof d.kind !== "string" || !Object.hasOwn(KINDS, d.kind)) return generic;
   const base = { body: KINDS[d.kind], renotify: true, icon: "./icon-192.png" };
   if (d.kind === "test") return { title: "herdr", options: { ...base, tag: "hw-test" } };

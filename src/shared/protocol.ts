@@ -14,6 +14,7 @@ import type { Usage } from "./usage.ts";
 import type { ActivityEvent } from "./activity.ts";
 import type { Diag } from "./diag.ts";
 import type { DayUsage } from "./usageday.ts";
+import type { BudgetAnswer } from "./budgets.ts";
 import { TIMELINE_RANGES, type TimelineRange, type TimelineServerMsg } from "./timeline.ts";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
@@ -105,6 +106,7 @@ export type ClientMsg =
   | { t: "activity.list" } // the view's ask: answered from memory
   | { t: "activity.clear" } // [lc48] the ONE write message of the feed: empties the log (login + the activity.list 4/s window)
   | { t: "diag.get" } // [lc49] the Diagnostics tab's snapshot ask: read-only, its own 4/s window (answer: diag)
+  | { t: "budget.get" } // [lc55] the Quota tab's ask for the monthly limits: read-only, its own 4/s window (answer: budget)
   | { t: "timeline.get"; range: TimelineRange } // [lc54] the Timeline page's ask: read-only, its own 4/s window (answer: timeline)
   | { t: "usage.today" } // [lc50] the Quota tab's "today by session" ask: read-only, its own 4/s window (answer: usage.day)
   | { t: "push.sub"; endpoint?: string }
@@ -149,6 +151,7 @@ export type ServerMsg =
   | { t: "settings"; settings: Settings }
   | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
   | { t: "activity"; events: ActivityEvent[]; newest: number }
+  | ({ t: "budget" } & BudgetAnswer) // [lc55] spent, limit and state per session: numbers, enums and validated names only
   | TimelineServerMsg // [lc54] the work timeline: numbers, enums and validated names only
   | { t: "usage.day"; day: DayUsage } // [lc50] today's spend per session: names and dollars only
   | { t: "diag"; diag: Diag } // [lc49] the snapshot the Diagnostics tab renders; nothing but the Diag itself
@@ -319,6 +322,9 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
     case "activity.clear":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "activity.clear" };
+    case "budget.get":
+      if (!hasOnlyKeys(m, ["t"])) return undefined; // a malformed one maps to ref 'budget.get' in the ws handler
+      return { t: "budget.get" };
     case "timeline.get":
       if (!hasOnlyKeys(m, ["t", "range"]) || !(TIMELINE_RANGES as readonly unknown[]).includes(m.range)) return undefined; // a malformed one maps to ref 'timeline.get' in the ws handler
       return { t: "timeline.get", range: m.range as TimelineRange };

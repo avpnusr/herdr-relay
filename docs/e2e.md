@@ -417,6 +417,23 @@ no session.
 
 **Not checked here** (the owner's manual list): the real iPhone badge (it appears on a push, is cleared when the app is opened and counts the held-back events with the next push), the **Badges** permission in iOS Settings, quiet hours over a whole night, and Android/desktop (which have no or only a partial Badging API). The page with a real month of pi files and a real team is also a manual look.
 
+## Spend limits (`tests/e2e/budgets.test.ts`)
+
+**No model call.** The harness app runs with `HOME=<h.home>` (a temp dir), so the monthly scanner reads **planted** pi files under `<h.home>/.pi/agent/sessions/<dir>/*.jsonl` (invented names and costs: a header line, a `herdr-session` marker line carrying the case's own session name, one reply with a cost) and the state file is the app's own `<h.home>/.cache/herdr-webui/budget-state.json`. Each case uses its own marker name (`<throwaway>-<letter>`) because the service keeps a per-name state and a 15-minute retry backoff. The scanner caches for 5 s, so a case waits 6.5 s after planting, asks `budget.get` raw and reloads the page (the block asks again when it mounts; the client poll is 30 s). The fake push device of `usagealert.test.ts` makes the sender fail in the encryption step, before any request: the alert is counted as a `push_sent {kind:"budget"}` line (a `budget_alert` line is written only after a real hand-over, so it cannot appear offline).
+
+| Test | Checks |
+|---|---|
+| budgets (a): 80 % | limit 10 typed into the row, spend 8.50: the row says `80 % used`, the alert fires exactly once |
+| budgets (b): paused | spend 12 against 10: `PAUSED`, the state file lists the name, mode `0600` in a `0700` dir |
+| budgets (c): continue | `Continue this month` removes the name from the state file and stores `until` = this month; the row says `continued` |
+| budgets (d): clear | an empty input says `no limit` and the entry leaves the setting |
+| budgets (e): lowered | a limit lowered below the spend pauses again |
+| budgets (f): quiet hours | quiet hours on: the pause is written and no alert is sent; off: the alert is sent exactly once |
+| budgets (g): a 390 px phone | the Quota tab, the block and every row do not overflow sideways |
+| budgets (h): no leak | the page shows no path, no planted folder or file name and no planted prompt text |
+
+**Not checked here** (the owner's manual list): the real push on a phone at 80 % and 100 %, a real pi that waits (install with `deploy/quota-guard/install.sh`, restart the pis), and whether pi's sub-agent children carry the marker.
+
 ## Attach a picture (`tests/e2e/attach.test.ts`)
 
 **No network, no model call.** The fixture is the one of `tests/e2e/reply.test.ts` (copied, that file is not edited): a pane running a process

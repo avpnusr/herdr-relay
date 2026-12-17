@@ -1,6 +1,7 @@
 // tests create directories with the default mode: pin a restrictive umask so the
 // walk checks (mode & 0o022) see plain 0755 directories regardless of the environment
 process.umask(0o022);
+import { tmpDir } from "../testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import { applyPlan, planRestore, RestoreError } from "./restore.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-restore-"));
+  const d = tmpDir("hw-restore-");
   dirs.push(d);
   return d;
 };

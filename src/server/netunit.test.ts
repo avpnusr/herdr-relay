@@ -1,6 +1,7 @@
 // [lc35] T13 rows: the net unit manager. The exact-argv rows run against the REAL
 // fakesystemd script (its argvLog pins the unit shape); the adopt/refusal rows use an
 // in-memory run. Every row fails on the pre-T13 code (the module does not exist).
+import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,7 +15,7 @@ import { createNetUnits, type NetUnitDeps } from "./netunit.ts";
 import { isSessionName } from "./ids.ts";
 import type { AllowEntry } from "./containersconfig.ts";
 
-const root = mkdtempSync(join(tmpdir(), "hw-t13-"));
+const root = tmpDir("hw-t13-");
 after(async () => {
   for (const s of fakeServers) await new Promise<void>((res) => s.close(() => res()));
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });

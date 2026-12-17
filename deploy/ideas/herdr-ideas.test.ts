@@ -1,4 +1,5 @@
 // The INSTALLED command (wrapper in a temp HOME, installed once in `before`) against hostile environments and files. The real home is never touched.
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -15,7 +16,7 @@ let data = "";
 let n = 0;
 
 before(() => {
-  root = mkdtempSync(join(tmpdir(), "hw-ideas-cmd-"));
+  root = tmpDir("hw-ideas-cmd-");
   home = join(root, "home");
   mkdirSync(home);
   const r = spawnSync("bash", [join(REPO, "deploy", "ideas", "install.sh")], { env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, cwd: root, encoding: "utf8" });

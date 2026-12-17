@@ -1,5 +1,6 @@
 // deploy/quota-guard/install.sh against a TEMP HOME only (nothing real is touched: the OWNER installs it).
 // Every spawn gets an explicit environment (no inherited HERDR_WEBUI_CONFIG); fixtures are 0600 via chmod.
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -20,7 +21,7 @@ interface Setup {
 }
 /** A temp root with a HOME inside it; `outside` is a sentinel dir next to it whose content must never change. */
 function setup(prepExt = false): Setup {
-  const root = mkdtempSync(join(tmpdir(), "hw-qg-install-"));
+  const root = tmpDir("hw-qg-install-");
   const home = join(root, "home");
   mkdirSync(home);
   const outside = join(root, "outside");
@@ -95,6 +96,7 @@ const claudeOver = (resetInS: number): string => {
 
 const GUARD_FILES = ["index.ts", "src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/quota-guard/paths.ts", ".herdr-webui-installed"];
 const EXPORT_FILES = ["index.ts", "src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/pi-extension/usage-export.ts", "deploy/pi-extension/paths.ts", ".herdr-webui-installed"];
+const BUDGET_FILES = ["index.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/budget-guard/budget-guard.ts", "deploy/budget-guard/paths.ts", ".herdr-webui-installed"];
 
 test("install: both dirs, copies, modes, markers, baked default paths, no package.json, nothing else in extensions/", () => {
   const s = setup();
@@ -103,9 +105,10 @@ test("install: both dirs, copies, modes, markers, baked default paths, no packag
     ok(r);
     const qg = join(s.ext, "quota-guard");
     const ue = join(s.ext, "usage-export");
-    assert.deepEqual(readdirSync(s.ext).sort(), ["quota-guard", "usage-export"], "extensions/ holds only our two dirs");
+    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "quota-guard", "usage-export"], "extensions/ holds only our three dirs");
     assert.deepEqual(readdirSync(s.agent).filter((n) => STAGE_RE.test(n)), [], "no stage dir left");
-    for (const [dir, files] of [[qg, GUARD_FILES], [ue, EXPORT_FILES]] as const) {
+    const bg = join(s.ext, "budget-guard");
+    for (const [dir, files] of [[qg, GUARD_FILES], [ue, EXPORT_FILES], [bg, BUDGET_FILES]] as const) {
       for (const f of files) {
         assert.ok(existsSync(join(dir, f)), `${dir}/${f}`);
         assert.equal(lstatSync(join(dir, f)).isSymbolicLink(), false, `${f} is a copy`);
@@ -117,6 +120,9 @@ test("install: both dirs, copies, modes, markers, baked default paths, no packag
     }
     for (const f of ["src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts"]) assert.equal(readFileSync(join(qg, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
     for (const f of ["src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/pi-extension/usage-export.ts"]) assert.equal(readFileSync(join(ue, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
+    for (const f of ["src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/budget-guard/budget-guard.ts"]) assert.equal(readFileSync(join(bg, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
+    assert.match(readFileSync(join(bg, "deploy/budget-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ state: "${join(s.home, ".cache", "herdr-webui", "budget-state.json")}" \\} as const;`));
+    assert.match(readFileSync(join(bg, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/budget-guard\/budget-guard\.ts";/);
     const claude = join(s.home, ".cache", "herdr-webui", "claude-usage.json");
     assert.match(readFileSync(join(qg, "deploy/quota-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ claude: "${claude}", ollama: "${join(s.home, ".cache", "herdr-webui", "ollama-usage.json")}", radius: "${join(s.home, ".cache", "herdr-webui", "radius-usage.json")}", settings: "${join(s.home, ".config", "herdr-webui", "settings.json")}" \\} as const;`));
     assert.match(readFileSync(join(ue, "deploy/pi-extension/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ claude: "${claude}" \\} as const;`));
@@ -140,11 +146,13 @@ test("install: the baked paths follow HERDR_WEBUI_CONFIG (claudeUsageFile, setti
     assert.ok(baked.includes(`radius: "${join(s.root, "cache", "radius-usage.json")}"`), "the radius path moves with the claude file's directory");
     assert.ok(baked.includes(`settings: "${join(cfgDir, "settings.json")}"`));
     assert.ok(readFileSync(join(s.ext, "usage-export", "deploy/pi-extension/paths.ts"), "utf8").includes(`claude: "${claude}"`));
+    assert.ok(readFileSync(join(s.ext, "budget-guard", "deploy/budget-guard/paths.ts"), "utf8").includes(`state: "${join(s.root, "cache", "budget-state.json")}"`), "the state file moves with the claude file's directory");
     // a config without the key (or a missing config file) bakes the default
     const s2 = setup();
     put(join(s2.root, "c2.json"), "{}");
     ok(s2.run({ env: { HERDR_WEBUI_CONFIG: join(s2.root, "c2.json") } }));
     assert.ok(readFileSync(join(s2.ext, "quota-guard", "deploy/quota-guard/paths.ts"), "utf8").includes(`claude: "${join(s2.home, ".cache", "herdr-webui", "claude-usage.json")}"`));
+    assert.ok(readFileSync(join(s2.ext, "budget-guard", "deploy/budget-guard/paths.ts"), "utf8").includes(`state: "${join(s2.home, ".cache", "herdr-webui", "budget-state.json")}"`), "the default state path is baked without a config key");
     s2.cleanup();
   } finally { s.cleanup(); }
 });
@@ -222,7 +230,7 @@ test("the import closure of both installed dirs is node:* or a relative file ins
   const s = setup();
   try {
     ok(s.run());
-    for (const name of ["quota-guard", "usage-export"]) {
+    for (const name of ["quota-guard", "usage-export", "budget-guard"]) {
       const root = join(s.ext, name);
       const seen = new Set<string>();
       const walk = (file: string): void => {
@@ -257,7 +265,7 @@ test("second run succeeds, replaces only our dirs and leaves the owner's other e
     put(join(s.ext, "quota-guard", "stale.ts"), "x");
     ok(s.run());
     assert.deepEqual(snapshot(s.ext), first);
-    assert.deepEqual(readdirSync(s.ext).sort(), ["mine.ts", "node_modules", "package.json", "quota-guard", "usage-export"]);
+    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "mine.ts", "node_modules", "package.json", "quota-guard", "usage-export"]);
     assert.deepEqual(readdirSync(s.agent).filter((n) => STAGE_RE.test(n)), []);
   } finally { s.cleanup(); }
 });
@@ -363,6 +371,51 @@ test("hostile or odd paths and configs refuse (no silent default), nothing chang
       assert.deepEqual(snapshot(s.root), before, `${name}: nothing changed`);
     } finally { s.cleanup(); }
   }
+});
+
+test("the installer creates budget-guard with baked paths.ts and an index that registers turn_start, idempotent on a second run", () => {
+  const s = setup(true);
+  try {
+    ok(s.run());
+    const bg = join(s.ext, "budget-guard");
+    assert.ok(existsSync(join(bg, "index.ts")));
+    // the INSTALLED entry registers turn_start (and the session_start marker) through its default export
+    const probe = spawnSync(process.execPath, ["--no-warnings", "-e", `
+const { pathToFileURL } = require("url");
+import(pathToFileURL(process.argv[1]).href).then((m) => {
+  const seen = [];
+  m.default({ on: (ev) => seen.push(ev), appendEntry() {} });
+  process.stdout.write(JSON.stringify(seen.sort()));
+}, () => process.exit(4));
+`, join(bg, "index.ts")], { encoding: "utf8", env: { PATH: BASE_PATH } });
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.deepEqual(JSON.parse(probe.stdout), ["session_shutdown", "session_start", "turn_start"]);
+    // idempotent: a second run replaces all three of our dirs and nothing else
+    put(join(bg, "stale.ts"), "x");
+    ok(s.run());
+    assert.equal(existsSync(join(bg, "stale.ts")), false, "the second run replaces the whole dir");
+    assert.match(String(s.run().stdout), /installed the budget guard/);
+  } finally { s.cleanup(); }
+});
+
+test("a failing budget-guard load_check leaves the other two stages untouched (a PATH stub node that fails only on stage b)", () => {
+  const s = setup(true);
+  try {
+    ok(s.run()); // all three stages installed
+    const before = snapshot(s.home);
+    const real = process.execPath;
+    // the pre-swap load_check is `node --no-warnings -e <script> <stage>/b/index.ts turn_start`:
+    // the stub refuses exactly that entry (arg 4), passes everything else to the real node
+    const stub = stubDir(s.root, "node", `#!/bin/sh
+if [ "$1" = "--version" ]; then exec '${real}' --version; fi
+case "$4" in *stage*b/index.ts) exit 4 ;; esac
+exec '${real}' "$@"
+`);
+    const r = s.run({ path: `${stub}:${BASE_PATH}` });
+    assert.equal(r.status, 1);
+    assert.match(String(r.stderr), /does not load/);
+    assert.deepEqual(snapshot(s.home), before, "the previous (three-stage) installation was put back");
+  } finally { s.cleanup(); }
 });
 
 test("a failing load check aborts and keeps the old install (a PATH stub node that fails on -e)", () => {

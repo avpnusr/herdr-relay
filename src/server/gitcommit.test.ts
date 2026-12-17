@@ -1,6 +1,7 @@
 // [lc49 T2] the hardened commit readers: a hostile or odd .git never blocks (FIFO),
 // escapes (.. in a ref), follows symlinks or leaks; every refusal has its positive
 // control (the same fixture minus the hostile part resolves). Temp dirs only.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { readCheckoutCommit, readBuildCommit } from "./gitcommit.ts";
 
 const dirs: string[] = [];
 const root = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-gitc-"));
+  const d = tmpDir("hw-gitc-");
   dirs.push(d);
   return d;
 };

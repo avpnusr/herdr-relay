@@ -59,6 +59,14 @@ export function isAuth(s: unknown): s is string {
 export const USAGE_WINDOWS = ["claude5h", "claude7d", "ollamaSession", "ollamaWeek", "ollamaCredits"] as const;
 export type UsageWindow = (typeof USAGE_WINDOWS)[number];
 
+/** [lc55] A spend-limit alert: a state enum, a validated session name and the limit in whole cents. */
+export function buildBudgetPayload(state: unknown, session: unknown, limitCents: unknown): string | undefined {
+  if (state !== "warn" && state !== "reached") return undefined;
+  if (!isSessionName(session)) return undefined;
+  if (typeof limitCents !== "number" || !Number.isInteger(limitCents) || limitCents < 1 || limitCents > 10_000_000) return undefined;
+  return JSON.stringify({ v: 1, kind: "budget", state, session, limit: limitCents });
+}
+
 export function buildUsagePayload(window: unknown, pct: unknown, seq?: number): string | undefined {
   // membership in an ARRAY of strings: "__proto__", "constructor" and the like are just unequal strings
   if (typeof window !== "string" || !(USAGE_WINDOWS as readonly string[]).includes(window)) return undefined;

@@ -360,3 +360,35 @@ test("parseSettingsFile reads quotaFailover independently; an old file loads sil
   assert.ok(bad.warning, "the one fixed warning");
   assert.ok(!bad.warning!.includes("STAY"), "no content echo");
 });
+
+// --- budgets [lc55] ---
+test("budgets: the default is empty, an old file loads silently, a bad value resets only that key", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.budgets, { sessions: {} });
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.budgets, { sessions: {} });
+  assert.equal(old.warning, undefined);
+  const good = parseSettingsFile('{"palette":"graphite","budgets":{"sessions":{"alpha":{"limit":25.5}}}}');
+  assert.equal(good.warning, undefined);
+  assert.equal(good.settings.budgets.sessions.alpha.limit, 25.5);
+  const badOne = parseSettingsFile('{"palette":"graphite","budgets":{"sessions":{"alpha":{"limit":0}}}}');
+  assert.equal(badOne.settings.palette, "graphite");
+  assert.deepEqual(badOne.settings.budgets, { sessions: {} });
+  assert.ok(badOne.warning);
+});
+
+test("budgets: a future until in the file drops only the until, on the wire it refuses the put", () => {
+  const f = parseSettingsFile('{"budgets":{"sessions":{"alpha":{"limit":5,"until":"2999-01"},"beta":{"limit":7}}}}');
+  assert.equal(f.warning, undefined);
+  assert.deepEqual(f.settings.budgets.sessions.alpha, { limit: 5 });
+  assert.equal(f.settings.budgets.sessions.beta.limit, 7);
+  assert.equal(validPut("budgets", { sessions: { alpha: { limit: 5, until: "2999-01" } } }, { nowMs: Date.now() }), undefined);
+  assert.ok(validPut("budgets", { sessions: { alpha: { limit: 5 } } }, { nowMs: Date.now() }) !== undefined);
+});
+
+test("budgets: equal ignores key order, audit counts only", () => {
+  const a = { sessions: { a: { limit: 1 }, b: { limit: 2, until: "2026-01" } } };
+  const b = { sessions: { b: { limit: 2, until: "2026-01" }, a: { limit: 1 } } };
+  assert.equal(putEqual("budgets", a, b), true);
+  assert.equal(putEqual("budgets", a, { sessions: { a: { limit: 1 }, b: { limit: 2 } } }), false);
+  assert.deepEqual(auditPut("budgets", a), { count: 2 });
+});

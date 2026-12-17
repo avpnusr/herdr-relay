@@ -1,5 +1,6 @@
 // deploy/containers: entry.sh, team-run.sh, the Containerfile and build.sh ([lc35] T15, [lc40] T1). Nothing here starts a container or touches the
 // network: entry.sh runs under bash with recorder stubs on PATH (socat, herdr); the source rows read the files. bridge.sh: bridge.test.ts. The real image build and a smoke run are deploy/containers/build.sh + smoke.sh (run by hand and at T20).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -18,7 +19,7 @@ const which = (n: string): string => {
   for (const d of ["/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin"]) if (existsSync(join(d, n))) return join(d, n);
   throw new Error(`${n} not found`);
 };
-const mk = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
+const mk = (prefix: string): string => tmpDir(prefix);
 const put = (file: string, text: string, mode = 0o755): void => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, mode); };
 
 // ---- entry.sh -------------------------------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 // tests create directories with the default mode: pin a restrictive umask so the
 // walk checks (mode & 0o022) see plain 0755 directories regardless of the environment
 process.umask(0o022);
+import { tmpDir } from "../testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { componentProblem } from "./pathwalk.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-pathwalk-"));
+  const d = tmpDir("hw-pathwalk-");
   dirs.push(d);
   return d;
 };

@@ -3,7 +3,7 @@
 // The background shots need a picture: DOCS_BG_PICTURE=<path to a JPEG> node scripts/shoot-docs.mts. The file is READ (never copied into the repo, never
 // modified); the demo app stores its own copy under /tmp/demo. Without the variable the background shots are SKIPPED (a clear line in the log) and every
 // other shot still runs.
-// Writes docs/screenshots/: grid-desktop.png (status bar with BOTH usage meters), usage-limits-desktop.png (Settings > Usage: Claude 5-hour + 7-day AND Ollama session + weekly),
+// Writes docs/screenshots/: grid-desktop.png (status bar with BOTH usage meters), spend-limits-desktop.png (Settings > Quota > Monthly limits, invented spend, one row PAUSED), usage-limits-desktop.png (Settings > Usage: Claude 5-hour + 7-day AND Ollama session + weekly),
 // sessions-desktop.png, phone-terminal.png, phone-settings.png (Notifications: push, wait before alert, snooze, quiet hours, usage alerts), phone-snooze.png (the snooze chip
 // beside the Settings rows), phone-quick-replies.png (the reply dialog with its chip row), team-dialog.png and team-confirm.png (the New session dialog with a team; the
 // confirm screen is NEVER confirmed: no team starts), palettes.png, phone-ideas.png (390x1000 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
@@ -288,6 +288,24 @@ function plantTimeline(): void {
     }
     const stamp = iso(first).replace(/[:.]/g, "-").slice(0, 19);
     writeFileSync(join(dir, `${stamp}_${lane}.jsonl`), lines.join("\n") + "\n");
+  }
+}
+
+/** Invented spend of three herdr sessions this month (marker + reply lines, the product's own file shape) for the spend-limits shot. */
+function plantBudget(): void {
+  const now = Date.now();
+  const iso = (ts: number): string => new Date(ts).toISOString();
+  const line = (o: unknown): string => JSON.stringify(o);
+  const dir = join(DEMO, ".pi", "agent", "sessions", "budget-demo");
+  mkdirSync(dir, { recursive: true });
+  const t0 = Math.max(new Date(new Date(now).getFullYear(), new Date(now).getMonth(), 1).getTime() + 60_000, now - 3 * 3600_000);
+  for (const [name, spend] of [["shop", 87.4], ["docs", 12.1], ["trading-bot", 151.2]] as const) {
+    const lines = [
+      line({ type: "session", version: 3, id: `demo-budget-${name}`, timestamp: iso(t0), cwd: join(DEMO, "projects", "budget") }),
+      line({ type: "custom", customType: "herdr-session", timestamp: iso(t0 + 1000), data: { name } }),
+      line({ type: "message", timestamp: iso(t0 + 2000), message: { role: "assistant", stopReason: "stop", model: "claude-sonnet-4-5", usage: { cost: { total: spend } } } }),
+    ];
+    writeFileSync(join(dir, `${iso(t0).replace(/[:.]/g, "-").slice(0, 19)}_${name}.jsonl`), lines.join("\n") + "\n");
   }
 }
 
@@ -670,6 +688,29 @@ try {
   const plg = (await tlp.page.locator('[data-testid="timeline-legend"]').boundingBox())!; // the picture ends with the legend (the page below it is empty)
   await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: 0, width: 390, height: Math.min(844, plg.y + plg.height + 16) } });
   await tlp.ctx.close();
+
+  // 12) Settings > Quota > Monthly limits: invented spend, two limits typed through the real input (shop at 58 %, trading-bot over its limit = PAUSED)
+  plantBudget();
+  const bd = await open(1100, 900, false);
+  await bd.page.goto(url);
+  await bd.page.locator('[data-testid="usage-claude"]').click();
+  await bd.page.getByTestId("settings-panel").waitFor();
+  await bd.page.getByTestId("settings-tab-quota").click();
+  const bLim = bd.page.getByTestId("budget-limits");
+  await bLim.waitFor();
+  await waitUntil("the three planted rows", async () => (await bLim.getByTestId("budget-row").count()) >= 3, 30_000);
+  for (const [name, limit] of [["shop", "150"], ["trading-bot", "150"]] as const) {
+    const row = bLim.getByTestId("budget-row").filter({ hasText: name });
+    await row.getByTestId("budget-input").fill(limit);
+    await row.getByTestId("budget-input").press("Enter");
+  }
+  await waitUntil("the paused row", async () => (await bLim.getByTestId("budget-continue").count()) === 1, 60_000);
+  await bd.page.waitForTimeout(600);
+  await bLim.scrollIntoViewIfNeeded();
+  const bPanel = (await bd.page.getByTestId("settings-panel").boundingBox())!; // the whole panel: the block alone is cut by the panel's scroll area
+  const bTop = (await bLim.boundingBox())!.y - 40; // from the section heading down, the rest of the Quota tab is not the subject
+  await shot(bd.page, "spend-limits-desktop", { clip: { x: Math.max(0, bPanel.x), y: bTop, width: Math.min(1100 - Math.max(0, bPanel.x), bPanel.width), height: Math.min(900, bPanel.y + bPanel.height) - bTop } });
+  await bd.ctx.close();
 } finally {
   await browser?.close().catch(() => {});
   cleanup();

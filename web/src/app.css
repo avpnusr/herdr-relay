@@ -539,6 +539,21 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .today-other .today-label { color: var(--muted); }
 /* end today usage */
 
+/* budget limits [lc55]: one wrapping row per session (name, spent, limit input, state word, Continue); tokens only, nothing overflows at 390 px */
+.budget-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.budget-name { flex: 1 1 16ch; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.budget-spent { flex: none; }
+.budget-input { flex: none; width: 9ch; min-height: var(--tap); padding: 0 var(--space-2); font-size: max(16px, var(--fs-md)); } /* 16 px: iOS does not zoom */
+.budget-state { flex: 1 1 12ch; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.budget-state[data-tone="ok"] { color: var(--st-done); }
+.budget-state[data-tone="warn"] { color: var(--st-wait); }
+.budget-state[data-tone="paused"] { color: var(--danger); font-weight: 600; }
+.budget-state[data-tone="continued"] { color: var(--accent); }
+.budget-continue { flex: none; min-height: var(--tap); }
+.budget-status[data-kind="error"] { color: var(--danger); }
+.budget-status[data-kind="saved"] { color: var(--st-done); }
+/* end budget limits */
+
 /* usage alert */
 .usage-alert-control { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .usage-alert-switch { min-height: var(--tap); min-width: calc(var(--tap) * 2); }

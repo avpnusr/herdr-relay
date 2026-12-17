@@ -1,5 +1,6 @@
 // settings.order through the real server + fixture (session order spec, O2): the broadcast,
 // the per-login limiter and the audit line that never carries a session name.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -117,7 +118,7 @@ test("order sends and settings.set share nothing: two orders then five sets in o
 });
 
 test("a failing store answers failed ref settings", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "hw-order-"));
+  const dir = tmpDir("hw-order-");
   try {
     const settings: SettingsStore = createSettingsStore({ dir, log: () => {}, writer: () => { throw new Error("disk full"); } });
     const f = await start({ settings });

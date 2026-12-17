@@ -3,6 +3,7 @@
 process.umask(0o022);
 // CLI runner tests [lc43]: everything through runBackupCli with temp homes, a temp
 // passphrase file and an injected probe. No real home, no real config, no network.
+import { tmpDir } from "../testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, statSync } from "node:fs";
@@ -15,7 +16,7 @@ import { openArchive, sealArchive, type Manifest, type Payload } from "./format.
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-bcli-"));
+  const d = tmpDir("hw-bcli-");
   dirs.push(d);
   return d;
 };

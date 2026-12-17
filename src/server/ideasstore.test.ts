@@ -1,6 +1,7 @@
 // The ideas store (ideas view spec, I1): the lazy dir ensure, the append (id, ts, by,
 // the shared addAllowed gate) and the refcounted per-session watcher (size+mtime+ino,
 // sync lstat, poke, once-a-minute failure logging). Temp homes only, fake clock/timers.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { createIdeasStore, type IdeasStore } from "./ideasstore.ts";
 
 type IdeasStoreRead = NonNullable<ReturnType<IdeasStore["read"]>>;
 
-const mkHome = (): string => mkdtempSync(join(tmpdir(), "ideas-home-"));
+const mkHome = (): string => tmpDir("ideas-home-");
 const uid = (): number => process.getuid?.() ?? 0;
 const line = (o: Record<string, unknown>): string => JSON.stringify({ v: 1, by: "web", ts: 1, ...o }) + "\n";
 

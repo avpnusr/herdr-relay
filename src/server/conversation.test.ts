@@ -1,6 +1,7 @@
 // Guarded tail reader tests [lc44]: real temp directories only, never the real ~/.pi.
 // The host umask is 0002 (group-writable): every directory created here is chmod 0700 and
 // every file 0600, because the reader refuses group/world-writable paths.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConversationReader } from "./conversation.ts";
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), "conv-")));
+const base = realpathSync(tmpDir("conv-"));
 const root = join(base, ".pi", "agent", "sessions");
 mkdirSync(root, { recursive: true });
 chmodSync(root, 0o700);
@@ -148,7 +149,7 @@ test("refusals: every hostile shape is exactly {ok:false} with no path leak", as
     await rejects(secret); // group-writable root
     chmodSync(root, 0o700);
     // a root outside home (a different home)
-    const otherHome = realpathSync(mkdtempSync(join(tmpdir(), "conv-home-")));
+    const otherHome = realpathSync(tmpDir("conv-home-"));
     chmodSync(otherHome, 0o700);
     try {
       const r = await createConversationReader({ home: otherHome }).read(secret, root);

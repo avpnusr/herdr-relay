@@ -7,6 +7,7 @@ import { QUICK_REPLY_MAX, STARTER_QUICK_REPLIES, validQuickReplies } from "./qui
 import { DEFAULT_QUIET, DEFAULT_SNOOZE, validQuietHours, validSnooze, type QuietHours, type Snooze } from "./quiet.ts";
 import { DEFAULT_QUOTA_GUARD, FAILOVERS, validQuotaGuard, type Failover, type QuotaGuard } from "./quotaguard.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
+import { DEFAULT_BUDGETS, validBudgets, type Budgets } from "./budgets.ts";
 
 export const PALETTE_IDS = ["teal", "graphite", "contrast"] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
@@ -40,6 +41,7 @@ export interface PutValues {
   quotaGuard: QuotaGuard;
   quotaFailover: Failover;
   backgrounds: Backgrounds;
+  budgets: Budgets; // [lc55] monthly spend limits per herdr session
 }
 export type PutKey = keyof PutValues;
 
@@ -94,7 +96,16 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     equal: (a, b) => JSON.stringify(canonBackgrounds(a)) === JSON.stringify(canonBackgrounds(b)),
     audit: (v) => ({ count: Object.keys(v.sessions).length }),
   },
+  budgets: {
+    default: DEFAULT_BUDGETS,
+    valid: (v, c) => validBudgets(v, c.nowMs, c.file === true), // a future `until` drops only itself when read from the file
+    equal: (a, b) => JSON.stringify(canonBudgets(a)) === JSON.stringify(canonBudgets(b)),
+    audit: (v) => ({ count: Object.keys(v.sessions).length }), // counts only, never names or amounts
+  },
 };
+
+/** Session keys sorted: the canonical form of a `budgets` value for equality. */
+const canonBudgets = (v: Budgets): unknown => Object.keys(v.sessions).sort().map((k) => [k, v.sessions[k].limit, v.sessions[k].until ?? ""]);
 
 /** Session keys sorted: the canonical form of a `backgrounds` value for equality. */
 const canonBackgrounds = (v: Backgrounds): unknown => ({

@@ -4,7 +4,7 @@
 // another device of the same fan-out answered ok or gone — a server-side VAPID fault
 // (e.g. Apple's 403 BadJwtToken) must never wipe every subscription (tripwire).
 // Endpoints and keys never reach the audit lines.
-import { buildPayload, buildUsagePayload, type UsageWindow } from "../shared/push.ts";
+import { buildPayload, buildUsagePayload, type UsageWindow, buildBudgetPayload } from "../shared/push.ts";
 import type { Alert, Budget } from "./notify.ts";
 import { canonicalEndpoint } from "./pushendpoint.ts";
 import type { PushSub, PushStore } from "./pushstore.ts";
@@ -28,6 +28,7 @@ export interface PushService {
   count(): number; // stored subscriptions (for the failed-revoke audit)
   deliver(a: Alert): Promise<void>;
   deliverUsage(window: UsageWindow, pct: number, seq?: number): Promise<void>; // usage alert spec + activity seq: a fixed vocabulary payload, same fan-out and pruning as deliver
+  deliverBudget(e: { kind: "warn" | "reached"; session: string; limit: number }): Promise<boolean>; // [lc55] spend limits: true ONLY when a payload really went to a sender
   test(endpoint: string): Promise<"ok" | "unknown" | "limit" | "failed">;
 }
 
@@ -131,6 +132,23 @@ export function createPushService(o: {
         finish(a.kind, subs, await sendAll(subs, payload, a.kind === "blocked" ? "high" : "normal"));
       } catch {
         /* deliver never throws: an alert is ephemeral, the next one tells the same story */
+      }
+    },
+
+    async deliverBudget(e) {
+      try {
+        if (!available()) return false;
+        const subs = o.store.list();
+        if (subs.length === 0) return false; // no device: no payload, no traffic, no audit (anti-goal)
+        const payload = buildBudgetPayload(e.kind, e.session, Math.round(e.limit * 100));
+        if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return false; }
+        const outcomes = await sendAll(subs, payload, "normal");
+        finish("budget", subs, outcomes);
+        // true ONLY when a payload really reached a sender: a failed/gone device leaves the event pending
+        for (const oc of outcomes.values()) if (oc === "ok") return true;
+        return false;
+      } catch {
+        return false; /* never throws: the next evaluation repeats the event */
       }
     },
 

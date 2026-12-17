@@ -2,6 +2,7 @@
 // Real temp dirs, fake alerts; never the real home. It never rejects and alerts() throwing
 // is caught (empty rows) - the ws surface only adds the window and the wire shape on top.
 // The clock is FIXED so the "today" window deterministically covers the fixture periods.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
@@ -11,6 +12,7 @@ import { TEAM_MODEL_RE } from "../shared/team.ts";
 import { parseTimelineAnswer } from "../shared/timeline.ts";
 import { buildAnswer } from "./timelineanswer.ts";
 import { createTimelineService } from "./timelineservice.ts";
+import { realReadSeams } from "./pisessionread.ts";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -19,7 +21,7 @@ const NOW = new Date(2026, 5, 15, 12, 0).getTime();
 const T0 = new Date(2026, 5, 15, 9, 0).getTime(); // 9am that day: inside every range's window
 const iso = (t: number): string => new Date(t).toISOString();
 
-const makeRoot = (): string => mkdtempSync(join(tmpdir(), "pi-tlsvc-"));
+const makeRoot = (): string => tmpDir("pi-tlsvc-");
 const put = (root: string, rel: string, content: string): void => {
   const p = join(root, rel);
   mkdirSync(dirname(p), { recursive: true });
@@ -121,4 +123,34 @@ test("the service is a single-flight scanner: two rapid gets share ONE scan", as
     const [x, y] = await Promise.all([svc.get("today"), svc.get("today")]);
     assert.deepEqual(x, y, "the same snapshot answers both asks");
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+// [warm] the first click finds the files read: scan at once, again after the delay, stop() ends it
+test("warm() scans at once, keeps scanning on its own and stops on demand", async () => {
+  const root = makeRoot();
+  try {
+    put(root, "s/a.jsonl", headerLine("/g", T0) + nameLine("g.a", T0) + userLine(T0 + MIN) + stopLine(T0 + 2 * MIN));
+    let t = NOW;
+    let dirReads = 0;
+    const real = realReadSeams();
+    const seams = { ...real, readdir: (d: string) => { dirReads++; return real.readdir(d); } };
+    const svc = createTimelineService({ root, alerts: () => [], now: () => t, seams });
+    const stop = svc.warm(20, 20);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(dirReads >= 1, "the first scan ran without anyone asking");
+    const first = dirReads;
+    t += 6_000; // past the scanner's 5 s cache, so the next tick really scans
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(dirReads > first, "it keeps scanning regularly");
+    stop();
+    await new Promise((r) => setTimeout(r, 40));
+    const after = dirReads;
+    t += 6_000;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(dirReads, after, "stop() ends the loop");
+    const a = await svc.get("today"); // and the answer comes from the warmed memory
+    assert.equal(a.lanes.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

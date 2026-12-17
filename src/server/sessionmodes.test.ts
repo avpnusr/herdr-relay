@@ -3,6 +3,7 @@
 // UNREADABLE or CORRUPT file refuses EVERY start (fail closed, audited once). set is
 // ONE synchronous section (atomic temp+fsync+rename 0600). MOUNT_PATH_RE lives HERE
 // (the one definition; T3 imports it).
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { MOUNT_PATH_RE, createSessionModes, modeOf, modesPath } from "./sessionm
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-modes-"));
+  const d = tmpDir("hw-modes-");
   homes.push(d);
   return d;
 };

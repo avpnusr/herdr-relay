@@ -1,3 +1,4 @@
+import { tmpDir } from "../testtmp.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -40,7 +41,7 @@ const sessions = [
 ];
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-cli-"));
+  dir = tmpDir("herdr-cli-");
   setReachDataDir(join(dir, "appdata")); // the trusted data dir: the reach rows build roots under <it>/r/<hex>
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");
@@ -282,7 +283,7 @@ test("real herdr: workspace create returns the real object shape (set HW_REAL_HE
   const bin = join(homedir(), ".local", "bin", "herdr");
   if (!existsSync(bin)) return; // nothing to test against on this machine
   const name = `webui-test-${randomBytes(3).toString("hex")}`;
-  const cwd = mkdtempSync(join(tmpdir(), "hw-real-ws-"));
+  const cwd = tmpDir("hw-real-ws-");
   const child = spawn(bin, ["--session", name, "server"], { env: childEnv(process.env), stdio: "ignore" });
   try {
     let up = false;

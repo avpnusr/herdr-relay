@@ -115,6 +115,7 @@ export async function readNewLines(s: ReadSeams, fd: number, size: number, state
   let stopped = false;
   let budgetHit = false;
   let failed = false;
+  let lineCount = 0;
   let consumed = pos; // the last consumed line boundary (what state.pos may safely become)
   try {
     while (pos < size) {
@@ -155,6 +156,7 @@ export async function readNewLines(s: ReadSeams, fd: number, size: number, state
             const isFirst = first;
             first = false;
             if (rawLen > o.lineMax) { skipped++; continue; } // counted, never delivered
+            if (++lineCount % 50_000 === 0) await new Promise<void>((r2) => setImmediate(r2)); // a chunk of tiny lines must not block the loop
             let verdict: boolean | void;
             try {
               verdict = onLine(line, isFirst);
@@ -181,10 +183,11 @@ export async function readNewLines(s: ReadSeams, fd: number, size: number, state
           consumed = pos;
         }
       }
-      // the budget may only stop where the state is fully captured (tail empty or skipping):
-      // a live tail cannot survive the call boundary (ReadState carries pos+skipping only)
+      // the budget stops the call at the last consumed line boundary: a live tail is not carried
+      // over (ReadState is pos+skipping), the next call simply re-reads it (at most lineMax bytes).
+      // Only when this call made progress: a budget smaller than one line must still finish that line.
       const budgetReached = pos - state.pos >= o.maxBytes;
-      if (pos >= size || (budgetReached && (tail.length === 0 || skipping))) {
+      if (pos >= size || (budgetReached && (tail.length === 0 || skipping || consumed > state.pos))) {
         if (budgetReached && pos < size) budgetHit = true; // pos === size is the honest end, not a budget stop (B7.7a)
         break;
       }

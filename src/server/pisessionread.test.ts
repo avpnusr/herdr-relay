@@ -1,5 +1,6 @@
 // The shared hardened walk (lc54 B1): parameterised extraction of the usagetoday walk rules.
 // Real temp dirs, real symlinks, fake seams only where the brief names them; never the real home.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { join } from "node:path";
 
 const REAL_PATH = process.env.PATH ?? "/usr/bin:/bin";
 const makeRoot = (): string => {
-  const root = mkdtempSync(join(tmpdir(), "pi-walk-"));
+  const root = tmpDir("pi-walk-");
   return root;
 };
 const clean = (root: string): void => { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); };
@@ -419,6 +420,33 @@ test("B7: byteBudget === size answers budgetHit false", async () => {
       const res = await readNewLines(s, fd, 6, { pos: 0, skipping: false }, { chunk: 64, lineMax: 1024, maxBytes: 6 }, () => undefined);
       assert.equal(res.budgetHit, false, "the whole file was read: no budget stop");
       assert.equal(res.state.pos, 6);
+    } finally { void await s.close(fd).catch(() => undefined); }
+  } finally { clean(root); }
+});
+
+// [lc55] the byte budget bounds ONE file too: a chunk that ends mid-line (a live tail) may stop the call;
+// the tail is simply re-read by the next call, and every line is delivered exactly once overall
+test("a byte budget stops a single big file even when a chunk ends mid-line, and repeated calls deliver every line once", async () => {
+  const root = makeRoot();
+  try {
+    const p = put(root, "a/x.jsonl", "123456789\n".repeat(1000)); // 10 000 bytes, chunk 64 never ends on a newline
+    const s = realReadSeams();
+    const fd = await s.open(p);
+    try {
+      let st = { pos: 0, skipping: false };
+      let lines = 0;
+      let calls = 0;
+      let firstCallLines = 0;
+      for (; calls < 200; calls++) {
+        const res = await readNewLines(s, fd, 10_000, st, { chunk: 64, lineMax: 1024, maxBytes: 200 }, () => { lines++; });
+        if (calls === 0) firstCallLines = lines;
+        assert.ok(res.state.pos - st.pos <= 200 + 64, `one call stays near the budget (${res.state.pos - st.pos})`);
+        st = res.state;
+        if (!res.budgetHit) break;
+      }
+      assert.ok(firstCallLines < 100, `the first call stopped early (${firstCallLines} lines)`);
+      assert.equal(lines, 1000, "every line exactly once");
+      assert.equal(st.pos, 10_000);
     } finally { void await s.close(fd).catch(() => undefined); }
   } finally { clean(root); }
 });

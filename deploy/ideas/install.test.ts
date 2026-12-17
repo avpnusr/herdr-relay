@@ -1,4 +1,5 @@
 // deploy/ideas/install.sh against a TEMP HOME only (nothing real is touched: the owner installs it at the end).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ const NODE_DIR = dirname(process.execPath);
 
 /** A temp root with a HOME inside it; `outside` is a sentinel dir next to it whose content must never change. */
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), "hw-ideas-install-"));
+  const root = tmpDir("hw-ideas-install-");
   const home = join(root, "home");
   mkdirSync(home);
   const outside = join(root, "outside");
@@ -73,8 +74,8 @@ test("install: wrapper, program, skill and data dir are created with the right m
     // the data dir
     assert.equal(statSync(data).mode & 0o777, 0o700);
     assert.equal(ls(data).isDirectory(), true);
-    // no stage leftovers
-    assert.deepEqual(readdirSync(join(s.home, ".local", "share", "herdr-webui")).sort(), ["ideas", "ideas-cli"]);
+    // no stage leftovers (the ideas installer now also installs the queue command as its last action)
+    assert.deepEqual(readdirSync(join(s.home, ".local", "share", "herdr-webui")).sort(), ["ideas", "ideas-cli", "queue", "queue-cli"]);
   } finally { s.cleanup(); }
 });
 

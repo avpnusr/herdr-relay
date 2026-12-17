@@ -16,7 +16,7 @@ const MARKER = ".herdr-webui-installed";
 
 export const feature: Feature = {
   id: "quota",
-  title: "quota guard + usage exporter (pi extensions)",
+  title: "quota guard + usage exporter + budget guard (pi extensions)",
   needs: [],
   defaultOn: async (ctx: Ctx): Promise<boolean> => ctx.fs.lstat(join(ctx.home, ".pi", "agent")).then(() => true, () => false),
   check: async (ctx: Ctx): Promise<Check[]> => {
@@ -39,7 +39,8 @@ export const feature: Feature = {
     const ext = join(ctx.home, ".pi", "agent", "extensions");
     const qg = await ctx.fs.lstat(join(ext, "quota-guard", MARKER)).then(() => true, () => false);
     const ue = await ctx.fs.lstat(join(ext, "usage-export", MARKER)).then(() => true, () => false);
-    return { present: qg && ue, markerOk: qg && ue };
+    const bg = await ctx.fs.lstat(join(ext, "budget-guard", MARKER)).then(() => true, () => false); // [lc55] the third stage: an install that predates it is re-run
+    return { present: qg && ue && bg, markerOk: qg && ue && bg };
   },
   // [secrev review 3, M1b] the update's artifact re-run: only the installer, no answers
   reapply: async (ctx: Ctx) => [{ label: "re-run the quota-guard installer", argv: [ctx.bins.bash ?? "/bin/bash", join(ctx.repo, "deploy", "quota-guard", "install.sh")], timeoutMs: 60_000, network: false }],

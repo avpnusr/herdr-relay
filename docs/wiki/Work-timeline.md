@@ -58,7 +58,7 @@ The data comes from the session files that pi writes in `~/.pi/agent/sessions`. 
 **Limits and notes**
 
 - The page shows at most 60 rows, a limited number of bars and 800 handoffs. If a range is cut, it says **incomplete**. The oldest bars go first. On a machine with many teams over 30 days, pick one team in the select, or use a shorter range.
-- The first look at 30 days of many files can take a while: the server reads at most 64 MiB per round. The page says **still reading** and asks again by itself.
+- The server reads the session files by itself from its start (at most 64 MiB per round) and then once a minute for what was appended, so the first click normally finds them read. Right after a restart on a large home folder the page can still say **still reading** for a short while and asks again by itself.
 - Agents that run in a [container session](Container-sessions-daily-use.md) write their files inside the container. They are not shown, and neither are the runs of pi's sub-agents.
 - The server reads at most 300 files of the range (more makes the answer **incomplete**) and only the two directory levels `sessions/<folder>/*.jsonl`.
 - Times live only in the session files and in the memory of the service. Nothing new is stored on disk.

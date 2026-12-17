@@ -23,6 +23,7 @@ import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl, QuotaSummaryLine } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
 import { TodayUsageControl } from "./TodayUsage.tsx";
+import { BudgetLimitsControl } from "./BudgetLimits.tsx";
 import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
@@ -187,7 +188,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
-  { id: "usage", title: "Usage", rows: [{ id: "meters", title: "Quotas", Control: MetersControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }] },
+  { id: "usage", title: "Usage", rows: [{ id: "meters", title: "Quotas", Control: MetersControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }, { id: "budgets", title: "Monthly limits", Control: BudgetLimitsControl }] },
   { id: "diagnostics", title: "Diagnostics", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 

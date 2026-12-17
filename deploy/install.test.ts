@@ -1,4 +1,5 @@
 // install.sh against a temp HOME and a fake systemctl: nothing real is touched.
+import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,7 +12,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** A copy of the installer and unit template as a "checkout" at `<root>/<dirName>`, plus a temp HOME with a token. */
 function setup(dirName = "repo", opts: { token?: boolean } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "hw-install-"));
+  const root = tmpDir("hw-install-");
   const repo = join(root, dirName);
   mkdirSync(join(repo, "deploy"), { recursive: true });
   mkdirSync(join(repo, "dist", "web"), { recursive: true });

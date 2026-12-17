@@ -326,6 +326,57 @@ test("usage: the worker's WINDOW_LABELS keys equal USAGE_WINDOWS (shared vocabul
   assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(WINDOW_LABELS)", ctx)), LABELS);
 });
 
+// ---- budget alerts (spend limits spec, T4) ----
+
+test("budget: warn and reached render exactly the two fixed bodies, cents formatted as n.nn USD, tag hw-budget-<session>, no data and no seq", async () => {
+  for (const [state, body] of [
+    ["warn", "alpha: 80 % of the monthly limit used (estimate)"],
+    ["reached", "alpha: monthly limit of 120.00 USD reached (estimate), its agents wait. Open Settings, Quota."],
+  ] as const) {
+    const f = load();
+    await push(f, { v: 1, kind: "budget", state, session: "alpha", limit: 12000 });
+    assert.deepEqual(f.shown[0], { title: "herdr", options: { body, tag: "hw-budget-alpha", renotify: true, icon: "./icon-192.png" } });
+    assert.ok(!("data" in f.shown[0].options), "a tap only opens the app");
+    assert.ok(!("seq" in f.shown[0]), "the badge is never bumped");
+  }
+});
+
+test("budget: a payload with a seq field never bumps the badge (the branch returns no seq)", async () => {
+  const r = rig({ badgeSeq: 5 });
+  await pushWith(r.f, { v: 1, kind: "budget", state: "warn", session: "alpha", limit: 12000, seq: 99 });
+  assert.deepEqual(r.calls, [], "the badge is never bumped by a budget push");
+});
+
+test("budget: a bad state, session or limit falls back to the generic notification, still exactly one call", async () => {
+  for (const [name, data] of [
+    ["state other", { v: 1, kind: "budget", state: "other", session: "alpha", limit: 12000 }],
+    ["state missing", { v: 1, kind: "budget", session: "alpha", limit: 12000 }],
+    ["session empty", { v: 1, kind: "budget", state: "warn", session: "", limit: 12000 }],
+    ["session 81 chars", { v: 1, kind: "budget", state: "warn", session: "a".repeat(81), limit: 12000 }],
+    ["session a number", { v: 1, kind: "budget", state: "warn", session: 5, limit: 12000 }],
+    ["limit 0", { v: 1, kind: "budget", state: "warn", session: "alpha", limit: 0 }],
+    ["limit 1.5", { v: 1, kind: "budget", state: "warn", session: "alpha", limit: 1.5 }],
+    ["limit 10_000_001", { v: 1, kind: "budget", state: "warn", session: "alpha", limit: 10_000_001 }],
+    ["limit a string", { v: 1, kind: "budget", state: "warn", session: "alpha", limit: "120" }],
+    ["limit missing", { v: 1, kind: "budget", state: "warn", session: "alpha" }],
+    ["v 2 (the v check wins)", { v: 2, kind: "budget", state: "warn", session: "alpha", limit: 12000 }],
+    ["an unknown kind stays generic", { v: 1, kind: "budgets", state: "warn", session: "alpha", limit: 12000 }],
+  ] as [string, unknown][]) {
+    const f = load();
+    await push(f, data);
+    assert.deepEqual(f.shown[0], GENERIC, name);
+  }
+});
+
+test("budget: the branch sits AFTER the v === 1 check and BEFORE the KINDS membership check; nothing becomes data", () => {
+  const i = source.indexOf("d.v !== 1");
+  const b = source.indexOf('d.kind === "budget"');
+  const k = source.indexOf("Object.hasOwn(KINDS, d.kind)");
+  assert.ok(i > 0 && b > i && k > b, "order of the checks");
+  assert.match(source, /tag: `hw-budget-\$\{d\.session\}`/);
+  assert.doesNotMatch(source.slice(b, k), /data:|d\.url|d\.title|d\.body|d\.icon|seqOf/);
+});
+
 test("usage: the branch sits AFTER the v === 1 check and BEFORE the KINDS membership check; the tag comes from the validated map key", () => {
   const i = source.indexOf("d.v !== 1");
   const u = source.indexOf('d.kind === "usage"');

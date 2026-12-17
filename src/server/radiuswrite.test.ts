@@ -1,6 +1,7 @@
 // Unit tests of the Radius usage-file writer. Everything in temp dirs (never
 // ~/.cache/herdr-webui). The writer must never throw, must write mode 0600 with the
 // documented fields only, and must leave no temp file behind.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -13,7 +14,7 @@ import { parseRadiusUsageFile, type RadiusFile } from "../shared/usage.ts";
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-rw-"));
+  const d = tmpDir("hw-rw-");
   dirs.push(d);
   return d;
 };

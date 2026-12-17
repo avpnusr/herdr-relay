@@ -1,5 +1,6 @@
 // settings.put through the real server + fixture (settings put groundwork, S0b): the shared
 // limiter, the per-key refs and the audit line.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -88,7 +89,7 @@ test("unparsable routing: settings.put -> settings:<key> or settings; settings.o
 });
 
 test("a store answering failed -> failed with the per-key ref", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "hw-put-"));
+  const dir = tmpDir("hw-put-");
   try {
     const settings: SettingsStore = createSettingsStore({ dir, log: () => {}, writer: () => { throw new Error("disk full"); } });
     const f = await start({ settings });

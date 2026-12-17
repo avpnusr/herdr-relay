@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { parseFailoverSetting } from "../shared/quotaguard.ts";
 // Every test gets its own temp dir; the read-only cases restore the mode in a finally.
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-settings-"));
+  const d = tmpDir("hw-settings-");
   dirs.push(d);
   return d;
 };

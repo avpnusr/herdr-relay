@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -140,7 +141,7 @@ const snap = (o: Record<string, unknown> = {}) => ({
 });
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-hub-"));
+  dir = tmpDir("herdr-hub-");
   setReachDataDir(join(dir, "appdata")); // the trusted data dir for the container reach rows
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   mkdirSync(join(dir, "cfg", "herdr", "sessions", "webui-test-1"), { recursive: true });

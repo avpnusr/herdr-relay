@@ -4,6 +4,7 @@
 // The rows exist so FIXTURE DRIFT cannot hide again: the exact INSPECT_FMT the runtime
 // sends is run against a real throwaway container (named hspike-* per the spike rules,
 // always removed in the finally).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -88,7 +89,7 @@ async function startCtr(): Promise<Ctr> {
   const h = rnd();
   const name = `hspike-int-${h}`;
   const session = `hspike-int-${h}`;
-  const sessDir = mkdtempSync(join(tmpdir(), "hspike-intsess-"));
+  const sessDir = tmpDir("hspike-intsess-");
   chmodSync(sessDir, 0o700);
   const cleanup = (): void => { spawnSync(PODMAN, ["rm", "-f", "-t", "1", name]); rmSync(sessDir, { recursive: true, force: true }); };
   const r = spawnSync(PODMAN, [
@@ -162,7 +163,7 @@ test("REAL podman: containerPaneSize equals the container's own `stty size` (hos
 test("REAL kernel (the G1 proof): a container-planted ABSOLUTE symlink named herdr.sock is refused by the pin and a decoy HOST socket gets ZERO connections; a naive path connect WOULD have reached it", { timeout: 120_000 }, async (t) => {
   if (!preconditions()) return skipOrFail(t, `podman or ${IMAGE} is missing: run from a build copy`);
   const c = await startCtr();
-  const decoyDir = mkdtempSync(join(tmpdir(), "hspike-decoy-"));
+  const decoyDir = tmpDir("hspike-decoy-");
   const decoy = join(decoyDir, "decoy.sock");
   let hits = 0;
   const server: Server = netServer((s) => { hits++; s.destroy(); });
@@ -364,7 +365,7 @@ before(() => {
     treeDir = given;
   } else {
     // no prebuilt tree: build it once (network); a failure skips the team rows with one line
-    treeBuilt = mkdtempSync(join(tmpdir(), "hspike-tree-"));
+    treeBuilt = tmpDir("hspike-tree-");
     const r = spawnSync("bash", [join(REPO, "deploy", "containers", "bridge.sh"), "--data-dir", treeBuilt], { encoding: "utf8", timeout: 600_000 });
     treeDir = join(treeBuilt, "container-assets", "bridge");
     if (r.status !== 0) treeErr = `TEST_BRIDGE_TREE is unset and deploy/containers/bridge.sh failed (needs the network): ${r.stderr.trim().split("\n").at(-1)?.slice(0, 160)}`;

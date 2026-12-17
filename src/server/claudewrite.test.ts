@@ -2,6 +2,7 @@
 // ~/.cache/herdr-webui). The writer must never throw, must leave an unsafe target untouched
 // (writePrivateFile renames over anything, so the pre-check is the protection), and its temp
 // names must never collide with the pi extension's in-flight temps.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -15,7 +16,7 @@ const NOW_S = 1767174000;
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-cw-"));
+  const d = tmpDir("hw-cw-");
   dirs.push(d);
   return d;
 };

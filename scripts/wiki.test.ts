@@ -3,6 +3,7 @@
 // pages exist - the lead knows and treats it as the tracker for the writers' progress.
 // NOTE: this file is NOT in npm test's glob yet (src/**, deploy/**, web/** only) - the
 // lead owns package.json; run it directly: node --test scripts/wiki.test.ts.
+import { tmpDir } from "../src/server/testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ const realGit = (args: string[], cwd?: string): { code: number; stdout: string; 
  *  Returns { root, wiki } where <root>/docs/wiki holds the pages and the non-page
  *  paths (screenshots/, deploy/...) live at the root as the repo files. */
 const fixture = (pages: Record<string, string>, repoFiles: Record<string, string | Buffer> = {}): { root: string; wiki: string } => {
-  const root = mkdtempSync(join(tmpdir(), "hw-wiki-"));
+  const root = tmpDir("hw-wiki-");
   mkdirSync(join(root, "docs", "wiki"), { recursive: true });
   for (const [name, text] of Object.entries(pages)) writeFileSync(join(root, "docs", "wiki", name), text);
   for (const [rel, content] of Object.entries(repoFiles)) {
@@ -137,7 +138,7 @@ test("publish: refuses without --yes; the dry run never touches a remote; the re
     "Install.md": "# Install\n",
     "_Sidebar.md": sidebarWith("Home.md", "Install.md"),
   }, { "docs/screenshots/shot.png": png }); // the resolved source path of ../screenshots/shot.png
-  const work = mkdtempSync(join(tmpdir(), "hw-wiki-pub-"));
+  const work = tmpDir("hw-wiki-pub-");
   const repoOrigin = `file://${join(root, "repo.git")}`; // a stand-in REPO origin (never the real remote)
   mkdirSync(join(root, "repo.git"), { recursive: true });
   const wikiBare = join(root, "repo.wiki.git"); // the derived wiki remote: <origin minus .git>.wiki.git
@@ -201,7 +202,7 @@ test("publish: the temp clone takes the PROJECT checkout's identity (no global g
     "Home.md": "# Home\n",
     "_Sidebar.md": sidebarWith("Home.md"),
   }, {});
-  const work = mkdtempSync(join(tmpdir(), "hw-wiki-id-"));
+  const work = tmpDir("hw-wiki-id-");
   mkdirSync(join(root, "repo.git"), { recursive: true });
   const wikiBare = join(root, "repo.wiki.git");
   mkdirSync(wikiBare);
@@ -216,7 +217,7 @@ test("publish: the temp clone takes the PROJECT checkout's identity (no global g
   try {
     const r = publishWiki({ origin: `file://${join(root, "repo.git")}`, yes: true, wikiDir: wiki, repoRoot: root, workDir: work, log: () => {} });
     assert.equal(r.code, 0, r.message);
-    const probe = mkdtempSync(join(tmpdir(), "hw-wiki-probe-"));
+    const probe = tmpDir("hw-wiki-probe-");
     assert.equal(realGit(["clone", wikiBare, "p"], probe).code, 0);
     const who = realGit(["log", "-1", "--format=%an <%ae>"], join(probe, "p"));
     assert.equal(who.stdout.trim(), "Local Owner <owner@example.invalid>");

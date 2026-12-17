@@ -1,0 +1,264 @@
+// The PURE delivery decision of the worker queue (part 1): no fs, no hub, no clock — the service computes the
+// facts (panes, status, idleMs) and hands them in. A worker gets a delivery iff it is free: not held, acked
+// everything it was sent, idle long enough, and the container/budget gates are open. Order and uniqueness follow
+// QUEUE_WORKERS: at most ONE delivery per worker per call.
+import { QUEUE_WORKERS, goText, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
+import type { PaneNode, SessionTree } from "../shared/protocol.ts";
+import { appendQueue, checkBrief, ensureQueueDir, QUEUE_SESSIONS_MAX, readQueue, readTeam } from "./queuefile.ts";
+import { isSessionName } from "./ids.ts";
+import { paneGen } from "./hub.ts";
+
+export const FREE_IDLE_MS = 60_000;
+
+export type PaneStatus = "idle" | "done" | "working" | "blocked" | "unknown";
+
+export interface WorkerFacts {
+  panes: number; // pi panes that carry this worker's agent name, counted by the service; the recorded pane must be among them, else 0 (gen mismatch, no pane)
+  status: PaneStatus | undefined; // herdr agent status of the recorded pane; undefined = not known
+  idleMs: number; // computed by the service (now - (since ?? firstSeen)); decide never reads a clock
+}
+
+export interface DecideInput {
+  queue: QueueState;
+  roles: string[]; // the own keys of state.roles
+  workers: Record<string, WorkerFacts>;
+  container: boolean;
+  budgetPaused: boolean; // the service passes true when the budget state is unknown
+}
+
+export interface Delivery { worker: string; entry: QueueEntry }
+
+export function decide(i: DecideInput): { deliveries: Delivery[] } {
+  const deliveries: Delivery[] = [];
+  if (i.container || i.budgetPaused) return { deliveries };
+  for (const w of QUEUE_WORKERS) {
+    if (!i.roles.includes(w)) continue;
+    const open = openEntries(i.queue, w);
+    if (open.length === 0) continue;
+    if (isHeld(i.queue, w)) continue;
+    const f = i.workers[w];
+    if (f === undefined) continue;
+    if (f.panes !== 1) continue;
+    if (f.status !== "idle" && f.status !== "done") continue;
+    if (f.idleMs < FREE_IDLE_MS) continue;
+    // acked: no sent entry at all, or the LAST one is done. A dropped sent entry still counts (the worker may
+    // have it); a stale done of an earlier task does not free a worker whose last send has no done.
+    const last = lastSent(i.queue, w);
+    if (last !== undefined && last.doneAt === undefined) continue;
+    deliveries.push({ worker: w, entry: open[0]! });
+  }
+  return { deliveries };
+}
+
+// ---- part 2: the delivery service -------------------------------------------------
+// Reads the queue logs, builds the facts for decide, rechecks everything fresh, writes `sent` BEFORE it prompts
+// and delivers through the hub. The write-ahead is the safety net: once `sent` is on disk the text may have been
+// typed, so it is never written twice; a definite gate refusal (`not_found`/`blocked`/`bad_request`) means nothing
+// was typed and the entry is reopened (`unsent`) for the next tick.
+
+export const TICK_MS = 5_000;
+
+/** Structurally a subset of Hub: everything the delivery service needs, nothing more. */
+export interface QueueHub {
+  sessions(): { name: string; state: string }[];
+  tree(name: string): SessionTree | undefined;
+  prompt(name: string, pane: string, instance: string, gen: string, text: string): Promise<void>;
+}
+
+export interface WorkerQueueDeps {
+  dir: string; // the absolute queue dir
+  hub: QueueHub;
+  now: () => number;
+  isContainer: (session: string) => boolean;
+  pausedSessions: () => Set<string> | undefined; // undefined = not known yet = treated as PAUSED
+  audit: (event: string, fields: Record<string, string | number>) => void;
+  uid?: number; gid?: number; // test seams, passed to checkBrief/readTeam/ensureQueueDir
+  everyMs?: number; // default TICK_MS
+}
+
+/** prompt rejections that mean "nothing was typed": reopen the entry. Everything else keeps `sent`. */
+const UNSENT_CODES = new Set(["not_found", "blocked", "bad_request"]);
+
+export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; start(): () => void; close(): void } {
+  // `${name}|${pane}|${gen}|${status}` -> the tick the pane was first seen in this state: the idle clock of a pane
+  // without `since` (a restart). Pruned to the keys seen each tick: a status change restarts it, gone panes drop out.
+  const firstSeen = new Map<string, number>();
+  // session|entry-id of heads whose recheck failure was already audited: dedupes queue_skipped, pruned to the
+  // current heads each tick so it cannot grow
+  const skippedSeen = new Set<string>();
+  let closed = false;
+  let running = false; // a tick is executing
+  let prev: Promise<void> = Promise.resolve();
+  let next: Promise<void> | undefined; // the ONE tick queued behind the running one
+
+  const tickOnce = async (): Promise<void> => {
+    if (ensureQueueDir(d.dir, d.uid) !== "ok") return; // a symlinked or wrongly owned queue dir: nothing delivered
+    const paused = d.pausedSessions();
+    if (paused === undefined) return; // unknown budget state = nothing delivered
+    // only LIVE sessions are read: the hub's running sessions, valid names, sorted, capped (a session without a
+    // log file costs one empty read and delivers nothing)
+    const live = d.hub.sessions()
+      .filter((s) => s.state === "running")
+      .map((s) => s.name)
+      .filter((n) => isSessionName(n))
+      .sort()
+      .slice(0, QUEUE_SESSIONS_MAX);
+    const seenKeys = new Set<string>();
+    const heads = new Set<string>(); // the current head-entry ids, for the queue_skipped dedupe prune
+    for (const name of live) {
+      try {
+        if (closed || d.isContainer(name) || paused.has(name)) continue;
+        const tree = d.hub.tree(name);
+        if (tree === undefined) continue;
+        const r = readQueue(d.dir, name);
+        if (r === undefined || r.state !== "ok") continue;
+        // one queue_skipped audit per head entry until the head changes or is gone
+        const skip = (entryId: string, worker: string, task: string, reason: "brief" | "team" | "text"): void => {
+          const k = `${name}|${entryId}`;
+          if (skippedSeen.has(k)) return;
+          skippedSeen.add(k);
+          try {
+            d.audit("queue_skipped", { session: name, worker, task, reason });
+          } catch {
+            /* an audit failure never breaks the tick */
+          }
+        };
+        const roles: string[] = []; // the workers that passed the recheck
+        const workers: Record<string, WorkerFacts> = {};
+        const prepped = new Map<string, { text: string; pane: string; gen: string; task: string; id: string }>();
+        for (const w of QUEUE_WORKERS) {
+          const open = openEntries(r.q, w);
+          if (open.length === 0) continue;
+          const entry = open[0]!;
+          heads.add(`${name}|${entry.id}`);
+          // the delivery recheck, all FRESH (any failure = one queue_skipped audit, silently skipped, nothing written)
+          const b = checkBrief(entry.brief, { uid: d.uid, gid: d.gid });
+          if (!b.ok || b.dir !== entry.dir || b.task !== entry.task) { skip(entry.id, w, entry.task, "brief"); continue; }
+          const team = readTeam(b.dir, name, { uid: d.uid }); // never cached: state.json may have changed
+          if (!team.ok || !Object.hasOwn(team.roles, w)) { skip(entry.id, w, entry.task, "team"); continue; }
+          const rec = team.roles[w]!;
+          let text: string;
+          try {
+            text = goText({ task: b.task, brief: entry.brief, prefix: team.prefix }); // built BEFORE anything is written
+          } catch {
+            skip(entry.id, w, entry.task, "text");
+            continue;
+          }
+          const p: PaneNode | undefined = Object.hasOwn(tree.panes, rec.pane) ? tree.panes[rec.pane] : undefined;
+          const matches = p !== undefined && p.agent === "pi" && p.agentName === w && p.gen === paneGen(rec.terminal);
+          let key: string | undefined;
+          if (p !== undefined) {
+            key = `${name}|${rec.pane}|${p.gen ?? ""}|${p.status ?? ""}`;
+            if (!firstSeen.has(key)) firstSeen.set(key, d.now());
+            seenKeys.add(key);
+          }
+          roles.push(w);
+          workers[w] = {
+            panes: matches ? Object.values(tree.panes).filter((x) => x.agent === "pi" && x.agentName === w).length : 0,
+            status: matches ? p.status : undefined,
+            idleMs: d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now()),
+          };
+          prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id });
+        }
+        const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false });
+        for (const del of result.deliveries) {
+          const prep = prepped.get(del.worker)!;
+          // fresh read right before the write, NO await between the checks and the append: earlier prompts of this
+          // tick may have written a hold/drop, the pause may have changed, the service may have been closed
+          if (closed) break;
+          const pausedNow = d.pausedSessions();
+          if (pausedNow === undefined || pausedNow.has(name)) continue;
+          const f = readQueue(d.dir, name);
+          if (f === undefined || f.state !== "ok") continue;
+          const o = openEntries(f.q, del.worker)[0];
+          const ls = lastSent(f.q, del.worker);
+          if (o?.id !== prep.id || isHeld(f.q, del.worker) || (ls !== undefined && ls.doneAt === undefined)) continue;
+          // the write-ahead: no prompt without the `sent` line on disk
+          if (appendQueue(d.dir, name, { t: "sent", id: prep.id, ts: d.now() }) !== "ok") continue;
+          let outcome: "ok" | "unconfirmed" | "failed" = "ok";
+          let unsent = false;
+          try {
+            await d.hub.prompt(name, prep.pane, tree.instance, prep.gen, prep.text);
+          } catch (e) {
+            const code = e instanceof Error ? e.message : "";
+            if (UNSENT_CODES.has(code)) {
+              appendQueue(d.dir, name, { t: "unsent", id: prep.id }); // nothing was typed: open again
+              unsent = true;
+            } else {
+              // unconfirmed, failed or a non-Error: the text may have been typed, never resend
+              outcome = code === "unconfirmed" ? "unconfirmed" : "failed";
+            }
+          }
+          // the audit runs AFTER the try (its own throw must never trigger an unsent) and never breaks the tick
+          try {
+            if (unsent) d.audit("queue_unsent", { session: name, worker: del.worker, task: prep.task });
+            else d.audit("queue_sent", { session: name, worker: del.worker, task: prep.task, result: outcome });
+          } catch {
+            /* an audit failure is not a delivery failure */
+          }
+        }
+      } catch {
+        // a failing session never stops the others
+      }
+    }
+    // prune ONCE after ALL sessions: an inner prune would reset the later sessions' clocks (their keys are not seen
+    // yet); the skipped-dedupe shrinks to the ids that are still heads
+    for (const k of [...firstSeen.keys()]) if (!seenKeys.has(k)) firstSeen.delete(k);
+    for (const k of [...skippedSeen.keys()]) if (!heads.has(k)) skippedSeen.delete(k);
+  };
+
+  const run = async (): Promise<void> => {
+    next = undefined; // a queued tick is now the running one
+    running = true;
+    try {
+      await tickOnce();
+    } catch {
+      // never throws
+    } finally {
+      running = false;
+    }
+  };
+
+  const tick = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (running || next !== undefined) {
+      // a call while a tick runs OR while a queued tick is pending joins ONE queued next; `prev` moves to the
+      // queued tick so a later call waits for IT, never for an already-settled promise (that would run concurrent)
+      if (next === undefined) {
+        next = prev.then(run, run);
+        prev = next;
+      }
+      return next;
+    }
+    prev = run();
+    return prev;
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopFn: (() => void) | undefined;
+  const start = (): (() => void) => {
+    if (stopFn !== undefined) return stopFn; // already started: the SAME loop, never a second one
+    let stopped = false;
+    const loop = async (): Promise<void> => {
+      await tick();
+      if (stopped || closed) return;
+      timer = setTimeout(() => { void loop(); }, d.everyMs ?? TICK_MS);
+      timer.unref(); // never holds the process open
+    };
+    void loop();
+    stopFn = () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    return stopFn;
+  };
+
+  return {
+    tick,
+    start,
+    close: () => {
+      closed = true;
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}

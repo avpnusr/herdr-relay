@@ -1,5 +1,6 @@
 // [lc35] T17 rows: the wiring helper. The GUARD first: a config without `containers`
 // (or enabled:false) returns undefined and the app behaves byte for byte as today.
+import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { createHash } from "node:crypto";
 import type { Config } from "./config.ts";
 import type { Audit } from "./audit.ts";
 
-const root = mkdtempSync(join(tmpdir(), "hw-t17-"));
+const root = tmpDir("hw-t17-");
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const baseCfg = (containers?: unknown): Config => ({
@@ -66,7 +67,7 @@ async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) =>
   // shared root would push <home>/.local/share/herdr-webui/container-sessions/... over
   // it and the row's real listener cannot bind (EADDRINUSE is how the too-long path
   // surfaces) - a SHALLOW temp home, cleaned by the row itself]
-  const home = mkdtempSync(join(tmpdir(), "hw-sm-"));
+  const home = tmpDir("hw-sm-");
   const cleanups: Array<() => void> = [];
   const bin = join(root, "smoke-bin");
   mkdirSync(bin, { recursive: true });

@@ -32,7 +32,7 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 
 **Install the pi extensions (once, for Claude meter and guard)**
 
-1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It copies the guard and the usage exporter into `~/.pi/agent/extensions/`. Details and removal: [deploy/README.md](../../deploy/README.md).
+1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It copies the guard, the usage exporter and the budget guard (for [Spend limits](Spend-limits.md)) into `~/.pi/agent/extensions/`. Details and removal: [deploy/README.md](../../deploy/README.md).
 2. Restart your pi sessions so they load the extensions. Without them there is no Claude reading and no guard.
 
 **Turn on the Claude usage poll (optional)**

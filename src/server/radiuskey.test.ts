@@ -1,6 +1,7 @@
 // Unit tests of the Radius key-file reader. Everything in temp dirs; the key in every
 // fixture is the FAKE value below. The reader must never log, never write, never cache
 // beyond the call, and every failure result is a fixed word that never carries content.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -13,7 +14,7 @@ const FAKE_KEY = "FAKE-RADIUS-KEY-do-not-use-0123456789";
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-rk-"));
+  const d = tmpDir("hw-rk-");
   dirs.push(d);
   return d;
 };

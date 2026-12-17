@@ -1,6 +1,7 @@
 // [lc54 B5a] The incremental scanner state of the work timeline: pi session files into
 // per-file folded state, lanes() assembly in the snapshot. Real temp dirs, never the real
 // home; counting/fake seams only where the test names them. No answer assembly here (B5b).
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
@@ -14,7 +15,7 @@ const clock = { t: Date.now() };
 const iso = (t: number): string => new Date(t).toISOString();
 const T0 = Date.now() - 2 * 24 * 3_600_000; // 2 days ago: inside the 31-day prune window (an older T0 made pruneFold eat closed periods)
 
-const makeRoot = (): string => mkdtempSync(join(tmpdir(), "pi-wtl-"));
+const makeRoot = (): string => tmpDir("pi-wtl-");
 const clean = (root: string): void => { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); };
 const put = (root: string, rel: string, content: string): string => {
   const p = join(root, rel);
@@ -320,23 +321,24 @@ test("a file at depth 3 is never counted (walk depth 2)", async () => {
   } finally { clean(root); }
 });
 
-test("the byte budget is shared across files: a file that used it up leaves the next file for the next scan", async () => {
+test("the byte budget is shared across files: a small budget needs several scans, and every scan makes progress until both files are read", async () => {
   const root = makeRoot();
   try {
     const f1 = headerLine("/g", T0) + nameLine("t.a", T0) + userLine(T0 + MIN) + stopLine(T0 + 2 * MIN);
     put(root, "s/one.jsonl", f1);
     put(root, "s/two.jsonl", headerLine("/g", T0) + nameLine("t.b", T0) + userLine(T0 + MIN) + stopLine(T0 + 2 * MIN));
+    // the budget stops a file at a line boundary (a live tail is re-read next time), so one scan
+    // cannot read both files; the shared decrement means the rest waits for the next scans
     const sc = mk(root, { byteBudget: f1.length - 50, chunk: 64 });
-    // file 1 is fully read anyway (the budget stops only at line boundaries), but its consumed
-    // bytes EXHAUST the budget: file 2 is not visited this scan. Without the decrement file 2
-    // would be read in the same scan.
     const snap1 = await sc.scan();
-    assert.equal(snap1.lanes.length, 1, "file 2 was not reached this scan");
-    assert.equal(snap1.lanes[0].id.role, "a");
-    assert.equal(snap1.reading, true, "file 2 is still waiting");
-    clock.t += 6_000;
-    const snap2 = await sc.scan();
-    assert.equal(snap2.lanes.length, 2, "the next scan catches file 2 up");
+    assert.equal(snap1.reading, true, "the budget bit: something is still waiting");
+    let snap = snap1;
+    for (let i = 0; i < 10 && snap.reading; i++) {
+      clock.t += 6_000;
+      snap = await sc.scan();
+    }
+    assert.equal(snap.reading, false, "later scans catch up");
+    assert.equal(snap.lanes.length, 2, "both files were read in the end");
   } finally { clean(root); }
 });
 

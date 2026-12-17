@@ -1,6 +1,7 @@
 // Unit tests of the usage-export pi extension against a stub pi object.
 // The header values are fakes; nothing here touches the network or real secrets. HOME is a temp dir for the
 // whole file, so the fallback path can never reach the real home. Fixtures are 0600 via chmod (umask-proof).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { readHeaders, register, type EventCtx, type PiLike } from "./usage-export.ts";
 
 const dirs: string[] = [];
-const fakeHome = mkdtempSync(join(tmpdir(), "hw-ext-home-"));
+const fakeHome = tmpDir("hw-ext-home-");
 const savedHome = process.env.HOME;
 process.env.HOME = fakeHome;
 after(() => {
@@ -19,7 +20,7 @@ after(() => {
   for (const d of [...dirs, fakeHome]) rmSync(d, { recursive: true, force: true });
 });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-ext-"));
+  const d = tmpDir("hw-ext-");
   dirs.push(d);
   return d;
 };

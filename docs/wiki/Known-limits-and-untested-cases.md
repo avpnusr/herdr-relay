@@ -209,6 +209,20 @@ Feature page: [Ideas](Ideas.md).
 - `env | grep HERDR_` in a pane of the default session (the socket-path fallback covers a missing variable).
 - How the chip and the list feel on a phone.
 
+## Worker queue
+
+Feature page: [Worker queue](Worker-queue.md).
+
+**Known limits:** the pane check of `herdr-queue` is advisory (any process of your user can claim a pane id); a worker that forgot `herdr-queue done` blocks until the lead runs `done`; the log is never compacted (delete it when nothing is open); renamed team roles are not queueable; there is no notice to the lead and no view in the browser yet; the idle clock lives in memory.
+
+**Tried on the real host (2026-12-17):** the install through the Ideas installer, `herdr-queue add` with a relative path, a restart of the server with an idle worker (the first brief arrived about 76 seconds later), `done` by the worker and the second brief arriving about 1.5 minutes later (a 60-second idle wait plus the 5-second check), `herdr-queue list`.
+
+**Not tried yet**
+
+- A session paused by a spend limit: nothing is delivered until Continue (covered by tests only).
+- `hold` and `release` on a real team, and a worker that forgets `done`.
+- A pi that was restarted after the install loading the skill (the GO text already carries the instructions).
+
 ## Session order and renaming a tab
 
 Feature page: [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
@@ -335,6 +349,24 @@ Feature page: [Diagnostics](Diagnostics.md).
 - A file whose first line is not a valid pi header is **ignored for the rest of the day**, even if valid lines are appended later.
 - After a restart, or at local midnight, the scan starts from zero: the first answer may take a moment on a large history.
 - *Incomplete* is shown when a limit was hit (300 files, 20 000 directory entries, a line over 1 MiB) and stays shown while the missing dollars are missing.
+
+## Spend limits
+
+Feature page: [Spend limits](Spend-limits.md).
+
+**Good to know**
+
+- The amount is pi's list-price estimate, not a bill. A long model call can overshoot the limit, because a pause only holds the **next** turn.
+- Spend is counted from the moment the guard is installed and the pi is restarted, so the first month **under-counts**. Sub-agent runs count only if they carry the marker (not yet confirmed on a real run). Container sessions are not supported.
+- If the server is down for 10 minutes the state file is stale and nothing is held. Replies stamped more than 5 minutes in the future are skipped.
+- A limit raised while the server is down, followed by a permanently incomplete read, keeps the old pause until **Continue this month** or the 1st of the month.
+- The pause is a courtesy brake: an agent of the same user can edit the state file or the installed extension. A second herdr-webui instance that shares the cache folder overwrites the state file of the first.
+- There is no check that the budget wiring in `main.ts` is started (no seam for a test): the end-to-end test is the proof.
+
+**Not tried yet**
+
+- The real push alert at 80 % and at 100 % on a phone, and a real paused agent (the live check with the installer on the real home).
+- Whether the runs of pi's sub-agents carry the marker.
 
 ## See also
 

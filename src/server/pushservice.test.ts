@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -37,7 +38,7 @@ function fakeSender(o: { outcomes?: Record<string, SendOutcome>; throwOn?: strin
 }
 
 function makeEnv(o: { outcomes?: Record<string, SendOutcome>; throwOn?: string; delayMs?: number; unavailable?: boolean; publicKey?: string; now?: () => number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "pushservice-"));
+  const dir = tmpDir("pushservice-");
   dirs.push(dir);
   const store = createPushStore({ dir, fingerprint: "fp1", log: () => {} });
   const fake = o.unavailable ? undefined : fakeSender(o);
@@ -418,4 +419,64 @@ test("deliver and deliverUsage carry the alert's seq; without one both are byte-
   assert.ok(tail.every((c) => !c.payload.includes("seq")), "no seq key without one");
   assert.equal(tail[0]!.payload, '{"v":1,"kind":"finished","session":"webui-test-1","tab":"w1:t1","pane":"w1:p1"}');
   assert.equal(tail[2]!.payload, '{"v":1,"kind":"usage","window":"claude5h","pct":90}');
+});
+
+// --- deliverBudget (spend limits spec, T4): the fixed-vocabulary budget payload, same fan-out ---
+
+test("deliverBudget sends one payload and audits push_sent kind budget", async () => {
+  const e = makeEnv();
+  e.addDevices(1);
+  const ok = await e.service.deliverBudget({ kind: "warn", session: "s1", limit: 12 });
+  assert.equal(ok, true);
+  assert.equal(e.calls.length, 1);
+  assert.equal(e.calls[0]!.payload, '{"v":1,"kind":"budget","state":"warn","session":"s1","limit":1200}', "the limit becomes integer cents");
+  assert.equal(e.calls[0]!.options.urgency, "normal");
+  const sent = e.audits.find((a) => a.event === "push_sent");
+  assert.ok(sent !== undefined && sent.fields.kind === "budget" && sent.fields.devices === 1);
+});
+
+test("deliverBudget: no subscription returns false and audits nothing", async () => {
+  const e = makeEnv();
+  const ok = await e.service.deliverBudget({ kind: "reached", session: "s1", limit: 12 });
+  assert.equal(ok, false);
+  assert.equal(e.calls.length, 0);
+  assert.deepEqual(e.audits, [], "no device: no payload, no traffic, no audit (anti-goal)");
+});
+
+test("deliverBudget: unavailable returns false", async () => {
+  const e = makeEnv({ unavailable: true });
+  e.addDevices(2);
+  const ok = await e.service.deliverBudget({ kind: "reached", session: "s1", limit: 12 });
+  assert.equal(ok, false);
+  assert.equal(e.calls.length, 0);
+});
+
+test("deliverBudget: a bad session or limit is dropped with push_dropped and returns false", async () => {
+  const e = makeEnv();
+  e.addDevices(1);
+  for (const bad of [
+    { kind: "warn" as const, session: "", limit: 12 },
+    { kind: "warn" as const, session: "a".repeat(81), limit: 12 },
+    { kind: "warn" as const, session: "s1", limit: 0 },
+    { kind: "warn" as const, session: "s1", limit: -5 },
+    { kind: "warn" as const, session: "s1", limit: Number.NaN },
+    { kind: "warn" as const, session: "s1", limit: 10_000_001 },
+  ]) {
+    const ok = await e.service.deliverBudget(bad);
+    assert.equal(ok, false, JSON.stringify(bad));
+  }
+  assert.equal(e.calls.length, 0);
+  const drops = e.audits.filter((a) => a.event === "push_dropped");
+  assert.equal(drops.length, 6);
+  assert.ok(drops.every((a) => a.fields.why === "bad_payload"));
+});
+
+test("deliverBudget: a throwing or failed sender returns false (the alert retries), never throws out", async () => {
+  const e = makeEnv({ throwOn: EP(0) });
+  e.addDevices(1);
+  const ok = await e.service.deliverBudget({ kind: "reached", session: "s1", limit: 12 });
+  assert.equal(ok, false, "a payload that did not reach a sender is not delivered");
+  const e2 = makeEnv({ outcomes: { [EP(0)]: "failed" } });
+  e2.addDevices(1);
+  assert.equal(await e2.service.deliverBudget({ kind: "reached", session: "s1", limit: 12 }), false);
 });

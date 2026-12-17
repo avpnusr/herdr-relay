@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -1042,7 +1043,7 @@ test("pane.conversation shares the per-connection in-flight cap with pane.histor
 });
 
 test("pane.conversation end to end with the REAL reader over a temp sessions dir", async () => {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "conv-ws-")));
+  const base = realpathSync(tmpDir("conv-ws-"));
   const root = join(base, ".pi", "agent", "sessions");
   mkdirSync(root, { recursive: true });
   chmodSync(root, 0o700);

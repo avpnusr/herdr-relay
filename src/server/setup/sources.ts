@@ -34,9 +34,11 @@ export const SOURCES: Sources = {
   quota: [
     "src/shared/quotaguard.ts",
     "src/shared/usage.ts",
+    "src/shared/budgets.ts",
     "deploy/lib/readbounded.ts",
     "deploy/quota-guard/quota-guard.ts",
     "deploy/pi-extension/usage-export.ts",
+    "deploy/budget-guard/budget-guard.ts",
   ],
   ideas: [
     "src/shared/ideas.ts",
@@ -44,6 +46,12 @@ export const SOURCES: Sources = {
     "src/server/ids.ts",
     "deploy/ideas/herdr-ideas.ts",
     "deploy/ideas/SKILL.md",
+    // the queue step: the ideas installer copies these and calls deploy/queue/install.sh as its last action
+    "deploy/queue/install.sh",
+    "deploy/queue/herdr-queue.ts",
+    "deploy/queue/SKILL.md",
+    "src/shared/queue.ts",
+    "src/server/queuefile.ts",
   ],
   team: teamSetupFiles(),
 };
@@ -71,6 +79,7 @@ export function bakedFor(feature: "quota" | "ideas" | "team", ctx: Pick<Ctx, "ho
     return {
       node: ctx.bins.node ?? process.execPath,
       data: `${ctx.home}/.local/share/herdr-webui/ideas`,
+      queueData: `${ctx.home}/.local/share/herdr-webui/queue`, // the ideas installer also installs the queue command
     };
   }
   return { data: `${ctx.home}/.local/share/herdr-team-setup` };

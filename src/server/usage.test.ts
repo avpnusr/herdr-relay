@@ -2,6 +2,7 @@
 // fake HTTP server, the key-file rules and the Claude file reader. The key in every test is a
 // FAKE value; nothing here may reach ollama.com (the base URL is the local server's).
 // The security assertion: the fake key never appears in a log line, an error or the state.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -21,7 +22,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-usage-"));
+  const d = tmpDir("hw-usage-");
   dirs.push(d);
   return d;
 };

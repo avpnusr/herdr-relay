@@ -11,6 +11,7 @@ import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type Serve
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
+import type { BudgetAnswer } from "../shared/budgets.ts";
 import { isSessionName } from "./ids.ts";
 import { IDEA_NOTE_MAX, IDEA_TEXT_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
 import type { Hub } from "./hub.ts";
@@ -176,6 +177,8 @@ export function runConnection(ws: WebSocket, ctx: {
   usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the work timeline: absent = every timeline.get is answered with nothing */
   timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
+  /** [lc55 T4] the spend limits: absent = every budget.get is answered with nothing */
+  budget?: () => Promise<BudgetAnswer>;
   ideasLimiter: SettingsLimiter; // the SECOND limiter instance: idea writes have their own 2/s + 30/min budget
   activity: ActivityStore; // the activity log (activity feed spec): head pushes + memory snapshots
   tabRenames: PromptLimiter; // the server's ONE tab-rename budget set (tab rename spec)
@@ -243,6 +246,8 @@ export function runConnection(ws: WebSocket, ctx: {
   const usageAskAllowed = askWindow("usage.today", 4);
   // [lc54] timeline.get has its OWN counter, never shared with the usage.today window
   const timelineAskAllowed = askWindow("timeline.get", 4);
+  // [lc55] budget.get has its OWN counter, never shared with the timeline window
+  const budgetAskAllowed = askWindow("budget.get", 4);
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -523,6 +528,14 @@ export function runConnection(ws: WebSocket, ctx: {
         if (ctx.timeline === undefined) return;
         if (!timelineAskAllowed()) return;
         void ctx.timeline(m.range).then((a) => send({ t: "timeline", ...a }), () => undefined); // send is the ONE safe path (cap + closed-socket no-op)
+        return;
+      }
+      case "budget.get": {
+        // [lc55] the Quota tab's ask: its OWN 4/s window; absent dep = silent
+        // (the surface is off); a rejected dep answers nothing and the connection stays usable
+        if (ctx.budget === undefined) return;
+        if (!budgetAskAllowed()) return;
+        void ctx.budget().then((a) => send({ t: "budget", ...a }), () => undefined); // send is the ONE safe path (cap + closed-socket no-op)
         return;
       }
       case "diag.get": {
@@ -909,6 +922,8 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && r.t === "usage.today") ref = "usage.today";
         // [lc54] timeline.get is read-only, attributable by EXACT name (a timeline.getx never remaps)
         else if (raw && typeof raw === "object" && r.t === "timeline.get") ref = "timeline.get";
+        // [lc55] budget.get is read-only, attributable by EXACT name (a budget.getx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "budget.get") ref = "budget.get";
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */

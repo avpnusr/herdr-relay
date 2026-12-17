@@ -1,6 +1,7 @@
 // The ideas file rules (ideas view spec, I1): ONE absolute dir, lstat/uid/0700 checks,
 // bounded reads (the size from fstat FIRST), ONE O_APPEND write per record with the LF
 // prefix, the three caps, and the atomic compact. Temp dirs only, never the real home.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, closeSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ import {
   type IdeasRead,
 } from "./ideasfile.ts";
 
-const tmp = (prefix = "ideas"): string => mkdtempSync(join(tmpdir(), `${prefix}-`));
+const tmp = (prefix = "ideas"): string => tmpDir(`${prefix}-`);
 const mkDir = (): string => { const d = tmp(); return d; };
 const uid = (): number => process.getuid?.() ?? 0;
 const line = (o: Record<string, unknown>): string => JSON.stringify({ v: 1, by: "web", ts: 1, ...o }) + "\n";

@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -113,7 +114,7 @@ const framesOf = (msgs: ServerMsg[], sid: number) =>
   msgs.filter((m): m is Extract<ServerMsg, { t: "term.frame" }> => m.t === "term.frame" && m.sid === sid);
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-streams-"));
+  dir = tmpDir("herdr-streams-");
   setReachDataDir(join(dir, "appdata")); // node --test runs each FILE in its own process: this is the only trusted dir here
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });
   process.env.XDG_CONFIG_HOME = join(dir, "cfg");

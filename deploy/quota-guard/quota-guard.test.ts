@@ -1,5 +1,6 @@
 // Unit tests of the quota guard extension against a stub pi: injected clock and sleep, temp files, decoy env.
 // Fixtures are written 0600 through chmod (umask-proof). Nothing here touches the real home or cache.
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,7 +13,7 @@ import guardDefault, { defaultSleep, register, type GuardCtx, type GuardPaths, t
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-qg-"));
+  const d = tmpDir("hw-qg-");
   dirs.push(d);
   return d;
 };

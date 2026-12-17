@@ -1,6 +1,7 @@
 // [lc41] T1: the runner. Real tiny scripts in a temp dir (the teamrun.test.ts style):
 // argv arrays only, the 64 KiB capture cap, process-group timeout, the env allowlist,
 // fd-independent facts, redaction, the dry runner and the elapsed-time ticks.
+import { tmpDir } from "../testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -8,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunner, DryRunWrite, dryRunner, buildEnv, TIMEOUTS } from "./runner.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "hw-setup-runner-"));
+const dir = tmpDir("hw-setup-runner-");
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 const script = (name: string, body: string): string => {
   const p = join(dir, name);

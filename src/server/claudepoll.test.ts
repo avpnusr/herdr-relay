@@ -2,6 +2,7 @@
 // in temp dirs: the real ~/.claude credentials are NEVER read and api.anthropic.com is NEVER
 // called. The token in every fixture is the FAKE value below. Scripted times are exact: the
 // poller is driven by tick(), the clock only moves when a test moves it.
+import { tmpDir } from "./testtmp.ts";
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -22,7 +23,7 @@ const DAY = 24 * HOUR;
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-cp-"));
+  const d = tmpDir("hw-cp-");
   dirs.push(d);
   return d;
 };

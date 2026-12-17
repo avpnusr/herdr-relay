@@ -2,6 +2,7 @@
 // row FAILS on the pre-T8 code (the module does not exist). Each why token is produced
 // by exactly its failing condition; the exec spy pins the read-only, --pull=never-free
 // call set and the childEnv+HOME env shape.
+import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -33,7 +34,7 @@ const makeExec = () => {
 };
 
 const setup = (state: Record<string, unknown>) => {
-  const root = mkdtempSync(join(tmpdir(), "hw-t8-pre-"));
+  const root = tmpDir("hw-t8-pre-");
   mkdirSync(join(root, "bin"), { recursive: true });
   mkdirSync(join(root, "cfg", "herdr-webui"), { recursive: true });
   copyFileSync(fakePodmanSrc, join(root, "bin", "podman"));
@@ -115,7 +116,7 @@ test("T17-fix2 BUG #2: the REAL podman info JSON shape (a stripped sample captur
 
 test("T17-fix2 fix3 P1: the REAL X_OK exists seam + the PATH-resolved uidmap helpers (a bare name was a cwd-relative always-false)", async () => {
   const { realExistsX, realReadable } = await import("./containerseams.ts");
-  const root = mkdtempSync(join(tmpdir(), "hw-t8-p1-"));
+  const root = tmpDir("hw-t8-p1-");
   try {
     // the REAL seam over a temp dir: an executable answers true, a non-executable false
     writeFileSync(join(root, "run-me"), "x", { mode: 0o755 });

@@ -1,6 +1,7 @@
 // [lc41] T8: the setup door (deploy/setup.sh) and its pull block (deploy/setup-pull.sh) against a throwaway checkout fixture. HOME is a temp dir in
 // every run, node is a stub that records what the door hands it, nothing real (units, ports, the owner's config) is touched. The wizard's own
 // handlers (install/update/adopt) are NOT exercised here: the door only has to exec cli.ts with the right arguments, the lock and a clean env.
+import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -73,7 +74,7 @@ test("--help is answered by the door with no node on PATH and starts nothing", a
 
 /** a one-line stub for a coreutils name the door calls by absolute path: the checkout copy of setup.sh is rewritten to call it (applied before the first commit) */
 const coreutilsStub = (name: string, out: string): { dir: string; path: string } => {
-  const dir = mkdtempSync(join(tmpdir(), `hw-${name}-`));
+  const dir = tmpDir(`hw-${name}-`);
   const path = join(dir, name);
   writeFileSync(path, `#!/bin/sh\necho ${out}\n`);
   chmodSync(path, 0o755);
@@ -159,7 +160,7 @@ const LOCAL_ROWS: Row[] = [
 for (const row of [...TABLE.rows, ...LOCAL_ROWS]) {
   test(`resolver table (bash): ${row.name}`, () => {
     assert.ok(RESOLVER.includes("rb()"), "the resolver block is found in setup.sh");
-    const root = mkdtempSync(join(tmpdir(), "hw-rb-"));
+    const root = tmpDir("hw-rb-");
     try {
       const sub = (s: string): string => s.replaceAll("$ROOT", root);
       const owners: string[] = [];

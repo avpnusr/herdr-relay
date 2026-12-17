@@ -57,8 +57,8 @@ Tell the user, then ask. `core` is always installed. Ask only for what the chose
 |---|---|---|---|
 | `core` | the service, its login, the systemd user unit | start it now? enable linger (keeps it running after logout)? | `linger` |
 | `origin` | phone access behind your own HTTPS proxy (installs no proxy) | the `https://` address; proxy on `same-host` or `other-machine` (then also the proxy's `host` address) | `lan-bind` (other machine) |
-| `quota` | the quota guard: agents wait for a reset | nothing | none |
-| `ideas` | the `herdr-ideas` command | nothing | none |
+| `quota` | the quota guard (agents wait for a reset), the usage exporter and the budget guard (monthly spend limits) | nothing | none |
+| `ideas` | the `herdr-ideas` and `herdr-queue` commands | nothing | none |
 | `ollama` | the Ollama usage meter | an existing key file path, or `create-from-pi` | `ollama-create` (create-from-pi) |
 | `claude` | the Claude usage meter | the credentials file path (default is fine) | `claude` |
 | `team` | the team start | nothing | none |

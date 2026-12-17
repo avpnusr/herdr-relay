@@ -1,5 +1,6 @@
 // Lifecycle module tests: fake herdr/systemd/fs, injected timers and clock (plan Task 3).
 // Every test builds its own fixture; no real processes, no real fs, no real timers.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -104,7 +105,7 @@ after(async () => {
 
 /** Boot a REAL fakeherdr socket server under a fresh XDG root, for tests that use the real ping path. */
 const bootSocketServer = async (state: Record<string, unknown>) => {
-  const root = mkdtempSync(join(tmpdir(), "hw-ping-"));
+  const root = tmpDir("hw-ping-");
   realDirs.push(root);
   mkdirSync(join(root, "herdr-webui"), { recursive: true });
   writeFileSync(join(root, "herdr-webui", "fakeherdr-state.json"), JSON.stringify(state));

@@ -2,6 +2,7 @@
 // the non-TTY refusal, --help, the not-implemented stubs, the ConsentRefused and SIGINT
 // mappings - and the real spawn proving `status` runs on a fresh clone (no node_modules)
 // and writes nothing.
+import { tmpDir } from "../testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -134,8 +135,8 @@ test("SIGINT maps to 130", async () => {
 });
 
 test("status runs with no node_modules", { timeout: 30_000 }, () => {
-  const home = mkdtempSync(join(tmpdir(), "hw-cli-status-home-"));
-  const tree = mkdtempSync(join(tmpdir(), "hw-cli-status-tree-"));
+  const home = tmpDir("hw-cli-status-home-");
+  const tree = tmpDir("hw-cli-status-tree-");
   try {
     // the copied tree = the full import closure, NO node_modules
     copyClosure(join("src", "server", "setup", "cli.ts"), tree);

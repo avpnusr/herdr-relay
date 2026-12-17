@@ -23,8 +23,10 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Usage meters:** your Claude (5-hour and 7-day), Ollama and Radius limits with a pace tick, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Today by session:** in Settings > Quota, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Work timeline:** one chart of the day (or 7 or 30 days): a row per agent, grouped by team, bars for the time they worked, lines for the handoffs between them and a marker when the lead needed you. Read from pi's own session files. [Work timeline](docs/wiki/Work-timeline.md)
+- **Spend limits:** a monthly budget per herdr session in Settings > Quota; at 80 % you get a push alert, at 100 % the session's agents pause (new turns wait) until you raise the limit or tap Continue. [Spend limits](docs/wiki/Spend-limits.md)
 - **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, the four version ids compared, and a warning when a container project's `.git` was flagged, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
+- **Worker queue:** the lead queues briefs for each worker; the server feeds the next one when the worker has acknowledged the last. [Worker queue](docs/wiki/Worker-queue.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
 - **Backup and restore:** one encrypted file with the configuration, the login and the settings, to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)
@@ -84,9 +86,9 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
-**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md)
+**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md) · [Worker queue](docs/wiki/Worker-queue.md)
 
-**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Work timeline](docs/wiki/Work-timeline.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
+**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Work timeline](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 
 **Personalize:** [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 

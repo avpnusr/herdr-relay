@@ -19,14 +19,17 @@ test("plan = one bash step with the resolved bash", async () => {
   assert.equal(s.phase, "features");
 });
 
-test("detect: the wrapper marker line and the two marker files", async () => {
+test("detect: the ideas markers PLUS the three queue markers", async () => {
   const good: Record<string, FakeEntry> = {
     "/home/u/.local/bin/herdr-ideas": { kind: "file", mode: 0o755, uid: 1000, content: "#!/bin/sh\n# herdr-webui ideas wrapper\nexec node x\n" },
     "/home/u/.local/share/herdr-webui/ideas-cli/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
     "/home/u/.pi/agent/skills/herdr-ideas/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.local/bin/herdr-queue": { kind: "file", mode: 0o755, uid: 1000, content: "#!/bin/sh\n# herdr-webui queue wrapper\nexec node x\n" },
+    "/home/u/.local/share/herdr-webui/queue-cli/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.pi/agent/skills/herdr-queue/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
   };
   const d1 = await feature.detect(mkCtx({ entries: good }).ctx);
-  assert.equal(d1.present, true, "all three markers");
+  assert.equal(d1.present, true, "all six markers");
   // a foreign wrapper (no marker line) is NOT ours
   const foreign: Record<string, FakeEntry> = { ...good, "/home/u/.local/bin/herdr-ideas": { kind: "file", mode: 0o755, uid: 1000, content: "#!/bin/sh\nexec evil\n" } };
   const d2 = await feature.detect(mkCtx({ entries: foreign }).ctx);
@@ -36,6 +39,20 @@ test("detect: the wrapper marker line and the two marker files", async () => {
   delete (noSkill as Record<string, unknown>)["/home/u/.pi/agent/skills/herdr-ideas/.herdr-webui-installed"];
   const d3 = await feature.detect(mkCtx({ entries: noSkill }).ctx);
   assert.equal(d3.present, false);
+  // an OLD install with only the ideas markers (pre-queue) is NOT present: it must re-run to get the queue
+  const old: Record<string, FakeEntry> = { ...good };
+  for (const k of ["/home/u/.local/bin/herdr-queue", "/home/u/.local/share/herdr-webui/queue-cli/.herdr-webui-installed", "/home/u/.pi/agent/skills/herdr-queue/.herdr-webui-installed"]) delete (old as Record<string, unknown>)[k];
+  const d4 = await feature.detect(mkCtx({ entries: old }).ctx);
+  assert.equal(d4.present, false, "an ideas-only install is not detected");
+  // a foreign QUEUE wrapper (no queue marker line) is not detected
+  const foreignQueue: Record<string, FakeEntry> = { ...good, "/home/u/.local/bin/herdr-queue": { kind: "file", mode: 0o755, uid: 1000, content: "#!/bin/sh\nexec evil\n" } };
+  const d5 = await feature.detect(mkCtx({ entries: foreignQueue }).ctx);
+  assert.equal(d5.present, false, "a queue wrapper without our marker line is not detected");
+  // a missing queue skill marker
+  const noQueueSkill: Record<string, FakeEntry> = { ...good };
+  delete (noQueueSkill as Record<string, unknown>)["/home/u/.pi/agent/skills/herdr-queue/.herdr-webui-installed"];
+  const d6 = await feature.detect(mkCtx({ entries: noQueueSkill }).ctx);
+  assert.equal(d6.present, false, "a missing queue skill marker is not detected");
 });
 
 test("fingerprint: the sources + the baked node/data paths", async () => {

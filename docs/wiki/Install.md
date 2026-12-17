@@ -38,7 +38,7 @@ deploy/setup.sh update           # later: pull, rebuild, re-run what changed, re
 deploy/setup.sh adopt            # take over an install you made by hand
 ```
 
-What it can install: the service itself (`core`), phone access settings (`origin`), the quota guard (`quota`), the `herdr-ideas` command (`ideas`), the Ollama and Claude usage meters (`ollama`, `claude`), the team start (`team`) and container sessions (`containers`). The risky ones show their risk text first and need an explicit `y`; without a terminal, selecting one plus its consent token (`--accept-risk`) is the consent. Your login token is created in the terminal and shown **once**; a run without a terminal never prints one and needs an existing token or `--token-file PATH`.
+What it can install: the service itself (`core`), phone access settings (`origin`), the quota guard, usage exporter and budget guard (`quota`), the `herdr-ideas` and `herdr-queue` commands (`ideas`), the Ollama and Claude usage meters (`ollama`, `claude`), the team start (`team`) and container sessions (`containers`). The risky ones show their risk text first and need an explicit `y`; without a terminal, selecting one plus its consent token (`--accept-risk`) is the consent. Your login token is created in the terminal and shown **once**; a run without a terminal never prints one and needs an existing token or `--token-file PATH`.
 
 When `install` started the service it also verifies the result (service active, serving the new build, each applied feature's own check); a failing check exits 3 and undoes nothing.
 
@@ -220,7 +220,7 @@ The project installs **none** of pi's packages or skills. It needs [pi](https://
 | `npm:pi-plan`, `npm:pi-aia-browser` | a read-only plan mode, and browser automation | optional |
 | `npm:@narumitw/pi-statusline`, `npm:@monotykamary/pi-tps`, `npm:@firstpick/pi-extension-cd`, `npm:pi-logo`, `npm:pi-gh-dark-theme` | status line, tokens-per-second, directory switching, logo, theme | cosmetic |
 
-What the setup wizard does install for pi: the quota guard and usage exporter (`quota`), the `herdr-ideas` command and its skill (`ideas`), and the ten team personas (`team`, see [New sessions and teams](New-sessions-and-teams.md)). Everything else above you add yourself.
+What the setup wizard does install for pi: the quota guard and usage exporter (`quota`), the `herdr-ideas` and `herdr-queue` commands and their skills (`ideas`), and the ten team personas (`team`, see [New sessions and teams](New-sessions-and-teams.md)). Everything else above you add yourself.
 
 Two things to know:
 
@@ -238,7 +238,7 @@ Two things to know:
 - **Uninstall:** (the wizard has no uninstaller) stop the sessions you started from the browser, run `systemctl --user disable --now herdr-webui`, delete
   `~/.config/systemd/user/herdr-webui.service` and run `systemctl --user daemon-reload`. Then delete the checkout, `~/.config/herdr-webui`,
   `~/.local/share/herdr-webui` and `~/.cache/herdr-webui`. If you installed the extras, remove `~/.pi/agent/extensions/quota-guard`,
-  `~/.pi/agent/extensions/usage-export` and the `herdr-ideas` command. For container sessions see
+  `~/.pi/agent/extensions/usage-export` and the `herdr-ideas` and `herdr-queue` commands. For container sessions see
   [the container uninstall](Container-sessions-setup.md#uninstall-container-sessions). Your herdr sessions are not touched.
 
 ## Settings

@@ -1,6 +1,7 @@
 // The ideas ws wiring (ideas view spec, I2): the subscription (max 4, dedupe by the
 // sha256 of the push, running|disconnected sessions only), the writes through the SECOND
 // limiter, the fixed-field audit, and the unparsable-message refs. Fixture + wsOpen.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ const mkStore = (home: string): { store: ReturnType<typeof createIdeasStore>; fi
   return { store, fire: () => { for (const fn of [...timers.values()]) fn(); }, pending: () => timers.size };
 };
 
-const tmpHome = (): string => mkdtempSync(join(tmpdir(), "ideas-ws-"));
+const tmpHome = (): string => tmpDir("ideas-ws-");
 const manualTimers = new Map<number, () => void>();
 let nextTimer = 1;
 const nextSec = (f: F): void => { f.clock.t += 1_000; }; // the fixture clock is manual: a fresh limiter window

@@ -1,5 +1,6 @@
 // ws wiring for push and view (push spec: Protocol): every message through the real
 // server + fixture, the store and the sender faked at the service's seams only.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -183,7 +184,7 @@ test("/api/logout clears the view but leaves subscriptions; /api/logout-all revo
 });
 
 test("unavailable push: state says so, add answers state and stores nothing", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pushws-"));
+  const dir = tmpDir("pushws-");
   const store = createPushStore({ dir, fingerprint: "fp", log: () => {} });
   const service = createPushService({ store, audit: () => {}, budget: { take: () => true } });
   const f = await start({ push: service });

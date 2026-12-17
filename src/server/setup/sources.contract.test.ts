@@ -3,6 +3,7 @@
 // array of deploy/ideas/install.sh; SOURCES.team equals what scripts/deploy-team-setup.sh
 // installs (its `git ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates`
 // pathspec, resolved against the tracked files of team-setup/).
+import { tmpDir } from "../testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,7 +48,7 @@ test("[lc42] bakedFor('quota') equals what install.sh bakes (default and a custo
   const pick = (want: Record<string, string>): Record<string, string> =>
     Object.fromEntries(QUOTA_KEYS.map((k) => [k, want[k]!]));
 
-  const home = mkdtempSync(join(tmpdir(), "hw-src-contract-"));
+  const home = tmpDir("hw-src-contract-");
   try {
     const baked = runInstall(home);
     const want = bakedFor("quota", ctxOf(home));
@@ -55,7 +56,7 @@ test("[lc42] bakedFor('quota') equals what install.sh bakes (default and a custo
     assert.equal(want.config, join(home, ".config", "herdr-webui", "config.json"), "the config path agrees too");
   } finally { rmSync(home, { recursive: true, force: true }); }
 
-  const home2 = mkdtempSync(join(tmpdir(), "hw-src-contract-"));
+  const home2 = tmpDir("hw-src-contract-");
   try {
     const claudeUsageFile = join(home2, "elsewhere", "my-claude.json");
     mkdirSync(dirname(claudeUsageFile), { recursive: true });
@@ -71,7 +72,17 @@ test("[lc42] bakedFor('quota') equals what install.sh bakes (default and a custo
 });
 
 test("SOURCES.ideas equals the sources array of deploy/ideas/install.sh", () => {
-  assert.deepEqual(SOURCES.ideas, bashArray("deploy/ideas/install.sh", "sources"), "the five files incl. SKILL.md");
+  assert.deepEqual(SOURCES.ideas, bashArray("deploy/ideas/install.sh", "sources"), "the ideas files plus the queue step's files, incl. SKILL.md");
+});
+
+test("bakedFor('ideas') bakes the node, the ideas data dir AND the queue data dir", () => {
+  const home = tmpDir("hw-src-contract-");
+  try {
+    const baked = bakedFor("ideas", { home, configDir: join(home, ".config", "herdr-webui"), bins: { node: process.execPath } });
+    assert.deepEqual(Object.keys(baked).sort(), ["data", "node", "queueData"]);
+    assert.equal(baked.queueData, join(home, ".local", "share", "herdr-webui", "queue"));
+    assert.equal(baked.data, join(home, ".local", "share", "herdr-webui", "ideas"));
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("SOURCES.team equals what scripts/deploy-team-setup.sh installs (the git ls-files pathspec)", () => {

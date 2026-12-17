@@ -1,6 +1,7 @@
 // [lc35] T8 rows: the agent-home assets. Every row FAILS on the pre-T8 code (the module
 // does not exist). The scan row is the secrets gate: NO marker string from the source
 // tree may appear anywhere in the produced tree or the env file.
+import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -63,7 +64,7 @@ const walk = (p: string): string[] => readdirSync(p, { withFileTypes: true }).fl
 });
 
 test("T8: the derived auth.json holds ONLY the ollama-cloud entry (0600), a source without it is empty, invalid JSON or >256 KiB refuses, and NO source marker appears anywhere in the produced tree", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-auth-"));
+  root = tmpDir("hw-t8-auth-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -109,7 +110,7 @@ test("T8: the derived auth.json holds ONLY the ollama-cloud entry (0600), a sour
 });
 
 test("T8: the env file is exactly one CLAUDE_CODE_OAUTH_TOKEN line, 0600; a bad token file (0644, symlink, foreign owner, two lines, 5 KiB, a space) yields an EMPTY file and token:false, and the token value is never returned", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-env-"));
+  root = tmpDir("hw-t8-env-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -142,7 +143,7 @@ test("T8: the env file is exactly one CLAUDE_CODE_OAUTH_TOKEN line, 0600; a bad 
 });
 
 test("T8: a second ensureAgentHome (a start-kind refresh) rewrites extensions and auth.json but KEEPS pi's session history and .claude's contents; the in-container config files are the constants", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-refresh-"));
+  root = tmpDir("hw-t8-refresh-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -175,7 +176,7 @@ test("T8: a second ensureAgentHome (a start-kind refresh) rewrites extensions an
 });
 
 test("T8: planted symlinks at the managed entries (decoy FILE and decoy DIR) are replaced without following: the decoys stay byte-identical, the symlinks are gone", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-hostile-"));
+  root = tmpDir("hw-t8-hostile-");
   try {
     const i = assetsIn({ signing: { pubKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey0123456789abcdef", userName: "Agent Dev", userEmail: "agent@example.internal", knownHosts: join(root, "known-hosts") } });
     writeFileSync(join(root, "known-hosts"), "ssh.github.com ssh-ed25519 AAAAFAKE\n");
@@ -222,7 +223,7 @@ test("T8: planted symlinks at the managed entries (decoy FILE and decoy DIR) are
 });
 
 test("T8: removeAgentHome removes everything and never follows a planted symlink inside it; a missing home is a no-op", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-rm-"));
+  root = tmpDir("hw-t8-rm-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -246,7 +247,7 @@ test("T8: removeAgentHome removes everything and never follows a planted symlink
 // must never drag the host into the target tree - not on the kept-copy walk, not on the
 // swap. Every decoy is compared BY LISTING + CONTENTS.
 test("T8fix C1: planted PARENT symlinks (.pi, .pi/agent, extensions, .ssh, .local, .local/share) never touch the decoy trees: the whole-home swap replaces the home top-level only", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-c1-"));
+  root = tmpDir("hw-t8-c1-");
   try {
     const i = assetsIn({ signing: { pubKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey0123456789abcdef", userName: "Agent Dev", userEmail: "agent@example.internal" } });
     // one FRESH refresh per planted parent: nested parents (.pi vs .pi/agent, .local vs
@@ -293,7 +294,7 @@ test("T8fix C1: planted PARENT symlinks (.pi, .pi/agent, extensions, .ssh, .loca
 
 // [T8-fix m1] the entry-KEY allowlist: only type+key cross, extra fields are dropped
 test("T8fix m1: the derived entry copies ONLY the allowlisted keys (type+key): a refresh-token field never crosses", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-m1-"));
+  root = tmpDir("hw-t8-m1-");
   try {
     const i = assetsIn();
     writeFileSync(join(i.creds.piAgentFrom, "auth.json"), JSON.stringify({
@@ -316,7 +317,7 @@ test("T8fix m1: the derived entry copies ONLY the allowlisted keys (type+key): a
 
 // [T8-fix m2] the fd pattern: a FIFO cannot hang the start; a foreign owner is refused (via the seam)
 test("T8fix m2: a FIFO as the token file (or the auth source) refuses fast - the fd read never hangs; a foreign owner is refused", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-m2-"));
+  root = tmpDir("hw-t8-m2-");
   try {
     const i = assetsIn();
     // a FIFO token file: O_NONBLOCK + fstat 'not a regular file' -> an EMPTY env file, no hang
@@ -348,7 +349,7 @@ test("T8fix m2: a FIFO as the token file (or the auth source) refuses fast - the
 
 // [T8-fix m3] the .gitconfig signing values are validated before interpolation
 test("T8fix m3: a newline (or a leading bracket, or a bad pub key) in the signing values refuses the whole derive", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-m3-"));
+  root = tmpDir("hw-t8-m3-");
   try {
     const good = { pubKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey0123456789abcdef", userName: "Agent Dev", userEmail: "agent@example.internal" };
     const bad: Array<Partial<typeof good>> = [
@@ -379,7 +380,7 @@ test("T8fix m3: a newline (or a leading bracket, or a bad pub key) in the signin
 
 // [T8-fix m4] the parent dirs get the ideas-dir rules (container-env holds the TOKEN)
 test("T8fix m4: container-agents and container-env must be real 0700 uid-owned dirs (no symlink in the chain): anything else refuses", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-m4-"));
+  root = tmpDir("hw-t8-m4-");
   try {
     const i = assetsIn();
     // ok on the fresh layout
@@ -412,7 +413,7 @@ test("T8fix m4: container-agents and container-env must be real 0700 uid-owned d
 
 // [T8-fix m5] removeAgentHome never swallows: a status, the audit, the podman-unshare fallback
 test("T8fix m5: a failing removal returns 'failed', audits container_cleanup_failed and runs the podman unshare fallback with the validated path", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-m5-"));
+  root = tmpDir("hw-t8-m5-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -446,7 +447,7 @@ test("T8fix m5: a failing removal returns 'failed', audits container_cleanup_fai
 // [T8-compat] the EXACT tree of a fresh home: every managed path pinned, so a misplaced
 // dir (bin/ or extensions/ at the home root, a dangling pi-node link) fails the row
 test("T8-compat: the exact tree listing of a fresh home - bin and extensions under .pi/agent, .local/share/pi-node a real dir with current -> the mount", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-tree-"));
+  root = tmpDir("hw-t8-tree-");
   try {
     const i = assetsIn(); // both extensions, the token, no signing block, no sshHosts
     const r = await ensureAgentHome(i, fs);
@@ -488,7 +489,7 @@ test("T8-compat: the exact tree listing of a fresh home - bin and extensions und
 // refresh (a plain open on a writer-less FIFO blocks for ever AND pins a libuv
 // threadpool thread - 4 of them hang every fs/crypto/dns call of the web UI)
 test("T8fix2 M1: a planted FIFO and a unix socket in .claude and sessions/ are SKIPPED: the refresh finishes within 1 s and the rest of the kept content survives", { timeout: 10_000 }, async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8f2m1-"));
+  root = tmpDir("hw-t8f2m1-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -522,7 +523,7 @@ test("T8fix2 M1: a planted FIFO and a unix socket in .claude and sessions/ are S
 // [T8-fix2 m1] the unshare fallback guards: an unvalidated name and a symlinked home
 // never reach the podman unshare argv
 test("T8fix2 m1: removeAgentHome refuses an unvalidated name outright, and a symlinked home never reaches the unshare argv", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8f2m1b-"));
+  root = tmpDir("hw-t8f2m1b-");
   try {
     const unshare: string[][] = [];
     const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
@@ -557,7 +558,7 @@ test("T8fix2 m1: removeAgentHome refuses an unvalidated name outright, and a sym
 
 // [T8-fix2 m2] a stuck aside (a subuid entry rm cannot remove) never bricks the session
 test("T8fix2 m2: a stuck .old-<name>- aside is best-effort (audited + the unshare fallback) and the NEXT refresh still succeeds", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8f2m2-"));
+  root = tmpDir("hw-t8f2m2-");
   try {
     const i = assetsIn({ cleanup: { audit: undefined, podmanUnshare: undefined } });
     const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
@@ -594,7 +595,7 @@ test("T8fix2 m2: a stuck .old-<name>- aside is best-effort (audited + the unshar
 // the fs seam is injectable: the foreign-owner row above needs chown, everything else
 // runs through realFsAssets - a fake seam variant pins the uid check itself.
 test("T8: a fake fs seam with a foreign-uid stat refuses the token (the uid check runs through the seam)", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t8-seam-"));
+  root = tmpDir("hw-t8-seam-");
   try {
     const i = assetsIn();
     const real = realFsAssets();
@@ -623,7 +624,7 @@ const mkPersonas = (agent: string): void => {
 };
 
 test("[lc40] T4: the SOLO home is unchanged by the profile split: no agents dir, no herdr-team symlink, packages = [bridge, ollama]", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4-solo-"));
+  root = tmpDir("hw-t4-solo-");
   try {
     const i = assetsIn();
     const r = await ensureAgentHome(i, fs);
@@ -638,7 +639,7 @@ test("[lc40] T4: the SOLO home is unchanged by the profile split: no agents dir,
 });
 
 test("[lc40] T4: the TEAM home - packages [bridge, ollama, intercom], the persona copy with every decoy skipped, the herdr-team symlink byte-exact, sessions/.claude kept", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4-team-"));
+  root = tmpDir("hw-t4-team-");
   try {
     const i = assetsIn({ team: true });
     mkPersonas(i.creds.piAgentFrom);
@@ -666,7 +667,7 @@ test("[lc40] T4: the TEAM home - packages [bridge, ollama, intercom], the person
 });
 
 test("[lc40] T4: the persona copy skips every decoy - name regex, a symlink, a FIFO, a group-writable file, a foreign-uid file, 65 KiB, the 33rd file", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4-decoys-"));
+  root = tmpDir("hw-t4-decoys-");
   try {
     const i = assetsIn({ team: true });
     const agents = join(i.creds.piAgentFrom, "agents");
@@ -708,7 +709,7 @@ test("[lc40] T4: the persona copy skips every decoy - name regex, a symlink, a F
 });
 
 test("[lc40] T4: a TEAM home with zero valid personas fails closed (decision 6): a missing or symlinked agents/ source refuses, nothing is created", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4-zero-"));
+  root = tmpDir("hw-t4-zero-");
   try {
     const i = assetsIn({ team: true });
     // missing agents/ dir
@@ -742,7 +743,7 @@ test("[lc40] T4: a TEAM home with zero valid personas fails closed (decision 6):
 // --- [lc40] secrev final m1: the persona copy is fd-based; the SOURCE DIR is checked ---
 
 test("[secrev m1] a group/world-writable or foreign-uid <piAgentFrom>/agents dir = zero personas: {ok:false}, nothing created", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4m1-dir-"));
+  root = tmpDir("hw-t4m1-dir-");
   try {
     const mk = (mode: number): AssetsIn => {
       const i = assetsIn({ team: true, name: `s-dirmode-${mode.toString(8)}` }); // distinct names: the control's artifacts must not trip the "nothing created" rows
@@ -774,7 +775,7 @@ test("[secrev m1] a group/world-writable or foreign-uid <piAgentFrom>/agents dir
 });
 
 test("[secrev m1] a persona SWAPPED for a symlink after the dirent scan is skipped (the fd-based read refuses): the target's bytes never land in the home", async () => {
-  root = mkdtempSync(join(tmpdir(), "hw-t4m1-swap-"));
+  root = tmpDir("hw-t4m1-swap-");
   try {
     const i = assetsIn({ team: true });
     mkPersonas(i.creds.piAgentFrom);

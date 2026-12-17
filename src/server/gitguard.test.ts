@@ -1,6 +1,7 @@
 // The .git/config hash guard ([lc35] T4-fix m3): the START/STOP pair. The baseline is
 // compared FIRST at START (a mismatch never re-baselines); only a session without a
 // stored hash records one; at STOP any byte difference is a tamper.
+import { tmpDir } from "./testtmp.ts";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -49,7 +50,7 @@ const mkRepo = (h: string): string => {
 };
 
 test("START: no stored hash records a baseline; a stored hash is compared FIRST and never re-baselined", async () => {
-  const h = mkdtempSync(join(tmpdir(), "hw-guard-"));
+  const h = tmpDir("hw-guard-");
   try {
     const fs = realFs();
     const d = mkRepo(h);
@@ -75,7 +76,7 @@ test("START: no stored hash records a baseline; a stored hash is compared FIRST 
 });
 
 test("STOP: the hash must match; the scan runs even with an unchanged config", async () => {
-  const h = mkdtempSync(join(tmpdir(), "hw-guard-"));
+  const h = tmpDir("hw-guard-");
   try {
     const fs = realFs();
     const d = mkRepo(h);
@@ -99,7 +100,7 @@ test("STOP: the hash must match; the scan runs even with an unchanged config", a
 });
 
 test("T17-fix2 N1: a planted FIFO or symlink at .git/config, .git/hooks/x, .git/modules/m/config returns TAMPER within 1 s (the fd-based reads never wedge)", { timeout: 5000 }, async () => {
-  const h = mkdtempSync(join(tmpdir(), "hw-n1-"));
+  const h = tmpDir("hw-n1-");
   try {
     const fs = realFs();
     const d = mkRepo(h);
@@ -135,7 +136,7 @@ test("T17-fix2 N1: a planted FIFO or symlink at .git/config, .git/hooks/x, .git/
 });
 
 test("A3/secrev: gitIno catches the mv+git-init bypass; a created-during-run repo passes only allowlist keys; submodules refused",{ skip: !gitOk && "no git" }, async () => {
-  const h = mkdtempSync(join(tmpdir(), "hw-guard3-"));
+  const h = tmpDir("hw-guard3-");
   try {
     const fs = realFs();
     const d = mkRepo(h);
@@ -197,7 +198,7 @@ test("A3/secrev: gitIno catches the mv+git-init bypass; a created-during-run rep
 });
 
 test("A3-fix2 M1: a hadGit:false entry is never re-baselined at the next START; a container-created repo is scanned with the writable allowlist", { skip: !gitOk && "no git" }, async () => {
-  const h = mkdtempSync(join(tmpdir(), "hw-guard4-"));
+  const h = tmpDir("hw-guard4-");
   try {
     const fs = realFs();
     const d = join(h, "proj");

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Installs the quota guard and the usage exporter as pi extensions for THIS user (no sudo, idempotent, never
-# touches anything it did not create). The OWNER runs it; a test only ever runs it with HOME = a temp dir.
+# Installs the quota guard, the usage exporter and the budget guard as pi extensions for THIS user (no sudo,
+# idempotent, never touches anything it did not create). The OWNER runs it; a test only ever runs it with
+# HOME = a temp dir.
 #   ~/.pi/agent/extensions/quota-guard/   index.ts + a COPY of the tree the guard imports (src/shared, deploy/lib,
 #                                         deploy/quota-guard) with paths.ts BAKED with four ABSOLUTE paths
 #                                         (claude, ollama, radius, settings)
 #   ~/.pi/agent/extensions/usage-export/  index.ts + a COPY of the exporter tree with its path baked
+#   ~/.pi/agent/extensions/budget-guard/  index.ts + a COPY of the budget guard's tree with the state file path
+#                                         baked (budget-state.json next to the claude usage file)
 # Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi
 # loads or disable the guard's input. The old usage-export.ts symlink into THIS repo is removed (the new directory
 # replaces it); any other usage-export.ts is refused. Running pis must be restarted (or /reload) to load it.
@@ -43,6 +46,7 @@ check_path() { # name path
 ext="$home/.pi/agent/extensions"
 qg="$ext/quota-guard"
 ue="$ext/usage-export"
+bg="$ext/budget-guard"
 oldlink="$ext/usage-export.ts"
 marker=".herdr-webui-installed"
 repo_exp="$repo/deploy/pi-extension/usage-export.ts"
@@ -67,14 +71,15 @@ fi
 check_path "claudeUsageFile" "$claude"
 ollama="$(dirname "$claude")/ollama-usage.json"
 radius="$(dirname "$claude")/radius-usage.json"
+budget_state="$(dirname "$claude")/budget-state.json"
 settings="$(dirname "$cfg")/settings.json"
-for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings"; do check_path "a path" "$p"; done
+for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings" "$budget_state"; do check_path "a path" "$p"; done
 
-sources=(src/shared/quotaguard.ts src/shared/usage.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts)
+sources=(src/shared/quotaguard.ts src/shared/usage.ts src/shared/budgets.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts deploy/budget-guard/budget-guard.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced
-for d in "$qg" "$ue"; do
+for d in "$qg" "$ue" "$bg"; do
   if [ -e "$d" ] || [ -L "$d" ]; then
     { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/$marker" ] && [ ! -L "$d/$marker" ]; } || die "$d exists and was not installed by this script (no $marker file): not replacing it"
   fi
@@ -99,7 +104,7 @@ trap 'if [ "$keep_stage" = 0 ]; then rm -rf "$stage"; fi' EXIT
 [ "$(stat -c %d "$stage")" = "$(stat -c %d "$ext/.")" ] || die "$ext and the staging area $stage are on different filesystems: refusing (a move between them is not atomic). Make extensions/ a plain directory of the same filesystem as ~/.pi/agent, or move it there"
 
 # ---- swap state and rollback (defined BEFORE the signal trap that uses them): old dirs are MOVED ASIDE into the stage, never deleted first
-old_q="$stage/old-q"; old_u="$stage/old-u"; new_q=0; new_u=0
+old_q="$stage/old-q"; old_u="$stage/old-u"; old_b="$stage/old-b"; new_q=0; new_u=0; new_b=0
 rollback() {
   local ok=1
   if [ -d "$old_q" ]; then
@@ -110,6 +115,10 @@ rollback() {
     rm -rf "$ue"
     mv "$old_u" "$ue" || { ok=0; echo "quota-guard install: could not restore $ue from $old_u" >&2; }
   elif [ "$new_u" = 1 ]; then rm -rf "$ue"; fi
+  if [ -d "$old_b" ]; then
+    rm -rf "$bg"
+    mv "$old_b" "$bg" || { ok=0; echo "quota-guard install: could not restore $bg from $old_b" >&2; }
+  elif [ "$new_b" = 1 ]; then rm -rf "$bg"; fi
   if [ "$ok" = 1 ]; then keep_stage=0; fi # a failed restore keeps the stage (and the old dirs in it) for the owner
 }
 abort() { rollback; die "$1 failed: the previous installation was put back"; }
@@ -143,8 +152,18 @@ bake "$u/index.ts" "// herdr-webui usage exporter (installed by deploy/quota-gua
 export { default } from \"./deploy/pi-extension/usage-export.ts\";
 "
 printf 'herdr-webui usage exporter (installed by deploy/quota-guard/install.sh)\n' > "$u/$marker"
-find "$q" "$u" -type d -exec chmod 755 {} +
-find "$q" "$u" -type f -exec chmod 644 {} +
+# ---- the budget guard
+b="$stage/b"
+for f in src/shared/budgets.ts deploy/lib/readbounded.ts deploy/budget-guard/budget-guard.ts; do copy "$f" "$b"; done
+bake "$b/deploy/budget-guard/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute state file this installation reads
+export const PATHS = { state: \"$budget_state\" } as const;
+"
+bake "$b/index.ts" "// herdr-webui budget guard (installed by deploy/quota-guard/install.sh)
+export { default } from \"./deploy/budget-guard/budget-guard.ts\";
+"
+printf 'herdr-webui budget guard (installed by deploy/quota-guard/install.sh)\n' > "$b/$marker"
+find "$q" "$u" "$b" -type d -exec chmod 755 {} +
+find "$q" "$u" "$b" -type f -exec chmod 644 {} +
 
 # ---- the staged entries must load, and register the events that matter, before anything is swapped
 load_check() { # entry, expected event
@@ -159,16 +178,20 @@ import(pathToFileURL(process.argv[1]).href).then((m) => {
 }
 load_check "$q/index.ts" turn_start || die "nothing was changed"
 load_check "$u/index.ts" after_provider_response || die "nothing was changed"
+load_check "$b/index.ts" turn_start || die "nothing was changed"
 
 # ---- swap in: the new ones renamed in; any failure or interrupt puts the old ones back
 keep_stage=1 # from the first mv to the last step the old dirs live in the stage: never delete it before the swap is complete
 if [ -d "$qg" ]; then mv "$qg" "$old_q" || abort "moving the old guard aside"; fi
 if [ -d "$ue" ]; then mv "$ue" "$old_u" || abort "moving the old exporter aside"; fi
+if [ -d "$bg" ]; then mv "$bg" "$old_b" || abort "moving the old budget guard aside"; fi
 mv "$q" "$qg" || abort "installing the guard"; new_q=1
 mv "$u" "$ue" || abort "installing the exporter"; new_u=1
+mv "$b" "$bg" || abort "installing the budget guard"; new_b=1
 # the entries must load from their FINAL place too (under the real parent package.json), or everything is put back
 load_check "$qg/index.ts" turn_start || abort "loading the installed guard"
 load_check "$ue/index.ts" after_provider_response || abort "loading the installed exporter"
+load_check "$bg/index.ts" turn_start || abort "loading the installed budget guard"
 # the old symlink goes LAST, and only if it still is the symlink to this repo's exporter right now
 removed_link=0
 if [ -L "$oldlink" ]; then
@@ -181,9 +204,12 @@ trap - INT TERM
 
 echo "installed the guard    : $qg"
 echo "installed the exporter : $ue$([ "$removed_link" = 1 ] && echo " (replaced the symlink $oldlink)")"
+echo "installed the budget guard : $bg"
 echo "config file used       : $cfg"
 echo "exporter writes / guard reads : $claude"
 echo "guard reads (server writes)   : $ollama"
 echo "guard reads (server writes)   : $radius"
 echo "guard reads (web settings)    : $settings"
-echo "restart running pis (or /reload) to load it"
+echo "budget guard reads (server writes) : $budget_state"
+echo "monthly limits are set in Settings > Quota > Monthly limits"
+echo "restart running pis (or /reload) to load it (the budget guard only works in a restarted pi)"

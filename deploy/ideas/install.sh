@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Installs the herdr-ideas command and its pi skill for THIS user (no sudo, idempotent, never touches anything it did not create):
+# Installs the herdr-ideas command and its pi skill for THIS user (no sudo, idempotent, never touches anything it did not create),
+# then calls deploy/queue/install.sh for the herdr-queue command (ONE wizard step, TWO commands):
 #   ~/.local/share/herdr-webui/ideas-cli/   the program: a COPY of the tree it imports (src/shared/ideas.ts, src/server/ideasfile.ts, src/server/ids.ts, deploy/ideas/herdr-ideas.ts)
 #                                           plus dir.ts with the ABSOLUTE data dir baked in and a package.json {"type":"module"}
 #   ~/.pi/agent/skills/herdr-ideas/         SKILL.md (running pis must be restarted to load it)
 #   ~/.local/bin/herdr-ideas                the wrapper: `exec '<absolute node>' '<absolute program>' "$@"`
 #   ~/.local/share/herdr-webui/ideas/       the data dir (mode 0700), the same dir the web app uses
+#   (the queue step adds ~/.local/share/herdr-webui/queue-cli, skills/herdr-queue, bin/herdr-queue, the queue data dir)
 # Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi loads.
 # It refuses (exit 1, naming what it found, changing nothing) to replace a wrapper without our marker line, or a program or skill dir without our marker file.
 set -euo pipefail
@@ -40,7 +42,7 @@ done
 "$node_bin" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' \
   || die "Node >= 22.18 is required (the command runs .ts directly), found $("$node_bin" -p process.versions.node 2>/dev/null || echo unknown)"
 
-sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md)
+sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md deploy/queue/install.sh deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/shared/queue.ts src/server/queuefile.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced
@@ -103,3 +105,9 @@ echo "installed the program : $prog"
 echo "installed the skill   : $skill (restart running pis to load it)"
 echo "installed the wrapper : $wrapper (node: $node_bin)"
 echo "data dir (0700)       : $data"
+
+# ---- the queue command, as the LAST action: its failure fails the whole installer
+if ! bash "$repo/deploy/queue/install.sh"; then
+  echo "herdr-ideas install: the herdr-queue installer failed" >&2
+  exit 1
+fi

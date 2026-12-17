@@ -1,6 +1,7 @@
 // [lc35] T12 rows: the proxy over a REAL unix socket with an injected resolve/connect
 // (an echo upstream), the own() set and FAKE TIMERS (the slowloris + idle rows). Every
 // row fails on the pre-T12 code (the module does not exist). npm test never runs podman.
+import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { connect as netConnect, createServer, type Server, type Socket as TcpSocket } from "node:net";
@@ -11,7 +12,7 @@ import { createProxy, parseClientHello, type ProxyDeps, type ProxyLimits } from 
 import type { AllowEntry } from "./containersconfig.ts";
 import { ownAddresses } from "./netallow.ts";
 
-const root = mkdtempSync(join(tmpdir(), "hw-t12-"));
+const root = tmpDir("hw-t12-");
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const entry = (host: string, ports: number[] = [443], allowPrivate = false, proto: "tls" | "ssh" = "tls"): AllowEntry => ({ host, ports, allowPrivate, proto });

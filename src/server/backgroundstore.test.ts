@@ -2,6 +2,7 @@
 // <home>/.local/share/herdr-webui/backgrounds, directory rules like the ideas store, ONE
 // synchronous write section, GC of unreferenced orphans and leftover temps. Every path is
 // built from a validated 16-hex v; nothing client-controlled ever reaches the disk.
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,7 +16,7 @@ import { jpeg } from "./jpegfixture.ts";
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-bgstore-"));
+  const d = tmpDir("hw-bgstore-");
   homes.push(d);
   return d;
 };
@@ -89,7 +90,7 @@ test("the dir itself replaced by a symlink or loosened: put answers failed", () 
   const s = store(h);
   const bytes = jpeg({ sof: { w: 96, h: 96 } });
   assert.equal(s.put(bytes, vOf(bytes)), "ok", "the first put creates the dir");
-  const real = mkdtempSync(join(tmpdir(), "hw-bg-real-"));
+  const real = tmpDir("hw-bg-real-");
   rmSync(backgroundsDir(h), { recursive: true });
   symlinkSync(real, backgroundsDir(h));
   assert.equal(s.put(jpeg({ sof: { w: 200, h: 100 } }), vOf(jpeg({ sof: { w: 200, h: 100 } }))), "failed", "the dir is a symlink");

@@ -1,5 +1,6 @@
 // teamPreflight: everything that can be foreseen about the project BEFORE the session exists
 // (start team spec, B5a). Its output is a fixed token only; git text never reaches it.
+import { tmpDir as trackedTmp } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { teamPreflight } from "./teampreflight.ts";
@@ -142,7 +143,7 @@ import { execSync as run, execFileSync } from "node:child_process"; // eslint-di
 
 const TMP: string[] = [];
 after(() => { for (const d of TMP) rmSync(d, { recursive: true, force: true }); });
-const tmpDir = (): string => { const d = mkdtempSync(join(tmpdir(), "hw-gitfix-")); TMP.push(d); return d; };
+const tmpDir = (): string => { const d = trackedTmp("hw-gitfix-"); TMP.push(d); return d; };
 const uid = (): number => process.getuid?.() ?? 1000;
 const envOf = (path: string): NodeJS.ProcessEnv => ({ HOME: "/home/u", PATH: path, HERDR_BIN: "/herdr" });
 const noSeam = (dir: string, env: NodeJS.ProcessEnv) =>

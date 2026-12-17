@@ -14,6 +14,7 @@
 - [Replying to agents](Replying-to-agents.md)
 - [New sessions and teams](New-sessions-and-teams.md)
 - [Ideas](Ideas.md)
+- [Worker queue](Worker-queue.md)
 
 **Stay informed**
 
@@ -21,6 +22,7 @@
 - [Diagnostics](Diagnostics.md)
 - [Notifications and activity](Notifications-and-activity.md)
 - [Work timeline](Work-timeline.md)
+- [Spend limits](Spend-limits.md)
 
 **Personalize**
 

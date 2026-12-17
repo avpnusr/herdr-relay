@@ -2,6 +2,7 @@
 // temp dirs (never the real ~/.pi); the hostile suite uses a real mkfifo and real
 // symlinks with short timeouts. Fake seams only where the plan asks: uid, realpath,
 // walk cap, read byte counting, a failing walk.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -33,7 +34,7 @@ const write = (root: string, rel: string, lines: string[], newline = true): stri
   return p;
 };
 const tmp = async (fn: (root: string) => Promise<void>): Promise<void> => {
-  const root = mkdtempSync(join(tmpdir(), "usagetoday-"));
+  const root = tmpDir("usagetoday-");
   clock.t = Date.now();
   try {
     await fn(root);
@@ -214,7 +215,7 @@ test("the local day changing resets everything: the file is fully read again, no
 });
 
 test("hostile: symlinks (file and folder), a FIFO at depth 4 and another uid are refused without hanging, each with its positive control", async () => {
-  const sibling = mkdtempSync(join(tmpdir(), "usagetoday-t-"));
+  const sibling = tmpDir("usagetoday-t-");
   await tmp(async (root) => {
     try {
       const target = write(sibling, "tgt.jsonl", [headerLine("/evil", NOW.mid), replyLine(noon(NOW.mid), 5)]); // outside the root on purpose

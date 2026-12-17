@@ -1,4 +1,5 @@
 // The deploy script installs the bundled personas (the ten roles of the full team) into the user's pi agents dir: 0644, each only when absent (a user's edits survive), nothing else there is touched.
+import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -20,7 +21,7 @@ test("the bundle holds every persona the full team names (a missing one makes `u
 });
 
 test("deploy installs every bundled persona 0644 when absent, keeps an edited one, never overwrites", () => {
-  const home = mkdtempSync(join(tmpdir(), "deploy-home-"));
+  const home = tmpDir("deploy-home-");
   try {
     const agents = join(home, ".pi", "agent", "agents");
     mkdirSync(agents, { recursive: true });
@@ -47,7 +48,7 @@ test("deploy installs every bundled persona 0644 when absent, keeps an edited on
 });
 
 test("deploy creates the agents dir when it does not exist yet, never group-writable (the persona trust walk refuses those), even under umask 0002", () => {
-  const home = mkdtempSync(join(tmpdir(), "deploy-home-"));
+  const home = tmpDir("deploy-home-");
   try {
     execFileSync("bash", ["-c", `umask 0002; exec bash "${script}" "${join(home, "dest")}"`], { env: { PATH: process.env.PATH ?? "", HOME: home }, stdio: "pipe" });
     for (const f of BUNDLED) assert.ok(existsSync(join(home, ".pi", "agent", "agents", f)), `${f} installed`);
@@ -58,7 +59,7 @@ test("deploy creates the agents dir when it does not exist yet, never group-writ
 });
 
 test("deploy leaves a (dangling) symlink at the persona path alone", () => {
-  const home = mkdtempSync(join(tmpdir(), "deploy-home-"));
+  const home = tmpDir("deploy-home-");
   try {
     const agents = join(home, ".pi", "agent", "agents");
     mkdirSync(agents, { recursive: true });

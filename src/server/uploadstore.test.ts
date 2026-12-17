@@ -3,6 +3,7 @@
 // synchronous section: sweep (temps > 10 min, files > 7 days), mtime refresh on a
 // re-upload, cap 64 with the 15-minute no-evict rule. Fake clock throughout; every
 // age row sets mtimes with utimesSync relative to the injected now (the pitfall).
+import { tmpDir } from "./testtmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { UPLOAD_GC_AGE_MS, UPLOAD_KEEP_MS, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, U
 
 const homes: string[] = [];
 const home = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-upstore-"));
+  const d = tmpDir("hw-upstore-");
   homes.push(d);
   return d;
 };
@@ -169,7 +170,7 @@ test("the cap: the oldest file older than 15 minutes is evicted; only-young answ
 });
 
 test("refusals: symlinked dir, loose dir, uploads-is-a-file, symlink/FIFO/dir at the name - never followed, never blocking", () => {
-  const outside = mkdtempSync(join(tmpdir(), "hw-up-out-"));
+  const outside = tmpDir("hw-up-out-");
   // the dir replaced by a symlink
   const h1 = home();
   mkdirSync(uploadsDir(h1), { recursive: true, mode: 0o700 });

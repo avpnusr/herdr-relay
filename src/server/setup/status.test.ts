@@ -1,6 +1,7 @@
 // [lc41] T7: the status command. READ-ONLY (the HOME hash identical row), the feature
 // verdicts, the staged build, the node-path/extension warnings, the claude risk line,
 // and the manual items split.
+import { tmpDir } from "../testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -30,7 +31,7 @@ const installJson = (features: Record<string, { installedAt: string; fingerprint
   ({ kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ v: 1, installedAt: "2026-12-11T19:00:00Z", updatedAt: "2026-12-11T19:00:00Z", repoCommit: "0123456789abcdef0123456789abcdef01234567", prevCommit: null, remoteUrl: "https://github.com/x/y.git", features }) });
 
 test("read-only: the HOME tree hash is identical", async () => {
-  const tmp = mkdtempSync(join(tmpdir(), "hw-status-"));
+  const tmp = tmpDir("hw-status-");
   try {
     const { ctx } = mkCtx({ entries: { "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: "2026-12-11T19:00:00Z", fingerprint: { tokenFp: "abcd1234" } } }) } });
     // the status reads through ctx.fs (the memFs): the read-only row proves the REAL home never changes
@@ -67,12 +68,13 @@ test("stale vs ok vs missing artifact vs staged", async () => {
   assert.ok(r2.warnings.some((w) => w.includes("missing artifact")), "the missing marker is reported");
   // an adopted (null) fingerprint: reinstall once
   const quotaSources: Record<string, FakeEntry> = Object.fromEntries([
-    "src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts",
+    "src/shared/quotaguard.ts", "src/shared/usage.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts", "deploy/budget-guard/budget-guard.ts",
   ].map((rel) => [`/home/u/dev/herdr-webui/${rel}`, { kind: "file", mode: 0o644, uid: 1000, content: "src" }]));
   const { ctx: c3 } = mkCtx({ entries: {
     "/home/u/.config/herdr-webui/install.json": installJson({ quota: { installedAt: "2026-12-11T19:00:00Z", fingerprint: { sources: null } } }),
     "/home/u/.pi/agent/extensions/quota-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
     "/home/u/.pi/agent/extensions/usage-export/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.pi/agent/extensions/budget-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
     ...quotaSources,
   } });
   const r3 = await runStatus(c3);

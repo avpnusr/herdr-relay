@@ -1,5 +1,6 @@
 // snooze and quietHours settings.put through the real server + fixture (snooze spec, N1):
 // the puts, the audit vocabulary, the logout-all clear and the test notification's independence.
+import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -63,7 +64,7 @@ test("logout-all clears the snooze (audited) and keeps quiet hours; a failing st
 
   // a failing writer at the logout: FAIL CLOSED (security review M1) - the memory is
   // CLEARED and the failure audited; the disk catches up on the drain retry
-  const dir = mkdtempSync(join(tmpdir(), "hw-snooze-"));
+  const dir = tmpDir("hw-snooze-");
   try {
     let writesFail = false;
     const settings: SettingsStore = createSettingsStore({

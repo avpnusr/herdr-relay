@@ -32,7 +32,7 @@ test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
   assert.equal(sections.length, 7);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 14);
+  assert.equal(all.length, 15); // [lc55] + usage/budgets
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
   assert.deepEqual([...placed].sort(), sections.flatMap((s) => s.rows.map((r) => r.id)).sort());
   assert.equal(new Set(placed).size, placed.length, "no row twice");
@@ -46,7 +46,7 @@ test("the quota tab holds the readouts and the two quota rows; the alerts tab ke
   assert.equal(rowTab("notifications", "push"), "alerts");
   const q = layoutTab("quota", sections);
   assert.deepEqual(q.map((s) => s.id), ["usage"]);
-  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["meters", "today", "usage-alert", "quota-guard"]);
+  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["meters", "today", "budgets", "usage-alert", "quota-guard"]);
   const a = layoutTab("alerts", sections);
   assert.deepEqual(a.map((s) => s.id), ["notifications"]);
   assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet"], "Alerts, Snooze, Wait before alerting, Quiet hours");

@@ -2,6 +2,7 @@
 // files in temp dirs: the real key file is NEVER read and radius.pi.dev is NEVER called.
 // The key in every fixture is the FAKE value below. Scripted times are exact: the poller
 // is driven by tick(), the clock only moves when a test moves it.
+import { tmpDir } from "./testtmp.ts";
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +20,7 @@ const HOUR = 60 * MIN;
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-rp-"));
+  const d = tmpDir("hw-rp-");
   dirs.push(d);
   return d;
 };

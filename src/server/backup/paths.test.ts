@@ -1,3 +1,4 @@
+import { tmpDir } from "../testtmp.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 
 const dirs: string[] = [];
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-paths-"));
+  const d = tmpDir("hw-paths-");
   dirs.push(d);
   return d;
 };

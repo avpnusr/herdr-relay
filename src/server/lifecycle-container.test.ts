@@ -5,6 +5,7 @@
 // before the existing dir cleanup, and the host path with `containers: undefined` is
 // unchanged (the GUARD row, against a committed argv snapshot recorded through
 // fakesystemd + fakeherdr).
+import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -648,7 +649,7 @@ test("T7fix M1d (a REGRESSION row: passes on 7687880 too - coverage, not fix evi
 // --- the GUARD row: the host path with containers UNDEFINED, byte for byte --------------------------
 
 test("GUARD T7: with containers undefined a new/stop/start/stop/delete sequence produces the recorded argv log (host byte for byte)", async () => {
-  const root = mkdtempSync(join(tmpdir(), "hw-t7-guard-"));
+  const root = tmpDir("hw-t7-guard-");
   try {
     mkdirSync(join(root, "bin"), { recursive: true });
     mkdirSync(join(root, "cfg", "herdr-webui"), { recursive: true });
@@ -761,7 +762,7 @@ test("BUG #6: the container ping carries the REACH env (XDG_CONFIG_HOME = the re
   const { mkdtempSync, mkdirSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join: j } = await import("node:path");
-  const dd = mkdtempSync(j(tmpdir(), "hw-b6-"));
+  const dd = tmpDir("hw-b6-");
   setReachDataDir(dd);
   const reachRoot = j(dd, "r", "abcd1234");
   const sock = j(reachRoot, "herdr", "sessions", "sess-a", "herdr.sock");
@@ -784,7 +785,7 @@ test("[lc40] T6 (a): team + container happy: progress to done, begin team: roles
   // [reviewer 2] a REAL project dir holding .herdr-team/state.json: a real teamPreflight
   // would answer state_exists DETERMINISTICALLY (the lstat/git half never runs for a
   // container team) - the row reaching done is the proof
-  const proj = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  const proj = tmpDir("hw-t6-pref-");
   try {
     mkdirSync(join(proj, ".herdr-team"), { recursive: true });
     writeFileSync(join(proj, ".herdr-team", "state.json"), "{}");
@@ -822,7 +823,7 @@ test("[lc51] a CONTAINER team with a models deviation refuses model AFTER prepar
   assert.equal(g.spawnCalls.length, 0, "nothing spawned");
   // a container request whose only model equals the default is stripped by prepare: NOT refused
   const gDef = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls, prepareModels: (m) => Object.fromEntries(Object.entries(m).filter(([, v]) => v !== "vendor/custom-1")) }) });
-  const proj = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  const proj = tmpDir("hw-t6-pref-");
   try {
     mkdirSync(join(proj, ".herdr-team"), { recursive: true });
     writeFileSync(join(proj, ".herdr-team", "state.json"), "{}");
@@ -836,7 +837,7 @@ test("[lc51] a CONTAINER team with a models deviation refuses model AFTER prepar
   assert.deepEqual(gDef.teamFake!.calls.filter((c) => c[0] === "take").length, 1);
   // positive control: the same request WITHOUT models still works, the runner call is unchanged
   const g2 = mk({ runtime: (calls) => makeRuntime({ calls, execTeamResult: "ok" }), team: (calls) => makeTeamSvc({ calls }) });
-  const proj2 = mkdtempSync(join(tmpdir(), "hw-t6-pref-"));
+  const proj2 = tmpDir("hw-t6-pref-");
   try {
     mkdirSync(join(proj2, ".herdr-team"), { recursive: true });
     writeFileSync(join(proj2, ".herdr-team", "state.json"), "{}");

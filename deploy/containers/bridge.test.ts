@@ -1,5 +1,6 @@
 // deploy/containers: bridge.sh + bridge-lock.mjs ([lc35] T15, [lc40] T2: ONE tree for pi-claude-bridge + pi-intercom + pi-ollama-cloud).
 // Nothing here touches the network: bridge.sh runs with a stub npm and HOME/--data-dir in a temp dir.
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -16,7 +17,7 @@ const which = (n: string): string => {
   for (const d of ["/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin"]) if (existsSync(join(d, n))) return join(d, n);
   throw new Error(`${n} not found`);
 };
-const mk = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
+const mk = (prefix: string): string => tmpDir(prefix);
 const put = (file: string, text: string, mode = 0o755): void => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, mode); };
 
 /** a lock entry the way npm writes a registry package: a tarball URL on the public registry and an integrity hash */

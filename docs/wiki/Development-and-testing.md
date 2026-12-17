@@ -124,7 +124,7 @@ For the background pictures set `DOCS_BG_PICTURE=<path to a JPEG>`; the file is 
 | `src/server/` | the service: HTTP and WebSocket, login, the herdr client, the session lifecycle, push, usage, the container runtime and proxy |
 | `src/shared/` | code used by both server and browser (the container reasons, the activity vocabulary, settings rules) |
 | `web/src/` | the Preact client; `web/` also holds the Vite config and the static files |
-| `deploy/` | the systemd unit, `install.sh`, the Caddy example, the quota guard and `herdr-ideas` installers, and `deploy/containers/` (image, signing agent, bridge) |
+| `deploy/` | the systemd unit, `install.sh`, the Caddy example, the quota guard, `herdr-ideas` and `herdr-queue` installers, and `deploy/containers/` (image, signing agent, bridge) |
 | `tests/e2e/`, `tests/integration/` | the browser and container tests |
 | `docs/` | the guides and design notes; `docs/wiki/` is the source of this wiki, `docs/screenshots/` its pictures |
 | `scripts/` | helper scripts (screenshots, probes, the wiki tool) |

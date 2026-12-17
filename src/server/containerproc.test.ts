@@ -1,6 +1,7 @@
 // [lc35] T9a rows: the pure parsers over TEMP /proc trees (the ProcFs seam maps the
 // /proc and /sys/fs/cgroup paths onto a temp fixture tree). Every row fails on the
 // pre-T9a code (the module does not exist).
+import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ const socketFd = (root: string, pid: string, ino: string) => {
 };
 
 test("T9a resolveInit: every identity fact must match; any mismatch or missing field is undefined", async () => {
-  const root = mkdtempSync(join(tmpdir(), "hw-t9a-"));
+  const root = tmpDir("hw-t9a-");
   try {
     const expect = { name: "sess-a", instance: "abc12345", sessionDirSource: "/dd/container-sessions/sess-a/cfg/herdr/sessions/sess-a" };
     const base: InspectInfo = {
@@ -65,7 +66,7 @@ test("T9a resolveInit: every identity fact must match; any mismatch or missing f
 });
 
 test("T9a containerOwns: exactly one listening inode of the IN-CONTAINER path, held by a scope pid - every deviation is false", async () => {
-  const root = mkdtempSync(join(tmpdir(), "hw-t9a-owns-"));
+  const root = tmpDir("hw-t9a-owns-");
   try {
     const init = { pid: 4321, scope: "/user.slice/user-1000.slice/user@1000.service/app.slice/libpod-abc.scope" };
     const sock = "/cfg/herdr/sessions/sess-a/herdr.sock";
@@ -234,7 +235,7 @@ test("T17-fix2 BUG #1: the REAL procfs reads return non-empty text (st_size is 0
   // a refusal THROWS, never '' (an empty read would silently mismatch)
   await assert.rejects(pf.readFile("/proc/self/enoent-not-here"), "ENOENT throws");
   // the container-writable path keeps the st.size fd read: a planted FIFO refuses (empty), never blocks
-  const h = mkdtempSync(join(tmpdir(), "hw-proc-"));
+  const h = tmpDir("hw-proc-");
   try {
     const { execFileSync } = await import("node:child_process");
     const { realFsSeam } = await import("./containerseams.ts");

@@ -1,3 +1,4 @@
+import { tmpDir } from "../testtmp.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -79,7 +80,7 @@ async function startServer(state: Record<string, unknown>, path = sockPath()) {
 }
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "herdr-sock-"));
+  dir = tmpDir("herdr-sock-");
   // ONE config-root rule everywhere (fix round 3): XDG_CONFIG_HOME absolute+set wins,
   // so the sockets live under it; HOME stays different on purpose (like the e2e)
   mkdirSync(join(dir, "cfg", "herdr-webui"), { recursive: true });

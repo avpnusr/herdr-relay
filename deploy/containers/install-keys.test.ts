@@ -1,6 +1,7 @@
 // deploy/containers/make-keys.sh and install-keys.sh against a TEMP root only ([lc35] T14). The owner's real home, ~/.ssh and the real
 // systemctl are never reachable: PATH holds ONLY a stub dir (a stub systemctl that logs its argv, plus symlinks to the few real tools the
 // scripts need), HOME and every directory lie inside the temp dir. Keys are throwaway (ssh-keygen into the temp dir).
+import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -24,7 +25,7 @@ interface Setup {
   cleanup(): void;
 }
 function setup(): Setup {
-  const root = mkdtempSync(join(tmpdir(), "hw-keys-"));
+  const root = tmpDir("hw-keys-");
   const home = join(root, "home");
   mkdirSync(home);
   const stub = join(root, "stub");

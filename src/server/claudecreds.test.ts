@@ -3,6 +3,7 @@
 // credentials are NEVER touched here. Security assertions: a failure result never carries file
 // content, the file's bytes/mtime/mode are unchanged after every read, and the module source
 // has no catch binding, no console, no env access, no refresh-token mention.
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -17,7 +18,7 @@ const NOW = 1_767_174_000_000;
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => {
-  const d = mkdtempSync(join(tmpdir(), "hw-creds-"));
+  const d = tmpDir("hw-creds-");
   dirs.push(d);
   return d;
 };

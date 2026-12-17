@@ -1,3 +1,4 @@
+import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -138,7 +139,7 @@ test("config: the LAN setup behind a Caddy proxy on another machine", () => {
 });
 
 test("loadConfig: reads a file; missing or invalid files give a clear error without echoing content", () => {
-  const dir = mkdtempSync(join(tmpdir(), "hw-config-"));
+  const dir = tmpDir("hw-config-");
   dirs.push(dir);
   const file = join(dir, "config.json");
   assert.throws(() => loadConfig(file, "/h"), /config file .*config\.json/);

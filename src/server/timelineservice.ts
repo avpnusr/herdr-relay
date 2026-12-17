@@ -15,7 +15,10 @@ export interface TimelineServiceDeps {
   build?: (snap: ScanSnapshot, range: TimelineRange, now: number, rows: Rows) => TimelineAnswer;
 }
 
-export function createTimelineService(o: TimelineServiceDeps): { get(range: TimelineRange): Promise<TimelineAnswer> } {
+export const WARM_READING_MS = 5_100; // just past the scanner's 5 s cache: the next round of a cold read
+export const WARM_IDLE_MS = 60_000; // caught up: only the appended bytes are read
+
+export function createTimelineService(o: TimelineServiceDeps): { get(range: TimelineRange): Promise<TimelineAnswer>; warm(idleMs?: number, readingMs?: number): () => void } {
   const scanner = createTimelineScanner({ root: o.root, ...(o.seams !== undefined ? { seams: o.seams } : {}), ...(o.now !== undefined ? { now: o.now } : {}) });
   const now = o.now ?? Date.now;
   const build = o.build ?? buildAnswer;
@@ -28,6 +31,21 @@ export function createTimelineService(o: TimelineServiceDeps): { get(range: Time
   };
   const memo = new Map<TimelineRange, { at: number; answer: TimelineAnswer }>(); // keyed by range, valid while the snapshot is (B7.9b)
   return {
+    // The first click must not pay the cold read: scan at once, keep scanning until caught up, then
+    // follow the appended bytes. Returns the stop function. Nothing is built, only the scanner's memory fills.
+    warm(idleMs = WARM_IDLE_MS, readingMs = WARM_READING_MS): () => void {
+      let stopped = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const tick = async (): Promise<void> => {
+        let reading = false;
+        try { reading = (await scanner.scan()).reading; } catch { /* the scanner never throws; defence in depth */ }
+        if (stopped) return;
+        timer = setTimeout(() => { void tick(); }, reading ? readingMs : idleMs);
+        timer.unref(); // never holds the process open
+      };
+      void tick();
+      return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); };
+    },
     async get(range: TimelineRange): Promise<TimelineAnswer> {
       try {
         const snap = await scanner.scan(); // the scanner never throws by contract; this is defence in depth

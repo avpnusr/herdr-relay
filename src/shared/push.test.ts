@@ -129,3 +129,12 @@ test("buildUsagePayload: a valid seq is the LAST key; anything else is omitted; 
   }
   assert.equal(buildUsagePayload("claude5h", 90), '{"v":1,"kind":"usage","window":"claude5h","pct":90}', "unchanged without seq");
 });
+
+test("buildBudgetPayload: a state enum, a valid session and whole cents, nothing else [lc55]", async () => {
+  const { buildBudgetPayload } = await import("./push.ts");
+  assert.equal(buildBudgetPayload("warn", "alpha", 12000), JSON.stringify({ v: 1, kind: "budget", state: "warn", session: "alpha", limit: 12000 }));
+  assert.equal(buildBudgetPayload("reached", "a.b-c", 1), JSON.stringify({ v: 1, kind: "budget", state: "reached", session: "a.b-c", limit: 1 }));
+  for (const state of ["", "warned", "__proto__", 1, null]) assert.equal(buildBudgetPayload(state, "alpha", 100), undefined, String(state));
+  for (const s of ["../x", "a..b", "", "-a", "x".repeat(65), 5, undefined]) assert.equal(buildBudgetPayload("warn", s, 100), undefined, String(s));
+  for (const c of [0, -1, 1.5, 10_000_001, NaN, "100", undefined]) assert.equal(buildBudgetPayload("warn", "alpha", c), undefined, String(c));
+});
