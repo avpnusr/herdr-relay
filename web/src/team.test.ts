@@ -11,7 +11,7 @@ const OPUS = "claude-bridge/claude-opus-5-5";
 // the real table of the script, senior included (catalogue order)
 const CAT: TeamRole[] = [
   role("explorer", "ollama-cloud/glm-5.3-flash"), role("planner", SONNET), role("architect", OPUS),
-  role("backend", "ollama-cloud/glm-5.3-flash"), role("senior", SONNET), role("frontend", SONNET), role("tests", "ollama-cloud/minimax-m3.1-flash"),
+  role("backend", "ollama-cloud/deepseek-v4.1-flash:1214"), role("senior", SONNET), role("frontend", SONNET), role("tests", "ollama-cloud/minimax-m3.1-flash"),
   role("reviewer", OPUS), role("secrev", OPUS), role("debugger", "ollama-cloud/glm-5.3-flash"),
 ];
 const NO_SENIOR = CAT.filter((r) => r.key !== "senior"); // an old script: no senior at all
@@ -108,7 +108,7 @@ test("toggleRole: an unavailable or unknown key returns the SAME object; uncheck
 test("modelsToSend: only the lead and picked roles, only real deviations, never a stale entry", () => {
   const s = { selected: ["backend"], models: { backend: OPUS, tests: OPUS, lead: SONNET } };
   assert.deepEqual(modelsToSend(s, CAT), { backend: OPUS, lead: SONNET }, "tests is not picked; the lead entry is kept as stored");
-  assert.equal(modelsToSend({ selected: ["backend"], models: { backend: "ollama-cloud/glm-5.3-flash" } }, CAT), undefined, "equal to the default is no deviation");
+  assert.equal(modelsToSend({ selected: ["backend"], models: { backend: "ollama-cloud/deepseek-v4.1-flash:1214" } }, CAT), undefined, "equal to the default is no deviation");
   assert.equal(modelsToSend({ selected: ["backend"], models: { backend: OPUS } }, CAT.map((r) => (r.key === "backend" ? { ...r, available: false } : r))), undefined, "an unavailable role is not started");
 });
 
@@ -145,7 +145,7 @@ test("confirmView with ONE worker is singular", () => {
 test("confirmView: lines are '<label>: <model>' with the CHOSEN models, the lead first; the tally follows the choice", () => {
   const roles = ["backend", "senior", "tests", "reviewer"];
   const base = confirmView(roles, undefined, CAT, SONNET);
-  assert.deepEqual(base.lines, [`Lead: ${SONNET}`, "Main developer: ollama-cloud/glm-5.3-flash", `Senior developer: ${SONNET}`, "Tester: ollama-cloud/minimax-m3.1-flash", `Reviewer: ${OPUS}`]);
+  assert.deepEqual(base.lines, [`Lead: ${SONNET}`, "Main developer: ollama-cloud/deepseek-v4.1-flash:1214", `Senior developer: ${SONNET}`, "Tester: ollama-cloud/minimax-m3.1-flash", `Reviewer: ${OPUS}`]);
   assert.match(base.text, /Opus x1, Sonnet x1, other x2/);
   const v = confirmView(roles, { backend: OPUS, lead: OPUS }, CAT, SONNET);
   assert.deepEqual(v.lines.slice(0, 2), [`Lead: ${OPUS}`, `Main developer: ${OPUS}`], "the lead's override wins over the default; so does the role's");

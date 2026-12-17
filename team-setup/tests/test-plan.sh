@@ -33,7 +33,7 @@ cnt "full: 3 right splits" 3 'pane split .*--direction right'
 cnt "full: 4 down splits (the build tab is a 2x2 with senior)" 4 'pane split .*--direction down'
 cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom'
 cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
-has "full: backend model" "ollama-cloud/glm-5.3-flash"
+has "full: backend model" "ollama-cloud/deepseek-v4.1-flash:1214"
 has "full: architect model" "claude-bridge/claude-opus-5-5"
 [ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 20 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
@@ -150,7 +150,7 @@ jq -e . >/dev/null 2>&1 <<<"$RJ" && ok "roles --json: stdout parses (stderr merg
 [ "$(jq -r '[.roles[] | keys | join(",")] | unique | join(";")' <<<"$RJ")" = "available,key,lane,model,persona,tab,thinking" ] && ok "roles --json: every entry has exactly the seven fields" || bad "fields: $(jq -c '[.roles[] | keys] | unique' <<<"$RJ")"
 [ "$(jq -r '[.roles[].available] | all' <<<"$RJ")" = true ] && ok "roles --json: all available with the test personas" || bad "available: $(jq -c '[.roles[].available]' <<<"$RJ")"
 [ "$(jq -r '[.roles[].tab] | join(" ")' <<<"$RJ")" = "design design design build build build build verify verify verify" ] && ok "roles --json: tabs design x3, build x4, verify x3" || bad "tabs: $(jq -c '[.roles[].tab]' <<<"$RJ")"
-[ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/glm-5.3-flash" ] && ok "roles --json: backend model from the table" || bad "backend model"
+[ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/deepseek-v4.1-flash:1214" ] && ok "roles --json: backend model from the table" || bad "backend model"
 [ "$(jq -r '.roles[] | select(.key == "backend") | .persona' <<<"$RJ")" = "backend-developer" ] && ok "roles --json: persona name without .md" || bad "backend persona"
 [ "$(jq -r '.roles[] | select(.key == "architect") | .thinking' <<<"$RJ")" = "high" ] && ok "roles --json: thinking level" || bad "thinking"
 [ "$(jq -r '[.roles[] | select(.lane | type != "string" or length == 0)] | length' <<<"$RJ")" = 0 ] && ok "roles --json: every lane is a non-empty string" || bad "lane"
@@ -170,7 +170,7 @@ has "senior model" "--model claude-bridge/claude-sonnet-5-5 --thinking high --na
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=ollama-cloud/glm-5.3
 has "up --dry-run shows the overridden model in the plan" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend
-has "positive control: without --model the plan shows the table model" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+has "positive control: without --model the plan shows the table model" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 mv "$TMP/agents/security-reviewer.md" "$TMP/agents/sr.bak"
 run env -u HERDR_SESSION "$FULL" roles --json
 rc0 "roles --json with a missing persona still exits 0"
@@ -589,10 +589,10 @@ has "relaunch --model wins over the recorded one" "--model ollama-cloud/glm-5.3-
 sj '.roles.backend.model = "bad model;rm"'
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
 rc0 "relaunch with a malformed recorded model exits 0"
-has "a malformed recorded model falls back to the table model" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+has "a malformed recorded model falls back to the table model" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 sj 'del(.roles.backend.model)'
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
-has "an old state without a model falls back to the table model (positive control)" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+has "an old state without a model falls back to the table model (positive control)" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 # [lc51 t2c] a state from before the senior role (no selected_roles, no senior pane) is a 9-role team: nothing may need senior-developer.md
 rm -f "$TMP/agents/senior-developer.md"
 sj 'del(.selected_roles) | del(.roles.senior)'
@@ -621,10 +621,10 @@ fxrun "$FULL" status --session T --dir "$PROJ2"
 cnt "status shows the recorded model" 1 '^backend .*ollama-cloud/glm-5.3 '
 sj '.roles.backend.model = "bad model;rm"'
 fxrun "$FULL" status --session T --dir "$PROJ2"
-cnt "status: a malformed recorded model shows the table model" 1 '^backend .*ollama-cloud/glm-5.3-flash '
+cnt "status: a malformed recorded model shows the table model" 1 '^backend .*ollama-cloud/deepseek-v4.1-flash:1214 '
 sj 'del(.roles.backend.model)'
 fxrun "$FULL" status --session T --dir "$PROJ2"
-cnt "status: no recorded model shows the table model (positive control)" 1 '^backend .*ollama-cloud/glm-5.3-flash '
+cnt "status: no recorded model shows the table model (positive control)" 1 '^backend .*ollama-cloud/deepseek-v4.1-flash:1214 '
 sj '.roles = {} | .panes = [] | .tabs = [] | .selected_roles = ["senior"]'
 fxrun "$FULL" up --session T --dir "$PROJ2" --dry-run --roles senior
 rc0 "selected_roles listing senior (no pane yet): up --dry-run exits 0"
@@ -638,10 +638,10 @@ rc0 "t9b: up --roles backend,tests exits 0"
 ST="$PROJ2/.herdr-team/state.json"
 rm -f "$FD/agent/backend"   # the fake never ends a pi: a missing agent = a pi that already quit
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run --model backend=ollama-cloud/dry
-[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3-flash" ] && ok "relaunch --dry-run records nothing" || bad "dry-run recorded: $(jq -c .roles.backend "$ST")"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/deepseek-v4.1-flash:1214" ] && ok "relaunch --dry-run records nothing" || bad "dry-run recorded: $(jq -c .roles.backend "$ST")"
 fxrun env FAKE_FAIL_AGENT=backend "$FULL" relaunch backend --session T --dir "$PROJ2" --model backend=ollama-cloud/failed
 rcN "t9b: relaunch with a failing start fails"
-[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3-flash" ] && ok "a failed start does not record the model" || bad "failed start recorded: $(jq -c .roles.backend "$ST")"
+[ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/deepseek-v4.1-flash:1214" ] && ok "a failed start does not record the model" || bad "failed start recorded: $(jq -c .roles.backend "$ST")"
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --model backend=ollama-cloud/glm-5.3
 rc0 "t9b: relaunch backend --model exits 0"
 [ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "relaunch --model records the model" || bad "not recorded: $(jq -c .roles.backend "$ST")"

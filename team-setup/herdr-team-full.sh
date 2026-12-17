@@ -11,7 +11,7 @@ HT_ROLES=(
   "architect|architect|claude-bridge/claude-opus-5-5|high|$RO|design|design, trade-offs, whole-branch review (read-only). Ask: design intent, \"is this the right shape\""
   "planner|planner|claude-bridge/claude-sonnet-5-5|high|$RO|design|plans and task breakdown (read-only). Ask: plan/spec ambiguity, ordering, acceptance wording"
   "explorer|explorer|ollama-cloud/glm-5.3-flash|low|$RO|design|fast read-only code lookup on a cheap model. Ask: where is X defined, who calls Y, repo maps"
-  "backend|backend-developer|ollama-cloud/glm-5.3-flash|high||build|server-side code and its unit tests, protocol, lifecycle. Ask: server behaviour, message shapes, CLI wrappers"
+  "backend|backend-developer|ollama-cloud/deepseek-v4.1-flash:1214|high||build|server-side code and its unit tests, protocol, lifecycle. Ask: server behaviour, message shapes, CLI wrappers"
   "frontend|frontend-developer|claude-bridge/claude-sonnet-5-5|high||build|client / UI code. Ask: client behaviour, UI state, layout"
   "tests|test-engineer|ollama-cloud/minimax-m3.1-flash|medium||build|tests, harnesses, fixtures, test and deploy docs. Ask: how to test X, fixture questions"
   "senior|senior-developer|claude-bridge/claude-sonnet-5-5|high||build|takes over tasks the main developer could not finish; fixes root causes. Ask: a stuck task handed over after two failed attempts"

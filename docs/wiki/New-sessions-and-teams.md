@@ -53,13 +53,13 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 
 | Preset | Workers |
 |---|---|
-| **Small** | main developer (`backend`, GLM 5.3 flash), senior developer (Sonnet 5.5), tester (`tests`, minimax-m3.1-flash), reviewer (Opus 5.5) |
+| **Small** | main developer (`backend`, DeepSeek V4.1 flash 1214), senior developer (Sonnet 5.5), tester (`tests`, minimax-m3.1-flash), reviewer (Opus 5.5) |
 | **Medium** | Small plus the frontend developer (Sonnet 5.5) and the security reviewer (`secrev`, Opus 5.5) |
 | **Full** | the nine roles: architect, planner, explorer, backend, frontend, tests, reviewer, secrev, debugger (no senior; you can still tick it) |
 
   A role the server cannot offer is grayed out ("not available on this server"); a preset skips it and the status line says so.
 - **The senior developer** is a role of its own, in any team. The protocol tells the main developer and the frontend developer: after **two failed attempts at the same task** (tests still red, or the reviewer rejected it twice), hand the task to the senior over intercom with what was tried and the error, and tell the lead. The senior takes it over and does not escalate further. With no senior in the team they tell the lead. This is a rule in the team's protocol text, not something the server enforces.
-- **Models.** Each menu offers a fixed list of models: Claude Sonnet 5.5 and Opus 5.5, GLM 5.3 and GLM 5.3 flash, minimax-m3.1-flash, deepseek-v4.1-flash and kimi-k3.1-pro (also under the `radius/` provider where there is one). A role's default is always allowed. The server checks every choice against that list before anything starts; an unknown model refuses the whole start with "That model is not available". The browser sends only the choices that differ from the defaults.
+- **Models.** Each menu offers a fixed list of models: Claude Sonnet 5.5 and Opus 5.5, GLM 5.3 and GLM 5.3 flash, minimax-m3.1-flash, deepseek-v4.1-flash (and its 1214 release, the main developer's default) and kimi-k3.1-pro (also under the `radius/` provider where there is one). A role's default is always allowed. The server checks every choice against that list before anything starts; an unknown model refuses the whole start with "That model is not available". The browser sends only the choices that differ from the defaults.
 - **The lead's model.** Every team start now starts the lead on the catalogue's lead model (Sonnet 5.5), or on the one you pick. A Solo start is unchanged.
 - **Relaunch keeps your models.** The script records each role's model when the team starts, and `relaunch` reuses it unless you pass `--model`.
 - **Containers.** A team in a container uses the preset's default models; changing a model there is refused for now.

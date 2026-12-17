@@ -14,7 +14,7 @@ export const TEAM_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$/;
 export const TEAM_ALLOWED_MODELS: readonly string[] = [
   "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
   "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
-  "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash",
+  "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214",
   "ollama-cloud/kimi-k3.1-pro",
   "radius/glm-5.3-flash", "radius/glm-5.3", "radius/deepseek-v4.1-flash", "radius/kimi-k3.1-pro",
 ];

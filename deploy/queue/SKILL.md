@@ -1,6 +1,6 @@
 ---
 name: herdr-queue
-description: Queue briefs for the worker agents of this herdr team so they never sit idle (lead), and acknowledge a finished brief (worker): the herdr-queue command.
+description: "Queue briefs for the worker agents of this herdr team so they never sit idle (lead), and acknowledge a finished brief (worker): the herdr-queue command."
 ---
 
 # herdr-queue
