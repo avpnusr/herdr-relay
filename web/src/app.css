@@ -637,6 +637,9 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .ideas-chip { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tap); margin-left: var(--space-1); padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--accent); text-decoration: none; white-space: nowrap; }
 .tabstrip.renaming .ideas-chip { display: none; } /* the rename form needs the room */
 .ideas-chip[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.queue-chip { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tap); margin-left: var(--space-1); padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--accent); text-decoration: none; white-space: nowrap; }
+.tabstrip.renaming .queue-chip { display: none; } /* the rename form needs the room */
+.queue-chip[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .ideas-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
 .ideas-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .ideas-head h2 { margin: 0; min-width: 0; font-size: var(--fs-lg); color: var(--accent); overflow-wrap: anywhere; }
@@ -657,7 +660,24 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 @media (max-width: 480px) { /* a phone: the chip is `Ideas 12 ▶3` in the small font and tight padding, so the tab list keeps room for a full tab */
   .ideas-chip { padding: 0 var(--space-2); font-size: var(--fs-sm); }
   .ideas-chip-sep { display: none; }
+  .queue-chip { padding: 0 var(--space-2); font-size: var(--fs-sm); }
 }
+
+/* queue page */
+.queue-page { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); min-width: 0; }
+.queue-page h2 { margin: 0; min-width: 0; font-size: var(--fs-lg); color: var(--accent); overflow-wrap: anywhere; }
+.queue-message, .queue-note { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.queue-worker { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.queue-worker-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; }
+.queue-worker-head h3 { margin: 0; font-size: var(--fs-md); }
+.queue-held { padding: 0 var(--space-2); border: 1px solid var(--st-wait); border-radius: var(--radius-sm); font-size: var(--fs-xs); color: var(--st-wait); }
+.queue-warning { margin: 0; color: var(--st-wait); overflow-wrap: anywhere; }
+.queue-running, .queue-more, .queue-done, .queue-empty { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.queue-list li { min-width: 0; overflow-wrap: anywhere; }
+.queue-task { overflow-wrap: anywhere; unicode-bidi: isolate; }
+.queue-age { color: var(--muted); }
+/* end queue page */
 
 /* backgrounds (terminal backgrounds spec rev 2): ONE dimming veil on the picture layer of .main, every terminal layer transparent over it. Nothing here matches without data-bg / data-bgp, so an owner with no background sees today's CSS byte for byte. These rules come LAST: the veil must win the cascade against the opaque terminal rules above. */
 [data-bgp="1"] { --bg-image: radial-gradient(ellipse at 20% 15%, color-mix(in srgb, var(--accent) 50%, var(--fg)), color-mix(in srgb, var(--accent) 55%, var(--bg)) 35%, var(--bg) 85%); --bg-size: cover; --bg-repeat: no-repeat; } /* Aurora */

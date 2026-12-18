@@ -10,6 +10,8 @@ import type { Settings } from "../../src/shared/settings.ts";
 import { parseDiag, type Diag } from "../../src/shared/diag.ts";
 import { parseDayUsage, type DayUsage } from "../../src/shared/usageday.ts";
 import { parseBudgetAnswer, type BudgetAnswer } from "../../src/shared/budgets.ts";
+import { isSessionName } from "../../src/shared/budgets.ts";
+import { parseQueueAnswer, type QueueAnswer } from "../../src/shared/queueview.ts";
 import { parseTimelineAnswer, type TimelineAnswer } from "../../src/shared/timeline.ts";
 import type { Usage } from "../../src/shared/usage.ts";
 import type { Connection } from "./ws.ts";
@@ -238,6 +240,8 @@ export const dayHooks: { snapshot?(d: DayUsage): void; error?(code: ErrorCode, b
 
 /** budgets.ts registers its handlers here ([lc55] the Quota tab's monthly limits: the same shape and the same reason as dayHooks). */
 export const budgetHooks: { snapshot?(a: BudgetAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
+/** queueview.ts registers its handlers here ([lc59] the queue page: like budgetHooks, but the loop is keyed by session). */
+export const queueHooks: { snapshot?(a: QueueAnswer, session: string): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 
 /** timeline.ts registers its handlers here ([lc54] the work timeline page: the same shape and the same reason as dayHooks). */
 export const timelineHooks: { snapshot?(a: TimelineAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
@@ -304,11 +308,13 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
       if (m.ref === "timeline.get") { timelineHooks.error?.(m.code); return; } // a refused timeline.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
       if (m.ref === "budget.get") { budgetHooks.error?.(m.code); return; } // a refused budget.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
+      if (m.ref === "queue.get") { queueHooks.error?.(m.code); return; } // a refused queue.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so an open New-session dialog survives it and nothing reaches lastError
       if (m.ref === "usage.today") { dayHooks.error?.(m.code); return; } // a refused usage.today (the 4/s limiter or a malformed ask): BEFORE failInFlight, like diag
       if (m.ref === "ideas" || m.ref?.startsWith("ideas:")) { ideasHooks.error?.(m.ref, m.code); return; } // belongs to the Ideas view's status line: BEFORE failInFlight, so an open New-session dialog survives it
       if (m.ref === undefined && m.code === "bad_request" && diagHooks.inFlight?.()) { diagHooks.error?.(m.code, true); return; } // version skew: an old server answers diag.get with a bare bad_request; while an ask is in flight it is that one: never the banner, never an open dialog
       if (m.ref === undefined && m.code === "bad_request" && timelineHooks.inFlight?.()) { timelineHooks.error?.(m.code, true); return; } // the same version skew for timeline.get (an old server)
       if (m.ref === undefined && m.code === "bad_request" && budgetHooks.inFlight?.()) { budgetHooks.error?.(m.code, true); return; } // the same version skew for budget.get (an old server)
+      if (m.ref === undefined && m.code === "bad_request" && queueHooks.inFlight?.()) { queueHooks.error?.(m.code, true); return; } // the same version skew for queue.get (an old server)
       if (m.ref === undefined && m.code === "bad_request" && dayHooks.inFlight?.()) { dayHooks.error?.(m.code, true); return; } // the same version skew for usage.today (an old server)
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && failInFlight(m.code)) return; // a parse failure or the budget carries no name: it ends the open dialog
       if (m.ref?.startsWith("history:") || m.ref?.startsWith("conversation:")) { scrollHooks.error?.(m.ref, m.code); return; } // belongs to the history overlay: never a page error
@@ -342,6 +348,13 @@ export function applyServerMsg(m: ServerMsg): void {
       const b = parseBudgetAnswer(m); // a malformed body (version skew, hostile) keeps the last one
       if (b !== undefined) budgetHooks.snapshot?.(b);
       else budgetHooks.error?.("bad_request"); // answered but unusable: settle the ask (never "noanswer"), the next tick asks again
+      return;
+    }
+    case "queue": {
+      const { t: _t, session, ...body } = m;
+      const a = isSessionName(session) ? parseQueueAnswer(body) : undefined; // a bad name or body (version skew, hostile) keeps the last one
+      if (a !== undefined) queueHooks.snapshot?.(a, session);
+      else queueHooks.error?.("bad_request"); // answered but unusable: settle the ask (never "noanswer"), the next tick asks again
       return;
     }
     case "usage.day": {
@@ -432,6 +445,7 @@ export function resetOnLogout(): void {
   diagHooks.reset?.();
   dayHooks.reset?.();
   budgetHooks.reset?.();
+  queueHooks.reset?.();
   timelineHooks.reset?.();
   containersHooks.reset?.();
   promptHooks.reset?.();

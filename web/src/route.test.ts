@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ideasHref, parseRoute, replyHref, sessionHref, tabHref, timelineHref } from "./route.ts";
+import { ideasHref, parseRoute, queueHref, replyHref, sessionHref, tabHref, timelineHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -108,4 +108,15 @@ test("replyHref round-trips through parseRoute", () => {
   assert.equal(replyHref("S", "w1:t1", "w1:p2"), "#/s/S/t/w1%3At1?reply=w1%3Ap2");
   assert.deepEqual(parseRoute(replyHref("S", "w1:t1", "w1:p2")), { ...PLAIN, reply: "w1:p2" });
   assert.deepEqual(parseRoute(replyHref("webui-test-1", "wA:tB", "wA:pC")), { name: "tab", session: "webui-test-1", tab: "wA:tB", reply: "wA:pC" });
+});
+
+test("the queue route: #/s/x/queue parses; a bad session, a trailing slash or extra letters go home; queueHref round-trips", () => {
+  assert.deepEqual(parseRoute("#/s/alpha/queue"), { name: "queue", session: "alpha" });
+  assert.deepEqual(parseRoute("#/s/webui-test-1/queue"), { name: "queue", session: "webui-test-1" });
+  for (const h of ["#/s/../queue", "#/s/%E0/queue", `#/s/${"a".repeat(65)}/queue`, "#/s/-x/queue", "#/s/a%2Fb/queue", "#/s/alpha/queue/", "#/s/alpha/queues", "#/s/alpha/queue?x=1", "#/s/alpha/queue/more", "#/s//queue"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+  assert.equal(queueHref("alpha"), "#/s/alpha/queue");
+  assert.deepEqual(parseRoute(queueHref("alpha")), { name: "queue", session: "alpha" });
+  assert.deepEqual(parseRoute(queueHref("webui-test-1")), { name: "queue", session: "webui-test-1" });
+  assert.deepEqual(parseRoute("#/s/x/ideas"), { name: "ideas", session: "x" });
+  assert.deepEqual(parseRoute("#/s/x/t/w1:t1"), { name: "tab", session: "x", tab: "w1:t1" });
 });

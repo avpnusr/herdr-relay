@@ -15,6 +15,7 @@ import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
 import type { BudgetAnswer } from "../shared/budgets.ts";
+import type { QueueAnswer } from "../shared/queueview.ts";
 
 /** [lc50 T4] the fixture's fake today's-usage: a fixed GOOD DayUsage (sorted names, no paths). */
 export const fakeDay = (): DayUsage => ({
@@ -311,6 +312,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   /** [lc55 T4] the budget service: undefined by default (the surface off, byte for byte) */ budget?: () => Promise<BudgetAnswer>;
+  /** [lc59] the queue page view: undefined by default (the surface off, byte for byte) */ queue?: (session: string) => QueueAnswer;
   /** [lc58 N1] the input log: undefined by default (not tracked) */ inputLog?: { touch(session: string, pane: string): void }; } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
@@ -385,6 +387,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     ...(over.usageToday !== undefined ? { usageToday: over.usageToday } : {}), // [lc50] the usage.today pass-through
     ...(over.timeline !== undefined ? { timeline: over.timeline } : {}), // [lc54] the timeline pass-through
     ...(over.budget !== undefined ? { budget: over.budget } : {}), // [lc55] the budget pass-through
+    ...(over.queue !== undefined ? { queue: over.queue } : {}), // [lc59] the queue.get pass-through
     ...(over.inputLog !== undefined ? { inputLog: over.inputLog } : {}), // [lc58 N1] the input log pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

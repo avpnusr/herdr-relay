@@ -201,3 +201,22 @@ test("timeline: the selection highlights no session (only the timeline flag) and
   assert.deepEqual(selectionOf(route, resolved, trees(t)), { timeline: true });
   assert.equal(statusBarText(undefined, selectionOf(route, resolved, trees(t))), "");
 });
+
+test("queue selection: the remembered workspace, else the first one; no tab, no ideas flag", () => {
+  const t = trees(tree("a"));
+  const route = parseRoute("#/s/a/queue");
+  const resolved = resolveRoute(route, t, [sum("a")], []);
+  assert.deepEqual(selectionOf(route, resolved, t), { session: "a", queue: true, workspaceId: "w1" });
+  assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w2"]])), { session: "a", queue: true, workspaceId: "w2" });
+  assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w9"]])), { session: "a", queue: true, workspaceId: "w1" }, "a remembered space that is gone");
+  assert.deepEqual(selectionOf(route, resolved, new Map()), { session: "a", queue: true }, "no tree yet: no space");
+  assert.ok(tabRows(t.get("a"), selectionOf(route, resolved, t)).every((r) => !r.selected));
+});
+
+test("queue status bar and empty message", () => {
+  const t = tree("a");
+  assert.equal(statusBarText(t, { session: "a", workspaceId: "w1", queue: true }), "a · main · Queue");
+  assert.equal(statusBarText(undefined, { session: "a", queue: true }), "a · Queue");
+  assert.match(emptyMessage(parseRoute("#/s/gone/queue"), [sum("a")]), /^Session gone was not found\.$/);
+  assert.match(emptyMessage(parseRoute("#/s/a/queue"), [sum("a", "stopped")]), /a.*stopped/i);
+});

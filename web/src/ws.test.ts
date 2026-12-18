@@ -182,3 +182,7 @@ test("activity.sub is replayed after a reconnect; activity.list never is", () =>
 test("containers.status is NOT replayed by the socket: the Shell asks again itself once the connection is up (nothing is sent before it is)", () => {
   assert.equal(isReplayable({ t: "containers.status" }), false);
 });
+
+test("queue.get is NOT replayed by the socket: the loop asks again itself once the connection is up", () => {
+  assert.equal(isReplayable({ t: "queue.get", session: "a" }), false);
+});

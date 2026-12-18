@@ -8,6 +8,7 @@ export type Route =
   | { name: "tab"; session: string; tab: string; pane?: string; reply?: string } // a pane = zoomed; reply = the push tap marker (?reply=<pane>), never together with a pane
   | { name: "legacy"; session: string; pane: string } // the first version's #/s/<s>/p/<pane>
   | { name: "ideas"; session: string } // #/s/<s>/ideas: the session's idea list, no terminal
+  | { name: "queue"; session: string } // #/s/<s>/queue: the worker queue of the session (read-only page)
   | { name: "timeline" }; // #/timeline: the work timeline of all sessions (not a session route, not redirected)
 
 // The server stays the authority and re-validates every id; this only keeps garbage out of the UI and the wire.
@@ -19,6 +20,7 @@ const TAB_RE = new RegExp(`^#/s/${SEG}/t/${SEG}(?:/p/${SEG})?(?:\\?([^#]*))?$`);
 const REPLY_RE = /^reply=([^&=?#]+)$/;
 const LEGACY_RE = new RegExp(`^#/s/${SEG}/p/${SEG}$`);
 const IDEAS_RE = new RegExp(`^#/s/${SEG}/ideas$`);
+const QUEUE_RE = new RegExp(`^#/s/${SEG}/queue$`);
 const TIMELINE_RE = /^#\/(?:timeline|activity)$/; // exactly (the old feed bookmark `#/activity` opens the timeline): "#/timeline/", "#/timeline?x" and "#/Timeline" are home
 
 const dec = (s: string | undefined): string | undefined => {
@@ -56,6 +58,11 @@ export function parseRoute(hash: string): Route {
     const session = dec(m[1]);
     return isSessionName(session) ? { name: "ideas", session } : HOME;
   }
+  m = QUEUE_RE.exec(hash);
+  if (m) {
+    const session = dec(m[1]);
+    return isSessionName(session) ? { name: "queue", session } : HOME;
+  }
   return HOME; // "#/", "", "#/attention" (the page is gone) and everything else
 }
 
@@ -64,5 +71,6 @@ export const sessionHref = (session: string): string => `#/s/${encodeURIComponen
 export const tabHref = (session: string, tab: string, pane?: string): string =>
   `${sessionHref(session)}/t/${encodeURIComponent(tab)}${pane === undefined ? "" : `/p/${encodeURIComponent(pane)}`}`;
 export const ideasHref = (session: string): string => `${sessionHref(session)}/ideas`;
+export const queueHref = (session: string): string => `${sessionHref(session)}/queue`;
 // The push tap: opens the tab; the shell moves the marker out of the hash (one shot) before anything else reads the route.
 export const replyHref = (session: string, tab: string, pane: string): string => tabHref(session, tab) + "?reply=" + encodeURIComponent(pane);

@@ -95,6 +95,7 @@ Into `<dir>/.herdr-team/` (`.herdr-team/` is added to `.git/info/exclude` when `
 - `board.md`: the append-only board
 - `intercom-protocol.<prefix>.md`: the protocol appended to every worker's system prompt (one template, `templates/protocol.md`, rendered per session; regenerated on every `up`)
 - `state.json` (version 2): every pane `up` created (pane id, terminal id, tab id), role -> pane and the model the role was started with (`roles.<role>.model`; `relaunch` reuses it unless `--model` is given), the lead pane, prefix, variant, renames and `selected_roles`; written atomically after every tab/pane/role so an interrupted `up` can be cleaned up with `down`
+- `roles.<role>.started` is epoch ms, written just before pi is started in the role's pane (also when the start then fails); the web UI's queue page reads it to warn that a worker was restarted after a brief was sent.
 
 Existing template files are never overwritten. `--no-scaffold` skips only the four coordination templates; `state.json`, the rendered protocol and the git exclude entry are always written.
 

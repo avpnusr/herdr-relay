@@ -7,6 +7,7 @@ import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 import { appendQueue, checkBrief, ensureQueueDir, QUEUE_SESSIONS_MAX, readQueue, readTeam } from "./queuefile.ts";
 import { isSessionName } from "./ids.ts";
 import { paneGen } from "./hub.ts";
+import { matchWorker } from "./workermatch.ts";
 import {
   dialogOpen, fitNotice, noticeKinds, NOTICE_GAP_MS, NOTICE_LEAD_IDLE_MS, type NoticeFacts, type NoticeItem,
 } from "./workernotice.ts";
@@ -132,10 +133,9 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
       if (!Object.hasOwn(team.roles, w)) continue;
       const rec = team.roles[w]!;
       const { p, key } = clock(rec.pane);
-      // deliberately the SAME formulas as the delivery loop's `workers[w]`: one idle clock for both
-      const matches = p !== undefined && p.agent === "pi" && p.agentName === w && p.gen === paneGen(rec.terminal);
-      const panes = matches ? Object.values(tree.panes).filter((x) => x.agent === "pi" && x.agentName === w).length : 0;
-      const status = matches ? p.status : undefined;
+      // deliberately the SAME matcher as the delivery loop's `workers[w]`: one idle clock for both
+      const { matches, panes } = matchWorker(tree, rec, w);
+      const status = matches && p !== undefined ? p.status : undefined;
       const idleMs = d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now());
       const open = openEntries(q, w);
       const unacked = ls !== undefined && ls.doneAt === undefined;
@@ -285,8 +285,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
             skip(entry.id, w, entry.task, "text");
             continue;
           }
-          const p: PaneNode | undefined = Object.hasOwn(tree.panes, rec.pane) ? tree.panes[rec.pane] : undefined;
-          const matches = p !== undefined && p.agent === "pi" && p.agentName === w && p.gen === paneGen(rec.terminal);
+          const { p, matches, panes } = matchWorker(tree, rec, w);
           let key: string | undefined;
           if (p !== undefined) {
             key = `${name}|${rec.pane}|${p.gen ?? ""}|${p.status ?? ""}`;
@@ -295,8 +294,8 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
           }
           roles.push(w);
           workers[w] = {
-            panes: matches ? Object.values(tree.panes).filter((x) => x.agent === "pi" && x.agentName === w).length : 0,
-            status: matches ? p.status : undefined,
+            panes,
+            status: matches && p !== undefined ? p.status : undefined,
             idleMs: d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now()),
           };
           prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id });

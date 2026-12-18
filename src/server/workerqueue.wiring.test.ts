@@ -41,3 +41,10 @@ test("source check: ONE input log feeds the stream manager, the ws server and th
   const q = src.slice(src.indexOf("createWorkerQueue({"));
   assert.match(q.slice(0, q.indexOf("});")), /\binputLog,/);
 });
+
+// [lc59-q6] the read-only queue page view wired into the server
+test("source check: main.ts creates the queue view and passes it into createServer", () => {
+  assert.match(src, /import \{ createQueueView \} from "\.\/queueview\.ts";/);
+  assert.match(src, /createQueueView\(\{[^}]*dir: queueDir\(homedir\(\)\)/);
+  assert.match(src, /server = createServer\(\{[^}]*\bqueue: queueView,/);
+});

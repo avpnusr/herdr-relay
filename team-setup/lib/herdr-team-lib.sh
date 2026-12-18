@@ -391,6 +391,15 @@ ht_state_set_role() { # key pane tab_id terminal [model]: the model is what `rel
   local m="${5:-}"; [[ "$m" =~ $HT_MODEL_RE ]] || m=""
   STATE="$(jq --arg k "$1" --arg pane "$2" --arg tid "$3" --arg term "$4" --arg m "$m" '.roles[$k] = ({pane:$pane,tab_id:$tid,terminal:$term} + (if $m == "" then {} else {model:$m} end))' <<<"$STATE")"
 }
+ht_state_mark_started() { # key: the moment pi is about to be started in this role's pane (epoch ms); never aborts a run (set -euo pipefail is on)
+  if [ "$DRY" = 1 ]; then return 0; fi
+  local v new
+  v="$(date +%s%3N 2>/dev/null)" || return 0
+  [[ "$v" =~ ^[0-9]{13}$ ]] || return 0
+  new="$(jq --arg k "$1" --argjson v "$v" '.roles[$k].started = $v' <<<"$STATE" 2>/dev/null)" || return 0
+  STATE="$new"
+  ht_state_save || true
+}
 # ht_state_selected: S_SELECTED = the original role names the state records, in TABLE order; a state without `selected_roles` (every older
 # version-2 state) means the variant's full table. The recorded list is untrusted: an array of 1..16 names, each a role of THIS table, no duplicates.
 ht_state_selected() {
@@ -706,6 +715,7 @@ ht_up() {
       if [ "$fresh" = 0 ] && ht_agent_pane_has_agent "$pane"; then
         say "FAIL  $k: another agent already runs in $pane; not typing into it (quit it, or run 'down' and 'up' again)"; failed=$((failed+1)); continue
       fi
+      ht_state_mark_started "$k"
       if ht_start_agent "$k" "$pane" "${R_MODEL[$k]}" "${R_THINK[$k]}" "${R_TOOLS[$k]}" "${R_PERSONA[$k]}" "$PREFIX.$k"; then
         [ "$DRY" = 1 ] || say "OK    $k ($pane) ${R_MODEL[$k]} -> $PREFIX.$k"
         ok_n=$((ok_n+1))
@@ -821,6 +831,7 @@ ht_relaunch() {
         if ! ht_wait_exit "$pane" "$k"; then say "FAIL  $k: pi did not exit within 40 s"; bad=$((bad+1)); continue; fi
       fi
     fi
+    ht_state_mark_started "$k"
     if ht_start_agent "$k" "$pane" "${R_MODEL[$k]}" "${R_THINK[$k]}" "${R_TOOLS[$k]}" "${R_PERSONA[$k]}" "$PREFIX.$k"; then
       [ "$DRY" = 1 ] || say "OK    $k ($pane) ${R_MODEL[$k]}"
       # a model chosen with --model on this call is what later relaunches and `status` use; only after a successful start, never in a dry run

@@ -586,3 +586,46 @@ test("timeline: a valid body reaches timelineHooks.snapshot (model checked with 
     assert.deepEqual(errs, [["bad_request"], ["bad_request"], ["bad_request"], ["bad_request"]]);
   } finally { Object.assign(timelineHooks, old); }
 });
+
+// ---- [lc59 F1] the `queue` message and its refusals ----
+test("queue: a real frame reaches queueHooks.snapshot(answer, session); a stray key, a bad session or a bad body is bad_request and never a snapshot", async () => {
+  const { queueHooks } = await import("./store.ts");
+  const snaps: unknown[][] = [];
+  const errs: unknown[][] = [];
+  const old = { ...queueHooks };
+  queueHooks.snapshot = (...a) => { snaps.push(a); };
+  queueHooks.error = (...a) => { errs.push(a); };
+  try {
+    const body = { state: "ok", holdAll: false, skipped: 0, workers: [] };
+    applyServerMsg({ t: "queue", session: "a", ...body } as never);
+    assert.deepEqual(snaps, [[body, "a"]]);
+    for (const bad of [{ t: "queue", session: "a", ...body, extra: 1 }, { t: "queue", session: "../x", ...body }, { t: "queue", ...body }, { t: "queue", session: "a", ...body, workers: "x" }, { t: "queue", session: "a" }]) applyServerMsg(bad as never);
+    assert.equal(snaps.length, 1, "nothing invalid became a snapshot");
+    assert.deepEqual(errs, [["bad_request"], ["bad_request"], ["bad_request"], ["bad_request"], ["bad_request"]]);
+  } finally { Object.assign(queueHooks, old); }
+});
+
+test("queue.get refusal: error(code) before failInFlight, never lastError, an open dialog survives; a bare bad_request goes to error(code, true) only while inFlight()", async () => {
+  const { queueHooks } = await import("./store.ts");
+  const errs: unknown[][] = [];
+  const old = { ...queueHooks };
+  let flying = false;
+  queueHooks.error = (...a) => { errs.push(a); };
+  queueHooks.inFlight = () => flying;
+  try {
+    setTransport({ send: () => true });
+    sendNewSession("p", "/tmp");
+    applyServerMsg({ t: "error", code: "limit", ref: "queue.get" } as never);
+    assert.deepEqual(errs, [["limit"]]);
+    assert.equal(lastError.get(), undefined);
+    assert.equal(progress.get().get("p")?.step, "server", "the open dialog survived");
+    flying = true;
+    applyServerMsg({ t: "error", code: "bad_request" } as never);
+    assert.deepEqual(errs.at(-1), ["bad_request", true]);
+    assert.equal(progress.get().get("p")?.step, "server");
+    flying = false;
+    applyServerMsg({ t: "error", code: "bad_request" } as never);
+    assert.equal(errs.length, 2, "not in flight: not ours");
+    assert.equal(progress.get().get("p")?.step, "failed");
+  } finally { Object.assign(queueHooks, old); }
+});

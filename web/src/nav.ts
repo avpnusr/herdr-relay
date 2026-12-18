@@ -11,6 +11,7 @@ export type Resolved =
   | { kind: "redirect"; hash: string } // apply once with location.replace
   | { kind: "view"; session: string; tab: string; pane?: string }
   | { kind: "ideas"; session: string } // the idea list of a running session: it needs no tree
+  | { kind: "queue"; session: string } // the worker queue of a running session: it needs no tree
   | { kind: "timeline" } // the work timeline: no session, no tree, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions
   | { kind: "wait" }; // the tree this route needs has not arrived yet
@@ -65,6 +66,10 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
   if (route.name === "ideas") { // the same predicate as the server's: running or disconnected; the tree is not needed
     const s = sessions.find((x) => x.name === route.session);
     return s !== undefined && (s.state === "running" || s.state === "disconnected") ? { kind: "ideas", session: route.session } : { kind: "empty" };
+  }
+  if (route.name === "queue") { // the same predicate as ideas
+    const s = sessions.find((x) => x.name === route.session);
+    return s !== undefined && (s.state === "running" || s.state === "disconnected") ? { kind: "queue", session: route.session } : { kind: "empty" };
   }
   const t = runningTree(route.session);
   if (t === "empty" || t === "wait") return { kind: t };

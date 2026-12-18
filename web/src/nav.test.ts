@@ -207,3 +207,13 @@ test("timeline: #/timeline (and the old #/activity) is its own view, NEVER a red
   }
   assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects to the first running session");
 });
+
+test("queue: a running or disconnected session resolves WITHOUT its tree; stopped, incompatible and unknown give empty; ideas is unchanged", () => {
+  assert.deepEqual(go("#/s/a/queue", trees(), [sum("a")]), { kind: "queue", session: "a" });
+  assert.deepEqual(go("#/s/a/queue", trees(tree("a", { instance: "" })), [sum("a")]), { kind: "queue", session: "a" }, "the server's empty tree does not matter");
+  assert.deepEqual(go("#/s/a/queue", trees(), [sum("a", "disconnected")]), { kind: "queue", session: "a" });
+  assert.deepEqual(go("#/s/a/queue", trees(tree("a")), [sum("a")]), { kind: "queue", session: "a" });
+  for (const state of ["stopped", "incompatible"] as SessionState[]) assert.deepEqual(go("#/s/a/queue", trees(tree("a")), [sum("a", state)]), { kind: "empty" }, state);
+  assert.deepEqual(go("#/s/gone/queue", trees(), [sum("a")]), { kind: "empty" });
+  assert.deepEqual(go("#/s/a/ideas", trees(), [sum("a")]), { kind: "ideas", session: "a" });
+});

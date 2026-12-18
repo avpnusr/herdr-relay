@@ -130,7 +130,7 @@ export function checkBrief(path: string, o?: { uid?: number; gid?: number }): Br
   }
 }
 
-export interface Team { leadPane: string; leadTerminal: string; prefix: string; roles: Record<string, { pane: string; terminal: string }> }
+export interface Team { leadPane: string; leadTerminal: string; prefix: string; roles: Record<string, { pane: string; terminal: string; started?: number }> }
 
 const TERM_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // terminals look like term_662c576d4c65d1: shell-safe chars only, so a GO/notice text can never carry a space;
@@ -144,7 +144,7 @@ const isTerm = (s: unknown): s is string =>
  * <= 64 KiB), then read EXACTLY the fstat size; valid JSON object; .session === session;
  * realpath(.dir) === dir (.dir is used for NOTHING else); .prefix and every role key on
  * ROLE_RE; panes must be herdr pane ids and terminals TERM_RE (secrev P2-6). Returns ONLY
- * the needed fields. Never throws.
+ * the needed fields. `started` (epoch ms, optional) is the team script's mark before it started pi in the pane; ignored unless a non-negative safe integer. Never throws.
  */
 export function readTeam(dir: string, session: string, o?: { uid?: number }): ({ ok: true } & Team) | Refused {
   let fd: number | undefined;
@@ -194,7 +194,8 @@ export function readTeam(dir: string, session: string, o?: { uid?: number }): ({
       if (typeof rv !== "object" || rv === null || Array.isArray(rv) || !isPaneId(rv.pane) || !isTerm(rv.terminal)) {
         return { ok: false, why: "bad role entry in state.json" };
       }
-      roles[k] = { pane: rv.pane, terminal: rv.terminal };
+      const started = rv.started;
+      roles[k] = { pane: rv.pane, terminal: rv.terminal, ...(typeof started === "number" && Number.isSafeInteger(started) && started >= 0 ? { started } : {}) };
     }
     return { ok: true, leadPane: s.lead_pane, leadTerminal: s.lead_terminal, prefix: s.prefix, roles };
   } catch {

@@ -18,6 +18,7 @@ import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
 import type { BudgetAnswer } from "../shared/budgets.ts";
+import type { QueueAnswer } from "../shared/queueview.ts";
 import type { Hub } from "./hub.ts";
 import { createCodeAuditLimiter, type Lifecycle } from "./lifecycle.ts";
 import type { StreamManager } from "./streams.ts";
@@ -67,6 +68,8 @@ export interface ServerDeps {
   timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   /** [lc55 T4] the spend limits: OPTIONAL; absent = every budget.get answers nothing. */
   budget?: () => Promise<BudgetAnswer>;
+  /** [lc59] the queue page view: OPTIONAL; absent = every queue.get answers nothing. */
+  queue?: (session: string) => QueueAnswer;
   /** [lc58 N1] the owner's input log: OPTIONAL; passed to every ws connection. */
   inputLog?: { touch(session: string, pane: string): void };
   authDir: string;
@@ -480,6 +483,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.usageToday !== undefined ? { usageToday: deps.usageToday } : {}), // [lc50] the usage.today surface
         ...(deps.timeline !== undefined ? { timeline: deps.timeline } : {}), // [lc54] the timeline.get surface
         ...(deps.budget !== undefined ? { budget: deps.budget } : {}), // [lc55] the budget.get surface
+        ...(deps.queue !== undefined ? { queue: deps.queue } : {}), // [lc59] the queue.get surface
         ...(deps.inputLog !== undefined ? { inputLog: deps.inputLog } : {}), // [lc58 N1] the input log
         prompts,
         settingsLimiter,

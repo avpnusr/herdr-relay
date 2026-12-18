@@ -254,6 +254,59 @@ test("readTeam: roles as an array refused", () => {
   assert.equal(readTeam(proj, "s1").ok, false);
 });
 
+// --- lc59 Q1: readTeam reads optional started ------------------------------------------------
+
+const rawState = (proj: string, roleJson: string): void => {
+  const text = `{"session":"s1","dir":${JSON.stringify(proj)},"prefix":"team","lead_pane":"w1:p1","lead_terminal":"term_lead","roles":${roleJson}}`;
+  writeFileSync(join(proj, ".herdr-team", "state.json"), text, { mode: 0o600 });
+};
+
+test("readTeam: a valid started (safe integer >= 0) is returned on that role", () => {
+  const { proj } = mkProj();
+  rawState(proj, `{"backend":{"pane":"w1:p2","terminal":"t1","started":1766000000000}}`);
+  const r = readTeam(proj, "s1");
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.roles.backend, { pane: "w1:p2", terminal: "t1", started: 1766000000000 });
+});
+
+test("readTeam: absent started leaves the role exactly { pane, terminal } (no started key)", () => {
+  const { proj } = mkProj();
+  const r = readTeam(proj, "s1");
+  assert.ok(r.ok);
+  if (r.ok) {
+    const role = r.roles.backend!;
+    assert.deepEqual(role, { pane: "w1:p2", terminal: "t1" });
+    assert.equal(Object.hasOwn(role, "started"), false);
+  }
+});
+
+test("readTeam: an invalid started is ignored and the record stays ok", () => {
+  const { proj } = mkProj();
+  const bad = ["\"1766000000000\"", "-1", "1.5", "1e300", "null", "9007199254740992", "true", "{}"];
+  for (const v of bad) {
+    rawState(proj, `{"backend":{"pane":"w1:p2","terminal":"t1","started":${v}}}`);
+    const r = readTeam(proj, "s1");
+    assert.ok(r.ok, `record stays ok for ${v}`);
+    if (r.ok) {
+      const role = r.roles.backend!;
+      assert.deepEqual(role, { pane: "w1:p2", terminal: "t1" }, v);
+      assert.equal(Object.hasOwn(role, "started"), false, v);
+    }
+  }
+});
+
+test("readTeam: two roles, one valid started and one invalid, each handled on its own", () => {
+  const { proj } = mkProj();
+  rawState(proj, `{"backend":{"pane":"w1:p2","terminal":"t1","started":1766000000000},"frontend":{"pane":"w1:p3","terminal":"t2","started":-1}}`);
+  const r = readTeam(proj, "s1");
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.deepEqual(r.roles.backend, { pane: "w1:p2", terminal: "t1", started: 1766000000000 });
+    assert.deepEqual(r.roles.frontend, { pane: "w1:p3", terminal: "t2" });
+    assert.equal(Object.hasOwn(r.roles.frontend!, "started"), false);
+  }
+});
+
 // --- addEntry --------------------------------------------------------------------------------
 
 test("addEntry: a good add lands in the log with the right fields", () => {

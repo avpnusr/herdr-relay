@@ -531,3 +531,13 @@ test("parseClientMsg: budget.get takes exactly t [lc55]", () => {
   bad('{"t":"budget.get","x":1}');
   bad('{"t":"budget.Get"}');
 });
+
+test("parseClientMsg: queue.get takes exactly t and session [lc59]", () => {
+  ok('{"t":"queue.get","session":"herdr-relay"}', { t: "queue.get", session: "herdr-relay" });
+  bad('{"t":"queue.get"}');
+  bad('{"t":"queue.get","session":1}');
+  bad('{"t":"queue.get","session":"../x"}');
+  bad('{"t":"queue.get","session":""}');
+  bad('{"t":"queue.get","session":"herdr-relay","x":1}');
+  bad('{"t":"queue.Get","session":"herdr-relay"}');
+});

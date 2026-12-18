@@ -6,7 +6,7 @@ import { rollup, type Resolved } from "./nav.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; timeline?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; queue?: true; timeline?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -21,6 +21,13 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     const kept = lastSpace.get(resolved.session);
     const ws = spaces.find((w) => w.workspaceId === kept) ?? spaces[0];
     return { session: resolved.session, ideas: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
+  }
+  if (resolved.kind === "queue") { // like ideas: no tab; the space is the last one of this session, else the first
+    const tree = trees.get(resolved.session);
+    const spaces = real(tree) ? tree.workspaces : [];
+    const kept = lastSpace.get(resolved.session);
+    const ws = spaces.find((w) => w.workspaceId === kept) ?? spaces[0];
+    return { session: resolved.session, queue: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
   }
   if (resolved.kind === "view") {
     const tree = trees.get(resolved.session);
@@ -71,7 +78,7 @@ export function statusBarText(tree: SessionTree | undefined, sel: Selection): st
   const tab = ws?.tabs.find((t) => t.tabId === sel.tab);
   const session = sel.session === undefined ? "" : sanitizeLabel(sel.session);
   const space = ws ? text(ws.label, ws.workspaceId) : "";
-  return [session, space === session ? "" : space, tab ? text(tab.label, tab.tabId) : "", sel.ideas ? "Ideas" : ""].filter(Boolean).join(" · "); // a space named like its session adds nothing
+  return [session, space === session ? "" : space, tab ? text(tab.label, tab.tabId) : "", sel.ideas ? "Ideas" : "", sel.queue ? "Queue" : ""].filter(Boolean).join(" · "); // a space named like its session adds nothing
 }
 
 /** The hash to `location.replace` to, or undefined: a redirect is applied once per hash and never to itself. */
@@ -96,7 +103,7 @@ export class RedirectGate {
 
 /** What the main area says when there is nothing to show, per case (a stopped session in the URL while others run is not "no session is running"). */
 export function emptyMessage(route: Route, sessions: Summary[]): string {
-  if (route.name === "session" || route.name === "tab" || route.name === "legacy" || route.name === "ideas") {
+  if (route.name === "session" || route.name === "tab" || route.name === "legacy" || route.name === "ideas" || route.name === "queue") {
     const name = sanitizeLabel(route.session);
     const s = sessions.find((x) => x.name === route.session);
     if (s === undefined) return `Session ${name} was not found.`;

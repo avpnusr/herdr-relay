@@ -2,7 +2,7 @@
 // The ACTIVE tab can be renamed inline (tab rename spec): a pencil button or a double click replaces its link by a small form. An <input> is not allowed inside an <a>,
 // so the link is swapped for the form. The typed text is a controlled value of the draft in tabrename.ts (never the tree's label); every message is a text node.
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { ideasHref, tabHref } from "./route.ts";
+import { ideasHref, queueHref, tabHref } from "./route.ts";
 import type { Selection, TabRow } from "./shellstate.ts";
 import { Dot } from "./Dot.tsx";
 import { scrollLeftFor } from "./tabscroll.ts";
@@ -37,7 +37,7 @@ function RenameForm({ field }: { field: RenameField }) {
 }
 
 /** `ideas` = the Ideas chip at the right end of the strip, a plain flex item OUTSIDE the scrolling tab list (it overlays nothing): `count` is `chipCount(...)`, `active` while the Ideas view is shown. */
-export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas }: { session: string | undefined; tabs: TabRow[]; sel: Selection; drawerOpen: boolean; onDrawer(): void; ideas?: { session: string; count: string | undefined; active: boolean } }) {
+export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas, queue }: { session: string | undefined; tabs: TabRow[]; sel: Selection; drawerOpen: boolean; onDrawer(): void; ideas?: { session: string; count: string | undefined; active: boolean }; queue?: { session: string; active: boolean } }) {
   const field = useSignal(renameField);
   const notice = useSignal(renameNotice);
   const open = session !== undefined && field !== undefined && field.session === session ? field : undefined;
@@ -83,6 +83,11 @@ export function TabStrip({ session, tabs, sel, drawerOpen, onDrawer, ideas }: { 
           <a class="ideas-chip" data-testid="ideas-chip" href={ideasHref(ideas.session)} aria-current={ideas.active ? "page" : undefined}>
             <span class="ideas-chip-label">Ideas</span>
             {ideas.count !== undefined && <><span class="ideas-chip-sep" aria-hidden="true">·</span><span class="ideas-chip-count">{ideas.count}</span></>}
+          </a>
+        )}
+        {queue !== undefined && (
+          <a class="queue-chip" data-testid="queue-chip" href={queueHref(queue.session)} aria-current={queue.active ? "page" : undefined}>
+            <span class="queue-chip-label">Queue</span>
           </a>
         )}
       </div>

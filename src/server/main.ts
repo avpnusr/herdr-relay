@@ -10,6 +10,7 @@ import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
 import { createWorkerQueue } from "./workerqueue.ts";
+import { createQueueView } from "./queueview.ts";
 import { queueDir } from "./queuefile.ts";
 import { createConversationReader } from "./conversation.ts";
 import { createLifecycle } from "./lifecycle.ts";
@@ -259,9 +260,10 @@ async function serve(): Promise<void> {
     inputLog,
   });
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
+  const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined });
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
+    server = createServer({ inputLog, queue: queueView, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }

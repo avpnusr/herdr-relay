@@ -785,6 +785,61 @@ rcN "an unknown role over a state is still refused"
 has "...naming the unknown role" "unknown role"
 mv "$TMP/agents/sr.bak" "$TMP/agents/security-reviewer.md"
 
+echo "# started mark [lc59 q2]"
+STJ() { jq -r ".roles.$2.started // \"none\"" "$1/.herdr-team/state.json"; } # STJ DIR ROLE
+RE13='^[0-9]{13}$'
+rm -rf "$TMP/fx" "$TMP/proj-sm"; FD="$TMP/fx"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-sm"; git -C "$TMP/proj-sm" init -q
+PSM="$TMP/proj-sm"
+fxrun "$SMALL" up --session T --dir "$PSM" --dry-run
+[ ! -e "$PSM/.herdr-team/state.json" ] && ok "started: up --dry-run writes no state" || bad "started: dry-run wrote a state"
+fxrun "$SMALL" up --session T --dir "$PSM"
+rc0 "started: up exits 0"
+for r in explorer builder tests reviewer; do
+  [[ "$(STJ "$PSM" "$r")" =~ $RE13 ]] && ok "started: up marks $r with 13 digits" || bad "started: $r mark is '$(STJ "$PSM" "$r")'"
+done
+# relaunch of one role that is not running; old marks are seeded so "later" cannot flake
+fx_new; sj '.roles[].started = 1000000000000'
+rm -f "$FD/agent/builder"
+fxrun "$SMALL" relaunch builder --session T --dir "$PROJ2" --dry-run
+rc0 "started: relaunch --dry-run exits 0"
+[ "$(STJ "$PROJ2" builder)" = 1000000000000 ] && ok "started: relaunch --dry-run leaves the mark" || bad "started: dry-run changed it: $(STJ "$PROJ2" builder)"
+fxrun "$SMALL" relaunch builder --session T --dir "$PROJ2"
+rc0 "started: relaunch of a non-running role exits 0"
+b="$(STJ "$PROJ2" builder)"
+[[ "$b" =~ $RE13 ]] && [ "$b" -gt 1000000000000 ] && ok "started: relaunch writes a later mark" || bad "started: builder mark is '$b'"
+[ "$(STJ "$PROJ2" explorer)$(STJ "$PROJ2" tests)$(STJ "$PROJ2" reviewer)" = 100000000000010000000000001000000000000 ] && ok "started: the other roles are untouched" || bad "started: others: $(jq -c '[.roles[].started]' "$PROJ2/.herdr-team/state.json")"
+# a busy role is SKIPped: no new mark
+fx_new; sj '.roles[].started = 1000000000000'
+fxrun "$SMALL" relaunch tests --session T --dir "$PROJ2"
+has "started: the busy role is skipped" "SKIP  tests"
+[ "$(STJ "$PROJ2" tests)" = 1000000000000 ] && ok "started: a SKIPped role keeps its mark" || bad "started: skipped role mark $(STJ "$PROJ2" tests)"
+# a start that fails still has the mark (it is written before the start)
+fx_new; sj '.roles[].started = 1000000000000'; rm -f "$FD/agent/builder"
+run env FAKE_DIR="$FD" FAKE_FAIL_AGENT=builder "$SMALL" relaunch builder --session T --dir "$PROJ2"
+rcN "started: a failing start exits non-zero"
+b="$(STJ "$PROJ2" builder)"; [[ "$b" =~ $RE13 ]] && [ "$b" -gt 1000000000000 ] && ok "started: a failed start still has the mark" || bad "started: failed-start mark is '$b'"
+rm -rf "$TMP/fx" "$TMP/proj-sm2"; FD="$TMP/fx"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-sm2"; git -C "$TMP/proj-sm2" init -q
+run env FAKE_DIR="$FD" FAKE_FAIL_AGENT=tests "$SMALL" up --session T --dir "$TMP/proj-sm2"
+[[ "$(STJ "$TMP/proj-sm2" tests)" =~ $RE13 ]] && ok "started: up marks a role whose start fails" || bad "started: up failed-start mark '$(STJ "$TMP/proj-sm2" tests)'"
+# a failed /quit: no mark
+fx_new; sj '.roles[].started = 1000000000000'
+run env FAKE_DIR="$FD" FAKE_FAIL_SEND=1 "$SMALL" relaunch builder --session T --dir "$PROJ2"
+rcN "started: a failed /quit exits non-zero"
+[ "$(STJ "$PROJ2" builder)" = 1000000000000 ] && ok "started: a failed /quit writes no mark" || bad "started: quit-failure mark $(STJ "$PROJ2" builder)"
+# a broken clock / a failing jq: the run still completes and writes no mark
+mkdir -p "$TMP/fakedate" "$TMP/fakedate2" "$TMP/fakejq"
+printf '#!/bin/sh\necho 3N\n' > "$TMP/fakedate/date"; chmod +x "$TMP/fakedate/date"
+printf '#!/bin/sh\necho 42\n' > "$TMP/fakedate2/date"; chmod +x "$TMP/fakedate2/date" # valid JSON, not 13 digits: only the digit check stops it
+REAL_JQ="$(command -v jq)"
+printf '#!/bin/sh\ncase "$*" in *started*) exit 1 ;; esac\nexec %s "$@"\n' "$REAL_JQ" > "$TMP/fakejq/jq"; chmod +x "$TMP/fakejq/jq"
+for bk in fakedate fakedate2 fakejq; do
+  rm -rf "$TMP/fx" "$TMP/proj-sm3"; FD="$TMP/fx"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-sm3"; git -C "$TMP/proj-sm3" init -q
+  run env FAKE_DIR="$FD" PATH="$TMP/$bk:$PATH" "$SMALL" up --session T --dir "$TMP/proj-sm3"
+  rc0 "started ($bk): up still exits 0"
+  cnt "started ($bk): every role is handled" 4 '^OK    (explorer|builder|tests|reviewer) '
+  [ "$(jq '[.roles[] | has("started")] | any' "$TMP/proj-sm3/.herdr-team/state.json")" = false ] && ok "started ($bk): no mark written" || bad "started ($bk): $(jq -c '[.roles[].started]' "$TMP/proj-sm3/.herdr-team/state.json")"
+done
+
 echo "# shell hygiene"
 for f in "$FULL" "$SMALL" "$ROOT"/lib/herdr-team-lib.sh "$ROOT"/tests/*.sh; do
   bash -n "$f" && ok "bash -n $(basename "$f")" || bad "bash -n $f"

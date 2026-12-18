@@ -27,6 +27,7 @@ import { codeText, requestErrorText, suggestDirs } from "./lifecycle.ts";
 import { canStart, failedProgress } from "./sessions.ts";
 import { startBadgeSync, realBadgeEnv } from "./badge.ts";
 import { applyServerMsg, connection, dismissProgress, lastError, progress, send, sendDeleteSession, sendNewSession, sendStartSession, sessions, sessionsLoaded, setConnection, setTransport, trees, wantedSubs } from "./store.ts";
+import { QueuePage } from "./QueuePage.tsx";
 import { TabStrip } from "./TabStrip.tsx";
 import { connect, type Connection } from "./ws.ts";
 import { StatusPill } from "./StatusPill.tsx";
@@ -164,7 +165,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   }, [pending?.at, pending?.pane, pending?.session]);
 
   const sel = selectionOf(route, resolved, all, lastSpace.current);
-  if (!sel.ideas && sel.session !== undefined && sel.workspaceId !== undefined) lastSpace.current.set(sel.session, sel.workspaceId); // the Ideas view opens on the space you came from
+  if (!sel.ideas && !sel.queue && sel.session !== undefined && sel.workspaceId !== undefined) lastSpace.current.set(sel.session, sel.workspaceId); // the Ideas view opens on the space you came from
   const ideaItems = useSignal(ideaLists).get(sel.session ?? "")?.items;
   const ideaSession = list.some((s) => s.name === sel.session && (s.state === "running" || s.state === "disconnected")) ? sel.session : undefined; // the server answers a stopped session with an error
   useEffect(() => followIdeas(ideaSession), [ideaSession]); // follows the list of the selected session while the page is visible (the Ideas chip counts, the view)
@@ -227,9 +228,10 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
             <span>{sanitizeLabel(name)}: {codeText(p.code)}</span> <button type="button" onClick={() => dismissProgress(name)}>Dismiss</button>
           </p>
         ))}
-        <TabStrip session={sel.session} tabs={tabRows(tree, sel)} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} ideas={sel.session !== undefined ? { session: sel.session, count: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), active: sel.ideas === true } : undefined} />
+        <TabStrip session={sel.session} tabs={tabRows(tree, sel)} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} ideas={sel.session !== undefined ? { session: sel.session, count: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), active: sel.ideas === true } : undefined} queue={sel.session !== undefined && list.some((s) => s.name === sel.session && s.state === "running") ? { session: sel.session, active: sel.queue === true } : undefined} />
         {view ? <MainArea session={view.session} tab={view.tab} pane={view.pane} />
           : resolved.kind === "ideas" ? <IdeasView session={resolved.session} />
+          : resolved.kind === "queue" ? <QueuePage session={resolved.session} />
           : resolved.kind === "timeline" ? <TimelineView />
           : resolved.kind === "empty" ? (
             <div class="main-area" data-testid="empty-state">
