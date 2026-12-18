@@ -165,6 +165,8 @@ export function runConnection(ws: WebSocket, ctx: {
   views: ViewRegistry; // what the owner is looking at (view messages)
   team: TeamService; // the team start feature (start team spec)
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
+  /** [lc58 N1] the owner's input log: absent = not tracked. */
+  inputLog?: { touch(session: string, pane: string): void };
   settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
   ideas: IdeasStore; // the ideas store (ideas view spec)
   /** [lc35 T18] the container feature: absent = every containers.* answer says why 'off' */
@@ -688,6 +690,7 @@ export function runConnection(ws: WebSocket, ctx: {
           audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: norm.text.length, result: "limit" }, ctx.browserFp);
           return send({ t: "error", code: "limit", ref });
         }
+        try { ctx.inputLog?.touch(m.session, m.pane); } catch { /* never breaks a prompt */ } // [lc58 N1] accepted prompt = owner typed
         promptInFlight = true; // (7)
         const text = norm.text;
         void ctx.hub.prompt(m.session, m.pane, m.instance, m.gen, text).then(

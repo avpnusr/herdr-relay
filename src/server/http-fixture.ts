@@ -310,7 +310,8 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
-  /** [lc55 T4] the budget service: undefined by default (the surface off, byte for byte) */ budget?: () => Promise<BudgetAnswer>; } = {}) {
+  /** [lc55 T4] the budget service: undefined by default (the surface off, byte for byte) */ budget?: () => Promise<BudgetAnswer>;
+  /** [lc58 N1] the input log: undefined by default (not tracked) */ inputLog?: { touch(session: string, pane: string): void }; } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hw-http-")));
   const authDir = join(dir, "auth");
   const token = initToken(authDir).plaintext!;
@@ -384,6 +385,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     ...(over.usageToday !== undefined ? { usageToday: over.usageToday } : {}), // [lc50] the usage.today pass-through
     ...(over.timeline !== undefined ? { timeline: over.timeline } : {}), // [lc54] the timeline pass-through
     ...(over.budget !== undefined ? { budget: over.budget } : {}), // [lc55] the budget pass-through
+    ...(over.inputLog !== undefined ? { inputLog: over.inputLog } : {}), // [lc58 N1] the input log pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

@@ -19,6 +19,7 @@ import { sttyOnFd } from "./ptysize.ts";
 import { realOpenPty } from "./containerseams.ts";
 import { isPtyMajorDefault } from "./containerproc.ts";
 import { createStreamManager } from "./streams.ts";
+import { createInputLog } from "./inputlog.ts";
 import { createSettingsStore } from "./settingsstore.ts";
 import { createUsageService } from "./usage.ts"; // SPIKE usage meters
 import { resolvePushSubject } from "./config.ts";
@@ -111,8 +112,10 @@ async function serve(): Promise<void> {
   // the lifecycle pre-flights with it, the ws catalogue asks it, the startup ask warms the cache
   const team = createTeamService({ cfg, env: process.env, now: Date.now, audit, ...(containers !== undefined ? { overlaps: (dir: string) => containers.runtime.overlapsDir?.(dir) === true } : {}) }); // [lc40] T6-FIX 6, decision 2] the runtime's own overlap predicate (in depth)
   const lifecycle = createLifecycle({ cfg, hub, audit, team, ...(containers !== undefined ? { containers: containers.runtime } : {}) });
+  // [lc58] when the owner last typed into a pane: the lead notice never lands on a half-typed draft
+  const inputLog = createInputLog(Date.now);
   const streams = createStreamManager({
-    bin: cfg.herdrBin, hub, audit,
+    bin: cfg.herdrBin, hub, audit, onInput: (s, p) => inputLog.touch(s, p),
     // [T17-fix M4] the container sizer + reach: keyed on containers.mode(name) === 'podman'
     // (NEVER the in-memory state: a podman session without an init still gets a PROMISE
     // resolving undefined - the host livePtySize must never run on container pids)
@@ -253,11 +256,12 @@ async function serve(): Promise<void> {
     isContainer: (n: string) => containers?.reachOf(n) !== undefined,
     pausedSessions: () => budgetService.pausedSessions(),
     audit: (event, fields) => audit.log(event, fields),
+    inputLog,
   });
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
+    server = createServer({ inputLog, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: createConversationReader(), root: sessionsRoot } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }

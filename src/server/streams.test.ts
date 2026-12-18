@@ -91,6 +91,7 @@ function newManager(
   limits?: Record<string, number>,
   sizeFn?: (session: string, pane: string) => Promise<{ cols: number; rows: number } | undefined>,
   containerSize?: (session: string, pane: string) => Promise<{ cols: number; rows: number } | undefined> | undefined,
+  onInput?: (session: string, pane: string) => void,
 ): StreamManager {
   const mgr = createStreamManager({
     bin: fakeBin,
@@ -99,6 +100,7 @@ function newManager(
     limits: limits as any,
     livePtySize: sizeFn, // undefined -> the real lookup against the fake binary
     ...(containerSize !== undefined ? { containerSize } : {}),
+    ...(onInput !== undefined ? { onInput } : {}),
   });
   managers.push(mgr);
   return mgr;
@@ -840,4 +842,69 @@ test("a stream for a session with reachOf spawns the child with the reach env (X
   assert.equal(calls, 2, "reachOf is read exactly once per spawn (two spawns -> two calls)");
   // clean the reach state so later tests are not confused
   rmSync(join(reachRoot, "herdr-webui"), { recursive: true, force: true });
+});
+
+// [lc58 N1] the input log hook: ONLY accepted lease-holder input (a grant alone is not input: the fill view takes it by itself)
+test("onInput: a confirmed take-control grant does NOT call, an accepted input calls once; non-holder, stale-lease and over-cap do not", async () => {
+  const calls: Array<[string, string]> = [];
+  const mgr = newManager(fakeHub(), undefined, undefined, undefined, undefined, (session, pane) => calls.push([session, pane]));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.sid === 1 && m.mode === "control"), 3000, "control mode");
+  await sleep(150);
+  assert.deepEqual(calls, [], "a grant alone (the fill view takes it by itself) is not owner input");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  calls.length = 0;
+  a.conn.input(1, lease, "hi\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("hi\r")), 3000, "echo of holder input");
+  assert.deepEqual(calls, [["webui-test-1", "w1:p1"]], "accepted input touched once");
+  calls.length = 0;
+  b.conn.input(1, lease, "evil\r"); // non-holder
+  a.conn.input(1, lease + 99, "STALE\r"); // stale lease
+  a.conn.input(1, lease, "a".repeat(1_048_577)); // over the 1 MiB cap
+  await sleep(250);
+  assert.deepEqual(calls, [], "dropped input never touches the log");
+  assert.ok(!framesOf(a.msgs, 1).some((f) => f.bytes === b64("STALE\r")), "stale input never reached the pane");
+});
+
+test("onInput: a refused control request and a takeover do not call it, the real input after does", async () => {
+  const calls: Array<[string, string]> = [];
+  const mgr = newManager(fakeHub(), undefined, undefined, undefined, undefined, (session, pane) => calls.push([session, pane]));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a's confirmed grant");
+  b.conn.control(1, false); // refused: a holds the pane
+  await until(() => b.msgs.some((m) => m.t === "error" && m.code === "busy"), 3000, "busy refusal");
+  await sleep(100);
+  assert.deepEqual(calls, [], "the refused control never touched");
+  b.conn.control(1, true); // takeover: a real confirmed grant
+  await until(() => b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "b took over");
+  await sleep(150);
+  assert.deepEqual(calls, [], "neither a grant nor a takeover is input");
+  const lease = b.msgs.filter((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control").at(-1)!.lease!;
+  b.conn.input(1, lease, "x");
+  await until(() => calls.length === 1, 3000, "the holder's real input");
+  assert.deepEqual(calls, [["webui-test-1", "w1:p1"]], "only accepted input touched");
+});
+
+test("onInput: a throwing hook does not stop input from reaching the terminal", async () => {
+  const mgr = newManager(fakeHub(), undefined, undefined, undefined, undefined, () => {
+    throw new Error("hook boom");
+  });
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control mode");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  a.conn.input(1, lease, "still\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("still\r")), 3000, "echo of holder input");
 });

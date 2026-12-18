@@ -67,6 +67,8 @@ export interface ServerDeps {
   timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   /** [lc55 T4] the spend limits: OPTIONAL; absent = every budget.get answers nothing. */
   budget?: () => Promise<BudgetAnswer>;
+  /** [lc58 N1] the owner's input log: OPTIONAL; passed to every ws connection. */
+  inputLog?: { touch(session: string, pane: string): void };
   authDir: string;
   allowedHosts: string[];
   allowedOrigins: string[];
@@ -478,6 +480,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.usageToday !== undefined ? { usageToday: deps.usageToday } : {}), // [lc50] the usage.today surface
         ...(deps.timeline !== undefined ? { timeline: deps.timeline } : {}), // [lc54] the timeline.get surface
         ...(deps.budget !== undefined ? { budget: deps.budget } : {}), // [lc55] the budget.get surface
+        ...(deps.inputLog !== undefined ? { inputLog: deps.inputLog } : {}), // [lc58 N1] the input log
         prompts,
         settingsLimiter,
         tabRenames,

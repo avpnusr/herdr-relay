@@ -309,3 +309,83 @@ test("prompt_limited is once per minute for the WHOLE server: three connections 
   await until(() => (b.frames.filter((x: Frame) => x.t === "error" && x.code === "limit").length === 2), "the next minute's refusal");
   assert.equal(f.auditLines.filter((l) => l.includes("prompt_limited")).length, 2, "the next minute gets one more");
 });
+
+// [lc58 N1] the input log hook on pane.prompt: accepted prompts only
+const touchLog = () => {
+  const calls: Array<[string, string]> = [];
+  return { calls, inputLog: { touch: (session: string, pane: string) => { calls.push([session, pane]); } } };
+};
+
+test("inputLog: a prompt past all gates touches (session, pane) once", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog });
+  const c = await wsOpen(f);
+  sendPrompt(c, MARKER);
+  await c.waitFor(isResult);
+  assert.deepEqual(log.calls, [["webui-test-1", "w1:p1"]]);
+});
+
+test("inputLog: a refusal at gate (2) bad text does not touch", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog });
+  const c = await wsOpen(f);
+  sendPrompt(c, "   ");
+  await c.waitFor((x) => x.t === "error" && x.code === "bad_request");
+  assert.deepEqual(log.calls, []);
+});
+
+test("inputLog: a refusal at gate (3) one in flight does not touch", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog });
+  const c = await wsOpen(f);
+  let release: () => void = () => {};
+  f.hubF.promptHold = new Promise<void>((r) => { release = r; });
+  sendPrompt(c, MARKER);
+  await until(() => f.hubF.calls.prompt.length === 1, "in flight");
+  assert.deepEqual(log.calls, [["webui-test-1", "w1:p1"]], "the first touched once");
+  sendPrompt(c, MARKER);
+  await c.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "prompt:webui-test-1/w1:p1");
+  assert.equal(log.calls.length, 1, "the in-flight refusal did not touch");
+  release();
+  await c.waitFor(isResult);
+});
+
+test("inputLog: a refusal at gate (4) login budget does not touch", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog });
+  const c = await wsOpen(f);
+  for (let i = 0; i < 6; i++) {
+    tick(f);
+    sendPrompt(c, MARKER);
+    await until(() => c.frames.filter(isResult).length === i + 1, `result ${i + 1}`);
+  }
+  assert.equal(log.calls.length, 6);
+  tick(f);
+  sendPrompt(c, MARKER);
+  await c.waitFor((x) => x.t === "error" && x.code === "limit");
+  assert.equal(log.calls.length, 6, "the login-budget refusal did not touch");
+});
+
+test("inputLog: a refusal at gate (5) hub gate does not touch", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog });
+  const c = await wsOpen(f);
+  f.hubF.promptGateResult = { ok: false, code: "not_found", why: "gone" };
+  sendPrompt(c, MARKER);
+  await c.waitFor((x) => x.t === "error" && x.code === "not_found");
+  assert.deepEqual(log.calls, [], "the gate refusal did not touch");
+});
+
+test("inputLog: a refusal at gate (6) global budget does not touch", async () => {
+  const log = touchLog();
+  const f = await start({ inputLog: log.inputLog, limits: { promptGlobalPerMin: 1 } });
+  const a = await wsOpen(f);
+  const b = await wsOpen(f);
+  sendPrompt(a, MARKER);
+  await a.waitFor(isResult);
+  assert.deepEqual(log.calls, [["webui-test-1", "w1:p1"]], "the accepted prompt touched once");
+  tick(f);
+  sendPrompt(b, MARKER);
+  await b.waitFor((x) => x.t === "error" && x.code === "limit");
+  assert.equal(log.calls.length, 1, "the global-budget refusal did not touch");
+});

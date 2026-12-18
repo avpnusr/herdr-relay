@@ -82,7 +82,7 @@ interface StreamRec {
   controlSeq?: number; // bumped by release/close: an in-flight control start must not grant control
 }
 
-export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined>; reachOf?: (session: string) => import("./herdr/cli.ts").Reach | undefined; /** [T10] the container sizer: resolves to a promise for a container session, undefined = a host session (livePtySize as today). */ containerSize?: (session: string, pane: string) => Promise<PtySize | undefined> | undefined }): StreamManager {
+export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined>; reachOf?: (session: string) => import("./herdr/cli.ts").Reach | undefined; /** [T10] the container sizer: resolves to a promise for a container session, undefined = a host session (livePtySize as today). */ containerSize?: (session: string, pane: string) => Promise<PtySize | undefined> | undefined; /** [lc58 N1] the owner's input log: absent = not tracked. */ onInput?: (session: string, pane: string) => void }): StreamManager {
   const limits = { ...DEFAULT_STREAM_LIMITS, ...(deps.limits ?? {}) };
   const { hub, audit } = deps;
   const hostSize = deps.livePtySize ?? ((session: string, pane: string) => livePtySize(deps.bin, session, pane));
@@ -235,6 +235,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       const sizeSource = st.pendingSizeSource;
       st.pendingSizeSource = undefined;
       if (lease !== undefined) st.conn.send({ t: "term.mode", sid: st.sid, mode: "control", lease });
+      // [lc58] NO onInput here: the web UI's fill view takes the lease by itself (no typing), only accepted input counts
       if (auditEvent !== undefined) audit.log(auditEvent, { session: st.session, pane: st.pane, lease: lease ?? 0, size_source: sizeSource! }, st.conn.fp); // set with pendingAudit, cleared together
     }
     st.conn.send({ t: "term.frame", sid: st.sid, seq: f.seq, full: f.full, width: f.width, height: f.height, bytes: f.bytes });
@@ -493,6 +494,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         const holder = controllers.get(paneKey(st));
         if (!holder || holder.conn !== conn || holder.sid !== sid || holder.lease !== lease) return; // dropped silently
         if (Buffer.byteLength(data, "utf8") > INPUT_CAP_BYTES) return; // spec: one paste <= 1 MB
+        try { deps.onInput?.(st.session, st.pane); } catch { /* the log must never break the terminal */ }
         try {
           st.term.input(data);
         } catch {

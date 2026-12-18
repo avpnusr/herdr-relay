@@ -32,3 +32,12 @@ test("source check: stop() stops and closes the queue service BEFORE the hub clo
   assert.ok(stopAt >= 0 && closeAt > stopAt, "stopWorkerQueue() then workerQueue.close()");
   assert.ok(hubAt > closeAt, "the queue closes before the hub");
 });
+
+// [lc58-n4] the lead notice input log: one instance, three places
+test("source check: ONE input log feeds the stream manager, the ws server and the queue service", () => {
+  assert.equal(src.match(/createInputLog\(Date\.now\)/g)?.length, 1);
+  assert.match(src, /createStreamManager\(\{[^}]*onInput: \(s, p\) => inputLog\.touch\(s, p\)/);
+  assert.match(src, /server = createServer\(\{ inputLog,/);
+  const q = src.slice(src.indexOf("createWorkerQueue({"));
+  assert.match(q.slice(0, q.indexOf("});")), /\binputLog,/);
+});

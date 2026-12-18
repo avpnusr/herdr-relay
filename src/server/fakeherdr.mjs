@@ -226,7 +226,8 @@ if (argv[0] === "socket") {
             const paneIds = new Set((state.snapshot ?? defaultSnapshot()).panes?.map((x) => x.pane_id) ?? []);
             const source = m.params?.source;
             const ansi = source === "recent_unwrapped" && m.params?.format === "ansi"; // the real socket variant
-            const validSource = source === "recent" || ansi;
+            const visible = source === "visible"; // [lc58 N2b] Hub.screen
+            const validSource = source === "recent" || ansi || visible;
             if (typeof m.params?.pane_id !== "string" || !paneIds.has(m.params.pane_id) || !validSource) {
               conn.write(JSON.stringify({ id: m.id, error: { code: "invalid_request", message: "no" } }) + "\n");
               break;
@@ -240,7 +241,7 @@ if (argv[0] === "socket") {
                 pane_id: m.params.pane_id,
                 source,
                 format: ansi ? "ansi" : "text",
-                text: (ansi ? (state.paneReadAnsiText ?? state.paneReadText) : state.paneReadText) ?? "fake history line\n",
+                text: (ansi ? (state.paneReadAnsiText ?? state.paneReadText) : visible ? (state.paneReadVisible ?? state.paneReadText ?? "fake history line\n") : state.paneReadText) ?? "fake history line\n",
                 revision: 1,
               },
             });

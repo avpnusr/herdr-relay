@@ -7,6 +7,10 @@ import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 import { appendQueue, checkBrief, ensureQueueDir, QUEUE_SESSIONS_MAX, readQueue, readTeam } from "./queuefile.ts";
 import { isSessionName } from "./ids.ts";
 import { paneGen } from "./hub.ts";
+import {
+  dialogOpen, fitNotice, noticeKinds, NOTICE_GAP_MS, NOTICE_LEAD_IDLE_MS, type NoticeFacts, type NoticeItem,
+} from "./workernotice.ts";
+import { createNoticeState, type NoticeState } from "./noticestate.ts";
 
 export const FREE_IDLE_MS = 60_000;
 
@@ -63,6 +67,7 @@ export interface QueueHub {
   sessions(): { name: string; state: string }[];
   tree(name: string): SessionTree | undefined;
   prompt(name: string, pane: string, instance: string, gen: string, text: string): Promise<void>;
+  screen(name: string, pane: string, instance: string): Promise<string>; // the pane's visible text (the lead notice's dialog gate)
 }
 
 export interface WorkerQueueDeps {
@@ -74,6 +79,8 @@ export interface WorkerQueueDeps {
   audit: (event: string, fields: Record<string, string | number>) => void;
   uid?: number; gid?: number; // test seams, passed to checkBrief/readTeam/ensureQueueDir
   everyMs?: number; // default TICK_MS
+  inputLog?: { at(session: string, pane: string): number }; // when the owner last typed into a pane; undefined = NO notice is ever sent
+  noticeState?: NoticeState; // test seam: the lead-notice bookkeeping (clocks, listed keys, attempts)
 }
 
 /** prompt rejections that mean "nothing was typed": reopen the entry. Everything else keeps `sent`. */
@@ -86,10 +93,142 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
   // session|entry-id of heads whose recheck failure was already audited: dedupes queue_skipped, pruned to the
   // current heads each tick so it cannot grow
   const skippedSeen = new Set<string>();
+  const ns = d.noticeState ?? createNoticeState();
   let closed = false;
   let running = false; // a tick is executing
   let prev: Promise<void> = Promise.resolve();
   let next: Promise<void> | undefined; // the ONE tick queued behind the running one
+
+  // The notice facts of one session for every queueable role, the clocks and the listed bookkeeping. Returns
+  // undefined when the team state is unreadable (the tick was not evaluated: no forget, no seed) or nothing is queued.
+  const noticeFacts = (
+    name: string, tree: SessionTree, q: QueueState, blockedNow: Set<string>, seenKeys: Set<string>,
+  ): { leadPane: string; leadTerminal: string; items: NoticeItem[] } | undefined => {
+    const used = QUEUE_WORKERS.filter((w) => openEntries(q, w).length > 0 || lastSent(q, w) !== undefined);
+    if (used.length === 0) {
+      ns.seed(name, []);
+      return undefined;
+    }
+    const team = readTeam(q.entries[q.entries.length - 1]!.dir, name, { uid: d.uid }); // dir of the latest add
+    if (!team.ok) return undefined;
+    // every pane clock goes into the SHARED firstSeen (and seenKeys, or the end-of-tick prune restarts it)
+    const clock = (pane: string): { p: PaneNode | undefined; key: string | undefined } => {
+      const p: PaneNode | undefined = Object.hasOwn(tree.panes, pane) ? tree.panes[pane] : undefined;
+      if (p === undefined) return { p, key: undefined };
+      const key = `${name}|${pane}|${p.gen ?? ""}|${p.status ?? ""}`;
+      if (!firstSeen.has(key)) firstSeen.set(key, d.now());
+      seenKeys.add(key);
+      return { p, key };
+    };
+    const lead = clock(team.leadPane); // N3b needs the lead's idle clock
+    // when the lead's last working period began: input typed since then may be a draft (pi accepts typing mid-turn)
+    if (lead.p !== undefined) ns.leadActive(name, team.leadPane, lead.p.gen ?? "", lead.p.status !== "idle" && lead.p.status !== "done", d.now());
+    const items: NoticeItem[] = [];
+    const relevant = new Set<string>();
+    const seedKeys: string[] = [];
+    for (const w of QUEUE_WORKERS) {
+      const ls = lastSent(q, w);
+      if (ls !== undefined) relevant.add(`${w}|sent:${ls.id}`); // kept even for a role missing from state.json
+      if (!Object.hasOwn(team.roles, w)) continue;
+      const rec = team.roles[w]!;
+      const { p, key } = clock(rec.pane);
+      // deliberately the SAME formulas as the delivery loop's `workers[w]`: one idle clock for both
+      const matches = p !== undefined && p.agent === "pi" && p.agentName === w && p.gen === paneGen(rec.terminal);
+      const panes = matches ? Object.values(tree.panes).filter((x) => x.agent === "pi" && x.agentName === w).length : 0;
+      const status = matches ? p.status : undefined;
+      const idleMs = d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now());
+      const open = openEntries(q, w);
+      const unacked = ls !== undefined && ls.doneAt === undefined;
+      const headId = open[0]?.id;
+      const absentNow = (open.length > 0 || unacked) && panes !== 1;
+      const facts: NoticeFacts = {
+        worker: w, panes, status, idleMs, open: open.length, held: isHeld(q, w),
+        absentMs: ns.absent(name, w, absentNow, d.now()),
+        blockedMs: ns.blocked(name, w, headId, blockedNow.has(w), d.now()),
+        ...(ls !== undefined ? { lastSent: { id: ls.id, task: ls.task, done: ls.doneAt !== undefined } } : {}),
+        ...(headId !== undefined ? { headId } : {}),
+      };
+      items.push(...noticeKinds(facts));
+      if (ls !== undefined && !unacked && open.length === 0) seedKeys.push(`${w}|sent:${ls.id}`); // ignores status and idle on purpose
+      if (absentNow) relevant.add(`${w}|down`);
+      if (blockedNow.has(w) && headId !== undefined) relevant.add(`${w}|blocked:${headId}`);
+    }
+    ns.seed(name, seedKeys); // before forget: the first successful tick only
+    ns.forget(name, relevant);
+    return { leadPane: team.leadPane, leadTerminal: team.leadTerminal, items };
+  };
+
+  // Lead notice part B: one line to the lead pane, only when every gate is open (see the spec, D3). Never throws.
+  const sendNotice = async (name: string, ctx: { leadPane: string; leadTerminal: string; items: NoticeItem[] }): Promise<void> => {
+    const il = d.inputLog;
+    if (il === undefined) return; // fail-safe: without the input signal an abandoned draft could be submitted
+    const reasons = ctx.items.filter((i) => !ns.isListed(name, i.key));
+    if (reasons.length === 0) return;
+    // all gates, read FRESH from synchronous data; undefined = closed
+    const gates = (): { t2: SessionTree; lp: PaneNode } | undefined => {
+      const t2 = d.hub.tree(name);
+      const lp = t2 !== undefined && Object.hasOwn(t2.panes, ctx.leadPane) ? t2.panes[ctx.leadPane] : undefined;
+      if (t2 === undefined || lp === undefined) return undefined;
+      if (lp.agent !== "pi" || lp.gen === undefined || lp.gen !== paneGen(ctx.leadTerminal)) return undefined;
+      if (lp.status !== "idle" && lp.status !== "done") return undefined;
+      // the lead's idle clock, same `since ?? firstSeen` as WorkerFacts; a missing key = idle 0 = closed
+      const start = lp.since ?? firstSeen.get(`${name}|${ctx.leadPane}|${lp.gen}|${lp.status}`);
+      if (start === undefined || d.now() - start < NOTICE_LEAD_IDLE_MS) return undefined;
+      const paused = d.pausedSessions();
+      if (paused === undefined || paused.has(name) || d.isContainer(name)) return undefined;
+      // owner input counts as harmless only when a working turn of the lead was observed AFTER it (a draft typed
+      // before or during a turn would be submitted with the line); no input at all is open
+      const at = il.at(name, ctx.leadPane);
+      const af = ns.activeFrom(name, ctx.leadPane, lp.gen);
+      if (!(at === -Infinity || (af !== undefined && at < af))) return undefined;
+      if (d.now() - (ns.lastAttempt(name) ?? -Infinity) < NOTICE_GAP_MS) return undefined;
+      return { t2, lp };
+    };
+    const g1 = gates();
+    if (g1 === undefined) return;
+    let screen: string;
+    try {
+      const sc: unknown = await d.hub.screen(name, ctx.leadPane, g1.t2.instance); // the ONLY await before the prompt
+      if (typeof sc !== "string") return;
+      screen = sc;
+    } catch {
+      return; // unreadable screen = gate closed: not an attempt, retried next tick
+    }
+    const g2 = gates(); // the await may have changed anything
+    if (closed || g2 === undefined || g2.t2.instance !== g1.t2.instance || g2.lp.gen !== g1.lp.gen) return;
+    if (screen.trim() === "" || dialogOpen(screen)) return;
+    // from here to the prompt: NO await
+    const kindsOf = (items: NoticeItem[]): string => [...new Set(items.map((i) => i.kind))].sort().join(",");
+    let text: string;
+    let used: NoticeItem[];
+    try {
+      ({ text, used } = fitNotice(reasons)); // built BEFORE anything is written
+    } catch {
+      ns.setAttempt(name, d.now()); // the gap bounds this failure to one audit line per 10 minutes
+      try { d.audit("queue_notice", { session: name, kinds: kindsOf(reasons), result: "failed" }); } catch { /* never breaks the tick */ }
+      return;
+    }
+    const keys = used.map((i) => i.key);
+    ns.setAttempt(name, d.now()); // every attempt sets the gap, BEFORE the prompt
+    ns.list(name, keys);
+    let outcome: "ok" | "unconfirmed" | "failed" | "refused" = "ok";
+    try {
+      await d.hub.prompt(name, ctx.leadPane, g2.t2.instance, g2.lp.gen!, text);
+    } catch (e) {
+      const code = e instanceof Error ? e.message : "";
+      if (UNSENT_CODES.has(code)) {
+        ns.unlist(name, keys); // nothing was typed: retried after the gap
+        outcome = "refused";
+      } else {
+        outcome = code === "unconfirmed" ? "unconfirmed" : "failed"; // may have been typed: stays listed
+      }
+    }
+    try {
+      d.audit("queue_notice", { session: name, kinds: kindsOf(used), result: outcome });
+    } catch {
+      /* an audit failure never breaks the tick */
+    }
+  };
 
   const tickOnce = async (): Promise<void> => {
     if (ensureQueueDir(d.dir, d.uid) !== "ok") return; // a symlinked or wrongly owned queue dir: nothing delivered
@@ -113,7 +252,9 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
         const r = readQueue(d.dir, name);
         if (r === undefined || r.state !== "ok") continue;
         // one queue_skipped audit per head entry until the head changes or is gone
+        const blockedNow = new Set<string>(); // workers whose head failed the recheck this tick (the notice's `blocked`)
         const skip = (entryId: string, worker: string, task: string, reason: "brief" | "team" | "text"): void => {
+          blockedNow.add(worker);
           const k = `${name}|${entryId}`;
           if (skippedSeen.has(k)) return;
           skippedSeen.add(k);
@@ -161,6 +302,14 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
           prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id });
         }
         const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false });
+        // lead notice part A (facts): synchronous, before the delivery awaits, and its own failure never touches a
+        // delivery. Part B (`sendNotice`) sends after the delivery loop.
+        let noticeCtx: { leadPane: string; leadTerminal: string; items: NoticeItem[] } | undefined;
+        try {
+          noticeCtx = noticeFacts(name, tree, r.q, blockedNow, seenKeys);
+        } catch {
+          /* a notice failure never touches deliveries */
+        }
         for (const del of result.deliveries) {
           const prep = prepped.get(del.worker)!;
           // fresh read right before the write, NO await between the checks and the append: earlier prompts of this
@@ -197,6 +346,14 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
             /* an audit failure is not a delivery failure */
           }
         }
+        // one prompt per tick and session: a delivery tick gives the lead the GO, the next tick may notice
+        if (noticeCtx !== undefined && result.deliveries.length === 0 && !closed) {
+          try {
+            await sendNotice(name, noticeCtx);
+          } catch {
+            /* a notice failure never reaches the tick */
+          }
+        }
       } catch {
         // a failing session never stops the others
       }
@@ -205,6 +362,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
     // yet); the skipped-dedupe shrinks to the ids that are still heads
     for (const k of [...firstSeen.keys()]) if (!seenKeys.has(k)) firstSeen.delete(k);
     for (const k of [...skippedSeen.keys()]) if (!heads.has(k)) skippedSeen.delete(k);
+    ns.prune(new Set(d.hub.sessions().map((s) => s.name)), d.now()); // any state: a not-running blip forgets nothing
   };
 
   const run = async (): Promise<void> => {

@@ -16,6 +16,7 @@ import { HerdrSocket, requestOnce } from "./herdr/socket.ts";
 const CONTAINER_MAX_BUF = 1024 * 1024; // [T6-fix2 O2] a container session's line cap (the hostile server is bounded); hosts keep the 8 MiB default
 import { hardenTree } from "./containertree.ts";
 import { stampSince, type SinceMap } from "./panesince.ts";
+import { SCREEN_MAX_CHARS } from "./workernotice.ts";
 import { isSessionName, isTabId, clampSize } from "./ids.ts";
 import { sanitizeLabel } from "../shared/text.ts";
 import type {
@@ -41,6 +42,8 @@ export interface Hub {
   agentSessionPath(name: string, pane: string, instance: string): string | undefined;
   /** Scrollback text (pane.read, source recent). Gates paneExists/instance; throws code errors. With {ansi:true}: recent-unwrapped, format ansi, 3000 lines (scroll spike). */
   history(name: string, pane: string, instance: string, opts?: { ansi?: boolean }): Promise<string>;
+  /** The pane's visible screen text (pane.read, source visible); same gates as history; throws code errors. */
+  screen(name: string, pane: string, instance: string): Promise<string>;
   /** The reply-box gate (sync, from the cached tree): may this pane be prompted right now? */
   promptGate(name: string, pane: string, instance: string, gen: string): PromptGate;
   /** Deliver one prompt text to the pane's agent through herdr's agent.prompt. Rejects Error(code); the text never reaches a log or an Error. */
@@ -951,6 +954,24 @@ export function createHub(deps: {
       const text = res?.read?.text;
       if (typeof text !== "string") throw new Error("failed");
       return text; // never audited: reading terminal content is not a security event
+    },
+    async screen(name: string, pane: string, instance: string): Promise<string> {
+      // the same H1 gate as history; a scrolled pane returns the old viewport, so refuse it
+      if (!paneExistsImpl(name, pane, instance)) throw new Error("not_found");
+      const w = watchers.get(name);
+      if (!w) throw new Error("not_found");
+      if (!w.raw) throw new Error("failed");
+      const p = (Array.isArray(w.raw.panes) ? w.raw.panes : []).find((x: any) => x?.pane_id === pane);
+      if (!p) throw new Error("failed");
+      const off = p?.scroll?.offset_from_bottom;
+      if (typeof off !== "number" || off !== 0) throw new Error("failed");
+      const res: any = await requestOnce(
+        w.socketPath, "pane.read", { pane_id: pane, source: "visible" }, w.env,
+        { timeoutMs: 3000, ...(w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : {}) },
+      );
+      const text = res?.read?.text;
+      if (typeof text !== "string" || text.length > SCREEN_MAX_CHARS) throw new Error("failed");
+      return text; // never audited
     },
     close() {
       if (closed) return;

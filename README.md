@@ -26,7 +26,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 - **Spend limits:** a monthly budget per herdr session in Settings > Quota; at 80 % you get a push alert, at 100 % the session's agents pause (new turns wait) until you raise the limit or tap Continue. [Spend limits](docs/wiki/Spend-limits.md)
 - **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, the four version ids compared, and a warning when a container project's `.git` was flagged, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
-- **Worker queue:** the lead queues briefs for each worker; the server feeds the next one when the worker has acknowledged the last. [Worker queue](docs/wiki/Worker-queue.md)
+- **Worker queue:** the lead queues briefs for each worker; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck. [Worker queue](docs/wiki/Worker-queue.md)
 - **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
 - **Backup and restore:** one encrypted file with the configuration, the login and the settings, to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)

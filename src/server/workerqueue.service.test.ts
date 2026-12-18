@@ -81,6 +81,7 @@ const hubOf = (fx: ReturnType<typeof mk>): QueueHub => ({
     fx.treeDuringPrompt = fx.treeDuringPrompt || fx.inPrompt; // a tree read while a prompt is in flight = concurrent ticks
     return fx.trees.get(name);
   },
+  screen: async () => "",
   prompt: async (name: string, pane: string, instance: string, gen: string, text: string) => {
     fx.inPrompt = true;
     try {

@@ -45,7 +45,7 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 - [Replying to agents](Replying-to-agents.md): the Reply box, the `r` shortcut, quick replies, attaching a picture.
 - [New sessions and teams](New-sessions-and-teams.md): start, stop and delete a session, start a team.
 - [Ideas](Ideas.md): a shared list of ideas and tasks for each session.
-- [Worker queue](Worker-queue.md): the lead queues several briefs per worker; the server feeds the next one when the worker has acknowledged the last.
+- [Worker queue](Worker-queue.md): the lead queues several briefs per worker; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck.
 
 **Stay informed**
 

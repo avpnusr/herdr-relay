@@ -1190,6 +1190,58 @@ test("hub.history with ansi asks herdr for unwrapped ANSI text; without it the r
   ]);
 });
 
+// --- hub.screen (lc58 N2b): the visible screen text for the lead notice dialog gate -------------
+
+const screenLogPath = () => join(dir, "screenlog.jsonl");
+const readScreenLog = () => {
+  try {
+    return readFileSync(screenLogPath(), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [] as any[];
+  }
+};
+const readyScreenHub = async (state: Record<string, unknown>) => {
+  writeFileSync(screenLogPath(), "");
+  await startServer({ ...state, readLog: screenLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "tree");
+  return { hub, inst: hub.instanceOf("webui-test-1")! };
+};
+
+test("hub.screen reads the visible screen text with exactly one source=visible pane.read", async () => {
+  const { hub, inst } = await readyScreenHub({ snapshot: snap(), paneReadVisible: "visible screen\n> dialog\n", paneReadText: "history\n" });
+  assert.equal(await hub.screen("webui-test-1", "w1:p1", inst), "visible screen\n> dialog\n");
+  assert.deepEqual(readScreenLog(), [{ pane_id: "w1:p1", source: "visible" }]);
+});
+
+test("hub.screen: a wrong instance and an unknown pane are not_found and never ask herdr", async () => {
+  const { hub, inst } = await readyScreenHub({ snapshot: snap(), paneReadVisible: "v\n" });
+  await assert.rejects(hub.screen("webui-test-1", "w1:p1", "wrong-instance"), /not_found$/);
+  await assert.rejects(hub.screen("webui-test-1", "w1:pZ", inst), /not_found$/);
+  assert.deepEqual(readScreenLog(), []);
+});
+
+test("hub.screen: a scrolled, scroll-less or garbage-offset snapshot pane is failed and never asks herdr", async () => {
+  for (const scroll of [{ offset_from_bottom: 3, max_offset_from_bottom: 5, viewport_rows: 24 }, undefined, "0"] as unknown[]) {
+    const { hub, inst } = await readyScreenHub({ snapshot: snap({ panes: [P("w1:p1", { scroll })] }), paneReadVisible: "v\n" });
+    await assert.rejects(hub.screen("webui-test-1", "w1:p1", inst), /failed$/);
+    assert.deepEqual(readScreenLog(), [], `no request for scroll=${JSON.stringify(scroll)}`);
+    hub.close();
+  }
+});
+
+test("hub.screen: exactly 262144 chars pass; 262145 chars and a non-string answer are failed", async () => {
+  const ok = await readyScreenHub({ snapshot: snap(), paneReadVisible: "x".repeat(262144) });
+  assert.equal((await ok.hub.screen("webui-test-1", "w1:p1", ok.inst)).length, 262144);
+  ok.hub.close();
+  const big = await readyScreenHub({ snapshot: snap(), paneReadVisible: "x".repeat(262145) });
+  await assert.rejects(big.hub.screen("webui-test-1", "w1:p1", big.inst), /failed$/);
+  big.hub.close();
+  const weird = await readyScreenHub({ snapshot: snap(), paneReadVisible: 123 });
+  await assert.rejects(weird.hub.screen("webui-test-1", "w1:p1", weird.inst), /failed$/);
+  weird.hub.close();
+});
+
 // --- tab rename (tab rename spec, R2) -------------------------------------------------------------
 
 const MARKER_LABEL = "TAB-SECRET-9c1d";
