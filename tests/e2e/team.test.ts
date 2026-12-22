@@ -173,7 +173,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.match(panel, /Ask the lead to read \.herdr-team\/lead-guidelines\.md\./);
     await dlg.getByTestId("team-open").click();
     await dlg.waitFor({ state: "detached" });
-    await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 20_000);
+    await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 20_000); // the team opens in its room [lc63 T6]
     assert.equal(h.sessionList()[name]?.running, true, "the session runs");
     const line = audit(h, "team_start").find((o) => o.name === name);
     assert.ok(line, "a team_start audit line");

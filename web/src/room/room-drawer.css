@@ -1,0 +1,65 @@
+/* The drawer shell [lc74 T1]: header, tabs, strip and foot are fixed; .r-body is the ONE vertical scroller. The panel itself and the header rules are in room.css. Tokens only, rem type. */
+.r-dt { flex: none; display: flex; gap: 4px; padding: 0 max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); }
+.r-dt button { position: relative; min-height: 44px; padding: 0 12px 3px; border: 0; background: none; color: var(--muted); font-size: 0.9375rem; font-weight: 600; transition: color .2s; }
+.r-dt button::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; border-bottom: 3px solid var(--accent); transform: scaleX(0); transition: transform .2s var(--ease); }
+.r-dt button[aria-selected="true"] { color: var(--fg); }
+.r-dt button[aria-selected="true"]::after { transform: scaleX(1); }
+@media (prefers-reduced-motion: reduce) { .r-dt button, .r-dt button::after { transition: none; } }
+.r-dt button:focus-visible { outline-offset: -3px; }
+.r-ds { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px max(22px, env(safe-area-inset-right)) 8px max(22px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.r-ds-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; align-items: stretch; justify-content: center; padding: 0; border: 0; background: none; color: var(--fg); text-align: left; }
+.r-ds-open small { overflow: hidden; color: var(--muted); font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+.r-ds-open span { overflow: hidden; unicode-bidi: isolate; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.r-ds-term { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.r-body { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin; padding: 12px max(22px, env(safe-area-inset-right)) 18px max(22px, env(safe-area-inset-left)); }
+.r-drawer:not(:has(.r-dfoot)) .r-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); } /* no footer: the last row stays above the home indicator */
+.r-body:focus-visible { outline-offset: -3px; }
+.r-body-in { max-width: 46rem; margin-inline: auto; }
+.r-dfoot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px max(22px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left)); border-top: 1px solid var(--line); }
+.r-dfoot .r-link { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; min-height: 44px; }
+.r-dmsgbox { display: flex; flex-direction: column; gap: 8px; }
+/* the pending question and its one-tap answers */
+.r-dask { display: flex; flex-direction: column; gap: 8px; }
+.r-dask-q { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--fg); font-weight: 650; text-align: left; }
+.r-dask-q span { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-dask small { color: var(--muted); }
+.r-dask-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.r-dask-opts .r-btn { max-width: 100%; min-height: 44px; padding-block: 6px; line-height: 1.25; overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* the quick replies: one button, the list above it in two columns; 12 of them are 6 rows, so it never scrolls */
+.r-dquick { position: relative; display: flex; }
+.r-dquick-pop { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-width: 32rem; padding: 8px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-card); }
+.r-dquick-pop button { display: flex; align-items: center; min-width: 0; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--fg); text-align: left; }
+.r-dquick-pop button:hover { background: var(--hover); }
+.r-dquick-pop span { overflow: hidden; unicode-bidi: isolate; text-overflow: ellipsis; white-space: nowrap; }
+.r-dsent { margin: 0; color: var(--muted); font-size: 0.875rem; }
+.r-dsent:empty { position: absolute; }
+.r-drawer .r-reply-text { max-height: min(10rem, 30dvh); }
+.r-drawer .md-pre { overflow-x: auto; overflow-y: hidden; }
+@media (max-width: 719px) { .r-drawer .r-dh, .r-drawer .r-ds, .r-drawer .r-body, .r-drawer .r-dfoot { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); } .r-drawer .r-dh { padding-top: max(16px, env(safe-area-inset-top)); } }
+/* a phone with little visible height (its keyboard is up, useVisualHeight.ts): a small header, the answers in one row, Quick replies as an icon beside the composer */
+.r-drawer[data-short] .r-dh { padding-block: max(6px, env(safe-area-inset-top)) 2px; }
+.r-drawer[data-short] .r-dh h2 { font-size: 1.125rem; }
+.r-drawer[data-short] .r-dh-id { gap: 2px; }
+.r-drawer[data-short] .r-dh-sub, .r-drawer[data-short] .r-ds-open small:not(:only-child) { display: none; }
+.r-drawer[data-short] .r-dfoot { gap: 6px; padding-block: 6px max(6px, env(safe-area-inset-bottom)); }
+.r-drawer[data-short] .r-dask { gap: 6px; }
+.r-drawer[data-short] .r-dask-q { margin-block: -6px -4px; } /* the 44 px reach into the foot's padding */
+.r-drawer[data-short] .r-dask-q span { -webkit-line-clamp: 1; }
+.r-drawer[data-short] .r-dask-opts { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; margin: -4px; padding: 4px; } /* the padding keeps the focus ring whole */
+.r-drawer[data-short] .r-dask-opts .r-btn { flex: none; }
+.r-drawer[data-short] .r-dmsgbox { position: relative; flex-direction: row; align-items: flex-start; }
+.r-drawer[data-short] .r-composer { flex: 1; min-width: 0; }
+.r-drawer[data-short] .r-dquick { position: static; }
+.r-drawer[data-short] .r-dquick > .r-link { justify-content: center; width: 44px; margin-top: 9px; font-size: 0; }
+.r-drawer[data-short] .r-dquick-pop { max-width: none; }
+.r-drawer[data-short] .r-dquick-pop:has(> :nth-child(9)) { grid-template-columns: repeat(3, minmax(0, 1fr)); } /* two columns of more than 8 leave the screen */
+.r-drawer[data-short] .r-reply-text { max-height: calc(var(--vvh, 100dvh) * 0.2); } /* dvh does not see an iOS keyboard */
+.r-drawer[data-short] .r-dh-model .ui-mark + .r-mdl-nm, .r-drawer[data-short] .r-working { display: none; } /* the model button keeps its aria-label */
+.r-dh-model .ui-pop-btn { padding: 0; border-radius: var(--radius-pill); }
+.r-dh-line > .r-dh-model { min-width: 0; max-width: 100%; }
+.r-dh-mdl { display: inline-flex; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
+.r-dh-model .ui-pop p { margin: 0 0 4px; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-dh-model .ui-pop .r-pm-head { display: flex; align-items: center; gap: 6px; font-weight: 650; }
+.r-dh-model .ui-pop .r-pm-id { font-family: var(--font-mono); }
+@media (max-height: 600px) { .r-ds-open small:not(:only-child) { display: none; } .r-dask-q span { -webkit-line-clamp: 1; } }
+@media (max-height: 600px) and (min-width: 720px) { .r-dquick-pop { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: none; } }

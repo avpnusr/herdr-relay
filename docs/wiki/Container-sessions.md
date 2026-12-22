@@ -7,7 +7,7 @@
 Normally a session runs as you, on the host: its agents can read your SSH keys, your other projects and the web UI's own files. A **container
 session** is a normal session whose herdr server, agents and shells run inside a **rootless Podman container** instead. The web UI stays on the host
 and drives the session like any other one: the session list, the tree, live terminals, Take control, Reply, resizing, alerts, Stop and Delete all
-work the same way.
+work the same way. A container session opens on its [Team room](Team-room.md) like any other session; the [worker queue](Worker-queue.md) does not feed container sessions, so its screen has nothing to show for them.
 
 It is **opt-in**. Without a `containers` block in `config.json` the option does not exist and nothing changes for your normal sessions.
 
@@ -59,7 +59,7 @@ Version 1 has deliberate limits:
   and the signing agent. Any worker can read the others' environment and **impersonate the lead or another role** through the in-container intercom, so a
   reviewer's or security reviewer's verdict is **not independent**. A hostile team can also ignore the quota guard and use up the shared Claude quota.
   Setup and limits: [setup](Container-sessions-setup.md#teams-in-a-container-optional), [New sessions and teams](New-sessions-and-teams.md).
-- **The quota guard does not wait inside containers.** It fails open there. The usage meters in the status bar still work.
+- **The quota guard does not wait inside containers.** It fails open there. The usage meters in the top bar still work.
 - **Projects with submodules, or a `.git` that is a file (a worktree or submodule pointer), are refused.** A project with a hand-made git hook or
   a code-running git setting is refused too (see [git guard](Container-sessions-daily-use.md#what-the-git-guard-does)).
 - **After a reboot a container session is stopped.** Click **Start**; it always starts as a container again.

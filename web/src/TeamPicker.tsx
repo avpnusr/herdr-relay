@@ -1,9 +1,18 @@
 // The Team section of the New session dialog [lc51]: three preset buttons, one checkbox row per catalogue role with its own model menu, and the lead's model. A preset is a start, the owner
 // then changes roles and models freely ("Custom"). Everything the catalogue says (key, lane, model ids) is rendered as TEXT NODES only; no markup, no style attribute. State lives in the dialog.
 import type { TeamRole } from "../../src/shared/team.ts";
-import { applyPreset, modelOptions, pickedRoles, presetOf, roleLabel, setModel, skippedByPreset, toggleRole, type Preset, type PickerState } from "./team.ts";
+import { applyPreset, modelOptions, pickedRoles, PRESETS, presetOf, setModel, skippedByPreset, toggleRole, type Preset, type PickerState } from "./team.ts";
+import { Avatar } from "./room/Avatar.tsx";
+import { personaFor } from "./room/personas.ts";
+import { roleLabel } from "./room/rolelabel.ts";
+import type { Card } from "./room/roomview.ts";
 
 const PRESET_LIST: readonly [Preset, string][] = [["small", "Small"], ["medium", "Medium"], ["full", "Full"]];
+
+function avatarCard(role: string): Card {
+  const persona = personaFor(role);
+  return { paneId: "", session: "", persona, role: roleLabel(role), label: persona.name, state: "idle", cs: { variant: "idle", line: "available", bucket: "idle" } };
+}
 
 export interface TeamPickerProps {
   catalog: readonly TeamRole[];
@@ -32,16 +41,25 @@ export function TeamPicker({ catalog, state, onChange, models, lead }: TeamPicke
           <button
             key={id} type="button" class="team-preset" data-testid={`team-preset-${id}`} aria-pressed={preset === id ? "true" : "false"}
             onClick={() => onChange(applyPreset(id, catalog))}
-          >{text}</button>
+          ><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard(PRESETS[id][0] ?? "lead")} size={24} /></span>{text}</button>
         ))}
       </div>
       <p class="team-status" data-testid="team-status" role="status">
         {status}{skipped.length > 0 && ` Not offered by this server: ${skipped.join(", ")}.`}
       </p>
+      <div class="team-compose" data-testid="team-compose" role="group" aria-label="Team composition">
+        <span class="team-compose-item"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={24} /></span><span>Lead</span></span>
+        {picked.map((key) => (
+          <span key={key} class="team-compose-item">
+            <span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard(key)} size={24} /></span>
+            <span>{roleLabel(key)}</span>
+          </span>
+        ))}
+      </div>
       <div class="team-roles" role="group" aria-label="Roles">
         {menus && lead !== undefined && (
           <div class="team-row team-row-lead">
-            <span class="team-row-pick"><span class="team-row-name">Lead</span> <span class="team-row-lane">plans and coordinates the team</span></span>
+            <span class="team-row-pick"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={28} /></span><span class="team-row-name">Lead</span> <span class="team-row-lane">plans and coordinates the team</span></span>
             <select
               class="team-model" data-testid="team-model-lead" aria-label="Model for the lead" value={chosen("lead", lead)}
               onChange={(e) => onChange(setModel(state, "lead", (e.target as HTMLSelectElement).value, defs))}
@@ -57,6 +75,7 @@ export function TeamPicker({ catalog, state, onChange, models, lead }: TeamPicke
             <div key={r.key} class={`team-row${r.available ? "" : " unavailable"}`}>
               <label class="team-row-pick">
                 <input type="checkbox" data-testid={`team-role-${r.key}`} checked={on} disabled={!r.available} onChange={() => onChange(toggleRole(state, r.key, catalog))} />
+                <span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard(r.key)} size={28} /></span>
                 <span class="team-row-text">
                   <span class="team-row-name">{roleLabel(r.key)}</span>
                   {roleLabel(r.key) !== r.key && <span class="team-row-key">{r.key}</span>}

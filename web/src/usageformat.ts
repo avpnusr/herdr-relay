@@ -1,7 +1,7 @@
 // SPIKE (throwaway until the user decides): pure formatting of the usage meters (status-bar chips and the Settings "Usage" section).
 // Units: Claude `updatedAt`/`resetsAt` are epoch SECONDS, Ollama `checkedAt` is epoch MILLISECONDS, Ollama dates are ISO strings, utilization is a 0..1 fraction.
 import { RADIUS_FUTURE_MS, RADIUS_STALE_MS } from "../../src/shared/quotaguard.ts"; // the guard's own bound: one source
-import type { ClaudeUsage, ClaudeWindow, OllamaUsage, RadiusPollState, RadiusUsage } from "../../src/shared/usage.ts";
+import { OPENAI_STALE_MS, type ClaudeUsage, type ClaudeWindow, type OllamaUsage, type OpenAiPollState, type OpenAiUsage, type RadiusPollState, type RadiusUsage } from "../../src/shared/usage.ts";
 
 export type Level = "ok" | "warn" | "crit";
 export const WARN_USED = 80;
@@ -78,6 +78,7 @@ export function refreshAtNextReset(c: ClaudeUsage, nowMs: number, refresh: () =>
 }
 
 export const RESET_NOTE = "Reset; the next reading arrives with the next Claude request.";
+export const OPENAI_RESET_NOTE = "Reset; the next reading arrives with the next poll.";
 /** A reset time as the device shows times (weekday, its 12/24 h): the chip's aria and the panel rows use this one format. */
 export const localTime = (ms: number): string => new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
@@ -167,4 +168,23 @@ export function radiusStatusText(r: RadiusUsage | undefined, poll: { state: Radi
   }
   if (r === undefined || r.state === "unconfigured") return poll === undefined ? "Radius not configured: set radiusKeyFile in config.json" : "No Radius reading yet";
   return radiusIsStale(r, nowMs) ? `Last reading as of ${formatAsOf(nowMs, r.checkedAt)} ago; agents do not switch to Radius until a fresh one arrives` : undefined;
+}
+
+// --- OpenAI (lc68): the subscription meter. `checkedAt` and the windows' `resetsAt` are epoch MILLISECONDS. ---
+
+/** Whether an OpenAI reading is too old to count: the server's own `stale` or the page's age check (the server's `ok` is not re-pushed while nothing changes). */
+export const openAiIsStale = (o: Extract<OpenAiUsage, { checkedAt: number }>, nowMs: number): boolean => o.state === "stale" || nowMs - o.checkedAt > OPENAI_STALE_MS;
+
+/** What is wrong with the OpenAI meter and what to do; undefined while it works. */
+export function openAiStatusText(o: OpenAiUsage | undefined, poll: { state: OpenAiPollState } | undefined, nowMs: number): string | undefined {
+  switch (poll?.state) {
+    case "no_credentials": return "OpenAI login not found: sign in with pi (openai-codex) and check openaiAuthFile in config.json";
+    case "token_expired": return "OpenAI login expired: use pi with openai-codex to renew";
+    case "unauthorized": return "OpenAI login rejected (401): sign in again with pi (openai-codex)";
+    case "rate_limited": return "OpenAI rate limit reached; trying again later";
+    case "unavailable": return "OpenAI usage is unavailable right now";
+  }
+  if (o === undefined || o.state === "unconfigured") return "No OpenAI reading yet";
+  const old = openAiIsStale(o, nowMs) ? `Last reading as of ${formatAsOf(nowMs, o.checkedAt)} ago` : undefined;
+  return o.limitReached === true ? `OpenAI limit reached${old !== undefined ? `. ${old}` : ""}` : old;
 }

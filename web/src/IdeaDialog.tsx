@@ -55,7 +55,7 @@ export function IdeaDialog({ session, onClose }: { session: string; onClose(): v
         <textarea
           ref={field} class="idea-textarea" data-testid="idea-text" aria-label="Idea text" value={text} rows={4} autocomplete="off" autocapitalize="sentences" spellcheck={true}
           onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
-          onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); add(); } }}
+          onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); if (!e.repeat) add(); } }}
         />
         <p class="idea-counter" data-testid="idea-counter" aria-live="polite">{d.n} / {IDEA_TEXT_MAX}</p>
         {sent !== undefined && <p class="hint" role="status">Saving…</p>}

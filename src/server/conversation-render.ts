@@ -9,11 +9,13 @@ export interface ConvEntry { at?: string; role: ConvRole; text: string }
 
 // C0 (minus TAB \u0009 and LF \u000a), DEL and C1: copied from ws-handler's stripHistory
 // on purpose (not imported: ws-handler is the transport layer)
-const STRIP = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+export const STRIP = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const BLOCK_MAX = 16384; // chars per text block
 const ARGS_MAX = 2048; // chars of a toolCall argument line
 const TOOL_LINES = 40; // toolResult lines kept
 const TOOL_CHARS = 2048; // toolResult chars kept
+const LAST_TEXT_MAX = 4000; // UTF-16 units kept: the END of the last spoken text
+export const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 const strip = (s: string): string => s.replace(STRIP, "");
 
@@ -123,4 +125,60 @@ export function renderEntries(entries: ConvEntry[]): string {
 
 export function renderConversation(lines: string[]): { text: string; truncated: boolean } {
   return capAnsiTail(sanitizeSgr(renderEntries(parseEntries(lines))));
+}
+
+// epoch ms from a line timestamp; absent when not a finite parsable string
+const parseMs = (ts: unknown): number | undefined => {
+  if (typeof ts !== "string") return undefined;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+// cut to the last n UTF-16 units without starting on a lone low surrogate
+const cutTail = (s: string, n: number): { text: string; truncated: boolean } => {
+  if (s.length <= n) return { text: s, truncated: false };
+  let t = s.slice(s.length - n);
+  if (/^[\udc00-\udfff]/.test(t)) t = t.slice(1);
+  return { text: t, truncated: true };
+};
+
+export function lastSpokenText(lines: string[]): { text: string; at?: number; truncated: boolean } | undefined {
+  let candidate: { text: string; at?: number } | undefined;
+  let pendingReset = false; // a custom_message resets lazily: an idle session stores a noWake note WITHOUT starting a turn, so only the next assistant message proves a new turn
+  for (const line of lines) {
+    try {
+      const obj: unknown = JSON.parse(line);
+      if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
+      const rec = obj as { type?: unknown; timestamp?: unknown; message?: unknown };
+      if (rec.type === "custom_message") { pendingReset = true; continue; }
+      if (rec.type !== "message") continue;
+      if (rec.message === null || typeof rec.message !== "object") continue;
+      const msg = rec.message as { role?: unknown; content?: unknown; stopReason?: unknown };
+      if (msg.role === "user") { candidate = undefined; pendingReset = false; continue; }
+      if (msg.role !== "assistant") continue;
+      if (pendingReset) { candidate = undefined; pendingReset = false; } // the first assistant message after a custom_message, whatever it holds
+      let raw = "";
+      if (typeof msg.content === "string") {
+        raw = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        const parts: string[] = [];
+        for (const b of msg.content) {
+          if (b === null || typeof b !== "object") continue;
+          const block = b as { type?: unknown; text?: unknown };
+          if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+        }
+        raw = parts.join("\n");
+      }
+      const cleaned = strip(raw).replace(BIDI, "");
+      if (cleaned.trim() !== "") {
+        const at = parseMs(rec.timestamp);
+        candidate = { text: cleaned.trimEnd(), ...(at !== undefined ? { at } : {}) };
+      } else if (msg.stopReason === "error" || msg.stopReason === "aborted") {
+        candidate = undefined;
+      }
+    } catch { continue; }
+  }
+  if (candidate === undefined) return undefined;
+  const { text, truncated } = cutTail(candidate.text, LAST_TEXT_MAX);
+  return { text, ...(candidate.at !== undefined ? { at: candidate.at } : {}), truncated };
 }

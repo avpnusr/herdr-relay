@@ -119,15 +119,20 @@ async function openSettings(page: Page, phone: boolean): Promise<void> {
   await page.getByTestId("settings-panel").waitFor({ state: "visible" });
 }
 
+/** The Usage & budget page (#/usage): the "Today by session" block lives here now [lc67 C2-T1b], not in the Settings panel. */
+async function openUsage(page: Page): Promise<void> {
+  await page.goto(`${h.url}/#/usage`);
+  await page.getByTestId("usage-page").waitFor({ state: "visible", timeout: 20_000 });
+}
+
 /** The percents of the rendered rows, as numbers. */
 const percentsOf = async (page: Page): Promise<number[]> =>
   (await page.getByTestId("today-row").locator(".today-pct").allTextContents()).map((t) => Number(t.replace("%", "").trim()));
 
 // --- the cases --------------------------------------------------------------------------------
-test("a: nothing planted: the Quota tab shows the block and 'No usage yet today', no rows", async () => {
+test("a: nothing planted: the usage page shows the block and 'No usage yet today', no rows", async () => {
   const { page, problems } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await page.getByTestId("today-usage").waitFor({ state: "visible" });
   await waitUntil("the empty state", async () => ((await page.getByTestId("today-status").textContent()) ?? "").includes("No usage yet today"), 20_000);
   assert.equal(await page.getByTestId("today-row").count(), 0, "no rows without usage");
@@ -146,8 +151,7 @@ test("b: two planted files: the session's share, 'Other' last, the percents add 
   assert.equal(day.partial, false, "a clean tree is not incomplete");
 
   const { page, problems } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await page.getByTestId("today-usage").waitFor({ state: "visible" });
   await waitUntil("two rows", async () => await page.getByTestId("today-row").count() === 2, 20_000);
   assert.deepEqual(await page.getByTestId("today-row").locator(".today-label").allTextContents(), [h.session.name, "Other"], "the session's row first, 'Other' last");
@@ -176,8 +180,7 @@ test("c: a yesterday reply, a custom entry, a symlink and a FIFO change nothing"
   assert.equal(day.partial, false, "the refused files do not make the answer incomplete");
 
   const { page, problems } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await page.getByTestId("today-usage").waitFor({ state: "visible" });
   await waitUntil("the same two rows", async () => await page.getByTestId("today-row").count() === 2, 20_000);
   assert.equal(await page.locator('[data-testid="today-usage"] .today-total').textContent(), "$1.00", "the page still answers the same total");
@@ -187,52 +190,62 @@ test("c: a yesterday reply, a custom entry, a symlink and a FIFO change nothing"
 test("d: a new reply in the planted file shows up (the slow one: the client polls every 30 s)", async () => {
   appendFileSync(join(sessionsRoot(), "proj-a", "2026-12-14T09-00-00_lc50a.jsonl"), `${replyLine(0.40)}\n`);
   const { page, problems } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await page.getByTestId("today-usage").waitFor({ state: "visible" });
   await waitUntil("the new total", async () => (await page.locator('[data-testid="today-usage"] .today-total').textContent()) === "$1.40", 45_000);
   assert.deepEqual(await percentsOf(page), [71, 29], "the new share (largest remainder)");
   assert.deepEqual(problems.pageErrors, []);
 });
 
-test("e: the block lives only in the Quota tab, and leaving it stops the asks", async () => {
+test("e: the block is in no settings tab; the asks stop while the tab is hidden and after logout", async () => {
   const { page, log } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await page.getByTestId("today-usage").waitFor({ state: "visible" });
-  for (const id of ["look", "alerts", "replies", "diagnostics"] as const) {
+  // the readouts are in no settings tab any more (the Quota tab has the link to the page)
+  await openSettings(page, false);
+  for (const id of ["look", "alerts", "replies", "diagnostics", "quota"] as const) {
     await openSettingsTab(page, id);
     assert.equal(await page.getByTestId("today-usage").count(), 0, `the block is not in the ${id} tab`);
   }
-  await openSettingsTab(page, "quota");
-  await page.getByTestId("today-usage").waitFor({ state: "visible" });
+  await page.goto(`${h.url}/#/timeline`); // [lc76-1c] leaving the page does NOT stop the asks: the top bar shows today's spending
   const asks = (): number => log.sent.filter((m) => m.t === "usage.today").length;
-  await openSettingsTab(page, "look"); // leaving the tab unmounts the control
-  const before = asks();
+  const visibility = (state: "hidden" | "visible") => page.evaluate((s) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => s });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+  await visibility("hidden");
+  await sleep(500); // an ask already on its way is recorded
+  const hidden = asks();
   await sleep(32_000); // longer than the 30 s poll: a loop that still ran would ask in this window
-  assert.equal(asks(), before, "no new usage.today ask after leaving the Quota tab");
+  assert.equal(asks(), hidden, "no usage.today ask while the tab is hidden");
+  await visibility("visible");
+  await waitUntil("an ask at once when visible again", () => asks() > hidden, 5_000);
+  await page.getByTestId("side-account").click();
+  await page.getByTestId("side-logout").click();
+  await page.getByLabel("Token").waitFor({ timeout: 15_000 });
+  h.invalidateState(); // later cases log in again
+  const out = asks();
+  await sleep(32_000);
+  assert.equal(asks(), out, "no usage.today ask after logout");
 });
 
 for (const xlarge of [false, true]) {
   test(`f: phone 390 px${xlarge ? " at the largest text size" : ""}: no horizontal overflow, every row whole; screenshot`, async () => {
     const { page, problems } = await openPhone(xlarge);
-    await openSettings(page, true);
-    await openSettingsTab(page, "quota");
+    await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
     await page.getByTestId("today-usage").waitFor({ state: "visible" });
     await waitUntil("two rows", async () => await page.getByTestId("today-row").count() === 2, 20_000);
     const m = await page.evaluate(() => {
       const el = (s: string): HTMLElement => document.querySelector<HTMLElement>(s)!;
-      const p = el('[data-testid="settings-panel"]'), u = el('[data-testid="today-usage"]');
+      const u = el('[data-testid="today-usage"]');
       const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="today-row"]')];
       return {
-        panel: { sw: p.scrollWidth, cw: p.clientWidth },
         usage: { sw: u.scrollWidth, cw: u.clientWidth },
         rows: rows.map((r) => ({ sw: r.scrollWidth, cw: r.clientWidth, right: Math.round(r.getBoundingClientRect().right) })),
         doc: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth },
         vw: window.innerWidth,
       };
     });
-    assert.ok(m.panel.sw <= m.panel.cw, `the panel overflows: ${JSON.stringify(m)}`);
     assert.ok(m.usage.sw <= m.usage.cw, `the block overflows: ${JSON.stringify(m)}`);
     assert.ok(m.doc.sw <= m.doc.cw, `the page overflows: ${JSON.stringify(m)}`);
     for (const r of m.rows) {
@@ -247,8 +260,7 @@ for (const xlarge of [false, true]) {
 
 test("g: the answer carries names and dollars only: no path", async () => {
   const { page, log } = await openDesktop();
-  await openSettings(page, false);
-  await openSettingsTab(page, "quota");
+  await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await waitUntil("a usage.day frame", () => log.received.some((m) => m.t === "usage.day"), 20_000);
   const frame = log.received.filter((m) => m.t === "usage.day").at(-1) as { day: Day };
   assert.deepEqual(Object.keys(frame.day).sort(), ["otherUsd", "partial", "rows", "totalUsd"], "only the four keys");

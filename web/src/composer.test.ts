@@ -294,13 +294,15 @@ test("promptBlock table", () => {
   assert.match(promptBlock("working") ?? "", /working/);
   assert.match(promptBlock("unknown") ?? "", /unknown/);
   assert.match(promptBlock(undefined) ?? "", /no agent/);
-  const all = (["blocked", "working", "unknown", undefined] as (AgentStatus | undefined)[]).map(promptBlock);
+  const all = (["blocked", "working", "unknown", undefined] as (AgentStatus | undefined)[]).map((s) => promptBlock(s));
   assert.equal(new Set(all).size, 4, "each reason is its own sentence");
 });
 
-test("a blocked, working, empty or over-cap draft sends nothing", () => {
+test("a blocked, unknown, working non-pi, empty or over-cap draft sends nothing", () => {
   type("hello");
-  for (const st of ["blocked", "working", "unknown"] as AgentStatus[]) { setTree(agentTree(st)); sendPrompt(S, P); }
+  for (const st of ["blocked", "unknown"] as AgentStatus[]) { setTree(agentTree(st)); sendPrompt(S, P); }
+  setTree(treeOf("i1", [{ ...node(P, "working", "aaaaaaaa"), agent: "claude" }])); // [M1] only a pi agent takes a message while it works
+  sendPrompt(S, P);
   setTree(agentTree("idle"));
   setDraft(S, P, "   \n\t ");
   sendPrompt(S, P);
@@ -452,8 +454,10 @@ test("chip: a draft typed before stays byte-identical, still bound, never compar
   assert.deepEqual(draftOf(S, P), { text: "", unbound: false });
 });
 
-test("chip: nothing is sent for blocked, working, unknown, a pane without an agent, or a text the normaliser refuses", () => {
-  for (const st of ["blocked", "working", "unknown"] as AgentStatus[]) { setTree(agentTree(st)); sendQuick(S, P, CHIP); }
+test("chip: nothing is sent for blocked, unknown, working non-pi, a pane without an agent, or a text the normaliser refuses", () => {
+  for (const st of ["blocked", "unknown"] as AgentStatus[]) { setTree(agentTree(st)); sendQuick(S, P, CHIP); }
+  setTree(treeOf("i1", [{ ...node(P, "working", "aaaaaaaa"), agent: "claude" }]));
+  sendQuick(S, P, CHIP);
   setTree(treeOf("i1", [node(P, undefined, undefined)]));
   sendQuick(S, P, CHIP);
   setTree(treeOf("i1", []));
@@ -657,4 +661,12 @@ test("review 4: a chip's doubt on ANOTHER pane does not block this pane's Send; 
   assert.equal(composerState.get().status, "unconfirmed");
   sendPrompt(S, P);
   assert.equal(prompts().length, 3, "Send again after a DRAFT's doubt still works (the owner's explicit choice)");
+});
+
+test("[M1] a working pi agent takes a draft and a chip (the message is queued by pi); the gate is the shared promptAllowed", () => {
+  type("hello");
+  setTree(agentTree("working"));
+  sendPrompt(S, P);
+  assert.equal(prompts().length, 1);
+  assert.equal(composerState.get().status, "sending");
 });

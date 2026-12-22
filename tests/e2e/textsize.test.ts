@@ -39,7 +39,8 @@ async function open(opts: { size?: { width: number; height: number }; touch?: bo
 }
 
 const htmlUi = (page: Page) => page.evaluate(() => document.documentElement.getAttribute("data-ui-text"));
-const storage = (page: Page) => page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)])));
+/** The text-size keys of the storage (no other key is written by the app). */
+const storage = (page: Page) => page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)] as [string, string | null]).filter(([k]) => ["hw.uitext", "hw.termtext"].includes(k))));
 const panel = (page: Page) => page.getByTestId("settings-panel");
 const openSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-open").click(); await panel(page).waitFor({ state: "visible" }); };
 const closeSettings = async (page: Page): Promise<void> => { await page.getByTestId("settings-close").click(); await panel(page).waitFor({ state: "detached" }); };
@@ -170,9 +171,9 @@ async function layoutAt(page: Page, drawer: boolean) {
     const out: Record<string, unknown> = {};
     const root = document.documentElement;
     out.pageOverflow = root.scrollWidth - root.clientWidth;
-    const bar = document.querySelector('[data-testid="status-bar"]') as HTMLElement | null;
+    const bar = document.querySelector('[data-testid="top-bar"]') as HTMLElement | null;
     const bb = bar?.getBoundingClientRect();
-    out.barOver = bar && bb ? [...bar.children].map((c) => c.getBoundingClientRect().right - bb.right).filter((d) => d > 1) : ["no status bar"];
+    out.barOver = bar && bb ? [...bar.children].map((c) => c.getBoundingClientRect().right - bb.right).filter((d) => d > 1) : ["no top bar"];
     const strip = document.querySelector(".tabstrip") as HTMLElement | null;
     const sb = strip?.getBoundingClientRect();
     out.stripOver = strip && sb ? [...strip.children].map((c) => c.getBoundingClientRect().right - sb.right).filter((d) => d > 1) : ["no tab strip"];
@@ -194,13 +195,13 @@ for (const [label, size, touch] of [["390 px touch phone", PHONE, true], ["1100 
   test(`text size (e): Extra large at ${label}: no horizontal overflow, bars inside their boxes${touch ? ", --tap at least 44 px" : ""}`, async () => {
     const { page, problems } = await open({ size, touch, store: { "hw.uitext": "xlarge" } });
     await page.goto(tabUrl(h, h.session, h.session.tab));
-    await page.locator('[data-testid="status-bar"]').waitFor({ timeout: 20_000 });
+    await page.locator('[data-testid="top-bar"]').waitFor({ timeout: 20_000 }); // [lc67] the status bar is gone: the top bar is the bar now
     await page.locator('[data-testid="tab"].active').waitFor({ timeout: 20_000 });
     assert.equal(await htmlUi(page), "xlarge");
     await sleep(800);
     const l = await layoutAt(page, touch);
     assert.ok((l.pageOverflow as number) <= 1, `no page horizontal overflow (${l.pageOverflow})`);
-    assert.deepEqual(l.barOver, [], "every status-bar child ends inside the status bar");
+    assert.deepEqual(l.barOver, [], "every top-bar child ends inside the top bar");
     assert.deepEqual(l.stripOver, [], "the tab strip's children end inside the strip");
     assert.deepEqual(l.sideOver, [], "the sidebar's rows end inside the sidebar");
     const sbx = l.sideBox as { left: number; right: number; vw: number };
@@ -221,4 +222,16 @@ test("text size (f): a garbage stored value is Default and raises no error", asy
   assert.equal(await chip(page, "ui", "default").getAttribute("aria-checked"), "true");
   assert.equal(await chip(page, "term", "auto").getAttribute("aria-checked"), "true");
   assert.deepEqual(problems, { console: [], pageErrors: [] });
+});
+
+// ---- g: no context stores a UI preference ---------------------------------------------------------------------------------------
+
+test("text size (g): no context stores a UI preference (hw.ui is ignored and has no writer): a logged-in page and an anonymous login page", async () => {
+  const { page } = await open();
+  await h.openWorkspace(page, h.session);
+  assert.equal(await page.evaluate(() => localStorage.getItem("hw.ui")), null, "a logged-in page stores no UI preference");
+  const anon = await openPage(h, false, DESKTOP); // no cookie: the login page
+  contexts.push(anon.context);
+  await anon.page.goto(h.url);
+  assert.equal(await anon.page.evaluate(() => localStorage.getItem("hw.ui")), null, "an anonymous login page stores no UI preference");
 });

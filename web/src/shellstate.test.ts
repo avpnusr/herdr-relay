@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockedBadge, emptyMessage, sessionDot, RedirectGate, selectionOf, shouldApplyRedirect, spaceRows, statusBarText, tabRows } from "./shellstate.ts";
+import { blockedBadge, emptyMessage, navSession, sessionDot, RedirectGate, selectionOf, shouldApplyRedirect, spaceRows, tabRows } from "./shellstate.ts";
 import { resolveRoute } from "./nav.ts";
 import { parseRoute } from "./route.ts";
 import { readFileSync } from "node:fs";
@@ -66,8 +66,8 @@ test("the session dot shows the worst agent state: blocked, then working, else g
   assert.equal(sessionDot(at("disconnected", { blocked: 1 })), "disconnected"); // the counts of a lost link are stale
 });
 
-test("the session row draws its dot with sessionDot (source pin: the Sidebar wiring)", () => {
-  const src = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+test("the session row draws its dot with sessionDot (source pin: the session list wiring)", () => {
+  const src = readFileSync(new URL("./SessionList.tsx", import.meta.url), "utf8");
   assert.match(src, /<Dot state=\{sessionDot\(s\)\} \/>/);
 });
 
@@ -82,26 +82,6 @@ test("a tree push does not change the selected tab", () => {
   const after = sel("#/s/a/t/w1:t1", trees(tree("a", { focusedTabId: "w2:t1" })), s);
   assert.deepEqual(after, before);
   assert.equal(after.tab, "w1:t1");
-});
-
-test("status bar text is \"session · space · tab\"", () => {
-  const t = tree("a");
-  assert.equal(statusBarText(t, { session: "a", workspaceId: "w1", tab: "w1:t2" }), "a · main · two");
-  assert.equal(statusBarText(t, { session: "a" }), "a");
-  assert.equal(statusBarText(undefined, {}), "");
-  const hostile = tree("a", { workspaces: [{ workspaceId: "w1", label: "ma\u202ein\x1b", tabs: [{ tabId: "w1:t1", label: "", paneIds: [] }] }] });
-  assert.equal(statusBarText(hostile, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · main · w1:t1");
-});
-
-test("status bar text: a space named like the session is not repeated [lc46 U2]", () => {
-  const same = tree("a", { workspaces: [{ workspaceId: "w1", label: "a", tabs: [{ tabId: "w1:t1", label: "build", paneIds: [] }] }] });
-  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · build");
-  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1" }), "a", "the space alone: only the session");
-  assert.equal(statusBarText(same, { session: "a", workspaceId: "w1", ideas: true }), "a · Ideas");
-  const other = tree("a", { workspaces: [{ workspaceId: "w1", label: "main", tabs: [{ tabId: "w1:t1", label: "build", paneIds: [] }] }] });
-  assert.equal(statusBarText(other, { session: "a", workspaceId: "w1", tab: "w1:t1" }), "a · main · build", "a different space is kept");
-  const hostile = tree("a", { workspaces: [{ workspaceId: "w1", label: "a\u202e", tabs: [] }] });
-  assert.equal(statusBarText(hostile, { session: "a", workspaceId: "w1" }), "a", "compared after sanitizing");
 });
 
 test("a redirect is applied once per hash", () => {
@@ -132,6 +112,9 @@ test("the empty state says what is wrong in each case", () => {
   assert.match(emptyMessage(parseRoute("#/s/a"), s), /a.*stopped/i); // a stopped session in the URL while another one runs
   assert.match(emptyMessage(parseRoute("#/s/a/t/w1:t1"), s), /stopped/i);
   assert.match(emptyMessage(parseRoute("#/s/gone"), s), /not found/i);
+  assert.match(emptyMessage(parseRoute("#/s/a/terminals"), s), /a.*stopped/i);
+  assert.match(emptyMessage(parseRoute("#/s/b/terminals"), s), /no tabs/i);
+  assert.match(emptyMessage(parseRoute("#/s/gone/terminals"), s), /not found/i);
   assert.match(emptyMessage(parseRoute("#/s/b"), [sum("b", "incompatible")]), /incompatible/i);
   assert.match(emptyMessage(parseRoute("#/"), [sum("a", "stopped")]), /no herdr session is running/i);
   assert.match(emptyMessage(parseRoute("#/"), []), /no herdr sessions/i);
@@ -167,13 +150,6 @@ test("ideas selection: the remembered workspace, else the first one; no tab, so 
   assert.deepEqual(sel("#/s/a/t/w1:t2", t, s), { session: "a", workspaceId: "w1", tab: "w1:t2" }, "a tab selection is unchanged and has no ideas flag");
 });
 
-test("ideas status bar: session · space · Ideas", () => {
-  const t = tree("a");
-  assert.equal(statusBarText(t, { session: "a", workspaceId: "w1", ideas: true }), "a · main · Ideas");
-  assert.equal(statusBarText(t, { session: "a", ideas: true }), "a · Ideas");
-  assert.equal(statusBarText(undefined, { session: "a", ideas: true }), "a · Ideas");
-});
-
 test("emptyMessage for an ideas route of a stopped, unknown or tab-less session", () => {
   const s = [sum("a", "stopped"), sum("b", "running")];
   assert.match(emptyMessage(parseRoute("#/s/a/ideas"), s), /a.*stopped/i);
@@ -187,36 +163,75 @@ test("Shell: the ideas resolution renders IdeasView instead of MainArea and reme
   assert.match(src, /resolved\.kind === "ideas"[^\n]*<IdeasView session=\{resolved\.session\} \/>/);
   assert.match(src, /selectionOf\(route, resolved, all, lastSpace\.current\)/);
   assert.match(src, /useEffect\(\(\) => followIdeas\(ideaSession\), \[ideaSession\]\)/);
-  assert.match(src, /s\.state === "running" \|\| s\.state === "disconnected"\)\) \? sel\.session : undefined/);
+  assert.match(src, /const ideaSession = showable\(list, navName\) \? navName : undefined/);
   assert.match(src, /lastSpace = useRef\(new Map<string, string>\(\)\)/);
   const stub = readFileSync(new URL("./IdeasView.tsx", import.meta.url), "utf8");
   assert.match(stub, /Ideas/);
   assert.doesNotMatch(stub, /\sstyle=|innerHTML|localStorage/);
 });
 
-test("timeline: the selection highlights no session (only the timeline flag) and the status bar text is empty", () => {
+test("timeline: the selection highlights no session (only the timeline flag)", () => {
   const t = tree("a");
   const route = parseRoute("#/timeline");
   const resolved = resolveRoute(route, trees(t), [sum("a")], []);
   assert.deepEqual(selectionOf(route, resolved, trees(t)), { timeline: true });
-  assert.equal(statusBarText(undefined, selectionOf(route, resolved, trees(t))), "");
 });
 
-test("queue selection: the remembered workspace, else the first one; no tab, no ideas flag", () => {
+test("usage: the selection highlights no session (only the usage flag) [lc67 C2-T1a]", () => {
+  const t = tree("a");
+  const route = parseRoute("#/usage");
+  const resolved = resolveRoute(route, trees(t), [sum("a")], []);
+  assert.deepEqual(selectionOf(route, resolved, trees(t)), { usage: true });
+});
+
+test("the Classic queue page is gone [lc63 T6]: a queue bookmark is only a redirect (it selects its session), Selection has no `queue` flag and the status bar no \"Queue\" part", () => {
   const t = trees(tree("a"));
   const route = parseRoute("#/s/a/queue");
   const resolved = resolveRoute(route, t, [sum("a")], []);
-  assert.deepEqual(selectionOf(route, resolved, t), { session: "a", queue: true, workspaceId: "w1" });
-  assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w2"]])), { session: "a", queue: true, workspaceId: "w2" });
-  assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w9"]])), { session: "a", queue: true, workspaceId: "w1" }, "a remembered space that is gone");
-  assert.deepEqual(selectionOf(route, resolved, new Map()), { session: "a", queue: true }, "no tree yet: no space");
-  assert.ok(tabRows(t.get("a"), selectionOf(route, resolved, t)).every((r) => !r.selected));
-});
-
-test("queue status bar and empty message", () => {
-  const t = tree("a");
-  assert.equal(statusBarText(t, { session: "a", workspaceId: "w1", queue: true }), "a · main · Queue");
-  assert.equal(statusBarText(undefined, { session: "a", queue: true }), "a · Queue");
+  assert.deepEqual(resolved, { kind: "redirect", hash: "#/s/a/room/queue" });
+  assert.deepEqual(selectionOf(route, resolved, t), { session: "a" });
+  const src = readFileSync(new URL("./shellstate.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /\bqueue\?: true|queue: true|"Queue"/);
   assert.match(emptyMessage(parseRoute("#/s/gone/queue"), [sum("a")]), /^Session gone was not found\.$/);
   assert.match(emptyMessage(parseRoute("#/s/a/queue"), [sum("a", "stopped")]), /a.*stopped/i);
+});
+
+test("room selection: the session only, no tab, no space, no pane", () => {
+  const t = trees(tree("a"));
+  const route = parseRoute("#/s/a/room");
+  const resolved = resolveRoute(route, t, [sum("a")], []);
+  assert.deepEqual(selectionOf(route, resolved, t), { session: "a", room: true });
+  assert.deepEqual(selectionOf(route, resolved, new Map()), { session: "a", room: true }, "no tree needed");
+  assert.ok(tabRows(t.get("a"), { session: "a", room: true }).every((r) => !r.selected));
+  assert.deepEqual(spaceRows(t.get("a"), { session: "a", room: true }).filter((r) => r.selected), []);
+});
+
+test("room selection: the queue view of the room is told apart (the sidebar marks Worker queue, not Team room)", () => {
+  const t = trees(tree("a"));
+  const route = parseRoute("#/s/a/room/queue");
+  assert.deepEqual(selectionOf(route, resolveRoute(route, t, [sum("a")], []), t), { session: "a", room: true, roomQueue: true });
+});
+
+test("navSession [lc76-p3]: the selected session; on a page without one the remembered session, never a stopped or deleted one; else the first running (the home route's rule)", () => {
+  const list = [sum("a", "stopped"), sum("b"), sum("c"), sum("d", "disconnected")];
+  assert.equal(navSession("a", "c", list, []), "a", "a selected session wins, whatever its state");
+  assert.equal(navSession(undefined, "c", list, []), "c");
+  assert.equal(navSession(undefined, "d", list, []), "d", "disconnected is showable");
+  assert.equal(navSession(undefined, "c", list, undefined), "c", "the remembered one needs no order");
+  for (const gone of ["a", "deleted", undefined]) assert.equal(navSession(undefined, gone, list, []), "b", String(gone));
+  assert.equal(navSession(undefined, undefined, list, ["c", "b"]), "c", "the owner's order");
+  assert.equal(navSession(undefined, undefined, list, undefined), undefined, "the order has not arrived: no jump later");
+  assert.equal(navSession(undefined, "a", [sum("a", "stopped")], []), undefined);
+});
+
+test("[lc76-p3] the Shell points the navigation (sidebar, My team, Terminals, phone bar) at navSession and keeps the selection for what is marked current", () => {
+  const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
+  const shell = read("./Shell.tsx");
+  const side = read("./Sidebar.tsx");
+  assert.match(shell, /navSession\(sel\.session, lastShown\.current, list, orderKnown \? order : undefined\)/);
+  assert.match(shell, /const tree = navName !== undefined \? all\.get\(navName\) : undefined;/);
+  assert.match(shell, /<Sidebar[\s\S]*?navSession=\{navName\}/);
+  assert.match(side, /const session = p\.navSession;/);
+  assert.match(side, /navInputOf\(\{ sessions: p\.sessions, sel: \{ \.\.\.p\.sel, session \}/);
+  assert.match(side, /selected=\{p\.sel\.session\}/, "no session row is marked current for a remembered session");
 });

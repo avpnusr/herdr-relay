@@ -26,9 +26,9 @@ test("movedText is 1-based", () => {
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 test("Sidebar edit mode: the test ids exist, the edit rows are plain divs (no href), no style attribute, no raw HTML", () => {
-  const src = read("Sidebar.tsx");
+  const src = read("SessionList.tsx"); // [lc63 T1a-1] the session section moved out of Sidebar.tsx
   for (const id of ["order-edit", "order-done", "order-reset", "order-up", "order-down", "order-live", "order-status"]) assert.match(src, new RegExp(`data-testid="${id}"`), id);
-  assert.match(src, /\{p\.loaded && known && p\.sessions\.length >= 2 && <button[^>]*data-testid="order-edit"/, "Reorder only after the sessions AND the settings have arrived");
+  assert.match(src, /\{loaded && known && sessions\.length >= 2 && <button[^>]*data-testid="order-edit"/, "Reorder only after the sessions AND the settings have arrived");
   assert.match(src, /const known = useSignal\(settingsLoaded\)/);
   assert.match(src, /aria-live="polite"/);
   assert.match(src, /data-testid="order-edit" aria-label="Edit the order of the sessions" onClick=\{beginEdit\}>Reorder</, "short label that fits next to `new`");
@@ -38,7 +38,7 @@ test("Sidebar edit mode: the test ids exist, the edit rows are plain divs (no hr
   assert.doesNotMatch(src, /\bstyle=/);
   assert.doesNotMatch(src, /dangerouslySetInnerHTML/);
   const a = src.indexOf("function OrderRow");
-  const b = src.indexOf("export function Sidebar");
+  const b = src.indexOf("export interface SessionListProps"); // OrderRow ends where the list props begin
   assert.ok(a > 0 && b > a, "an OrderRow component exists");
   const edit = src.slice(a, b);
   assert.doesNotMatch(edit, /href=|<a[ >]|session-menu|onNavigate/, "an edit row is no link, has no menu and never navigates");

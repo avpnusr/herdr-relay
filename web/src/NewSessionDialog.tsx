@@ -144,7 +144,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
             {(!up || unsent) && <p class="error" role="alert">Not connected: the request was not sent.</p>}
             <div class="dialog-actions">
               <button type="button" onClick={close}>Cancel</button>
-              <button type="submit" data-testid="new-session-submit" disabled={!up}>{team ? "Review team" : "Create session"}</button>
+              <button type="submit" class="primary" data-testid="new-session-submit" disabled={!up}>{team ? "Review team" : "Create session"}</button>
             </div>
           </form>
         ) : (

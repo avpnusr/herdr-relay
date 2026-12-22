@@ -1,0 +1,81 @@
+/* chrome.css: the phone layout (sidebar drawer, pane switcher), dialogs, sidebar details, tab rename, lifecycle progress. Part of the app stylesheet: the ORDER of the six files is the cascade (main.tsx imports them in this order: base, shell, panes, chrome, settings, pages). */
+/* phone: the sidebar is a drawer, the main area shows one pane at a time with a switcher */
+.pane-switcher { flex: none; display: none; gap: var(--space-1); overflow-x: auto; padding: var(--space-1) var(--space-2); background: var(--bg); border-bottom: 1px solid var(--line); scrollbar-width: none; }
+.pane-switcher button { flex: none; min-height: var(--row-h); border-color: transparent; background: transparent; color: var(--muted); }
+.pane-switcher button.active { background: var(--sel); color: var(--on-sel); }
+.drawer-toggle { display: none; }
+.drawer-scrim { display: none; }
+@media (max-width: 719px) {
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "work"; }
+  .sidebar.drawer, .drawer {
+    position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(86vw, 32ch); border-right: 1px solid var(--line-strong);
+    transform: translateX(-100%); box-shadow: var(--shadow-2);
+    /* closed = not focusable: hidden only after the slide-out has finished */
+    visibility: hidden; transition: transform 0.18s ease-out, visibility 0s linear 0.18s;
+  }
+  .sidebar.drawer.open, .drawer.open { transform: none; visibility: visible; transition: transform 0.18s ease-out, visibility 0s; }
+  .drawer-scrim.open { display: block; position: fixed; inset: 0; z-index: 19; background: var(--backdrop); }
+  .sidebar-handle { display: none; }
+  .drawer-toggle { display: inline-flex; flex: none; }
+  .pane-switcher { display: flex; }
+  .has-switcher .cell-head-single .dot, .has-switcher .cell-head-single .cell-title, .has-switcher .cell-head-single .pill:not(.pill-control) { display: none; } /* the active switcher chip already shows the name and the state */
+  .work { padding-bottom: env(safe-area-inset-bottom); }
+  .shell:has(> .r-pnav) .work { padding-bottom: calc(56px + env(safe-area-inset-bottom)); } /* the fixed bottom bar (room.css .r-pnav) sits below the page, never over it */
+}
+
+/* dialogs: bottom sheet on phones, centred card from 700px */
+.backdrop { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center; background: var(--backdrop); }
+.dialog { width: 100%; max-width: 640px; max-height: 90dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-5); padding-bottom: calc(var(--space-5) + env(safe-area-inset-bottom)); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-hero) var(--radius-hero) 0 0; box-shadow: var(--shadow-2); }
+.dialog h2 { margin: 0; font-size: var(--fs-xl); color: var(--fg); }
+.dialog p { margin: 0; }
+.dialog-actions { display: flex; gap: var(--space-2); }
+.dialog-actions button { flex: 1; }
+@media (min-width: 700px) { .backdrop { align-items: center; } .dialog { border-radius: var(--radius-hero); } }
+
+/* sidebar details */
+.sidebar-hint { margin: 0; padding: 0 var(--space-3); }
+.row-wrap { position: relative; display: flex; align-items: center; }
+.row-wrap:has(> .row.selected) { background: var(--sel); } /* the selection bar runs under the row menu too */
+.row-wrap > .row.selected { background: transparent; }
+.row-wrap > .row { flex: 1; min-width: 0; }
+
+.tablist { flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-1); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tablist::-webkit-scrollbar { display: none; }
+a.tab { display: inline-flex; align-items: center; text-decoration: none; }
+/* inline tab rename: the pencil follows the active tab, the form replaces its link; the note (counter, reason, hint) sits under the strip so the scrolling strip keeps its height */
+.tab-item { flex: none; display: inline-flex; align-items: center; }
+.tab-pencil { min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: transparent; color: var(--muted); }
+.tab-rename { flex: none; display: inline-flex; flex-direction: row; align-items: center; gap: var(--space-1); } /* the global `form` rule is a column with spaced buttons */
+.tab-rename button { margin-top: 0; }
+.tab-rename-input { width: 18ch; max-width: 60vw; min-height: var(--tap); padding: 0 var(--space-2); font: inherit; font-size: max(16px, 1em); /* 16px keeps iOS from zooming */ color: var(--fg); background: var(--surface-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); }
+.tab-rename-btn { min-height: var(--tap); min-width: var(--tap); padding: 0; }
+.tab-rename-note { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); padding: 0 var(--space-3) var(--space-1); background: var(--bg); color: var(--muted); font-size: var(--fs-xs); }
+.tab-rename-reason { color: var(--danger); }
+.empty-list { list-style: none; margin: var(--space-3) 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); align-items: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
+}
+
+/* lifecycle: new-session progress */
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); }
+.steps li { color: var(--muted); }
+.steps li::before { content: "○ "; }
+.steps li[data-state="done"]::before { content: "✓ "; color: var(--st-done); }
+.steps li[data-state="active"] { color: var(--fg); }
+.steps li[data-state="active"]::before { content: "● "; color: var(--accent); }
+.dialog .hint { margin: 0; }
+.reply-text { width: 100%; min-height: 6lh; max-height: 40dvh; resize: vertical; padding: var(--space-2) var(--space-3); font: inherit; font-size: max(16px, 1em); /* 16px keeps iOS from zooming */ color: var(--fg); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.reply-last { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.reply-last-label { margin: 0 0 var(--space-1); color: var(--muted); font-size: var(--fs-sm); }
+.reply-last-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow-y: auto; display: flex; flex-direction: column-reverse; /* opens at the END (the question), the rest scrolls */ }
+.reply-last-text.expanded { display: block; max-height: 30dvh; overflow-y: auto; }
+.reply-last-toggle { min-height: var(--tap); margin-top: var(--space-1); padding: var(--space-1) var(--space-3); }
+.reply-meta { display: flex; justify-content: space-between; gap: var(--space-2); color: var(--muted); font-size: var(--fs-xs); }
+.reply-counter.over { color: var(--danger); font-weight: 600; }
+.reply-dialog .dialog-actions button { min-height: var(--tap); }
+.dialog-body { display: flex; flex-direction: column; gap: var(--space-2); }
+/* ?inputdiag=1: the input events of the terminal textarea (iOS dictation debugging); text only, never takes a touch */
+.inputdiag { position: fixed; z-index: 100; left: 0; right: 0; bottom: 0; margin: 0; padding: var(--space-1) var(--space-2); overflow: hidden; pointer-events: none; font: 11px/1.3 var(--font-mono); white-space: pre; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg); }
+.inputdiag:empty { display: none; }
+

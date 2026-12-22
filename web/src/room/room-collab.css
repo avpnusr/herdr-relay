@@ -1,0 +1,61 @@
+/* Live collaboration [lc67 E5]: the panel beside Working now (CollabPanel.tsx). Tokens only, every selector starts .r-; type in rem. The packet (.r-ho-pk) and its keyframes (r-travel) are in room.css;
+   motion is switched off by the blanket reduced-motion rule there. Place [lc76]: one column, the panel BELOW Working now; above 1180 px beside it (3fr/2fr for one or two cards, 1fr and 22-30rem for more).
+   Load order: after room.css and room-team.css. */
+.r-now-body { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-4); }
+.r-now-aside:empty { display: none; }
+/* nobody active and nothing handed over: no block at all */
+.r-now-body:has(> .r-now-aside:empty:only-child) { display: none; }
+@media (min-width: 1181px) {
+  .r-now-body:has(> .r-now):has(> .r-now-aside > .r-co) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .r-now-body.is-many:has(> .r-now):has(> .r-now-aside > .r-co) { grid-template-columns: minmax(0, 1fr) clamp(22rem, 22vw, 30rem); }
+  /* [lc76] the panel starts and ends with the cards, not with the heading above them: the heading has its own row */
+  .r-now-body:has(> .r-now):has(> .r-now-aside > .r-co) { grid-template-rows: auto auto; row-gap: 0; align-items: stretch; }
+  .r-now-body:has(> .r-now):has(> .r-now-aside > .r-co) > .r-now { grid-row: 1 / span 2; display: grid; grid-template-rows: subgrid; }
+  .r-now-body:has(> .r-now):has(> .r-now-aside > .r-co) > .r-now-aside { grid-row: 2; display: grid; }
+}
+.r-co { min-width: 0; padding: var(--space-3); border: 1px solid var(--hand-line); border-radius: var(--radius-card); background: var(--hand-bg); }
+.r-co-h { margin: 0 0 var(--space-2); font-size: var(--fs-xs); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.r-co-list { list-style: none; margin: 0; padding: 0; }
+.r-co-row { border-top: 1px solid var(--hand-row); }
+.r-co-row:first-child { border-top: 0; }
+/* the row: avatar | sentence, line, state | avatar. A button (it opens the receiving agent's drawer) or, without a card to open, a plain box; both look alike */
+.r-co-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; margin: 0; padding: var(--space-2) var(--space-1); border: 0; border-radius: var(--radius-ctl); background: none; color: var(--fg); text-align: left; font-weight: 400; }
+@media (hover: hover) { .r-co-main:hover:not(:disabled) { background: var(--hand-row); } } /* the shared button hover (a fill) would otherwise win over `background: none` */
+.r-co-main .r-av { flex: none; width: 32px; height: 32px; }
+.r-co-mid { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.r-co-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; }
+.r-co-line { position: relative; height: 4px; border-radius: 3px; background: var(--hand-track); }
+.r-co-row.is-waiting .r-co-line { background: repeating-linear-gradient(90deg, var(--hand-track) 0 6px, transparent 6px 12px); } /* a wait is a broken line: the chip words carry the meaning, the shape is the second cue */
+.r-co-row.is-result .r-co-line { background: var(--ok-line); }
+.r-co-row.is-result .r-ho-pk { background: var(--ok); box-shadow: var(--glow-ok); }
+.r-co-row.is-waiting .r-ho-pk, .r-co-row.is-message .r-ho-pk { display: none; }
+.r-co-row.is-new .r-ho-pk { animation: r-travel 1.4s var(--ease) 1 both; }
+.r-co-state { display: flex; align-items: flex-start; gap: var(--space-1); color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+.r-co-state .r-ico { width: 16px; height: 16px; margin-top: 1px; } /* the icon stays beside the first line of the words */
+.r-co-st-t { min-width: 0; overflow-wrap: anywhere; }
+.r-co-row.is-assigned .r-co-state { color: var(--work); }
+.r-co-row.is-result .r-co-state { color: var(--done); }
+.r-co-when { font-weight: 400; white-space: nowrap; } /* the age never breaks apart: the label wraps (beside its icon), the age moves down whole */
+.r-co-sub { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* waits too long: a tinted row, the words say how long (never a verdict about the agent) */
+.r-co-row.is-late { border-radius: var(--radius-ctl); background: var(--attn-bg); }
+.r-co-row.is-late .r-co-state { color: var(--attn); }
+.r-co-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-1) var(--space-2); }
+.r-co-act { display: inline-flex; align-items: center; justify-content: center; min-height: 2rem; min-width: 0; padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface); color: var(--fg); font-size: var(--fs-sm); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+@media (hover: hover) { .r-co-act:hover:not(:disabled) { background: var(--hover); } }
+.r-co-foot { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
+/* the rest is on the timeline */
+.r-co-more { display: inline-flex; align-items: center; min-height: 2.75rem; margin-top: var(--space-2); font-size: var(--fs-sm); font-weight: 600; }
+@media (max-width: 1180px) {
+  .r-co { padding: var(--space-3) var(--space-4); }
+  .r-co-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: var(--space-2) var(--space-3); }
+  .r-co-row, .r-co-row:first-child { border: 1px solid var(--hand-row); border-radius: var(--radius-ctl); }
+  .r-co-main { min-height: 0; padding: var(--space-2) var(--space-3); }
+  .r-co-main .r-av { width: 32px; height: 32px; }
+}
+@media (max-width: 719px) {
+  .r-co-list { grid-template-columns: minmax(0, 1fr); }
+  .r-co-main { min-height: 2.75rem; }
+  .r-co-act { min-height: 2.75rem; }
+}
+@media (pointer: coarse) { .r-co-act { min-height: 2.75rem; } } /* a tablet with touch, wider than a phone */

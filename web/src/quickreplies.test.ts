@@ -48,7 +48,7 @@ test("an error `settings:quickReplies` while nothing is pending is ignored, neve
 });
 
 test("the chip CSS: wraps (no ellipsis, no nowrap), isolates bidi, tap-size, a scrolling row; tokens only", () => {
-  const raw = readFileSync(new URL("app.css", import.meta.url), "utf8");
+  const raw = cssSource();
   const from = raw.indexOf("/* quick replies */");
   const block = raw.slice(from, raw.indexOf("\n/* ", from + 5) > 0 ? raw.indexOf("\n/* ", from + 5) : undefined); // this block only (later tasks append their own under their own banner)
   assert.ok(block.length > 20, "its own CSS block");
@@ -66,6 +66,7 @@ test("the chip CSS: wraps (no ellipsis, no nowrap), isolates bidi, tap-size, a s
 // ---- the editor ----
 import { addRow, beginQuickEdit, commitRow, deleteRow, DUPLICATE_TEXT, duplicateIds, editRow, FIX_TEXT, flushQuick, moveRow, quickDraft, QUICK_DEBOUNCE_MS, quickPayload, replyProblem, type ReplyRow } from "./quickreplies.ts";
 import type { ClientMsg } from "../../src/shared/protocol.ts";
+import { cssSource } from "./csssource.ts";
 
 let sent: ClientMsg[];
 let online: boolean;
@@ -292,7 +293,7 @@ test("editor sources: the input is 16px safe with maxlength 200, the test ids an
   assert.match(ed, /maxLength=\{QUICK_REPLY_CHARS\}/);
   assert.match(ed, /role="status" data-testid="quick-status"/);
   assert.doesNotMatch(ed, /\bstyle=|dangerouslySetInnerHTML|innerHTML|localStorage/);
-  const css = read("app.css");
+  const css = cssSource();
   assert.match(/\.quick-input\s*{([^}]*)}/.exec(css)?.[1] ?? "", /font-size:\s*max\(16px/);
   for (const sel of [".quick-btn", ".quick-input", ".quick-add"]) assert.match(new RegExp(`${sel.replace(".", "\\.")}\\s*{([^}]*)}`).exec(css)?.[1] ?? "", /min-height:\s*var\(--tap\)/, sel);
   const panel = read("SettingsPanel.tsx");

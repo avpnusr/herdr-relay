@@ -29,42 +29,75 @@ function installDom(metas: Fake[]) {
 }
 afterEach(() => { Reflect.deleteProperty(globalThis, "document"); resetSettings(); resetOnLogout(); });
 
-test("readPalette: a known id, otherwise teal (a missing or hostile attribute never gets through)", () => {
-  assert.equal(readPalette("graphite"), "graphite");
-  assert.equal(readPalette("contrast"), "contrast");
-  for (const bad of [undefined, "", "pink", "TEAL", "teal ", "__proto__", "graphite\"><script>"]) assert.equal(readPalette(bad), "teal", String(bad));
+test("readPalette: a known id, otherwise auto, the server's default (a missing, legacy or hostile attribute never gets through: the server maps legacy values before it renders)", () => {
+  for (const id of ["auto", "light", "dark", "contrast"]) assert.equal(readPalette(id), id);
+  for (const bad of [undefined, "", "pink", "DARK", "dark ", "__proto__", "teal", "graphite", "light\"><script>"]) assert.equal(readPalette(bad), "auto", String(bad));
 });
 
-test("applyPalette sets data-palette on <html>, keeps ONE theme-color meta with the palette's status-bar colour and drops the media variants", () => {
-  const a = fake({ name: "theme-color", content: "#0f1218", media: "(prefers-color-scheme: dark)" });
+test("applyPalette: data-palette on <html> and ONE bare theme-color meta (no media) with the palette's status-bar colour; the second meta of a static page is dropped", () => {
+  const a = fake({ name: "theme-color", content: "#101114", media: "(prefers-color-scheme: dark)" });
   const b = fake({ name: "theme-color", content: "#f2f4f8", media: "(prefers-color-scheme: light)" });
   const { html } = installDom([a, b]);
-  applyPalette("graphite");
-  assert.equal(html.getAttribute("data-palette"), "graphite");
-  assert.equal(a.getAttribute("content"), PALETTES.graphite.statusBar);
+  applyPalette("light");
+  assert.equal(html.getAttribute("data-palette"), "light");
+  assert.equal(a.getAttribute("content"), PALETTES.light.statusBar);
   assert.equal(a.getAttribute("media"), null);
   assert.equal(b.removed, true);
   applyPalette("contrast");
   assert.equal(html.getAttribute("data-palette"), "contrast");
   assert.equal(a.getAttribute("content"), PALETTES.contrast.statusBar);
+  assert.equal(a.getAttribute("media"), null);
+});
+
+test("applyPalette(auto): TWO theme-color metas, light first (media light, the light colour) and dark (media dark, the dark colour); every other palette goes back to one", () => {
+  const a = fake({ name: "theme-color", content: "#000000" });
+  const { html, head } = installDom([a]);
+  applyPalette("auto");
+  assert.equal(html.getAttribute("data-palette"), "auto");
+  assert.equal(a.getAttribute("media"), "(prefers-color-scheme: light)");
+  assert.equal(a.getAttribute("content"), PALETTES.auto.statusBar);
+  assert.equal(head.appended.length, 1, "the second meta is created");
+  const dark = head.appended[0];
+  assert.equal(dark.getAttribute("name"), "theme-color");
+  assert.equal(dark.getAttribute("media"), "(prefers-color-scheme: dark)");
+  assert.equal(dark.getAttribute("content"), PALETTES.auto.statusBarDark);
+  assert.notEqual(PALETTES.auto.statusBarDark, PALETTES.auto.statusBar);
+  applyPalette("dark"); // the existing meta is reused and goes bare again
+  assert.equal(a.getAttribute("media"), null);
+  assert.equal(a.getAttribute("content"), PALETTES.dark.statusBar);
+
+});
+
+test("the boot state is auto (two metas); a stored dark stays dark and goes back to one meta", () => {
+  assert.equal(palette.get(), "auto");
+  const a = fake({ name: "theme-color", content: "#000000" });
+  const { html, head } = installDom([a]);
+  applyPalette(palette.get());
+  assert.equal(head.appended.length, 1, "auto: the second meta is created");
+  pushSettings({ palette: "dark" });
+  applyPalette(palette.get());
+  assert.equal(palette.get(), "dark");
+  assert.equal(html.getAttribute("data-palette"), "dark");
+  assert.equal(a.getAttribute("media"), null);
 });
 
 test("applyPalette creates the meta when the page has none", () => {
   const { head } = installDom([]);
-  applyPalette("teal");
+  applyPalette("dark");
   assert.equal(head.appended.length, 1);
   assert.equal(head.appended[0].getAttribute("name"), "theme-color");
-  assert.equal(head.appended[0].getAttribute("content"), PALETTES.teal.statusBar);
+  assert.equal(head.appended[0].getAttribute("content"), PALETTES.dark.statusBar);
+  assert.equal(head.appended[0].getAttribute("media"), null);
 });
 
 test("the attribute is already set when the palette signal's subscribers run (a terminal re-themes from the computed style)", () => {
   const { html } = installDom([fake({ name: "theme-color", content: "x" })]);
   let seen: string | null = null;
   const off = palette.subscribe(() => { seen = html.getAttribute("data-palette"); });
-  applyPalette("graphite");
+  applyPalette("light");
   off();
-  assert.equal(seen, "graphite");
-  assert.equal(palette.get(), "graphite");
+  assert.equal(seen, "light");
+  assert.equal(palette.get(), "light");
 });
 
 test("applyPalette outside a DOM only moves the signal (no throw)", () => {
@@ -75,7 +108,7 @@ test("applyPalette outside a DOM only moves the signal (no throw)", () => {
 test("the palette is never stored client-side: localStorage is never touched", () => {
   let touched = 0;
   Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { touched++; return undefined; } });
-  try { installDom([]); applyPalette("graphite"); readPalette("x"); } finally { Reflect.deleteProperty(globalThis, "localStorage"); }
+  try { installDom([]); applyPalette("light"); readPalette("x"); } finally { Reflect.deleteProperty(globalThis, "localStorage"); }
   assert.equal(touched, 0);
 });
 
@@ -90,19 +123,19 @@ const shown: string[] = [];
 const watch = () => { shown.length = 0; return palette.subscribe(() => shown.push(palette.get())); };
 
 test("a push on an empty queue (another device, or the answer to settings.sub) is applied silently: no 'Saved'", () => {
-  push("graphite");
-  assert.equal(palette.get(), "graphite");
+  push("light");
+  assert.equal(palette.get(), "light");
   assert.deepEqual(settingsStatus.get(), { kind: "idle" });
 });
 
 test("an unknown palette in a push (version skew) is ignored: no throw, nothing changes", () => {
-  push("graphite");
+  push("light");
   for (const bad of ["pink", "", undefined, 5, "__proto__"]) assert.doesNotThrow(() => pushSettings({ palette: bad }));
   assert.doesNotThrow(() => applyServerMsg({ t: "settings", settings: undefined as unknown as Settings }));
-  assert.equal(palette.get(), "graphite");
+  assert.equal(palette.get(), "light");
   const sent = wire();
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" });
-  assert.equal(palette.get(), "graphite", "the confirmed palette is still the last valid one");
+  assert.equal(palette.get(), "light", "the confirmed palette is still the last valid one");
   assert.deepEqual(sent, []);
 });
 
@@ -118,18 +151,18 @@ test("setPalette applies at once, sends settings.set, and the push answering it 
 
 test("choosing the palette the server already has sends nothing and says saved", () => {
   const sent = wire();
-  setPalette("teal");
+  setPalette("auto");
   assert.deepEqual(sent, []);
   assert.deepEqual(settingsStatus.get(), { kind: "saved", text: "Saved" });
 });
 
 test("fast clicks A -> B -> C: the pushes B then C never flicker back to B, the end is C and saved", () => {
   const sent = wire();
-  setPalette("graphite");
+  setPalette("light");
   setPalette("contrast");
   assert.equal(sent.length, 2);
   const off = watch();
-  push("graphite"); // the answer to the first click arrives after the second one
+  push("light"); // the answer to the first click arrives after the second one
   assert.equal(palette.get(), "contrast", "the older answer is not applied while a newer choice is in flight");
   assert.equal(settingsStatus.get().kind, "idle");
   push("contrast");
@@ -141,21 +174,21 @@ test("fast clicks A -> B -> C: the pushes B then C never flicker back to B, the 
 
 test("A -> B -> A before the answers: the pushes B then A end on A", () => {
   wire();
-  setPalette("graphite");
-  setPalette("teal");
-  push("graphite");
-  assert.equal(palette.get(), "teal");
-  push("teal");
-  assert.equal(palette.get(), "teal");
+  setPalette("light");
+  setPalette("dark");
+  push("light");
+  assert.equal(palette.get(), "dark");
+  push("dark");
+  assert.equal(palette.get(), "dark");
   assert.equal(settingsStatus.get().kind, "saved");
 });
 
 test("a settings error reverts to the last confirmed palette, says so and never reaches the page banner", () => {
   wire();
-  push("graphite");
+  push("light");
   setPalette("contrast");
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" });
-  assert.equal(palette.get(), "graphite");
+  assert.equal(palette.get(), "light");
   const st = settingsStatus.get();
   assert.equal(st.kind, "error");
   assert.match(st.text ?? "", /bad_request/);
@@ -164,10 +197,10 @@ test("a settings error reverts to the last confirmed palette, says so and never 
 
 test("A -> B -> C where B's set fails: the revert is consistent and C's answer still wins", () => {
   wire();
-  setPalette("graphite");
+  setPalette("light");
   setPalette("contrast");
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" }); // B refused
-  assert.equal(palette.get(), "teal");
+  assert.equal(palette.get(), "auto");
   assert.equal(settingsStatus.get().kind, "error");
   push("contrast"); // C was accepted
   assert.equal(palette.get(), "contrast");
@@ -176,31 +209,31 @@ test("A -> B -> C where B's set fails: the revert is consistent and C's answer s
 
 test("an unchanged set (the server pushes nothing) leaves no stuck state: the next push from another device is applied", () => {
   wire();
-  push("graphite");
-  setPalette("graphite"); // equals what the server has: not even sent
+  push("light");
+  setPalette("light"); // equals what the server has: not even sent
   push("contrast");
   assert.equal(palette.get(), "contrast");
 });
 
 test("offline: setPalette reverts and reports it (nothing is queued)", () => {
   wire(false);
-  setPalette("graphite");
-  assert.equal(palette.get(), "teal");
+  setPalette("light");
+  assert.equal(palette.get(), "auto");
   assert.deepEqual(settingsStatus.get(), { kind: "error", text: "Not connected." });
 });
 
 test("a dropped connection ends the wait: the replayed subscription's answer is the truth", () => {
   wire();
-  setPalette("graphite"); // sent, the socket dies before the answer
+  setPalette("light"); // sent, the socket dies before the answer
   setConnection("up");
   setConnection("down");
-  push("teal"); // after the reconnect the server says it still has teal
-  assert.equal(palette.get(), "teal");
+  push("dark"); // after the reconnect the server says it still has dark
+  assert.equal(palette.get(), "dark");
 });
 
 test("logout resets the status and the wait (no error left for the next login)", () => {
   wire();
-  setPalette("graphite");
+  setPalette("light");
   resetOnLogout();
   assert.deepEqual(settingsStatus.get(), { kind: "idle" });
   push("contrast");
@@ -209,12 +242,12 @@ test("logout resets the status and the wait (no error left for the next login)",
 
 test("a set lost on a dying socket ends as 'Not confirmed', not a silent idle; with nothing in flight a disconnect is silent", () => {
   wire();
-  setPalette("graphite");
+  setPalette("light");
   setConnection("up");
   setConnection("down"); // the socket died before any push
   assert.deepEqual(settingsStatus.get(), { kind: "error", text: "Not confirmed" });
-  push("teal"); // the replayed settings.sub brings the server's value (it never got ours)
-  assert.equal(palette.get(), "teal");
+  push("dark"); // the replayed settings.sub brings the server's value (it never got ours)
+  assert.equal(palette.get(), "dark");
   assert.deepEqual(settingsStatus.get(), { kind: "idle" });
   setConnection("up");
   setConnection("down");
@@ -223,10 +256,10 @@ test("a set lost on a dying socket ends as 'Not confirmed', not a silent idle; w
 
 test("a double tap on the selected card re-sends nothing: a later push from another device is still applied", () => {
   const sent = wire();
-  setPalette("graphite");
-  setPalette("graphite"); // the second tap: the value is the latest one we sent
+  setPalette("light");
+  setPalette("light"); // the second tap: the value is the latest one we sent
   assert.equal(sent.length, 1);
-  push("graphite");
+  push("light");
   assert.equal(settingsStatus.get().kind, "saved");
   push("contrast"); // another device
   assert.equal(palette.get(), "contrast");
@@ -234,23 +267,23 @@ test("a double tap on the selected card re-sends nothing: a later push from anot
 
 test("a double tap while the first set is in flight keeps the status idle and the queue drainable", () => {
   wire();
-  setPalette("graphite");
-  setPalette("graphite");
+  setPalette("light");
+  setPalette("light");
   assert.equal(settingsStatus.get().kind, "idle");
-  push("graphite");
-  push("teal");
-  assert.equal(palette.get(), "teal");
+  push("light");
+  push("dark");
+  assert.equal(palette.get(), "dark");
 });
 
 test("safety net: a set that nobody answers within 5 s is given up (back to the confirmed palette, 'Not confirmed')", () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     wire();
-    setPalette("graphite");
+    setPalette("light");
     mock.timers.tick(4999);
-    assert.equal(palette.get(), "graphite");
+    assert.equal(palette.get(), "light");
     mock.timers.tick(1);
-    assert.equal(palette.get(), "teal");
+    assert.equal(palette.get(), "auto");
     assert.deepEqual(settingsStatus.get(), { kind: "error", text: "Not confirmed" });
     push("contrast"); // the queue is empty again: another device's change is applied
     assert.equal(palette.get(), "contrast");
@@ -261,12 +294,12 @@ test("the safety timer is re-armed by each send and stopped when the answers arr
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     wire();
-    setPalette("graphite");
+    setPalette("light");
     mock.timers.tick(3000);
     setPalette("contrast"); // re-arms: 5 s from now
     mock.timers.tick(3000);
     assert.equal(palette.get(), "contrast");
-    push("graphite"); push("contrast");
+    push("light"); push("contrast");
     mock.timers.tick(10_000);
     assert.equal(palette.get(), "contrast");
     assert.equal(settingsStatus.get().kind, "saved", "a drained queue cancels the timer: no late 'Not confirmed'");
@@ -278,13 +311,13 @@ const pushBoth = (p: string, d: string) => pushSettings({ palette: p, alertDelay
 
 test("alertDelay is '2' until the first settings message, then follows it silently", () => {
   assert.equal(alertDelay.get(), "2");
-  pushBoth("teal", "10");
+  pushBoth("dark", "10");
   assert.equal(alertDelay.get(), "10");
   assert.deepEqual(settingsStatus.get(), { kind: "idle" });
 });
 
 test("an unknown delay in a push is ignored (the palette in the same message still applies)", () => {
-  pushBoth("graphite", "15");
+  pushBoth("light", "15");
   pushBoth("contrast", "999");
   assert.equal(alertDelay.get(), "15");
   assert.equal(palette.get(), "contrast");
@@ -298,7 +331,7 @@ test("setAlertDelay applies at once, sends settings.set with the key, and the pu
   assert.equal(alertDelay.get(), "5");
   assert.deepEqual(sent, [{ t: "settings.set", key: "alertDelay", value: "5" }]);
   assert.equal(settingsStatus.get().kind, "idle");
-  pushBoth("teal", "5");
+  pushBoth("dark", "5");
   assert.deepEqual(settingsStatus.get(), { kind: "saved", text: "Saved" });
 });
 
@@ -315,9 +348,9 @@ test("fast clicks 5 -> 10: the older answer never flickers back, the end is 10 a
   setAlertDelay("10");
   const seen: string[] = [];
   const off = alertDelay.subscribe(() => seen.push(alertDelay.get()));
-  pushBoth("teal", "5");
+  pushBoth("dark", "5");
   assert.equal(alertDelay.get(), "10");
-  pushBoth("teal", "10");
+  pushBoth("dark", "10");
   off();
   assert.deepEqual(seen, []);
   assert.deepEqual(settingsStatus.get(), { kind: "saved", text: "Saved" });
@@ -325,21 +358,21 @@ test("fast clicks 5 -> 10: the older answer never flickers back, the end is 10 a
 
 test("a palette set and a delay set in flight together: both answers arrive in order, the end shows both choices", () => {
   const sent = wire();
-  setPalette("graphite");
+  setPalette("light");
   setAlertDelay("1");
   assert.equal(sent.length, 2);
-  pushBoth("graphite", "2"); // the answer to the palette set
+  pushBoth("light", "2"); // the answer to the palette set
   assert.equal(alertDelay.get(), "1", "the delay choice is still in flight");
   assert.equal(settingsStatus.get().kind, "idle");
-  pushBoth("graphite", "1");
-  assert.equal(palette.get(), "graphite");
+  pushBoth("light", "1");
+  assert.equal(palette.get(), "light");
   assert.equal(alertDelay.get(), "1");
   assert.deepEqual(settingsStatus.get(), { kind: "saved", text: "Saved" });
 });
 
 test("a settings error, an offline set and the safety net put the confirmed delay back", () => {
   wire();
-  pushBoth("teal", "5");
+  pushBoth("dark", "5");
   setAlertDelay("15");
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" });
   assert.equal(alertDelay.get(), "5");
@@ -359,7 +392,7 @@ test("a settings error, an offline set and the safety net put the confirmed dela
 });
 
 test("resetSettings puts the delay back to the default", () => {
-  pushBoth("teal", "15");
+  pushBoth("dark", "15");
   resetSettings();
   assert.equal(alertDelay.get(), "2");
 });
@@ -369,7 +402,7 @@ const pushRaw = (settings: Record<string, unknown>) => applyServerMsg({ t: "sett
 
 test("a push with sessionOrder sets the order and settingsLoaded; a push with only a valid order marks loaded too", () => {
   assert.equal(settingsLoaded.get(), false);
-  pushSettings({ palette: "graphite", alertDelay: "2", sessionOrder: ["b", "a"] });
+  pushSettings({ palette: "light", alertDelay: "2", sessionOrder: ["b", "a"] });
   assert.deepEqual(sessionOrder.get(), ["b", "a"]);
   assert.equal(settingsLoaded.get(), true);
   resetSettings();
@@ -380,25 +413,25 @@ test("a push with sessionOrder sets the order and settingsLoaded; a push with on
 });
 
 test("an invalid order (a name with /, 201 names, a non-array, a duplicate) is ignored and a valid palette in the same push still applies", () => {
-  pushSettings({ palette: "graphite", alertDelay: "2", sessionOrder: ["good"] });
+  pushSettings({ palette: "light", alertDelay: "2", sessionOrder: ["good"] });
   for (const bad of [["a/b"], Array.from({ length: 201 }, (_, i) => `s${i}`), "x", ["a", "a"], null, 5, ["../x"], [5]]) {
     pushSettings({ palette: "contrast", alertDelay: "5", sessionOrder: bad });
     assert.deepEqual(sessionOrder.get(), ["good"], JSON.stringify(bad).slice(0, 30));
     assert.equal(palette.get(), "contrast");
     assert.equal(alertDelay.get(), "5");
-    pushSettings({ palette: "graphite", alertDelay: "2", sessionOrder: ["good"] });
+    pushSettings({ palette: "light", alertDelay: "2", sessionOrder: ["good"] });
   }
 });
 
 test("a push without an order never resets the order, the palette or the delay", () => {
-  pushSettings({ palette: "graphite", alertDelay: "5", sessionOrder: ["b", "a"] });
+  pushSettings({ palette: "light", alertDelay: "5", sessionOrder: ["b", "a"] });
   pushRaw({ palette: "contrast" });
   assert.deepEqual(sessionOrder.get(), ["b", "a"]);
   assert.equal(alertDelay.get(), "5");
 });
 
 test("reset(false) (logout) clears order and loaded; reset(true) (a dropped socket) keeps them", () => {
-  pushSettings({ palette: "teal", alertDelay: "2", sessionOrder: ["b", "a"] });
+  pushSettings({ palette: "dark", alertDelay: "2", sessionOrder: ["b", "a"] });
   setConnection("up");
   setConnection("down");
   assert.deepEqual(sessionOrder.get(), ["b", "a"]);
@@ -411,9 +444,9 @@ test("reset(false) (logout) clears order and loaded; reset(true) (a dropped sock
 test("an error while a palette set is in flight goes to the palette status; the order's own error is the keyed settings:order one", () => {
   const sess = (n: string) => ({ name: n, state: "running" as const, directory: "/x", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 } });
   applyServerMsg({ t: "list", sessions: [sess("a"), sess("b")] });
-  pushSettings({ palette: "teal", alertDelay: "2", sessionOrder: [] }); // the first settings message: Reorder is available
+  pushSettings({ palette: "dark", alertDelay: "2", sessionOrder: [] }); // the first settings message: Reorder is available
   wire();
-  setPalette("graphite");
+  setPalette("light");
   beginEdit();
   moveSession("b", -1);
   doneEdit();
@@ -426,12 +459,12 @@ test("an error while a palette set is in flight goes to the palette status; the 
 });
 
 test("a settings push in which every key is invalid still marks the settings loaded (`#/` must not wait forever) and changes nothing else", () => {
-  pushSettings({ palette: "graphite", alertDelay: "5", sessionOrder: ["keep"] });
+  pushSettings({ palette: "light", alertDelay: "5", sessionOrder: ["keep"] });
   resetSettings();
   assert.equal(settingsLoaded.get(), false);
   pushSettings({ palette: "pink", alertDelay: "999", sessionOrder: "x" });
   assert.equal(settingsLoaded.get(), true);
-  assert.equal(palette.get(), "teal");
+  assert.equal(palette.get(), "auto");
   assert.equal(alertDelay.get(), "2");
   assert.deepEqual(sessionOrder.get(), []);
   resetSettings();
@@ -463,7 +496,7 @@ test("the bare `settings` ref goes to the palette line only; it never fails a pe
   applyServerMsg({ t: "list", sessions: [sess("a"), sess("b")] });
   pushSettings();
   wire();
-  setPalette("graphite");
+  setPalette("light");
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" });
   assert.equal(settingsStatus.get().kind, "error");
   beginEdit();
@@ -500,7 +533,7 @@ test("a settings push feeds registered pendings with VALIDATED values (undefined
       pushSettings({ usageAlert: bad });
       assert.deepEqual(f.value.get(), { on: false }, JSON.stringify(bad));
     }
-    pushRaw({ palette: "teal" }); // a push without the key
+    pushRaw({ palette: "dark" }); // a push without the key
     assert.deepEqual(f.value.get(), { on: false });
     pushSettings({ usageAlert: { on: true } });
     assert.deepEqual(f.confirmed(), { on: true });

@@ -3,8 +3,8 @@
 // Writes sessions.png (1400x850, sidebar open), grid-2x2.png, single.png, zoomed-agent.png, phone.png (390x800), new-session-dialog.png and
 // sidebar-narrow.png / sidebar-wide.png (the sidebar at its minimum and maximum width, 1400x850) and grid-fill.png (1715x660, 2x2 grid of ~105x23 panes:
 // the fill mode: every cell fills its stage and sizes the real pane) and grid-tail.png (the same grid with ?fill=off: the tail view, the bottom of every pane, one cell switched to the whole pane)
-// and palette-graphite.png / palette-contrast.png (the settings panel over the grid, 1400x850) and palette-graphite-phone.png / palette-contrast-phone.png (the same sheet on a 390x800 phone).
-// The palette is a server setting: the script puts it back to teal before it stops.
+// and palette-light.png / palette-dark.png / palette-contrast.png (the settings panel over the grid, 1400x850) and palette-light-phone.png / palette-dark-phone.png / palette-contrast-phone.png (the same sheet on a 390x800 phone).
+// The palette is a server setting (auto | light | dark | contrast): the script puts it back to auto before it stops.
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { login, noFill, openPage, openPaneMenu, PREFIX, sleep, startHarness, tabUrl, waitTabKnown, waitUntil } from "../tests/e2e/harness.ts";
@@ -102,16 +102,16 @@ try {
   await shot(phone.page, "phone");
   await phone.context.close();
 
-  // the settings panel with the two new palettes: the panel over the grid (desktop) and as a full-screen sheet (phone).
-  // The palette is a server setting (global to the instance): it is put back to teal before the script ends.
-  const pickPalette = async (page: import("playwright-core").Page, id: "teal" | "graphite" | "contrast") => {
+  // the settings panel with the palettes: the panel over the grid (desktop) and as a full-screen sheet (phone).
+  // The palette is a server setting (global to the instance): it is put back to auto before the script ends.
+  const pickPalette = async (page: import("playwright-core").Page, id: "auto" | "light" | "dark" | "contrast") => {
     await page.getByTestId("settings-open").click();
     await page.getByTestId("settings-panel").waitFor();
     await page.getByTestId(`palette-${id}`).click();
     await waitUntil(`the palette ${id}`, async () =>
       (await page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === id, 15_000);
   };
-  for (const id of ["graphite", "contrast"] as const) {
+  for (const id of ["light", "dark", "contrast"] as const) {
     const pal = await openPage(h, true, { width: 1400, height: 850 });
     pal.page.setDefaultTimeout(20_000);
     await pal.page.goto(tabUrl(h, t, f.tab));
@@ -120,7 +120,7 @@ try {
     await shot(pal.page, `palette-${id}`);
     await pal.context.close();
   }
-  for (const id of ["graphite", "contrast"] as const) {
+  for (const id of ["light", "dark", "contrast"] as const) {
     const pal = await openPage(h, true, { width: 390, height: 800 });
     pal.page.setDefaultTimeout(20_000);
     await pal.page.goto(tabUrl(h, t, f.tab));
@@ -134,11 +134,11 @@ try {
     await shot(pal.page, `palette-${id}-phone`);
     await pal.context.close();
   }
-  { // back to teal (the setting lives on the server)
+  { // back to auto (the setting lives on the server)
     const back = await openPage(h, true, { width: 1400, height: 850 });
     back.page.setDefaultTimeout(20_000);
     await back.page.goto(tabUrl(h, t, f.tab));
-    await pickPalette(back.page, "teal");
+    await pickPalette(back.page, "auto");
     await back.context.close();
   }
   console.log("shots ok");

@@ -6,6 +6,7 @@ import * as H from "./scrollhistory.ts";
 import {
   atBottom, defaultView, errorText, fitGrid, keyCloses, keyDecision, keyReturnsLive, onlySgr, overlayFont, overlayScrollback, historyNote, searchLabel, shouldRefresh, toTerminalText, touchScrollLines, REFRESH_MS, SCROLLBAR_PX,
 } from "./scrollhistory.ts";
+import { cssSource } from "./csssource.ts";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 
@@ -114,7 +115,7 @@ test("the live window is untouched: PaneTerminal registers no wheel, touch or sc
 });
 
 test("the live window is untouched: no gesture, selection or pointer rule on the live area, only the overlay carries them; the overlay has no gesture exit", () => {
-  const css = read("app.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = cssSource().replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/(?:^|\n)([^{}\n@][^{}]*){([^}]*)}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
   for (const r of rules.filter((x) => /touch-action|overscroll-behavior/.test(x.body))) assert.ok(/(?:^|[ ,])\.scroll-|^\.sidebar-handle|handle/.test(r.sel) || r.sel.includes("scroll-"), `touch-action/overscroll outside the overlay: ${r.sel}`);
   const area = rules.find((r) => r.sel === ".term-area");
@@ -162,8 +163,8 @@ test("ScrollHistory.tsx: the view group, pressed state, disabling, the one-time 
   assert.match(tsx, /onlySgr\(st\.text\)/, "pane text still goes through the SGR filter");
 });
 
-test("app.css: the view group is tokens only and the history rules carry no spike wording", () => {
-  const css = read("app.css");
+test("the app CSS: the view group is tokens only and the history rules carry no spike wording", () => {
+  const css = cssSource();
   const rule = css.match(/\.scroll-views\s*{[^}]*}/)?.[0] ?? "";
   assert.match(rule, /display:\s*inline-flex/);
   assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/);
@@ -245,8 +246,8 @@ test("ScrollHistory.tsx search wiring: add-on, proposed API, row, keys, refresh 
   assert.doesNotMatch(tsx, /localStorage|sessionStorage|console\.|send\(/, "the query is local only");
 });
 
-test("app.css: the search row is flex: none, tokens only, coarse-pointer height", () => {
-  const css = read("app.css");
+test("the app CSS: the search row is flex: none, tokens only, coarse-pointer height", () => {
+  const css = cssSource();
   const row = css.match(/\.scroll-search\s*{[^}]*}/)?.[0] ?? "";
   assert.match(row, /flex:\s*none/);
   assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/);

@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "playwright-core";
 import { openPage, PREFIX, rawClient, sleep, startHarness, trackWs, waitMode, waitUntil, type Harness, type RawClient } from "./harness.ts";
+import { openOverview, openTechnicalDetails } from "./drawertabs.ts";
 
 const REPO = join(fileURLToPath(import.meta.url), "..", "..", "..");
 const IMAGE = process.env.TEST_CONTAINER_IMAGE ?? "localhost/herdr-webui-agent";
@@ -178,11 +179,15 @@ test("S1: a 4-role team: done.team started 4, intercom lists lead + 4 inside, Ta
   const { page: pg } = await page();
   const log = trackWs(pg);
   await pg.goto(`${h.url}/#/s/${encodeURIComponent(N1)}`);
-  await pg.locator('[data-testid="agent-row"]').first().waitFor({ timeout: 60_000 });
-  const rows = await pg.locator('[data-testid="agent-row"]').count();
-  L("S1 sidebar agent rows:", rows);
-  const rowPane = await pg.locator('[data-testid="agent-row"]').nth(rows - 1).getAttribute("data-pane");
-  await pg.locator('[data-testid="agent-row"]').nth(rows - 1).click();
+  // [lc67] the sidebar has no agent rows any more: "My team" holds the agents, a row opens the drawer, the drawer has the live terminal
+  await pg.locator('[data-testid^="side-team-"]').first().waitFor({ timeout: 60_000 });
+  const rows = await pg.locator('[data-testid^="side-team-"]').count();
+  L("S1 sidebar team rows:", rows);
+  const rowPane = (await pg.locator('[data-testid^="side-team-"]').nth(rows - 1).getAttribute("data-testid"))?.replace("side-team-", "");
+  await pg.locator('[data-testid^="side-team-"]').nth(rows - 1).click();
+  await openOverview(pg); // [lc74] the link to the live terminal lives in the Overview > Technical details
+  await openTechnicalDetails(pg);
+  await pg.getByTestId("room-drawer-terminal").click();
   await pg.locator('.main [data-testid="take-control"]:not([disabled]), .main [data-testid="release"]').first().waitFor({ timeout: 60_000 });
   await sleep(2500); // the page's fill settles first
   const t0 = Date.now();
@@ -215,12 +220,15 @@ test("S2: the full team (9 roles + lead = 10 panes): ten Take controls timed, RA
   L("S2 sum RSS of all container processes:", rssKb(N2), "kB;", "pids:", ctrx(N2, "/bin/bash", "-c", "ls /proc | grep -c '^[0-9]'").stdout.trim());
   const { page: pg } = await page();
   await pg.goto(`${h.url}/#/s/${encodeURIComponent(N2)}`);
-  await pg.locator('[data-testid="agent-row"]').first().waitFor({ timeout: 90_000 });
-  const rows = await pg.locator('[data-testid="agent-row"]').count();
-  L("S2 sidebar agent rows:", rows);
+  await pg.locator('[data-testid^="side-team-"]').first().waitFor({ timeout: 90_000 });
+  const rows = await pg.locator('[data-testid^="side-team-"]').count();
+  L("S2 sidebar team rows:", rows);
   const times: number[] = [];
   for (let i = 0; i < rows; i++) {
-    await pg.locator('[data-testid="agent-row"]').nth(i).click();
+    await pg.locator('[data-testid^="side-team-"]').nth(i).click();
+    await openOverview(pg); // [lc74] the link to the live terminal lives in the Overview > Technical details
+    await openTechnicalDetails(pg);
+    await pg.getByTestId("room-drawer-terminal").click();
     await pg.locator('.main [data-testid="take-control"]:not([disabled]), .main [data-testid="release"]').first().waitFor({ timeout: 60_000 });
     await sleep(1800);
     if (await pg.locator('.main [data-testid="release"]').count() > 0) { await pg.locator('.main [data-testid="release"]').first().click(); await waitMode(pg, "observe"); }

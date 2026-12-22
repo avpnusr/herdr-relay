@@ -8,13 +8,13 @@ Every [session](Home.md#session) can keep a list of **ideas, tasks, feature wish
 
 Only **running or disconnected** sessions have a list; a stopped session's list is not shown.
 
-![The Ideas view on a phone: the chip "Ideas 6 ▶2", the groups Doing, Planned and Open with the items marked "agent" or "you", one row open with the status chips and the Edit text, Clear note and Remove buttons, the collapsed Done (3), the one-line status bar and the two usage meters below it](../screenshots/phone-ideas.png)
+![The Ideas page on a phone: the title "Ideas · shop" with the Add button, the groups Doing, Planned and Open with the items marked "agent" or "you", one row open with the status chips and the Edit text, Clear note and Remove buttons, the collapsed Done (3), the bottom bar with Team, Chat, Ideas and More](../screenshots/phone-ideas.png)
 
 ## How to use it
 
 **Open the list**
 
-1. At the right end of the [tab](Home.md#tab) strip tap the **Ideas** chip. It shows the open count and how many are being worked on (`Ideas · 7 ▶2`; on a phone `Ideas 7 ▶2`).
+1. In the sidebar tap **Ideas** (on a phone: **Ideas** in the bottom bar). The entry shows the open count and how many are being worked on (`7 ▶2`). The **Browse ideas** action of the [Team room](Team-room.md) and the command menu (**Ctrl/Cmd+K**, which also finds single ideas) open the list too.
 2. The view lists the groups **Doing**, **Planned** and **Open**, and a collapsed **Done (n)** that shows the newest 30 done items.
 3. Every item says who wrote it: `you` (the web UI) or `agent` (the command).
 
@@ -57,7 +57,7 @@ herdr-ideas compact [--force]                # the real purge: you run it
 - **Remove is not a purge.** The real purge is `herdr-ideas compact`, which you run in a terminal. It rewrites the file with the live items and the newest 30 done ones. **An append by another writer in that instant is lost**, so run it when no agent is working.
 - **Broken lines.** If the file holds broken lines, compact refuses: "refused: <n> lines were skipped (broken or too long); run herdr-ideas compact --force to drop them". With `--force` those lines are dropped, and even then a broken file never becomes an empty one.
 - **Caps.** 1000 items (removed items do not count, so a Remove frees a slot), 500 characters per item, 200 per note, 1 MiB for the adds and 2 MiB for the whole log. A full list says "The list is full. Remove some items or run herdr-ideas compact in a terminal."
-- **Layout.** The chip sits to the right of the scrolling tab list and never covers a tab, and the active tab scrolls into view. The list lives at the address `#/s/<session>/ideas`.
+- **Address.** The list lives at `#/s/<session>/ideas`.
 
 ## See also
 

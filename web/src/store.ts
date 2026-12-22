@@ -254,6 +254,16 @@ export const pushHooks: { state?(s: { available: boolean; publicKey?: string; su
 /** composer.ts registers its handlers here (same reason as settingsHooks). */
 export const promptHooks: { result?(m: { session: string; pane: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
+/** lastmessage.ts registers here ([lc61] the reply dialog's last agent message; same reason as promptHooks). */
+export const lastMessageHooks: { answer?(m: { session: string; pane: string; text: string; at?: number; truncated: boolean }): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+
+/** threadstore.ts / feedstore.ts register here ([lc64] the team conversation and the team message feed; same reason as lastMessageHooks). Both ref forms of their errors (`thread`, `thread:<s>/<p>`, `feed`, `feed:<s>`) end here. */
+export const threadHooks: { answer?(m: Extract<ServerMsg, { t: "pane.thread" }>): void; page?(m: Extract<ServerMsg, { t: "pane.thread.page" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+export const feedHooks: { answer?(m: Extract<ServerMsg, { t: "team.messages" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+
+/** activitystore.ts registers here ([lc65] the recent activity of a session's panes; same reason as feedHooks). Both ref forms of its errors (`teamactivity`, `teamactivity:<s>`) end here. */
+export const teamActivityHooks: { answer?(m: Extract<ServerMsg, { t: "team.activity" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
+
 /** scrollstate.ts registers here: it takes the history and conversation replies and errors of its own requests. */
 export const scrollHooks: {
   answer?(m: { session: string; pane: string; text: string; truncated: boolean; note?: "text" }): boolean;
@@ -282,6 +292,21 @@ export function applyServerMsg(m: ServerMsg): void {
     case "pane.conversation":
       scrollHooks.conversation?.(m); // same: the overlay's own reply, anything else is dropped
       return;
+    case "pane.lastmessage":
+      lastMessageHooks.answer?.(m); // the reply dialog's own answer; the hook drops any other
+      return;
+    case "pane.thread":
+      threadHooks.answer?.(m); // the store drops a frame for a key nobody holds
+      return;
+    case "pane.thread.page":
+      threadHooks.page?.(m); // older messages: ignored unless that key is loading a page
+      return;
+    case "team.messages":
+      feedHooks.answer?.(m);
+      return;
+    case "team.activity":
+      teamActivityHooks.answer?.(m);
+      return;
     case "team.catalog":
       catalogDone();
       teamCatalog.set(m.roles === null ? null : validCatalogRoles(m.roles) ?? null); // a catalogue that does not validate is no catalogue
@@ -301,6 +326,10 @@ export function applyServerMsg(m: ServerMsg): void {
     case "error": {
       if (m.ref === "settings") { settingsHooks.error?.(m.code); return; } // belongs to the settings panel's status line, not the page banner
       if (m.ref?.startsWith("settings:")) { settingsHooks.error?.(m.code, m.ref.slice("settings:".length)); return; } // a keyed setting (`settings:order`, `settings:usageAlert`): its own status line, never the banner or lastError
+      if (m.ref === "lastmessage" || m.ref?.startsWith("lastmessage:")) { lastMessageHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog's last-message block: BEFORE failInFlight (the bare bad_request below would end an open dialog) and never lastError
+      if (m.ref === "thread" || m.ref?.startsWith("thread:") || m.ref === "thread-page" || m.ref?.startsWith("thread-page:")) { threadHooks.error?.(m.ref, m.code); return; } // [lc64] belongs to the conversation view (pane.thread.page refs too [lc74]): BEFORE failInFlight, never lastError, never the banner
+      if (m.ref === "feed" || m.ref?.startsWith("feed:")) { feedHooks.error?.(m.ref, m.code); return; } // [lc64] the same for the team message feed
+      if (m.ref === "teamactivity" || m.ref?.startsWith("teamactivity:")) { teamActivityHooks.error?.(m.ref, m.code); return; } // [lc65] the same for the recent activity
       if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
@@ -412,6 +441,10 @@ export function setConnection(c: "up" | "down"): void {
   if (c === "down") catalogDone(); // a catalogue answer cannot arrive on the dead socket
   if (c === "down") scrollHooks.down?.();
   if (c === "down") tabHooks.down?.();
+  if (c === "down") lastMessageHooks.down?.(); // the answer can no longer arrive
+  if (c === "down") threadHooks.down?.(); // [lc64] the answers can no longer arrive
+  if (c === "down") feedHooks.down?.();
+  if (c === "down") teamActivityHooks.down?.();
   if (c === "down") promptHooks.down?.(); // a prompt that was sent may or may not have arrived
   if (c === "down") settingsHooks.reset?.(true); // an answer to a settings.set cannot arrive any more
   for (const h of [...terminals.values()]) h.onConnection?.(c === "up");
@@ -449,6 +482,10 @@ export function resetOnLogout(): void {
   timelineHooks.reset?.();
   containersHooks.reset?.();
   promptHooks.reset?.();
+  lastMessageHooks.reset?.();
+  threadHooks.reset?.();
+  feedHooks.reset?.();
+  teamActivityHooks.reset?.();
   tabHooks.reset?.();
   scrollHooks.closeAll?.();
   usage.set(UNKNOWN_USAGE);

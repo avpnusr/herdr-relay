@@ -3,10 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { colorLiterals, stripComments } from "./colortest.ts";
+import { cssSource } from "./csssource.ts";
 
 const tab = readFileSync(new URL("DiagnosticsTab.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
-const rawCss = readFileSync(new URL("app.css", import.meta.url), "utf8");
+const rawCss = cssSource();
 
 test("no inline style, no confirm(), no raw HTML injection: every server value is a text node", () => {
   assert.doesNotMatch(tab, /\sstyle=/);
@@ -91,4 +92,25 @@ test("[lc54] the flagged container projects block: only with lines, between the 
   const block = stripComments(rawCss.slice(rawCss.indexOf(".diag-git {"), rawCss.indexOf(".diag-list {")));
   assert.match(block, /border: 1px solid var\(--danger\)/, "the colour of the notready dot, no new token");
   assert.deepEqual(colorLiterals(block), []);
+});
+
+test("[lc76 3c] a problem row links to the known agent or terminals, and closes the panel before navigating", () => {
+  assert.match(tab, /import \{[^}]*terminalsHref[^}]*\} from "\.\/route\.ts"/);
+  assert.match(tab, /import \{[^}]*goToAgent[^}]*\} from "\.\/room\/openagent\.ts"/);
+  assert.match(tab, /closePanelThen/);
+  assert.match(tab, /data-testid="diag-routes"/);
+  assert.match(tab, /data-testid="diag-route"/);
+  assert.match(tab, /p\.status[^;]*"blocked"/);
+  assert.match(tab, /terminalsHref\(g\.name\)/);
+  assert.match(tab, /terminalsHref\(s\.name\)/);
+  assert.match(tab, /<a class="link diag-link"/);
+  assert.match(tab, /e\.preventDefault\(\)/);
+  const start = rawCss.indexOf("/* diagnostics tab");
+  const block = stripComments(rawCss.slice(start, rawCss.indexOf("/* end diagnostics tab */")));
+  assert.match(block, /\.diag-routes\s*{/);
+  assert.match(block, /\.diag-link\s*{[^}]*min-height:\s*var\(--tap\)/);
+});
+
+test("[lc76 fx5] a flagged container project's Open terminals link is rendered only while that session is running", () => {
+  assert.match(tab, /\{sess\.some\(\(s\) => s\.name === g\.name && s\.state === "running"\) && <DiagLink href=\{terminalsHref\(g\.name\)\}>Open terminals<\/DiagLink>\}/);
 });

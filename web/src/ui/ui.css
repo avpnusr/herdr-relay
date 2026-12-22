@@ -1,0 +1,66 @@
+/* ui.css: the shared parts (button, icon button, chip, card, section header), every class `ui-` prefixed. Part of the app stylesheet: the ORDER of the files is the cascade (second: after base, before shell, so the pages override these). Colours only through tokens. */
+/* tones: --ui-fg text/icon, --ui-bg soft surface, --ui-line a soft edge. Chips and tinted cards read them. */
+.ui-tone-neutral { --ui-fg: var(--idle); --ui-bg: var(--idle-bg); }
+.ui-tone-work { --ui-fg: var(--work); --ui-bg: var(--work-bg); }
+.ui-tone-done { --ui-fg: var(--done); --ui-bg: var(--done-bg); }
+.ui-tone-attn { --ui-fg: var(--attn); --ui-bg: var(--attn-bg); --ui-line: var(--attn-line); }
+.ui-tone-err { --ui-fg: var(--err); --ui-bg: var(--err-bg); }
+.ui-tone-pause { --ui-fg: var(--pause); --ui-bg: var(--pause-bg); }
+.ui-tone-accent { --ui-fg: var(--accent-fg); --ui-bg: var(--accent-bg); }
+
+/* buttons: <button> or <a>; the class beats base.css's bare `button` rule, the hover rules below beat its `button:hover` */
+.ui-btn, .ui-ibtn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  border: 1px solid transparent; border-radius: var(--r-1); background: transparent; color: var(--fg);
+  font: inherit; font-size: var(--fs-md); font-weight: 600; line-height: 1.2; text-decoration: none; white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), filter var(--dur-1) var(--ease);
+}
+.ui-btn { min-height: max(2.5rem, var(--tap)); padding: 0 var(--space-4); }
+.ui-btn-sm { min-height: max(2rem, var(--tap)); padding: 0 var(--space-3); font-size: var(--fs-sm); }
+.ui-btn-md { font-size: var(--fs-md); }
+.ui-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.ui-btn-secondary { background: var(--surface); border-color: var(--line-strong); color: var(--fg); }
+.ui-btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.ui-btn-danger { background: var(--danger-bg); border-color: var(--danger-bg); color: var(--on-danger); }
+.ui-btn:disabled, .ui-ibtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ui-btn:focus-visible, .ui-ibtn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) {
+  .ui-btn-primary:hover:not(:disabled), .ui-btn-danger:hover:not(:disabled) { filter: brightness(1.1); }
+  .ui-btn-secondary:hover:not(:disabled) { background: var(--hover); }
+  .ui-btn-ghost:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+  .ui-ibtn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+}
+
+/* icon button: square, the label is aria-label */
+.ui-ibtn { min-height: max(2.5rem, var(--tap)); min-width: max(2.5rem, var(--tap)); padding: 0; color: var(--muted); }
+
+/* phone: every control is at least 44px (touch devices get --tap too) */
+@media (max-width: 719px) {
+  .ui-btn, .ui-btn-sm, .ui-ibtn { min-height: 2.75rem; }
+  .ui-ibtn { min-width: 2.75rem; }
+}
+
+/* chip: a quiet pill, not a control */
+.ui-chip {
+  display: inline-flex; align-items: center; gap: 0.375rem; max-width: 100%; min-height: 1.625rem; padding: 0 0.625rem; border-radius: var(--radius-pill);
+  background: var(--ui-bg); color: var(--ui-fg); font-size: var(--fs-xs); font-weight: 650; line-height: 1.2; overflow-wrap: anywhere;
+}
+.ui-chip svg { flex: none; width: 0.875rem; height: 0.875rem; }
+.ui-chip.ui-tone-attn { box-shadow: inset 0 0 0 1px var(--ui-line); }
+
+/* card: the plain surface, or tinted by a status tone (the text stays --fg/--muted: both read on every tone surface) */
+.ui-card {
+  --ui-line: color-mix(in srgb, var(--ui-fg, var(--muted)) 35%, var(--line));
+  padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-card);
+}
+.ui-card.ui-tone-work, .ui-card.ui-tone-done, .ui-card.ui-tone-attn, .ui-card.ui-tone-err, .ui-card.ui-tone-pause, .ui-card.ui-tone-accent { background: var(--ui-bg); border-color: var(--ui-line); }
+
+/* section header: heading, count, trailing slot */
+.ui-sec { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); min-width: 0; }
+.ui-sec-title { margin: 0; font-size: var(--fs-lg); font-weight: 650; letter-spacing: -0.01em; color: var(--fg); overflow-wrap: anywhere; }
+.ui-sec-count { min-width: 1.375rem; padding: 0 0.4375rem; border-radius: var(--radius-pill); background: var(--surface-2); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; text-align: center; }
+.ui-sec-slot { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); color: var(--muted); font-size: var(--fs-sm); }
+
+/* provider marks: a square the size of the text beside it (override with --mark-size); the letter badge is neutral */
+.ui-mark { display: inline-block; flex: none; width: var(--mark-size, 1rem); height: var(--mark-size, 1rem); vertical-align: -0.125em; }
+.ui-mark-letter { display: inline-flex; align-items: center; justify-content: center; border-radius: 0.3em; background: var(--idle-bg); color: var(--idle); font-size: calc(var(--mark-size, 1rem) * 0.62); font-weight: 700; line-height: 1; }

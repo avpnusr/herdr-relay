@@ -644,6 +644,23 @@ test("planner: a key target equal to claudeCredentialsFile or claudeTokenFile is
   }
 });
 
+test("[lc68] planner: a key target equal to openaiAuthFile is refused with the OpenAI auth file message", () => {
+  const { home, configDir } = newInstall();
+  const keys = join(home, "keys");
+  mkdirSync(keys, { recursive: true });
+  const auth = join(keys, "auth.json");
+  writeFileSync(auth, "SECRET");
+  chmodSync(auth, 0o600);
+  // the config root is an allowed symlink (like a dotfiles-managed config dir): the key
+  // path is textually distinct so validateConfig accepts it, but names the same real file
+  mkdirSync(dirname(configDir), { recursive: true });
+  symlinkSync("keys", join(home, "link"));
+  symlinkSync(join(home, "link"), configDir);
+  const p = planRestore(sameHomePayload(home, configDir, { openaiAuthFile: auth, radiusKeyFile: join(configDir, "auth.json") }, [["key/radiusKeyFile", "key", "K"]]), { configDir, home, force: false });
+  assert.deepEqual(p.refused, ["key/radiusKeyFile: names the OpenAI auth file"]);
+  assert.equal(relOf(p).includes("key/radiusKeyFile"), false);
+});
+
 test("planner: a key target inside the data root or named like a state file in the config dir is refused, <configDir>/radius.key is planned", () => {
   {
     const { home, configDir } = newInstall();

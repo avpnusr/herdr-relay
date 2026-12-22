@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Idea } from "../../src/shared/ideas.ts";
 import { addConfirmed, addOutcome, chipCount, chipText, draftState, editConfirmed, editOutcome, groupIdeas, provenance } from "./ideasview.ts";
+import { cssSource } from "./csssource.ts";
 
 const dir = new URL("./", import.meta.url);
 const read = (f: string): string => readFileSync(new URL(f, dir), "utf8");
@@ -45,14 +46,13 @@ const view = read("IdeasView.tsx");
 const dialog = read("IdeaDialog.tsx");
 const strip = read("TabStrip.tsx");
 const shell = read("Shell.tsx");
-const rawCss = read("app.css");
+const rawCss = cssSource();
 
 test("every test id of the Ideas UI exists", () => {
   for (const id of ["ideas-add", "ideas-done", "idea-row", "ideas-status", "idea-edit", "idea-edit-text", "idea-edit-save", "idea-edit-cancel", "idea-note-clear", "idea-remove", "idea-remove-confirm", "idea-remove-cancel"]) assert.ok(view.includes(`"${id}"`), id);
   assert.ok(view.includes("idea-status-${"), "idea-status-<status>");
   for (const id of ["idea-text", "idea-add"]) assert.ok(dialog.includes(`"${id}"`), id);
   assert.ok(dialog.includes("idea-kind-${"), "idea-kind-<kind>");
-  assert.ok(strip.includes('"ideas-chip"'));
 });
 
 test("no style attribute, no innerHTML, no browser storage in the Ideas sources", () => {
@@ -89,26 +89,24 @@ test("the dialog is not inside a form; the textareas are 16px and focused in a l
   assert.match(dialog, /class="idea-textarea"/);
 });
 
-test("TabStrip renders the chip after the .tablist and only when `ideas` is given; Shell passes it", () => {
-  assert.match(strip, /<\/nav>\s*\{ideas !== undefined && \(?\s*<a class="ideas-chip"/);
-  assert.match(strip, /href=\{ideasHref\(ideas\.session\)\}/);
-  assert.match(strip, /aria-current=\{ideas\.active \? "page" : undefined\}/);
-  assert.match(shell, /<TabStrip [^\n]*ideas=\{/);
+test("TabStrip has no Ideas chip any more (the sidebar's Ideas entry replaced it); Shell passes no `ideas=` [lc63 T1a-5]", () => {
+  assert.doesNotMatch(strip, /ideas-chip|ideasHref|ideas\?:/);
+  assert.doesNotMatch(shell, /ideas=\{/);
 });
 
-/** The ideas block of app.css: from its marker to the next block (the backgrounds block), never to the end of the file. */
+/** The ideas block of the app CSS: from its marker to the next block (the backgrounds block), never to the end of the file. */
 const ideasCss = (): string => rawCss.slice(rawCss.indexOf("/* ideas */"), rawCss.indexOf("/* backgrounds"));
 
 test("ideas CSS: chips and buttons are tap-size, tokens only, no text-overflow, the tab strip rules untouched", () => {
   assert.match(rawCss, /\/\* ideas \*\//);
   const rules = ideasCss();
-  for (const sel of [".ideas-chip", ".idea-kind-chip", ".idea-status-chip", ".idea-head", ".idea-action"]) assert.match(rules, new RegExp(`${sel.replace(".", "\\.")}[^{]*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
+  for (const sel of [".idea-kind-chip", ".idea-status-chip", ".idea-head", ".idea-action"]) assert.match(rules, new RegExp(`${sel.replace(".", "\\.")}[^{]*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
   assert.doesNotMatch(rules, /text-overflow/);
   assert.match(rules, /\.idea-text\s*{[^}]*unicode-bidi:\s*isolate/);
 });
 
-test("the Ideas chip does not overlay the tabs: the strip is a non-scrolling row, the .tablist scrolls, the chip is a plain flex item outside the scroller", () => {
+test("the strip is a non-scrolling row, the .tablist scrolls inside it, the right side honours the safe area; no chip CSS is left", () => {
   const strip = /(?:^|\n)\.tabstrip\s*{([^}]*)}/.exec(rawCss)?.[1] ?? "";
   const list = /(?:^|\n)\.tablist\s*{([^}]*)}/.exec(rawCss)?.[1] ?? "";
   assert.ok(strip.length > 0 && list.length > 0);
@@ -117,35 +115,17 @@ test("the Ideas chip does not overlay the tabs: the strip is a non-scrolling row
   assert.match(list, /overflow-x:\s*auto/);
   assert.match(list, /flex:\s*1 1 auto/);
   assert.match(list, /min-width:\s*0/);
-  const chip = /(?:^|\n)\.ideas-chip\s*{([^}]*)}/.exec(rawCss)?.[1] ?? "";
-  assert.ok(chip.length > 0);
-  assert.doesNotMatch(chip, /position:\s*sticky|margin-left:\s*auto|\bright:/, "no sticky or floating trick");
-  assert.match(chip, /flex:\s*none/);
-  assert.match(chip, /min-height:\s*var\(--tap\)/);
+  assert.match(strip, /padding-right:\s*calc\(.*env\(safe-area-inset-right\)/);
   assert.doesNotMatch(ideasCss(), /position:\s*sticky/);
-  assert.match(strip, /padding-right:\s*calc\(.*env\(safe-area-inset-right\)/, "the chip side honours the safe area");
+  assert.doesNotMatch(rawCss, /ideas-chip|queue-chip/);
+  assert.doesNotMatch(ideasCss(), /@media \(max-width: 480px\)/);
 });
 
-test("the Ideas chip is compact on a phone: a (max-width: 480px) rule with a smaller font, tighter padding, the separator hidden, the tap height kept", () => {
-  const tail = ideasCss();
-  const at = tail.indexOf("@media (max-width: 480px) {");
-  assert.ok(at >= 0, "the phone rule exists");
-  const phone = tail.slice(at, tail.indexOf("\n}\n", at) + 3); // the phone @media block ONLY: later blocks of the file (backgrounds) are not policed here
-  assert.match(phone, /\.ideas-chip\s*{[^}]*font-size:\s*var\(--fs-sm\)/);
-  assert.match(phone, /\.ideas-chip\s*{[^}]*padding:\s*0 var\(--space-2\)/);
-  assert.match(phone, /\.ideas-chip-sep\s*{[^}]*display:\s*none/);
-  assert.doesNotMatch(phone, /min-height:(?!\s*var\()/, "never a smaller tap height"); // (?!\s*var\() instead of [^v]: with \s* backtracking the old class matched the space of any `min-height: var(...)`
-});
-
-test("while a tab is being renamed the chip steps aside (the form and its buttons get the room the strip had before the chip)", () => {
+test("the strip still has its renaming class", () => {
   assert.match(strip, /class=\{`tabstrip\$\{open !== undefined \? " renaming" : ""\}`\}/);
-  assert.match(rawCss, /\.tabstrip\.renaming \.ideas-chip\s*{[^}]*display:\s*none/);
 });
 
-test("the chip is rendered as label, separator and count spans, so the phone can drop the dot (the full text is still `Ideas · 7 ▶2`)", () => {
-  assert.match(strip, /<span class="ideas-chip-label">Ideas<\/span>/);
-  assert.match(strip, /class="ideas-chip-sep" aria-hidden="true">·<\/span>/);
-  assert.match(strip, /<span class="ideas-chip-count">\{ideas\.count\}<\/span>/);
+test("chipCount: the count text the sidebar's Ideas entry shows (`7 ▶2`)", () => {
   assert.equal(chipCount({ open: 7, doing: 2 }), "7 ▶2");
   assert.equal(chipCount({ open: 7, doing: 0 }), "7");
   assert.equal(chipCount({ open: 0, doing: 0 }), undefined);
@@ -193,4 +173,14 @@ test("outcomes: a foreign push between send and answer waits, the matching push 
   assert.equal(editOutcome(items, "a", "new text", undefined), "wait");
   assert.equal(editOutcome([idea("a", "open", { text: "new text" })], "a", "new text", undefined), "close");
   assert.equal(editOutcome(items, "a", "new text", error), "keep");
+});
+
+test("[lc76 3c] the state is visible on every row; meta text is unchanged; state colours match the status chips", () => {
+  assert.match(view, /<span class="idea-state" data-status=\{i\.status\}/);
+  assert.match(view, /<span class="idea-meta">\{i\.kind\} · \{provenance\(i\.by\)\}<\/span>/);
+  const rules = ideasCss();
+  assert.match(rules, /\.idea-state\s*{[^}]*background:\s*var\(--c-bg/);
+  assert.match(rules, /\.idea-state\[data-status="doing"\]\s*{[^}]*--c-fg:\s*var\(--chip-input-fg\)/);
+  assert.match(rules, /\.idea-state\[data-status="done"\]\s*{[^}]*--c-fg:\s*var\(--chip-ok-fg\)/);
+  assert.doesNotMatch(rules, /\.idea-state[^{]*{[^}]*text-overflow/);
 });

@@ -140,6 +140,8 @@ export interface MountInput {
   claudeCredentialsFile?: string;
   /** [lc42] the Radius API key file the usage poller reads; same rule: its DIRECTORY is a protected tree, never exempt */
   radiusKeyFile?: string;
+  /** [lc68] the OpenAI auth file (pi's auth.json): the FILE itself is protected (BE or CONTAIN), its DIRECTORY is NOT (~/.pi/agent/install is a legitimate read-only source) */
+  openaiAuthFile?: string;
   piAgentFrom: string;
   /** [lc40] T4] the configured teamSetupDir (team entries only): mounts row 13 ro at /opt/hw/team, realpath'd, LAST. */
   teamDir?: string;
@@ -194,6 +196,8 @@ export async function containerMounts(i: MountInput, fs: FsSeam): Promise<{ ok: 
     if (i.claudeCredentialsFile !== undefined) protectedTrees.push([join(i.claudeCredentialsFile, ".."), false]);
     // [lc42] the Radius key file's directory: never exempt either (a key file configured inside an own source would be mounted into every container)
     if (i.radiusKeyFile !== undefined) protectedTrees.push([join(i.radiusKeyFile, ".."), false]);
+    // [lc68] the OpenAI auth FILE itself only, never its directory: ~/.pi/agent/install lives inside it
+    if (i.openaiAuthFile !== undefined) protectedTrees.push([i.openaiAuthFile, false]);
     for (const [t, mayExempt] of protectedTrees) {
       const tReal = await realOf(t);
       const exempt = mayExempt && isExempt(src); // the product's own container-assets sources (the exact realpaths above)

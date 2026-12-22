@@ -2,6 +2,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { clampWidth, commitWidth, clearWidth, MAX_WIDTH, MIN_WIDTH, readWidth, showHandle, widthForKey, WIDTH_KEY } from "./sidebarwidth.ts";
+import { cssSource } from "./csssource.ts";
 
 const store = (init?: string) => {
   const m = new Map<string, string>(init === undefined ? [] : [[WIDTH_KEY, init]]);
@@ -39,7 +40,7 @@ test("commit persists only a clamped number", () => {
   assert.deepEqual([...s.m.keys()], [WIDTH_KEY]); // a single key
   assert.equal(commitWidth(s, 220, 1600), 220); // any number is a real choice, including the old default
   assert.equal(s.m.get(WIDTH_KEY), "220");
-  clearWidth(s); // reset = no stored value, the CSS 26ch applies
+  clearWidth(s); // reset = no stored value, the CSS 16.75rem applies
   assert.equal(s.m.has(WIDTH_KEY), false);
   assert.equal(readWidth(s), undefined);
   assert.doesNotThrow(() => commitWidth({ setItem: () => { throw new Error("quota"); }, removeItem: () => {} }, 300, 1600));
@@ -50,8 +51,8 @@ test("a window resize re-clamps the effective width (helper and the CSS clamp ag
   assert.equal(clampWidth(500, 800), 400); // 50vw
   assert.equal(clampWidth(500, 300), MIN_WIDTH); // the minimum wins on a tiny window
   assert.equal(clampWidth(9999, 4000), MAX_WIDTH);
-  const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
-  assert.match(css, /--sidebar-w:\s*clamp\(180px,\s*var\(--sidebar-user,\s*26ch\),\s*min\(520px,\s*50vw\)\)/);
+  const css = cssSource();
+  assert.match(css, /--sidebar-w:\s*clamp\(180px,\s*var\(--sidebar-user,\s*16\.75rem\),\s*min\(520px,\s*50vw\)\)/);
   assert.equal(MIN_WIDTH, 180);
   assert.equal(MAX_WIDTH, 520);
 });

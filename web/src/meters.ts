@@ -1,4 +1,4 @@
-// lc52: the provider-neutral meter model and its two renderings (status-bar chip, Settings rows). Pure: no DOM, no signals. Adapters (meteradapters.ts) turn a source into a Meter;
+// lc52: the provider-neutral meter model and its two renderings (the ring's words, the usage rows). Pure: no DOM, no signals. Adapters (meteradapters.ts) turn a source into a Meter;
 // everything here reproduces what the retired per-provider chip and row functions did, generically. Units: resetsAt and checkedAt are epoch MILLISECONDS, windowSec is seconds, pace() takes seconds.
 import { clampPct, levelOf, pace, paceSentenceOf, resetFrom, type Chip, type Level, type Pace, type Row } from "./usageformat.ts";
 
@@ -14,6 +14,7 @@ export interface MeterWindow {
 
 export interface Meter {
   id: string; providers: string[]; title: string; source: "api" | "headers" | "budget";
+  authWord?: string; // what a 401 is called on the chip: "key" (default) or "login" (a provider that signs in instead of using a key)
   state: MeterState; checkedAt?: number; partial?: boolean; note?: string; lines?: string[]; windows: MeterWindow[];
 }
 
@@ -40,7 +41,7 @@ const sentenceOf = (w: MeterWindow, nowMs: number): string | undefined =>
 export function meterChip(m: Meter, nowMs: number): Chip | undefined {
   if (m.state === "unconfigured") return undefined;
   const err = ERROR_CHIP[m.state];
-  if (err !== undefined) { const text = `${m.title.toLowerCase()} ${err.suffix}`; return { label: text, value: "", level: err.level, dim: err.dim, aria: text }; }
+  if (err !== undefined) { const text = `${m.title.toLowerCase()} ${m.state === "unauthorized" ? `${m.authWord ?? "key"} rejected` : err.suffix}`; return { label: text, value: "", level: err.level, dim: err.dim, aria: text }; }
   const w = m.windows[0];
   if (w === undefined) return undefined;
   const label = w.chipLabel ?? m.id;
@@ -73,26 +74,4 @@ export function meterRows(m: Meter, nowMs: number): Row[] {
       ...(w.raw !== undefined ? { raw: w.raw } : {}), ...(sentence !== undefined ? { pace: sentence } : {}), ...(pc ? { tick: pc.elapsed } : {}), ...reset,
     };
   });
-}
-
-/** How many meter chips the status bar shows before the `+N` chip: phone and wide screen. */
-export const KEEP_PHONE = 2;
-export const KEEP_WIDE = 4;
-
-export interface MeterChip { id: string; chip: Chip }
-
-const SEVERITY: Record<Level, number> = { crit: 0, warn: 1, ok: 2 };
-
-/** The chips of all meters, worst level first (a text chip counts with its level); the sort is stable, so equal levels keep the meter order. */
-export function orderedChips(meters: Meter[], nowMs: number): MeterChip[] {
-  const chips: MeterChip[] = [];
-  for (const m of meters) { const chip = meterChip(m, nowMs); if (chip !== undefined) chips.push({ id: m.id, chip }); }
-  return chips.sort((a, b) => SEVERITY[a.chip.level] - SEVERITY[b.chip.level]);
-}
-
-/** The `+N` chip: how many chips do not fit after the first `keep`, coloured by the worst of those. undefined when all fit. */
-export function overflowOf(chips: MeterChip[], keep: number): { n: number; level: Level } | undefined {
-  if (chips.length <= keep) return undefined;
-  const hidden = chips.slice(keep);
-  return { n: hidden.length, level: hidden.reduce<Level>((w, c) => (SEVERITY[c.chip.level] < SEVERITY[w] ? c.chip.level : w), "ok") };
 }

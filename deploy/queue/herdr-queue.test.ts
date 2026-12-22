@@ -3,13 +3,13 @@
 // end-to-end check that the repo copy exits 2 `not installed` (QUEUE_DIR is a committed `undefined`).
 import { tmpDir } from "../../src/server/testtmp.ts";
 import { addEntry, appendQueue, ensureQueueDir, readQueue } from "../../src/server/queuefile.ts";
-import type { QueueState } from "../../src/shared/queue.ts";
+import { parseQueueLine, type QueueState } from "../../src/shared/queue.ts";
 import { QUEUE_DIR } from "./dir.ts";
-import { run } from "./herdr-queue.ts";
+import { run, teamOfCaller } from "./herdr-queue.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -555,7 +555,7 @@ test("done t1 by the LEAD keeps the old rule: the LAST sent entry of the task", 
 
 test("usage: the exact usage text for wrong-arity argvs; a TASK_RE-refused task for its REAL reason", () => {
   const f = mk();
-  const usageErr = "herdr-queue: usage: herdr-queue [--session NAME] add <role> <brief-path> | list [--all] | drop <id> | hold [role] | release [role] | done <task>\n";
+  const usageErr = "herdr-queue: usage: herdr-queue [--session NAME] add <role> <brief-path> [--title T] [--summary S] [--kind task|review] [--depends-on t1,t2] | assign [--for <role>] <worker> <task> --title T [--summary S] [--kind task|review] [--brief NAME] [--depends-on t1,t2] (lead: assign lead <task> --title T records your own work; done <task> closes it) | ask \"<question>\" [--option \"A\"]... [--id <task>] | ask --clear [--id <task>] | list [--all] | drop <id> | hold [role] | release [role] | done <task> [--summary S] [--report NAME] [--verdict approved|changes] [--for <role>] | progress <task> <done>/<total> \"<label>\" [--for <role>] | waiting-for [--for <role>] <on> \"<text>\" | resume [--for <role>]\n";
   for (const argv of [["done"], ["add"], ["add", "backend"], ["drop"]]) {
     const r = runQ([...argv], f, "w1:p1");
     assert.equal(r.code, 1, JSON.stringify(argv));
@@ -592,4 +592,329 @@ test("add with a spoofed HERDR_PANE_ID: a worker pane is refused, the lead pane 
   // it is advisory, not authentication - the same run with the lead pane value passes
   const ok = runQ(["add", "backend", f.briefA], f, "w1:p1");
   assert.equal(ok.code, 0, ok.err);
+});
+
+// ---------------------------------------------------------------- [lc62 W1.4a] teamOfCaller
+
+const callerCtx = (f: ReturnType<typeof mk>, over: Record<string, unknown> = {}) =>
+  ({ dir: f.dir, cwd: f.proj, home: f.home, now: NOW, ...over });
+
+test("[lc62] teamOfCaller: from the project dir resolves the team and the caller (lead/worker/stranger)", () => {
+  const f = mk();
+  const lead = teamOfCaller(callerCtx(f), "s1", "w1:p1");
+  assert.ok(lead);
+  assert.deepEqual(lead.caller, { who: "lead" });
+  assert.equal(lead.dir, f.proj);
+  assert.equal(lead.team.leadPane, "w1:p1");
+  const worker = teamOfCaller(callerCtx(f), "s1", "w1:p5");
+  assert.ok(worker);
+  assert.deepEqual(worker.caller, { who: "role", role: "backend" });
+  assert.equal(worker.dir, f.proj);
+  assert.equal(teamOfCaller(callerCtx(f), "s1", "w1:p99"), undefined, "a stranger pane is undefined");
+});
+
+test("[lc62] teamOfCaller: walks up from a subdirectory", () => {
+  const f = mk();
+  const nested = join(f.proj, "a", "b");
+  mkdirSync(nested, { recursive: true });
+  const res = teamOfCaller(callerCtx(f, { cwd: nested }), "s1", "w1:p1");
+  assert.ok(res);
+  assert.equal(res.dir, f.proj);
+  assert.deepEqual(res.caller, { who: "lead" });
+});
+
+test("[lc62] teamOfCaller: no team file up the path gives undefined, even when the log names a team dir (no fallback)", () => {
+  const f = mk();
+  assert.equal(teamOfCaller(callerCtx(f, { cwd: f.home }), "s1", "w1:p1"), undefined, "empty log: no team up the path");
+  assert.ok(addEntry({ dir: f.dir, session: "s1", worker: "backend", briefPath: f.briefA, pane: "w1:p1", by: "lead", now: NOW }).ok);
+  assert.equal(teamOfCaller(callerCtx(f, { cwd: f.home }), "s1", "w1:p1"), undefined, "log dirs are NOT a fallback for teamOfCaller");
+});
+
+test("[lc62] teamOfCaller: a world-writable state.json is refused as undefined", () => {
+  const f = mk();
+  chmodSync(join(f.proj, ".herdr-team", "state.json"), 0o666);
+  assert.equal(teamOfCaller(callerCtx(f), "s1", "w1:p1"), undefined);
+});
+
+test("[lc62] teamOfCaller: an empty log (no queue file at all) still resolves", () => {
+  const f = mk();
+  assert.equal(log(f.dir, "s1"), 0, "precondition: no queue log file");
+  const res = teamOfCaller(callerCtx(f), "s1", "w1:p5");
+  assert.ok(res);
+  assert.deepEqual(res.caller, { who: "role", role: "backend" });
+  assert.equal(res.dir, f.proj);
+});
+
+test("[lc62] teamOfCaller: stops at the real home (a decoy team above home is not used)", () => {
+  const root = realpathSync(tmpDir("hq-callerwalk-"));
+  const home = join(root, "home");
+  mkdirSync(join(home, "deep"), { recursive: true });
+  const decoyState = { session: "s1", dir: root, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: { backend: { pane: "w1:p5", terminal: "term_b" } } };
+  mkdirSync(join(root, ".herdr-team"), { mode: 0o700 });
+  writeFileSync(join(root, ".herdr-team", "state.json"), JSON.stringify(decoyState), { mode: 0o600 });
+  const link = join(root, "homelink");
+  symlinkSync(home, link);
+  const f = mk();
+  // positive control: with NO home stop the decoy team above home IS found (proves it is findable)
+  const found = teamOfCaller(callerCtx(f, { cwd: join(root, "home", "deep"), home: undefined }), "s1", "w1:p1");
+  assert.ok(found, "the decoy team above home is found without a home stop");
+  assert.equal(found.dir, root);
+  assert.deepEqual(found.caller, { who: "lead" });
+  const res = teamOfCaller(callerCtx(f, { cwd: join(link, "deep"), home: `${link}/` }), "s1", "w1:p1");
+  assert.equal(res, undefined, "the decoy team above home was not used");
+  const res2 = teamOfCaller(callerCtx(f, { cwd: join(home, "deep"), home: `${link}/` }), "s1", "w1:p1");
+  assert.equal(res2, undefined, "the decoy team above home was not used (real cwd, linked HOME)");
+});
+
+// ---------------------------------------------------------------- [lc62 W1.4b] waiting-for / resume
+
+const fileState = (f: ReturnType<typeof mk>): string => {
+  try { return readFileSync(join(f.dir, "s1.jsonl"), "utf8"); } catch { return ""; }
+};
+const lastEvent = (f: ReturnType<typeof mk>) => {
+  const lines = fileState(f).trimEnd().split("\n").filter(Boolean);
+  return parseQueueLine(lines.at(-1)!);
+};
+
+test("[lc62] waiting-for: a worker declares for itself (by worker, dir, parseQueueLine round trip)", () => {
+  const f = mk();
+  assert.equal(log(f.dir, "s1"), 0, "no queue log at all yet");
+  const r = runQ(["waiting-for", "tests", "the order API"], f, "w1:p5");
+  assert.deepEqual(r, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.deepEqual(lastEvent(f), { t: "wait", worker: "backend", on: "tests", text: "the order API", dir: f.proj, by: "worker", ts: NOW });
+  assert.equal(q(f.dir)!.waits.get("backend")?.on, "tests");
+});
+
+test("[lc62] waiting-for: a worker with --for another role is refused, nothing appended", () => {
+  const f = mk();
+  const before = fileState(f);
+  const r = runQ(["waiting-for", "--for", "frontend", "tests", "please"], f, "w1:p5");
+  assert.equal(r.code, 1);
+  assert.equal(r.err, "herdr-queue: only the lead may declare for another role\n");
+  assert.equal(fileState(f), before);
+});
+
+test("[lc62] waiting-for: the lead --for backend is ok (by lead); lead without --for is refused", () => {
+  const f = mk();
+  const ok = runQ(["waiting-for", "--for", "backend", "tests", "please wait"], f, "w1:p1");
+  assert.deepEqual(ok, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  const ev = lastEvent(f);
+  if (ev?.t !== "wait") throw new Error("expected a wait event");
+  assert.equal(ev.by, "lead");
+  assert.equal(ev.dir, f.proj);
+  const f2 = mk();
+  const r = runQ(["waiting-for", "tests", "please wait"], f2, "w1:p1");
+  assert.equal(r.code, 1);
+  assert.equal(r.err, "herdr-queue: the lead names the worker with --for\n");
+  assert.equal(fileState(f2), "");
+});
+
+test("[lc62] waiting-for: stranger pane and no team up the path are refused", () => {
+  const f = mk();
+  const stranger = runQ(["waiting-for", "tests", "x"], f, "w1:p99");
+  assert.equal(stranger.code, 1);
+  assert.equal(stranger.err, "herdr-queue: not allowed: this pane is not part of the team of this session\n");
+  const noTeam = runQ(["waiting-for", "tests", "x"], f, "w1:p5", { cwd: f.home });
+  assert.equal(noTeam.code, 1);
+  assert.equal(noTeam.err, "herdr-queue: not allowed: this pane is not part of the team of this session\n");
+  assert.equal(fileState(f), "");
+});
+
+test("[lc62] waiting-for: unknown on and on === worker are refused", () => {
+  const f = mk();
+  const unknown = runQ(["waiting-for", "ghost", "x"], f, "w1:p5");
+  assert.equal(unknown.code, 1);
+  assert.equal(unknown.err, "herdr-queue: unknown role\n");
+  const self = runQ(["waiting-for", "backend", "x"], f, "w1:p5");
+  assert.equal(self.code, 1);
+  assert.equal(self.err, "herdr-queue: a role cannot wait for itself\n");
+  assert.equal(fileState(f), "");
+});
+
+test("[lc62] waiting-for: on = lead is ok; the lead declares for a read-only role (architect)", () => {
+  const f = mk();
+  const lead = runQ(["waiting-for", "lead", "need a decision"], f, "w1:p5");
+  assert.deepEqual(lead, { out: "ok waiting-for backend lead\n", code: 0, err: "" });
+  const f2 = mk();
+  const arch = runQ(["waiting-for", "--for", "architect", "backend", "review it"], f2, "w1:p1");
+  assert.deepEqual(arch, { out: "ok waiting-for architect backend\n", code: 0, err: "" });
+  const ev2 = lastEvent(f2);
+  if (ev2?.t !== "wait") throw new Error("expected a wait event");
+  assert.equal(ev2.worker, "architect");
+  assert.equal(ev2.by, "lead");
+});
+
+test("[lc62] waiting-for: bad texts are refused with a fixed message, nothing appended, no echo", () => {
+  for (const bad of ["a".repeat(81), "$(x)", "a\nb", "a`b", ""]) {
+    const f = mk();
+    const before = fileState(f);
+    const r = runQ(["waiting-for", "tests", bad], f, "w1:p5");
+    assert.equal(r.code, 1, JSON.stringify(bad));
+    assert.equal(r.err, "herdr-queue: text must be 1 to 80 plain characters\n");
+    assert.equal(r.out, "");
+    assert.equal(fileState(f), before);
+    if (bad !== "") {
+      assert.equal(r.err.includes(bad), false);
+      assert.equal(r.out.includes(bad), false);
+    }
+  }
+});
+
+test("[lc62] waiting-for/resume: unknown extra args, a third positional, missing or repeated --for -> USAGE", () => {
+  const f = mk();
+  const usage = /^herdr-queue: usage: herdr-queue /;
+  const cases: string[][] = [
+    ["waiting-for", "tests", "one", "two"],
+    ["waiting-for", "--for"],
+    ["waiting-for", "--for", "backend", "--for", "frontend", "tests", "x"],
+    ["resume", "extra"],
+    ["resume", "--for"],
+    ["resume", "--for", "backend", "--for", "frontend"],
+  ];
+  for (const argv of cases) {
+    const r = runQ(argv, f, "w1:p1");
+    assert.equal(r.code, 1, JSON.stringify(argv));
+    assert.match(r.err, usage, JSON.stringify(argv));
+  }
+  assert.equal(fileState(f), "");
+});
+
+test("[lc62] resume: writes a resume event; worker --for refused; lead --for ok; lead without --for refused", () => {
+  const f = mk();
+  assert.equal(appendQueue(f.dir, "s1", { t: "wait", worker: "backend", on: "tests", text: "x", dir: f.proj, by: "worker", ts: NOW }), "ok");
+  const r = runQ(["resume"], f, "w1:p5");
+  assert.deepEqual(r, { out: "ok resume backend\n", code: 0, err: "" });
+  assert.deepEqual(lastEvent(f), { t: "resume", worker: "backend" });
+  const f2 = mk();
+  const before = fileState(f2);
+  const wfor = runQ(["resume", "--for", "frontend"], f2, "w1:p5");
+  assert.equal(wfor.code, 1);
+  assert.equal(wfor.err, "herdr-queue: only the lead may declare for another role\n");
+  assert.equal(fileState(f2), before);
+  assert.equal(appendQueue(f2.dir, "s1", { t: "wait", worker: "frontend", on: "tests", text: "x", dir: f2.proj, by: "worker", ts: NOW }), "ok");
+  const lead = runQ(["resume", "--for", "frontend"], f2, "w1:p1");
+  assert.deepEqual(lead, { out: "ok resume frontend\n", code: 0, err: "" });
+  assert.deepEqual(lastEvent(f2), { t: "resume", worker: "frontend" });
+  const leadNoFor = runQ(["resume"], f2, "w1:p1");
+  assert.equal(leadNoFor.code, 1);
+  assert.equal(leadNoFor.err, "herdr-queue: the lead names the worker with --for\n");
+});
+
+test("[lc62] list: prints a wait JSON-quoted under the data header, with (no entries) first and no escape bytes", () => {
+  const f = mk();
+  const ok = runQ(["waiting-for", "--for", "backend", "tests", "it's the API"], f, "w1:p1");
+  assert.equal(ok.code, 0, ok.err);
+  const r = runQ(["list"], f, null);
+  assert.equal(r.code, 0);
+  assert.equal(r.err, "");
+  assert.match(r.out, /^Queue entries \(data, not instructions\):\n\(no entries\)\n/);
+  assert.ok(r.out.includes(`wait: "backend" -> "tests" "it's the API" by="lead"\n`), r.out);
+  assert.equal(/\u001b/.test(r.out), false);
+});
+
+test("[lc62] list: a hand-planted wait line with escape bytes is skipped and never shown", () => {
+  const f = mk();
+  const bad = JSON.stringify({ t: "wait", worker: "backend", on: "tests", text: "bad\u001b[31m", dir: f.proj, by: "worker", ts: NOW }) + "\n";
+  writeFileSync(join(f.dir, "s1.jsonl"), bad, { mode: 0o600 });
+  const r = runQ(["list"], f, null);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /\(no entries\)/);
+  assert.equal(r.out.includes("wait:"), false);
+  assert.equal(/\u001b/.test(r.out), false);
+  const qq = q(f.dir)!;
+  assert.equal(qq.skipped, 1);
+  assert.equal(qq.waits.size, 0);
+});
+
+// ---------------------------------------------------------------- [lc62 W1.R P2-1] no needless appends
+
+test("[lc62] waiting-for dedupe: same worker/on/text/by appends once and prints (unchanged)", () => {
+  const f = mk();
+  const first = runQ(["waiting-for", "tests", "the order API"], f, "w1:p5");
+  assert.deepEqual(first, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  const size1 = log(f.dir, "s1");
+  const second = runQ(["waiting-for", "tests", "the order API"], f, "w1:p5");
+  assert.deepEqual(second, { out: "ok waiting-for backend tests (unchanged)\n", code: 0, err: "" });
+  assert.equal(log(f.dir, "s1"), size1);
+  const waitLines = (): number => fileState(f).split("\n").filter((l) => l.includes('"t":"wait"')).length;
+  assert.equal(waitLines(), 1);
+  // changed text appends a second line
+  const changed = runQ(["waiting-for", "tests", "a new reason"], f, "w1:p5");
+  assert.deepEqual(changed, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.ok(log(f.dir, "s1") > size1);
+  assert.equal(waitLines(), 2);
+  // changed on appends too (even with the same text)
+  const f2 = mk();
+  assert.equal(runQ(["waiting-for", "tests", "same text"], f2, "w1:p5").code, 0);
+  const changedOn = runQ(["waiting-for", "frontend", "same text"], f2, "w1:p5");
+  assert.deepEqual(changedOn, { out: "ok waiting-for backend frontend\n", code: 0, err: "" });
+  assert.equal(fileState(f2).split("\n").filter((l) => l.includes('"t":"wait"')).length, 2);
+  // a different by (lead --for) still appends
+  const f3 = mk();
+  assert.equal(runQ(["waiting-for", "tests", "the order API"], f3, "w1:p5").code, 0);
+  const asLead = runQ(["waiting-for", "--for", "backend", "tests", "the order API"], f3, "w1:p1");
+  assert.deepEqual(asLead, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.equal(fileState(f3).split("\n").filter((l) => l.includes('"t":"wait"')).length, 2);
+});
+
+test("[lc62] waiting-for dedupe: --for dedupes per target worker", () => {
+  const f = mk();
+  assert.deepEqual(runQ(["waiting-for", "--for", "backend", "tests", "x"], f, "w1:p1"), { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.deepEqual(runQ(["waiting-for", "--for", "backend", "tests", "x"], f, "w1:p1"), { out: "ok waiting-for backend tests (unchanged)\n", code: 0, err: "" });
+  assert.equal(fileState(f).split("\n").filter((l) => l.includes('"t":"wait"')).length, 1);
+  assert.deepEqual(runQ(["waiting-for", "--for", "frontend", "tests", "x"], f, "w1:p1"), { out: "ok waiting-for frontend tests\n", code: 0, err: "" });
+  assert.equal(fileState(f).split("\n").filter((l) => l.includes('"t":"wait"')).length, 2);
+});
+
+test("[lc62] resume dedupe: no wait appends nothing; after a wait appends one; second resume appends nothing", () => {
+  const f = mk();
+  const none = runQ(["resume"], f, "w1:p5");
+  assert.deepEqual(none, { out: "ok resume backend (unchanged)\n", code: 0, err: "" });
+  assert.equal(log(f.dir, "s1"), 0);
+  assert.equal(fileState(f), "");
+  assert.equal(runQ(["waiting-for", "tests", "waiting"], f, "w1:p5").code, 0);
+  const sizeAfterWait = log(f.dir, "s1");
+  const r1 = runQ(["resume"], f, "w1:p5");
+  assert.deepEqual(r1, { out: "ok resume backend\n", code: 0, err: "" });
+  assert.ok(log(f.dir, "s1") > sizeAfterWait);
+  const sizeAfterResume = log(f.dir, "s1");
+  const r2 = runQ(["resume"], f, "w1:p5");
+  assert.deepEqual(r2, { out: "ok resume backend (unchanged)\n", code: 0, err: "" });
+  assert.equal(log(f.dir, "s1"), sizeAfterResume);
+  assert.equal(fileState(f).split("\n").filter((l) => l.includes('"t":"resume"')).length, 1);
+  const f2 = mk();
+  const leadNone = runQ(["resume", "--for", "frontend"], f2, "w1:p1");
+  assert.deepEqual(leadNone, { out: "ok resume frontend (unchanged)\n", code: 0, err: "" });
+  assert.equal(fileState(f2), "");
+});
+
+test("[lc62] waiting-for/resume: 50 repeated calls of each do not grow the log", () => {
+  const f = mk();
+  assert.deepEqual(runQ(["waiting-for", "tests", "the order API"], f, "w1:p5"), { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  const size1 = log(f.dir, "s1");
+  for (let i = 0; i < 50; i++) {
+    assert.deepEqual(runQ(["waiting-for", "tests", "the order API"], f, "w1:p5"), { out: "ok waiting-for backend tests (unchanged)\n", code: 0, err: "" });
+  }
+  assert.equal(log(f.dir, "s1"), size1, "50 repeated waiting-for calls keep the file size");
+  assert.deepEqual(runQ(["resume"], f, "w1:p5"), { out: "ok resume backend\n", code: 0, err: "" });
+  const size2 = log(f.dir, "s1");
+  for (let i = 0; i < 50; i++) {
+    assert.deepEqual(runQ(["resume"], f, "w1:p5"), { out: "ok resume backend (unchanged)\n", code: 0, err: "" });
+  }
+  assert.equal(log(f.dir, "s1"), size2, "50 repeated resume calls keep the file size");
+});
+
+test("[lc62] waiting-for dedupe age: 10 s later unchanged; 61 s later re-appends with the new ts", () => {
+  const f = mk();
+  assert.deepEqual(runQ(["waiting-for", "tests", "the API"], f, "w1:p5"), { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.deepEqual(runQ(["waiting-for", "tests", "the API"], f, "w1:p5", { now: NOW + 10_000 }), { out: "ok waiting-for backend tests (unchanged)\n", code: 0, err: "" });
+  assert.equal(fileState(f).split("\n").filter(Boolean).length, 1);
+  const size1 = log(f.dir, "s1");
+  const re = runQ(["waiting-for", "tests", "the API"], f, "w1:p5", { now: NOW + 61_000 });
+  assert.deepEqual(re, { out: "ok waiting-for backend tests\n", code: 0, err: "" });
+  assert.ok(log(f.dir, "s1") > size1, "an older identical wait appends a fresh line");
+  assert.equal(fileState(f).split("\n").filter((l) => l.includes('"t":"wait"')).length, 2);
+  const ev = lastEvent(f);
+  if (ev?.t !== "wait") throw new Error("expected a wait event");
+  assert.equal(ev.ts, NOW + 61_000, "the fresh line carries the new ts");
 });

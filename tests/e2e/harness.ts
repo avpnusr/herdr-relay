@@ -8,9 +8,8 @@
 //   * stop() and the exit/SIGINT/SIGTERM handlers stop and delete every throwaway session, kill the app and remove the temp dir, also after failures.
 //   * sessions the APP starts (lifecycle e2e) are real transient units `herdr-webui-<name>-<hex>.service`; the cleanup sweeps the sessions of THIS run (unit stop by
 //     the exact unit names listed for the run's prefix, never a glob; session stop; delete); it never touches another name.
-//   * the app runs with HOME=<temp home> (its .bashrc puts tests/e2e/stubs first, no alias; docs/spike-lifecycle.md d2) and XDG_CONFIG_HOME=<the real config dir>
-//     (absolute), so a web-started pane's `pi` is the stub while herdr's sessions stay in the one real config dir (the app's config-root rule: XDG when absolute, else HOME/.config).
-// The app lists ALL sessions of the host (including the user's real ones); tests only ever act on the throwaway ones.
+//   * the app runs with HOME=<temp home> (its .bashrc puts tests/e2e/stubs first, no alias; docs/spike-lifecycle.md d2) and XDG_CONFIG_HOME=<this process's temp config dir>
+//     (`configRoot`), so a web-started pane's `pi` is the stub and the app lists only this run's sessions, never the user's real ones or another test file's.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
@@ -38,6 +37,14 @@ export const throwawayName = (tag = "e2e") => `${PREFIX}${tag}${Math.random().to
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Playwright's storage state (the cookies and the localStorage of the origins). */
+export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+/**
+ * The storage state of a context that logs in through the UI (no cookie yet): no localStorage of the origin.
+ * There is NO UI mode any more [lc63 T6]: the room is the home of a session and the key `hw.ui` is ignored (nothing writes it).
+ */
+export const anonymousState = (origin: string): StorageState => ({ cookies: [], origins: [{ origin, localStorage: [] }] });
 /** Throws unless `name` is a throwaway session name of THIS run. Called before every start, stop, delete and herdr command. */
 export function guardSession(name: string): string {
   if (FORBIDDEN.has(name) || !NAME_RE.test(name)) throw new Error(`refusing to touch herdr session "${name}" (only ${PREFIX}<id> is allowed)`);
@@ -100,7 +107,8 @@ export interface Proxied {
   token: string;
   /** a chromium that resolves webui.test to 127.0.0.1 (no /etc/hosts change) */
   browser: Browser;
-  newContext(): Promise<BrowserContext>;
+  /** a context of the proxied app (an anonymous state unless the caller passes one) */
+  newContext(opts?: { storageState?: StorageState }): Promise<BrowserContext>;
   /** a raw HTTP request straight to the app port with arbitrary Host/Origin headers (no proxy, no browser) */
   direct(opts: { method?: string; path: string; host: string; origin?: string; body?: string }): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>;
   log(): string;
@@ -121,16 +129,16 @@ export interface Harness {
   killApp(): Promise<void>;
   browser: Browser;
   /** cookie of a logged-in browser (the server limits logins; reused by every test except the login test) */
-  storageState(): Promise<Awaited<ReturnType<BrowserContext["storageState"]>>>;
+  storageState(): Promise<StorageState>;
   invalidateState(): void;
-  /** opens the app (root route, or the given session's route) in a logged-in page and waits for the sidebar's session rows */
+  /** opens the app (the explicit terminals route of the given session, or of the harness's own) in a logged-in page and waits for the sidebar's session rows */
   openWorkspace(page: Page, session?: Throwaway): Promise<void>;
   /** a second, independent throwaway session (e.g. for the stop test) */
   newSession(): Promise<Throwaway>;
   /** starts a second app instance (non-loopback bind, cookieSecure) plus an https reverse proxy in front of it; torn down by stop() */
   startProxied(): Promise<Proxied>;
   serverLog(): string;
-  /** the temp HOME of the app (and of every pane it starts): the stub pi writes `pi-started` there; `pi-mode` = `stuck` makes it never become ready; the app's XDG_CONFIG_HOME is the real herdr config dir (`configRoot`) */
+  /** the temp HOME of the app (and of every pane it starts): the stub pi writes `pi-started` there; `pi-mode` = `stuck` makes it never become ready; the app's XDG_CONFIG_HOME is `configRoot` */
   home: string;
   /** the app's config dir (where config.json and token.hash live): the settings store keeps settings.json here */
   configDir: string;
@@ -150,8 +158,12 @@ export interface Harness {
   stop(): Promise<void>;
 }
 
-/** herdr's real config root (where the sessions live): what the e2e app gets as XDG_CONFIG_HOME. */
-export const configRoot = process.env.XDG_CONFIG_HOME?.startsWith("/") ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config");
+/**
+ * herdr keeps its sessions under XDG_CONFIG_HOME, and the app counts every session it sees (its running-session cap). So each test process gets its own
+ * config root: parallel files, and the sessions of the host's user, never see each other. Set in process.env so every `herdr` call here uses it too.
+ */
+export let configRoot = ""; // set by the first startHarness(): importing this module changes nothing
+const removeConfigRoot = () => { try { rmSync(configRoot, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a late write of a killed server */ } };
 
 /** The units of THIS run's throwaway sessions that systemd knows (loaded, any state); exact names, the glob only narrows the listing. */
 export function listTestUnits(): string[] {
@@ -168,6 +180,10 @@ export function listTestUnits(): string[] {
  * only means something under those limits. The unit is `APP_UNIT`, stopped (and --collect'ed) by stop() and the exit handlers.
  */
 export async function startHarness(opts: { unit?: boolean; settingsFile?: string; config?: Record<string, unknown>; /** the container e2e: a SHORT base (/dev/shm/hXXXXXX, the base itself is the HOME) so the app's unix socket paths stay under sun_path and outside the proxy unit's PrivateTmp */ shortBase?: boolean } = {}): Promise<Harness> {
+  if (configRoot === "") {
+    configRoot = mkdtempSync(join(tmpdir(), "hw-cfg-"));
+    process.env.XDG_CONFIG_HOME = configRoot; // every `herdr` call of this process uses it too
+  }
   const unitMode = opts.unit === true;
   if (!existsSync(join(REPO, "dist", "web", "index.html"))) throw new Error("dist/web is missing: run `npm run build` first");
   const bin = herdrBinary();
@@ -186,7 +202,7 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
   let browser: Browser | undefined;
   let log = "";
   let exited = false;
-  let cached: Awaited<ReturnType<BrowserContext["storageState"]>> | undefined;
+  let cached: StorageState | undefined;
   const extraKills: (() => void)[] = []; // sync teardown of everything startProxied() created
 
   const herdrSync = (name: string, args: string[], timeout = 15_000) =>
@@ -272,8 +288,9 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
   const cleanSessions = sweep;
   const killExtras = () => { while (extraKills.length) { try { extraKills.pop()!(); } catch { /* best effort */ } } };
   const onExit = () => { killExtras(); killServer(); cleanSessions(); rmSync(base, { recursive: true, force: true }); };
-  const onSignal = (sig: NodeJS.Signals) => { onExit(); process.kill(process.pid, sig); };
+  const onSignal = (sig: NodeJS.Signals) => { onExit(); removeConfigRoot(); process.kill(process.pid, sig); };
   process.once("exit", onExit);
+  process.off("exit", removeConfigRoot).once("exit", removeConfigRoot); // last: every harness's sweep still needs the sessions
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
 
@@ -297,9 +314,9 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
     const port = await freePort();
     const cfgPath = join(cfgDir, "config.json");
     // `opts.config` (e.g. { pushSubject }) first: the harness's own keys always win (one exception: `sessionPath`, which the team e2e must point at a trusted copy of the stubs)
-    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, sessionNamePrefix: PREFIX, alertIgnoreSessions: opts.config?.alertIgnoreSessions ?? [], sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` })); // alertIgnoreSessions []: the push/activity e2e must still see its throwaway sessions (overridable)
+    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, sessionNamePrefix: PREFIX, alertIgnoreSessions: opts.config?.alertIgnoreSessions ?? [], hideSessions: opts.config?.hideSessions ?? [], sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` })); // alertIgnoreSessions []: the push/activity e2e must still see its throwaway sessions (overridable)
     const env = cleanEnv({ HERDR_WEBUI_CONFIG: cfgPath });
-    // the app (and so every session it starts) runs with the temp HOME and the real config dir as XDG_CONFIG_HOME
+    // the app (and so every session it starts) runs with the temp HOME and this run's `configRoot` as XDG_CONFIG_HOME
     const appEnv: Record<string, string> = { ...env, HOME: home, XDG_CONFIG_HOME: configRoot };
     const main = join(REPO, "src", "server", "main.ts");
     const init = spawnSync(process.execPath, [main, "init"], { env: appEnv, encoding: "utf8", timeout: 30_000 });
@@ -359,7 +376,7 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
       async storageState() {
         if (cached) return cached;
         // API login (the UI login is covered by its own test); same-origin Origin header as the app requires
-        const ctx = await browser!.newContext();
+        const ctx = await browser!.newContext({ storageState: anonymousState(url) });
         const res = await ctx.request.post(`${url}/api/login`, { data: { token }, headers: { Origin: url, "Content-Type": "application/json" } });
         if (!res.ok()) throw new Error(`api login failed: ${res.status()}`);
         cached = await ctx.storageState();
@@ -369,9 +386,11 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
       invalidateState() { cached = undefined; },
       newSession: makeThrowaway,
       async openWorkspace(page, session) {
-        await page.goto(session ? `${url}/#/s/${encodeURIComponent(session.name)}` : `${url}/#/`);
+        // the EXPLICIT terminals route [lc63 T6]: the home of a session is its room, so a test that wants a terminal asks for it
+        const target = session ?? h.session;
+        await page.goto(`${url}/#/s/${encodeURIComponent(target.name)}/terminals`);
         await page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
-        if (session) await page.locator(`[data-testid="session-row"][data-session="${session.name}"]`).waitFor({ timeout: 20_000 });
+        await page.locator(`[data-testid="session-row"][data-session="${target.name}"]`).waitFor({ timeout: 20_000 });
       },
       async startProxied() {
         const main2 = join(REPO, "src", "server", "main.ts");
@@ -387,8 +406,8 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
         const proxyPort = await freePort();
         const origin = `https://webui.test:${proxyPort}`;
         const cfg = join(dir, "config", "config.json");
-        writeFileSync(cfg, JSON.stringify({ host: appHost, port: appPort, allowExternalBind: true, allowedOrigins: [origin], cookieSecure: true, herdrBin: bin }));
-        const penv = cleanEnv({ HERDR_WEBUI_CONFIG: cfg });
+        writeFileSync(cfg, JSON.stringify({ host: appHost, port: appPort, allowExternalBind: true, allowedOrigins: [origin], cookieSecure: true, herdrBin: bin, hideSessions: [] }));
+        const penv: Record<string, string> = { ...env, HERDR_WEBUI_CONFIG: cfg, HOME: home, XDG_CONFIG_HOME: configRoot }; // never the user's HOME: the app writes state there
         const init2 = spawnSync(process.execPath, [main2, "init"], { env: penv, encoding: "utf8", timeout: 30_000 });
         const token2 = init2.stdout.trim();
         if (init2.status !== 0 || token2 === "") throw new Error(`proxied main.ts init failed (${init2.status}): ${init2.stderr.slice(0, 300)}`);
@@ -431,11 +450,11 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
         }
         if (!up) throw new Error(`proxied app did not start:\n${plog.slice(0, 2000)}`);
 
-        const pbrowser = await chromium.launch({ env: penv, args: ["--host-resolver-rules=MAP webui.test 127.0.0.1"] });
+        const pbrowser = await chromium.launch({ env, args: ["--host-resolver-rules=MAP webui.test 127.0.0.1"] });
         extraKills.push(() => { void pbrowser.close().catch(() => {}); });
         return {
           url: origin, appPort, appHost: connectHost, token: token2, browser: pbrowser,
-          newContext: async () => { const c = await pbrowser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 800 } }); await guardStreams(c); return c; },
+          newContext: async (opts?: { storageState?: StorageState }) => { const c = await pbrowser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 800 }, storageState: opts?.storageState ?? anonymousState(origin) }); await guardStreams(c); return c; },
           direct: (o) => new Promise((resolve, reject) => {
             const headers: Record<string, string> = { Host: o.host, "Content-Type": "application/json" };
             if (o.origin) headers.Origin = o.origin;
@@ -525,7 +544,7 @@ export async function guardStreamsDroppable(context: BrowserContext): Promise<{ 
 
 /** A desktop-size context. Console errors, page errors and CSP violations are collected in `problems`. `loggedIn` reuses the cached login cookie. */
 export async function openPage(h: Harness, loggedIn = true, size = { width: 1100, height: 800 }): Promise<E2EPage> {
-  const context = await h.browser.newContext({ viewport: size, storageState: loggedIn ? await h.storageState() : undefined });
+  const context = await h.browser.newContext({ viewport: size, storageState: loggedIn ? await h.storageState() : anonymousState(h.url) });
   const problems: Problems = { console: [], pageErrors: [], csp: [] };
   await context.addInitScript(() => {
     const w = window as unknown as { __csp: string[] };
@@ -591,6 +610,12 @@ export async function openPane(h: Harness, page: Page, opts: { session?: Throwaw
 }
 
 /** Text of the xterm screen of the (first) pane in the main area (DOM renderer rows). */
+/** [lc76-2b] The sidebar folds the stopped sessions (only the selected one shows): opens that group; it stays open for the life of the page. */
+export async function unfoldStopped(page: Page): Promise<void> {
+  const toggle = page.getByTestId("side-stopped-toggle");
+  await toggle.waitFor({ timeout: 30_000 });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+}
 export const screenText = (page: Page) => page.locator(".main .term-wrap .xterm-rows").first().innerText({ timeout: 5000 }).catch(() => "");
 
 export async function waitScreen(page: Page, re: RegExp, timeout = 15_000): Promise<string> {

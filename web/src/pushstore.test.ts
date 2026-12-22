@@ -68,6 +68,7 @@ test("openHashOf: only a hw-open message with a tab or session route", () => {
   ]) assert.equal(openHashOf(bad), undefined, JSON.stringify(bad));
   assert.equal(openHashOf({ type: "hw-open", hash: "#/s/a/p/w1%3Ap1" }), undefined, "a legacy pane route is not an entry point");
   assert.equal(openHashOf({ type: "hw-open", hash: "#/s/a/ideas" }), undefined, "the Ideas view is not a push target");
+  for (const g of ["#/usage", "#/timeline"]) assert.equal(openHashOf({ type: "hw-open", hash: g }), undefined, `${g}: a global page is not a push target [lc67 C2-T1a]`);
 });
 
 test("openHashOf: the reply marker fits (cap 512), longer is refused, anything home-parsing is refused", () => {

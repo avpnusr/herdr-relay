@@ -1,12 +1,21 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { logout, probeAuth, probeDelay } from "./auth.ts";
+import { startAutoUpdate } from "./autoupdate.ts";
 import { Login } from "./Login.tsx";
 import { Shell } from "./Shell.tsx";
 import { openHashOf, push } from "./pushstore.ts";
 import { resetOnLogout } from "./store.ts";
 import { applyStoredUiText } from "./textsize.ts";
-import "./app.css";
+import "./base.css";
+import "./ui/ui.css";
+import "./command.css";
+import "./ui/popover.css";
+import "./shell.css";
+import "./panes.css";
+import "./chrome.css";
+import "./settings.css";
+import "./pages.css";
 
 function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -42,12 +51,20 @@ function App() {
   return <Shell browsers={browsers} onLogout={onLogout} onExpired={end} />;
 }
 
+// a hidden page pauses the animations (base.css reads data-hidden)
+const markHidden = () => { document.documentElement.toggleAttribute("data-hidden", document.hidden); };
+document.addEventListener("visibilitychange", markHidden);
+markHidden();
+
 applyStoredUiText(); // the stored interface size is on <html> before the first paint (no flash, no inline script); a read, never a write
 render(<App />, document.getElementById("app")!);
 
 // app-shell only: never /api, /ws or non-GET (see sw.js); the ?v= build id gives every
 // deploy a fresh registration, so a new worker installs and activate drops old caches
 if (import.meta.env.PROD && "serviceWorker" in navigator) navigator.serviceWorker.register(`./sw.js?v=${__BUILD_ID__}`).catch(() => {});
+
+// a deploy reaches an open page by itself (a dashboard on a second screen)
+if (import.meta.env.PROD) startAutoUpdate();
 
 // a notification click on an open window: the worker posts the target, only a hash our route parser accepts is applied
 navigator.serviceWorker?.addEventListener("message", (e) => { const h = openHashOf(e.data); if (h !== undefined) location.hash = h; });

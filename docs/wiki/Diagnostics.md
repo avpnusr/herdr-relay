@@ -1,6 +1,6 @@
 # Diagnostics
 
-> One page in Settings that answers: is this installation healthy, and do the running parts agree on their version?
+> One page (**Diagnostics** in the sidebar foot, also a tab in Settings) that answers: is this installation healthy, and do the running parts agree on their version?
 
 ## What it is
 
@@ -43,7 +43,7 @@ money is left to spend (an Ollama credit purchase, or a Radius overflow allowanc
 
 - **Disk home / Disk root:** real free, total and used bytes of each distinct filesystem (the root row appears only when `/` and your home are on
   different disks).
-- **Claude / Ollama / Radius:** the same percent the Usage tab derives; *n/a* when a provider is unconfigured or its reading is stale.
+- **Claude / Ollama / Radius:** the same percent the Usage & budget page derives; *n/a* when a provider is unconfigured or its reading is stale.
 - **Load (5 min):** the 5-minute load average per core, with the core count.
 - **Memory:** free of total.
 - **herdr:** running / stopped / lost session counts.

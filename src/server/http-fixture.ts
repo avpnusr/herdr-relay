@@ -92,6 +92,7 @@ export interface FakeHub {
   paneReadAnsiText?: string; // what hub.history returns with {ansi:true} (scroll spike)
   hasScrollback?: boolean | undefined; // what hub.hasScrollback reports; undefined = as today (ansi reads proceed)
   agentSessionPath?: string; // what hub.agentSessionPath reports; undefined = no session file for the pane
+  agentSessionPaths?: Record<string, string>; // [lc64 F3c] per-pane paths; undefined = use agentSessionPath
   agentSessionPathCalls: Array<[string, string, string]>; // every agentSessionPath(name, pane, instance) call, in order
   historyCalls: Array<{ name: string; pane: string; instance: string; opts: { ansi?: boolean } | undefined }>; // scroll spike: what the handler asked for
   /** reply-box T4: every promptGate/prompt call, args included (the text too, so tests can assert what arrived) */
@@ -177,6 +178,7 @@ export function fakeHub(): FakeHub {
       hasScrollback: () => f.hasScrollback,
       agentSessionPath: (name: string, pane: string, instance: string) => {
         f.agentSessionPathCalls.push([name, pane, instance]);
+        if (f.agentSessionPaths !== undefined && Object.hasOwn(f.agentSessionPaths, pane)) return f.agentSessionPaths[pane];
         return f.agentSessionPath;
       },
       close: () => {},
@@ -307,7 +309,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -321,7 +323,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
   mkdirSync(join(staticDir, "assets"), { recursive: true });
   // the real built page's shape, so the index rendering (settings panel spec) is exercised end to end
   writeFileSync(join(staticDir, "index.html"),
-    '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">\n  <meta name="theme-color" content="#0f1218" media="(prefers-color-scheme: dark)">\n  <meta name="theme-color" content="#f2f4f8" media="(prefers-color-scheme: light)">\n  <title>hw — ünïcode ✓</title>\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="icon" href="./icon.svg" type="image/svg+xml">\n</head>\n<body>\n  <div id="app"></div>\n</body>\n</html>\n');
+    '<!doctype html>\n<html lang="en" data-palette="auto">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">\n  <meta name="theme-color" content="#fffcfa" media="(prefers-color-scheme: light)">\n  <meta name="theme-color" content="#0f1218" media="(prefers-color-scheme: dark)">\n  <title>hw — ünïcode ✓</title>\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="icon" href="./icon.svg" type="image/svg+xml">\n</head>\n<body>\n  <div id="app"></div>\n</body>\n</html>\n');
   writeFileSync(join(staticDir, "assets", "app.js"), "console.log(1)");
   writeFileSync(join(staticDir, ".env"), "DOTFILE-CONTENT");
   mkdirSync(join(dir, "outside-dir"));
@@ -388,6 +390,7 @@ export async function start(over: { limits?: Partial<Limits>; cookieSecure?: boo
     ...(over.timeline !== undefined ? { timeline: over.timeline } : {}), // [lc54] the timeline pass-through
     ...(over.budget !== undefined ? { budget: over.budget } : {}), // [lc55] the budget pass-through
     ...(over.queue !== undefined ? { queue: over.queue } : {}), // [lc59] the queue.get pass-through
+    ...(over.hideSessions !== undefined ? { hideSessions: over.hideSessions } : {}),
     ...(over.inputLog !== undefined ? { inputLog: over.inputLog } : {}), // [lc58 N1] the input log pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

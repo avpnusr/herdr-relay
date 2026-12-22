@@ -1,0 +1,286 @@
+/* base.css: tokens, palettes, shared controls, login, state dots. Part of the app stylesheet: the ORDER of the six files is the cascade (main.tsx imports them in this order: base, shell, panes, chrome, settings, pages). */
+/* herdr-webui: the shared tokens and controls of the team theme (the room look: light by default, dark and contrast palettes, terminals always dark).
+   Strict CSP (style-src 'self'): no inline styles, no @import, no webfonts, system font stack only. Pane positions come from the custom
+   properties --x --y --w --h, which components set with el.style.setProperty (never a style attribute). css.test.ts guards the rules below. */
+
+/* Non-colour tokens, plus the terminal tokens (colours, but fixed: a terminal is dark in every palette). The page's colour tokens live in the palette blocks below (selected by
+   data-palette on <html>, or on any element that wants its own palette, like a preview). No colour literal is written outside those blocks and the terminal tokens (palette.test.ts). */
+:root {
+  /* shape, space, type */
+  --radius: 10px; --radius-sm: 8px; --radius-pill: 999px; --radius-card: 22px; --radius-hero: 26px; --radius-ctl: 12px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
+  --space-7: 40px; --space-8: 48px; --space-9: 56px; --space-10: 64px; --space-11: 80px; --space-12: 96px; /* 2.0: the repo's scale continued (the mock-up's own numbering differs) */
+  --r-1: 12px; --r-2: 16px; --r-3: 22px; /* 2.0 radii: control, card-ish, card */
+  --dur-1: 150ms; --dur-2: 220ms; --dur-3: 300ms; /* 2.0 motion; chrome.css's reduced-motion rule switches every transition off */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --font-ui: Inter, Geist, ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif; /* the interface: system sans, no webfont */
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; /* terminals, code, ids and paths only */
+  --fs-xs: 0.75rem; --fs-sm: 0.8125rem; --fs-md: 0.875rem; --fs-lg: 1rem; --fs-xl: 1.25rem; --fs-2xl: 1.625rem; --fs-3xl: 2rem; --fs-pill: 0.9375rem;
+  --sidebar-w: clamp(180px, var(--sidebar-user, 16.75rem), min(520px, 50vw)); /* --sidebar-user is the dragged width (set on <html>); the clamp re-applies when the window changes */
+  --ui-scale: 1; /* the interface text size (Settings > Text size): 1, 1.15, 1.3; never below 1 so touch targets cannot shrink */
+  --tap: calc(30px * var(--ui-scale)); /* dense on a pointer device, 44px on touch (below) */
+  --row-h: calc(24px * var(--ui-scale));
+  /* terminals: dark in EVERY palette, one fixed set (read by termTheme, the search decorations and the terminal CSS); the contrast palette overrides it below the palettes. */
+  --term-bg: #101319; --term-fg: #E3E6EA; --term-muted: #9AA3AE;
+  --term-cursor: #6CB6FF; --term-cursor-accent: #101319; --term-sel: rgba(108, 182, 255, 0.35);
+  --term-match: #4A5FB5; --term-match-active: #6A4CC8; /* search highlights: #RRGGBB only (the add-on); the text on them stays --term-fg */
+  --ansi-0: #22262A; --ansi-1: #FF6B6B; --ansi-2: #56D38F; --ansi-3: #F2C94C; --ansi-4: #6CB6FF; --ansi-5: #D28BF2; --ansi-6: #4FD1C5; --ansi-7: #E3E6EA;
+  --ansi-8: #555D66; --ansi-9: #FF8F8F; --ansi-10: #7BE6AA; --ansi-11: #FFE07A; --ansi-12: #9BCFFF; --ansi-13: #E3ADFF; --ansi-14: #7FE4DA; --ansi-15: #FFFFFF;
+}
+[data-ui-text="large"] { --ui-scale: 1.15; }
+[data-ui-text="xlarge"] { --ui-scale: 1.3; }
+
+/* The palettes (data-palette on <html>, or on any element that wants its own: a Settings preview). ONE token set, four palettes: light (the Team room's look, the base), dark (a calm
+   blue-black), contrast (black, yellow accent) and auto (light, and the dark values under prefers-color-scheme: dark). No light-dark(): the dark values are written twice (dark and
+   auto-dark) and palette.test.ts holds the two value for value. The terminal tokens are NOT here (they are dark in every palette, see :root above). No colour literal exists outside
+   these blocks and the terminal tokens (palette.test.ts), shadows included. */
+:root, [data-palette="light"], [data-palette="auto"] {
+  color-scheme: light;
+  /* surfaces and text */
+  --bg: #FFFCFA; --surface: #FFFFFF; --surface-2: #F6F1ED; --field: #FFFFFF; --hover: #F6EEE8; --side-bg: #FBF6F2; --fg: #17171C; --muted: #656773;
+  --faint: #8B8D99; --line: #EDE7E2; --line-strong: #DDD5CE;
+  /* accent and selection */
+  --accent: #1234ED; --on-accent: #FFFFFF; --accent-bg: #E9EDFF; --accent-strong: #0B26C4; --sel: #E9EDFF; --on-sel: #0B26C4;
+  /* danger, banner */
+  --danger: #B42318; --danger-bg: #B42318; --on-danger: #FFFFFF; --crit: #D9534F; --crit-lv: #C62828; --banner-bg: #FFF2D2; --banner-fg: #8A5A00;
+  --banner-line: #F6DFA3;
+  /* agent/session state: dots, borders, pills. Never colour alone: every use also carries text or a title. */
+  --st-wait: #A23A0C; --st-wait-bg: #FFE4D6; --st-run: #1234ED; --st-run-bg: #E6ECFF; --st-idle: #5E5853; --st-idle-bg: #EFEDEB; --st-done: #0C6B3A;
+  --st-end: #0C6B3A; --st-end-bg: #DDF5E6;
+  /* room chips: a foreground/background pair per state */
+  --chip-ok-bg: #DDF5E6; --chip-ok-fg: #0C6B3A; --chip-input-bg: #E6ECFF; --chip-input-fg: #1234ED;
+  --chip-idle-bg: #EFEDEB; --chip-idle-fg: #5E5853; --chip-pause-bg: #ECE6FF;
+  --chip-pause-fg: #4B2FBF;
+  /* status extras, panels, small parts */
+  --ok: #16A34A; --ok-line: #B8E8CB; --warn: #C77700; --warn-lv: #E08A00; --calm-bg: #F3F9F5; --calm-line: #D9EEE1; --hand-bg: #F1F4FF;
+  --hand-line: #DCE3FF; --hand-row: #E1E7FF; --hand-track: #C9D3FF; --toggle-off: #D8D2CD; --knob: #FFFFFF; --skel-a: #F3EDE8; --skel-b: #FBF7F4;
+  --glass: rgba(255, 255, 255, 0.7); --scrim: rgba(20, 17, 15, 0.28); --scrim-2: rgba(20, 17, 15, 0.32); --backdrop: rgba(20, 17, 15, 0.45);
+  --ctl: #A21CAF;
+  /* shadows */
+  --shadow-1: 0 1px 2px rgba(40, 25, 10, 0.08); --shadow-2: 0 8px 28px rgba(40, 25, 10, 0.18);
+  --shadow-card: 0 1px 2px rgba(40, 25, 10, 0.04), 0 6px 18px rgba(40, 25, 10, 0.05);
+  --shadow-card-h: 0 2px 4px rgba(40, 25, 10, 0.05), 0 12px 28px rgba(40, 25, 10, 0.09); --shadow-drawer: -20px 0 50px rgba(40, 25, 10, 0.12);
+  --shadow-sheet: 0 -12px 40px rgba(40, 25, 10, 0.16); --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --glow-accent: 0 0 0 5px rgba(18, 52, 237, 0.15); --glow-ok: 0 0 0 5px rgba(22, 163, 74, 0.15);
+  /* 2.0 status language: text/icon colour + soft surface per state, a strong fill for "needs you" */
+  --work: #1B5CCB; --work-bg: #E6EFFF; --done: #0C6B3A; --done-bg: #E0F4E8; --idle: #5E6070; --idle-bg: #EFEDEB; --attn: #8A5A00; --attn-bg: #FFF4D9;
+  --attn-line: #F0D48A; --attn-strong: #FFC24B; --on-attn: #2B1D00; --err: #B42318; --err-bg: #FDE8E6; --pause: #5B3FC4; --pause-bg: #ECE6FF; --live: #16A34A;
+  --prov-claude: #C15F3C; --prov-ollama: #6B7280; --prov-radius: #7C5CE0; --prov-openai: #0E8F6E;
+  --accent-fg: #0B26C4; --task-blue: #EAF1FF; --task-lav: #F1ECFF; --task-mint: #E4F6EC; --halo-work: rgba(27, 92, 203, 0.22); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(255, 194, 75, 0.45);
+  /* persona tints (card backgrounds) */
+  --tint-milo: #FFF0DF; --tint-ada: #EAF0FF; --tint-kit: #F1EBFF; --tint-pip: #E4F6EC; --tint-indigo: #E7E6FA; --tint-peach: #FFEEE4;
+  --tint-teal: #E1F3F1; --tint-sky: #E4F2FD; --tint-slate: #ECEEF1; --tint-ruby: #FDE7E7; --tint-pearl: #F6F1E4; --tint-coral: #FFF1E0;
+  --tint-sunny: #FFF6D6; --tint-lime: #EEF8D8; --tint-rose: #FFE9EE;
+}
+[data-palette="auto"] { color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+  [data-palette="auto"] {
+    color-scheme: dark;
+    /* surfaces and text */
+    --bg: #101114; --surface: #191B21; --surface-2: #22252D; --field: #0C0D10; --hover: #2A2E38; --side-bg: #141519; --fg: #F4F5F7; --muted: #A5A9B6;
+    --faint: #7C8190; --line: #262A33; --line-strong: #353A47;
+    /* accent and selection */
+    --accent: #8998FF; --on-accent: #101114; --accent-bg: #232845; --accent-strong: #AAB5FF; --sel: #232845; --on-sel: #EEF0FF;
+    /* danger, banner */
+    --danger: #FF9A92; --danger-bg: #B42318; --on-danger: #FFFFFF; --crit: #F26B67; --crit-lv: #FF6B6B; --banner-bg: #33280D; --banner-fg: #FFD27A;
+    --banner-line: #5B4716;
+    /* agent/session state: dots, borders, pills. Never colour alone: every use also carries text or a title. */
+    --st-wait: #FFA77D; --st-wait-bg: #3A2114; --st-run: #9DAEFF; --st-run-bg: #1B2354; --st-idle: #A9B0BD; --st-idle-bg: #22252D;
+    --st-done: #62DA9C; --st-end: #62DA9C; --st-end-bg: #123A29;
+    /* room chips: a foreground/background pair per state */
+    --chip-ok-bg: #123A29; --chip-ok-fg: #6EE0A2; --chip-input-bg: #1E2759; --chip-input-fg: #A5B4FF;
+    --chip-idle-bg: #262A33; --chip-idle-fg: #B6BCC8;
+    --chip-pause-bg: #2E245C; --chip-pause-fg: #C9B8FF;
+    /* status extras, panels, small parts */
+    --ok: #4ADE80; --ok-line: #1F6B45; --warn: #F5A524; --warn-lv: #F0A020; --calm-bg: #112A1E; --calm-line: #1E4A33; --hand-bg: #161B3A;
+    --hand-line: #262F66; --hand-row: #222A5A; --hand-track: #34408A; --toggle-off: #3A3F4B; --knob: #FFFFFF; --skel-a: #1A1C22; --skel-b: #22252D;
+    --glass: rgba(16, 17, 20, 0.7); --scrim: rgba(0, 0, 0, 0.55); --scrim-2: rgba(0, 0, 0, 0.6); --backdrop: rgba(0, 0, 0, 0.7); --ctl: #E879F9;
+    /* shadows */
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4); --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.6);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.25);
+    --shadow-card-h: 0 2px 4px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.4); --shadow-drawer: -20px 0 50px rgba(0, 0, 0, 0.5);
+    --shadow-sheet: 0 -12px 40px rgba(0, 0, 0, 0.55); --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.5);
+    --glow-accent: 0 0 0 5px rgba(137, 152, 255, 0.22); --glow-ok: 0 0 0 5px rgba(74, 222, 128, 0.2);
+    /* persona tints (card backgrounds) */
+    --tint-milo: #3A281A; --tint-ada: #1A2342; --tint-kit: #2A1F46; --tint-pip: #153324; --tint-indigo: #22224A; --tint-peach: #3A241B;
+    --tint-teal: #14312F; --tint-sky: #14293D; --tint-slate: #232830; --tint-ruby: #3F1D22; --tint-pearl: #302B1C; --tint-coral: #3A2615;
+    --tint-sunny: #382F10; --tint-lime: #26310F; --tint-rose: #3F1D2A;
+    /* 2.0 status language */
+    --work: #79B8FF; --work-bg: #17283C; --done: #75D6A0; --done-bg: #15281F; --idle: #A5A9B6; --idle-bg: #22252D; --attn: #F4BF71; --attn-bg: #2B2314;
+    --attn-line: #5B4723; --attn-strong: #F4BF71; --on-attn: #1D1606; --err: #F08080; --err-bg: #331A1D; --pause: #B9A4FF; --pause-bg: #251F3D; --live: #75D6A0;
+    --prov-claude: #E08A68; --prov-ollama: #B4BAC6; --prov-radius: #B9A4FF; --prov-openai: #5FD3B0;
+    --accent-fg: #AAB5FF; --task-blue: #172236; --task-lav: #211E37; --task-mint: #15271F; --halo-work: rgba(121, 184, 255, 0.26); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(244, 191, 113, 0.32);
+  }
+}
+[data-palette="dark"] {
+  color-scheme: dark;
+  /* surfaces and text */
+  --bg: #101114; --surface: #191B21; --surface-2: #22252D; --field: #0C0D10; --hover: #2A2E38; --side-bg: #141519; --fg: #F4F5F7; --muted: #A5A9B6;
+  --faint: #7C8190; --line: #262A33; --line-strong: #353A47;
+  /* accent and selection */
+  --accent: #8998FF; --on-accent: #101114; --accent-bg: #232845; --accent-strong: #AAB5FF; --sel: #232845; --on-sel: #EEF0FF;
+  /* danger, banner */
+  --danger: #FF9A92; --danger-bg: #B42318; --on-danger: #FFFFFF; --crit: #F26B67; --crit-lv: #FF6B6B; --banner-bg: #33280D; --banner-fg: #FFD27A;
+  --banner-line: #5B4716;
+  /* agent/session state: dots, borders, pills. Never colour alone: every use also carries text or a title. */
+  --st-wait: #FFA77D; --st-wait-bg: #3A2114; --st-run: #9DAEFF; --st-run-bg: #1B2354; --st-idle: #A9B0BD; --st-idle-bg: #22252D; --st-done: #62DA9C;
+  --st-end: #62DA9C; --st-end-bg: #123A29;
+  /* room chips: a foreground/background pair per state */
+  --chip-ok-bg: #123A29; --chip-ok-fg: #6EE0A2; --chip-input-bg: #1E2759; --chip-input-fg: #A5B4FF;
+  --chip-idle-bg: #262A33; --chip-idle-fg: #B6BCC8; --chip-pause-bg: #2E245C;
+  --chip-pause-fg: #C9B8FF;
+  /* status extras, panels, small parts */
+  --ok: #4ADE80; --ok-line: #1F6B45; --warn: #F5A524; --warn-lv: #F0A020; --calm-bg: #112A1E; --calm-line: #1E4A33; --hand-bg: #161B3A;
+  --hand-line: #262F66; --hand-row: #222A5A; --hand-track: #34408A; --toggle-off: #3A3F4B; --knob: #FFFFFF; --skel-a: #1A1C22; --skel-b: #22252D;
+  --glass: rgba(16, 17, 20, 0.7); --scrim: rgba(0, 0, 0, 0.55); --scrim-2: rgba(0, 0, 0, 0.6); --backdrop: rgba(0, 0, 0, 0.7); --ctl: #E879F9;
+  /* shadows */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4); --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.6);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.25);
+  --shadow-card-h: 0 2px 4px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.4); --shadow-drawer: -20px 0 50px rgba(0, 0, 0, 0.5);
+  --shadow-sheet: 0 -12px 40px rgba(0, 0, 0, 0.55); --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.5); --glow-accent: 0 0 0 5px rgba(137, 152, 255, 0.22);
+  --glow-ok: 0 0 0 5px rgba(74, 222, 128, 0.2);
+  /* persona tints (card backgrounds) */
+  --tint-milo: #3A281A; --tint-ada: #1A2342; --tint-kit: #2A1F46; --tint-pip: #153324; --tint-indigo: #22224A; --tint-peach: #3A241B;
+  --tint-teal: #14312F; --tint-sky: #14293D; --tint-slate: #232830; --tint-ruby: #3F1D22; --tint-pearl: #302B1C; --tint-coral: #3A2615;
+  --tint-sunny: #382F10; --tint-lime: #26310F; --tint-rose: #3F1D2A;
+  /* 2.0 status language */
+  --work: #79B8FF; --work-bg: #17283C; --done: #75D6A0; --done-bg: #15281F; --idle: #A5A9B6; --idle-bg: #22252D; --attn: #F4BF71; --attn-bg: #2B2314;
+  --attn-line: #5B4723; --attn-strong: #F4BF71; --on-attn: #1D1606; --err: #F08080; --err-bg: #331A1D; --pause: #B9A4FF; --pause-bg: #251F3D; --live: #75D6A0;
+  --prov-claude: #E08A68; --prov-ollama: #B4BAC6; --prov-radius: #B9A4FF; --prov-openai: #5FD3B0;
+  --accent-fg: #AAB5FF; --task-blue: #172236; --task-lav: #211E37; --task-mint: #15271F; --halo-work: rgba(121, 184, 255, 0.26); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(244, 191, 113, 0.32);
+}
+[data-palette="contrast"] {
+  color-scheme: dark;
+  /* surfaces and text */
+  --bg: #000000; --surface: #0A0A0A; --surface-2: #141414; --field: #000000; --hover: #222222; --side-bg: #000000; --fg: #FFFFFF; --muted: #C9C9C9;
+  --faint: #9A9A9A; --line: #6A6A6A; --line-strong: #FFFFFF;
+  /* accent and selection */
+  --accent: #FFD400; --on-accent: #000000; --accent-bg: #3A3000; --accent-strong: #FFE866; --sel: #003A7A; --on-sel: #FFFFFF;
+  /* danger, banner */
+  --danger: #FF8F8F; --danger-bg: #D00000; --on-danger: #FFFFFF; --crit: #FF6B6B; --crit-lv: #FF8F8F; --banner-bg: #4A3B00; --banner-fg: #FFE680;
+  --banner-line: #B08A00;
+  /* agent/session state: dots, borders, pills. Never colour alone: every use also carries text or a title. */
+  --st-wait: #FFB000; --st-wait-bg: #4A3200; --st-run: #4DC3FF; --st-run-bg: #00324D; --st-idle: #D0D0D0; --st-idle-bg: #262626; --st-done: #4DFF9A;
+  --st-end: #4DFF9A; --st-end-bg: #00381D;
+  /* room chips: a foreground/background pair per state */
+  --chip-ok-bg: #00381D; --chip-ok-fg: #4DFF9A; --chip-input-bg: #00324D; --chip-input-fg: #4DC3FF;
+  --chip-idle-bg: #262626; --chip-idle-fg: #D0D0D0; --chip-pause-bg: #33206B;
+  --chip-pause-fg: #D9C7FF;
+  /* status extras, panels, small parts */
+  --ok: #4DFF9A; --ok-line: #00A050; --warn: #FFB000; --warn-lv: #FFB000; --calm-bg: #00281A; --calm-line: #4DFF9A; --hand-bg: #00123D;
+  --hand-line: #4DC3FF; --hand-row: #00225A; --hand-track: #3D6FD6; --toggle-off: #6A6A6A; --knob: #FFFFFF; --skel-a: #141414; --skel-b: #262626;
+  --glass: rgba(0, 0, 0, 0.7); --scrim: rgba(0, 0, 0, 0.7); --scrim-2: rgba(0, 0, 0, 0.75); --backdrop: rgba(0, 0, 0, 0.7); --ctl: #FF5CFF;
+  /* shadows */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.8); --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.9); --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.8);
+  --shadow-card-h: 0 2px 4px rgba(0, 0, 0, 0.8); --shadow-drawer: -20px 0 50px rgba(0, 0, 0, 0.9); --shadow-sheet: 0 -12px 40px rgba(0, 0, 0, 0.9);
+  --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.9); --glow-accent: 0 0 0 5px rgba(255, 212, 0, 0.3); --glow-ok: 0 0 0 5px rgba(77, 255, 154, 0.3);
+  /* persona tints (card backgrounds) */
+  --tint-milo: #2A1A0C; --tint-ada: #0C1A3A; --tint-kit: #1F1240; --tint-pip: #0A2A18; --tint-indigo: #161640; --tint-peach: #2A160C;
+  --tint-teal: #0A2A28; --tint-sky: #0A2236; --tint-slate: #1A1A1A; --tint-ruby: #3A0C12; --tint-pearl: #241F0C; --tint-coral: #2A1A0A;
+  --tint-sunny: #2A2200; --tint-lime: #1A2400; --tint-rose: #3A0C1E;
+  /* 2.0 status language */
+  --work: #4DC3FF; --work-bg: #00324D; --done: #4DFF9A; --done-bg: #00381D; --idle: #D0D0D0; --idle-bg: #262626; --attn: #FFE680; --attn-bg: #4A3B00;
+  --attn-line: #B08A00; --attn-strong: #FFB000; --on-attn: #000000; --err: #FF8F8F; --err-bg: #4A0000; --pause: #D9C7FF; --pause-bg: #33206B; --live: #4DFF9A;
+  --prov-claude: #FFA680; --prov-ollama: #E0E0E0; --prov-radius: #D0B8FF; --prov-openai: #5CFFC9;
+  --accent-fg: #FFE866; --task-blue: #00123D; --task-lav: #1F1240; --task-mint: #00281A; --halo-work: rgba(77, 195, 255, 0.35); --av-lt-work: #4DC3FF; --av-lt-attn: #FFB000; --av-lt-done: #5CE69A; --halo-attn: rgba(255, 176, 0, 0.4);
+}
+:root[data-palette="contrast"] { /* the contrast terminals go black with the page */
+  --term-bg: #000000; --term-fg: #FFFFFF; --term-muted: #C9C9C9;
+  --term-cursor: #FFD400; --term-cursor-accent: #000000; --term-sel: rgba(77, 195, 255, 0.45);
+  --term-match: #1F5FD6; --term-match-active: #7B3FE0;
+  --ansi-0: #000000; --ansi-1: #FF5555; --ansi-2: #55FF55; --ansi-3: #FFFF55; --ansi-4: #6AA5FF; --ansi-5: #FF77FF; --ansi-6: #55FFFF; --ansi-7: #FFFFFF;
+  --ansi-8: #8A8A8A; --ansi-9: #FF8080; --ansi-10: #80FF80; --ansi-11: #FFFF80; --ansi-12: #99C2FF; --ansi-13: #FF9FFF; --ansi-14: #80FFFF; --ansi-15: #FFFFFF;
+}
+@media (pointer: coarse) { :root { --tap: calc(44px * var(--ui-scale)); --row-h: calc(40px * var(--ui-scale)); } }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+html { font-size: calc(100% * var(--ui-scale)); } /* every rem (the --fs-* tokens) follows the interface text size; xterm text is in px and does not */
+body {
+  background: var(--bg); color: var(--fg);
+  font: var(--fs-md)/1.45 var(--font-ui);
+  -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased;
+}
+#app { height: 100dvh; display: flex; flex-direction: column; min-height: 0; }
+a { color: var(--accent); }
+h1, h2, h3 { line-height: 1.25; }
+code { font-family: var(--font-mono); }
+
+/* shared controls */
+button {
+  min-height: var(--tap); min-width: var(--tap); padding: 0 var(--space-3);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border-radius: var(--radius-sm); border: 1px solid var(--line-strong);
+  background: var(--surface-2); color: var(--fg);
+  font: inherit; text-decoration: none; cursor: pointer;
+}
+button.danger { background: var(--danger-bg); border-color: var(--danger-bg); color: var(--on-danger); font-weight: 600; }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.link { min-height: 0; min-width: 0; padding: 0 var(--space-1); border: 0; background: transparent; color: var(--accent); }
+@media (hover: hover) {
+  button:hover:not(:disabled) { background: var(--hover); }
+  button.primary:hover:not(:disabled), button[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+  .delay-chip[aria-checked="true"]:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); } /* the generic hover would turn the chosen chip's background dark under its dark text */
+  button.danger:hover:not(:disabled) { background: var(--danger-bg); filter: brightness(1.1); }
+  button.link:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; } /* solid (>= 3:1 on the cream and yellow grounds), no border-radius: the ring follows the control's own corners [lc63 T1a-2b: the room's ring, global] */
+.main { -webkit-font-smoothing: auto; } /* terminals: the platform default */
+.main :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } /* terminals: the dense ring (a 22px pane button cannot carry the fat one) */
+
+form { display: flex; flex-direction: column; gap: 6px; }
+label { margin-top: var(--space-2); font-size: var(--fs-sm); color: var(--muted); }
+input {
+  width: 100%; min-height: var(--tap); padding: 0 var(--space-3); font: inherit; font-size: max(16px, var(--fs-md)); /* 16px keeps iOS from zooming */
+  border-radius: var(--radius-sm); border: 1px solid var(--line-strong);
+  background: var(--field); color: var(--fg);
+}
+input::placeholder { color: var(--muted); opacity: 1; }
+textarea, select { font: inherit; color: inherit; }
+form button { margin-top: var(--space-3); }
+
+.error { margin: var(--space-3); color: var(--danger); }
+.hint { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.mono { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.empty { color: var(--muted); text-align: center; margin: var(--space-6) var(--space-4); }
+.boot { display: flex; align-items: center; justify-content: center; height: 100dvh; color: var(--muted); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  clip: rect(0 0 0 0); clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+}
+.badge { display: inline-block; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg); border: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.6; }
+.badge-wait { background: var(--st-wait-bg); border-color: var(--st-wait); color: var(--st-wait); }
+
+/* login */
+.login { display: flex; flex-direction: column; gap: var(--space-2); max-width: 420px; width: 100%; margin: auto; padding: var(--space-4); }
+.login h1 { margin: var(--space-3) 0; font-size: var(--fs-xl); text-align: center; color: var(--accent); }
+.login form { padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+
+/* state: the colour of a dot (.dot[data-st]), a border (.st-*) and a pill (.pill-*). The element always also says it in text or a title. */
+.st-blocked, .pill-blocked, .pill-disconnected, .dot[data-st="blocked"], .dot[data-st="disconnected"] { --st: var(--st-wait); --st-bg: var(--st-wait-bg); }
+.st-working, .pill-working, .dot[data-st="working"] { --st: var(--st-run); --st-bg: var(--st-run-bg); }
+.st-idle, .pill-idle, .pill-unknown, .pill-stopped, .dot[data-st="idle"], .dot[data-st="unknown"], .dot[data-st="stopped"], .dot[data-st="incompatible"] { --st: var(--st-idle); --st-bg: var(--st-idle-bg); }
+.st-done, .pill-done, .pill-running, .dot[data-st="done"], .dot[data-st="running"] { --st: var(--st-done); --st-bg: var(--st-end-bg); }
+.pill-incompatible { --st: var(--danger); --st-bg: var(--surface-2); }
+.pill {
+  display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%;
+  padding: 0 var(--space-2); border-radius: var(--radius-sm);
+  background: var(--st-bg, var(--surface-2)); color: var(--st, var(--muted));
+  font-size: var(--fs-xs); line-height: 1.6; overflow-wrap: anywhere;
+}
+.pill-text { min-width: 0; }
+
+/* the state dot: a ring like the CLI's "o", filled once an agent works or needs you, and for a running session (its worst agent state: blocked, working, else green) */
+.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--st, var(--line-strong)); background: transparent; }
+.dot[data-st="blocked"], .dot[data-st="working"], .dot[data-st="done"], .dot[data-st="running"] { background: var(--st); }
+/* "needs you" pulses gently; prefers-reduced-motion turns it off below */
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-wait) 38%, transparent); }
+}
+.dot[data-st="blocked"] { animation: pulse 2.2s ease-in-out infinite; }
+/* a hidden page runs no animation (main.tsx sets data-hidden) [lc76 P0]; !important: a later `animation:` shorthand would set the play state back to running */
+:root[data-hidden] *, :root[data-hidden] *::before, :root[data-hidden] *::after { animation-play-state: paused !important; }
+

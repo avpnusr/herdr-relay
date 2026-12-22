@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AgentStatus, PaneNode } from "../../src/shared/protocol.ts";
-import { ageOf, ageText, rowAge } from "./age.ts";
+import { ageOf, ageText } from "./age.ts";
 
 const pane = (since: unknown, status: AgentStatus | null = "blocked"): PaneNode => ({ paneId: "w1:p1", tabId: "w1:t1", workspaceId: "w1", cwd: "/", title: "", ...(status ? { status } : {}), since } as PaneNode);
 const NOW = 10_000_000;
@@ -24,18 +24,9 @@ test("ageOf: only a finite, non-negative number not more than 60 s ahead of now"
   for (const bad of [undefined, "5", NaN, Infinity, -Infinity, -1, null, {}, [5], true]) assert.equal(ageOf(pane(bad), NOW), undefined, String(bad));
 });
 
-test("rowAge: blocked, done and working with a valid since; nothing for idle, unknown, a shell or a bad since", () => {
-  for (const s of ["blocked", "done", "working"] as AgentStatus[]) assert.equal(rowAge(pane(NOW - 125_000, s), NOW), "2 min", s);
-  for (const s of ["idle", "unknown", null] as (AgentStatus | null)[]) assert.equal(rowAge(pane(NOW - 125_000, s), NOW), undefined, String(s)); // null = a shell
-  assert.equal(rowAge(pane(undefined), NOW), undefined);
-  assert.equal(rowAge(pane(NOW + 61_000), NOW), undefined);
-});
-
 const side = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
 const shell = readFileSync(new URL("./Shell.tsx", import.meta.url), "utf8");
-test("wiring: the agent row shows rowAge as a text node outside .row-main; Shell passes the ticking server time", () => {
-  assert.match(side, /<\/span>\s*\{age !== undefined && <span class="row-age">\{age\}<\/span>\}/);
-  assert.match(side, /const age = rowAge\(r\.pane, p\.now\)/);
+test("wiring: Shell passes the ticking server time to the sidebar (My team words: \"Working for 12 min\")", () => {
   assert.match(side, /\bnow: number;/);
   assert.match(shell, /useNow\(30_000\)/);
   assert.match(shell, /\bnow=\{now\}/);

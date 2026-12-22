@@ -16,6 +16,7 @@ test("scopeSessionOf: the session of a session / tab / zoomed pane / legacy / id
   assert.equal(scopeSessionOf(parseRoute("#/s/alpha")), "alpha");
   assert.equal(scopeSessionOf(parseRoute("#/s/alpha/t/w1%3At1")), "alpha");
   assert.equal(scopeSessionOf(parseRoute("#/s/alpha/t/w1%3At1/p/w1%3Ap2")), "alpha");
+  assert.equal(scopeSessionOf(parseRoute("#/usage")), undefined, "a global page has no session [lc67 C2-T1a]");
   assert.equal(scopeSessionOf(parseRoute("#/s/alpha/p/w1%3Ap2")), "alpha");
   assert.equal(scopeSessionOf(parseRoute("#/s/alpha/ideas")), "alpha");
   for (const h of ["", "#/", "#/s/a%2Fb", "#/s/..", "#/attention"]) assert.equal(scopeSessionOf(parseRoute(h)), undefined, h);
@@ -71,7 +72,7 @@ test("source: no style=, no innerHTML / dangerouslySetInnerHTML, a file input ac
   assert.match(src, /aria-label="Show backgrounds on this device" aria-pressed=/, "a static accessible name, the state is aria-pressed only");
   assert.match(src, /selectOnArrow=\{false\}/, "arrowing over the choice chips never opens the file picker");
   assert.match(src, /setBgOff\(/);
-  assert.match(BG_NOTE, /^Graphite and High contrast keep coloured text most readable over a picture\.$/);
+  assert.match(BG_NOTE, /^High contrast keeps coloured text most readable over a picture\.$/);
   assert.deepEqual(Object.values(BG_PRESET_NAMES), ["Aurora", "Dusk", "Dots", "Waves"]);
 });
 

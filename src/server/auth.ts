@@ -127,8 +127,8 @@ export class SessionStore {
   private readonly ttlMs: number;
   private readonly max: number;
   private readonly now: () => number;
-  constructor(opts: { ttlMs?: number; max?: number; now?: () => number } = {}) {
-    this.ttlMs = opts.ttlMs ?? 24 * 3600_000;
+  constructor(opts: { ttlMs: number; max?: number; now?: () => number }) {
+    this.ttlMs = opts.ttlMs;
     this.max = opts.max ?? 50;
     this.now = opts.now ?? Date.now;
   }
@@ -144,8 +144,12 @@ export class SessionStore {
 
   valid(id: string | undefined): boolean {
     if (typeof id !== "string") return false;
-    const exp = this.expiry.get(sha(id));
-    return exp !== undefined && exp > this.now();
+    const key = sha(id);
+    const exp = this.expiry.get(key);
+    if (exp === undefined || exp <= this.now()) return false;
+    this.expiry.delete(key); // used = newest: the cap drops the least recently used login, not a dashboard that is open [lc78]
+    this.expiry.set(key, exp);
+    return true;
   }
 
   destroy(id: string): void {

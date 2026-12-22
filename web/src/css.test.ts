@@ -1,54 +1,64 @@
-// Static checks: the strict CSP (style-src 'self') forbids inline styles, so neither app.css nor any component may need them.
+// Static checks: the strict CSP (style-src 'self') forbids inline styles, so neither the app CSS nor any component may need them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { colorLiterals, stripComments } from "./colortest.ts";
 import { AXIS_H, GROUP_H, ROW_H } from "./timelinelayout.ts";
+import { cssSource } from "./csssource.ts";
 
 const dir = new URL("./", import.meta.url);
-const css = readFileSync(new URL("app.css", dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = cssSource().replace(/\/\*[\s\S]*?\*\//g, "");
+
+// the Team Room [lc62] lives in ./room/: its stylesheets and components obey the same house rules
+const roomDir = new URL("./room/", import.meta.url);
+const roomFiles = (ext: string): string[] => (existsSync(roomDir) ? readdirSync(roomDir).filter((n) => n.endsWith(ext)).map((n) => `room/${n}`) : []);
 
 test("CSP: no external @import, no webfonts, no remote urls", () => {
-  assert.doesNotMatch(css, /@import/);
-  assert.doesNotMatch(css, /@font-face/);
-  assert.doesNotMatch(css, /url\(\s*["']?(https?:|data:|\/\/)/i);
-});
-
-test("CSP: no component sets a style attribute", () => {
-  for (const f of readdirSync(dir).filter((n) => n.endsWith(".tsx"))) {
-    assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /\sstyle=/, `${f} must not set style attributes`);
+  for (const [name, text] of [["the app stylesheets", css], ...roomFiles(".css").map((f) => [f, readFileSync(new URL(f, dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")])]) {
+    assert.doesNotMatch(text, /@import/, name);
+    assert.doesNotMatch(text, /@font-face/, name);
+    assert.doesNotMatch(text, /url\(\s*["']?(https?:|data:|\/\/)/i, name);
   }
 });
 
-test("dark only: color-scheme dark, no light theme, reduced motion respected", () => {
-  assert.match(css, /:root\s*{[^}]*color-scheme:\s*dark/);
+test("CSP: no component sets a style attribute or innerHTML (the room's components too)", () => {
+  for (const f of [...readdirSync(dir).filter((n) => n.endsWith(".tsx")), ...roomFiles(".tsx")]) {
+    assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /\sstyle=/, `${f} must not set style attributes`);
+    assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /innerHTML/, `${f} must not use innerHTML`);
+  }
+});
+
+test("color-scheme comes from the palettes (palette.test.ts holds the values), no light-only media query, reduced motion respected", () => {
+  assert.match(css, /:root, \[data-palette="light"\], \[data-palette="auto"\]\s*{[^}]*color-scheme:\s*light/);
+  assert.match(css, /\[data-palette="dark"\]\s*{[^}]*color-scheme:\s*dark/);
   assert.doesNotMatch(css, /prefers-color-scheme:\s*light/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 
 const rootBlock = /(?:^|\n):root\s*{([^}]*)}/.exec(css)?.[1] ?? ""; // the plain :root: non-colour tokens only
-const tealBlock = /(?:^|\n):root, \[data-palette="teal"\]\s*{([^}]*)}/.exec(css)?.[1] ?? ""; // the default palette (the colour tokens)
+const lightBlock = /(?:^|\n):root, \[data-palette="light"\], \[data-palette="auto"\]\s*{([^}]*)}/.exec(css)?.[1] ?? ""; // the base palette (the page's colour tokens; the terminal tokens are in the plain :root)
 
 test("tokens defined: --term-bg, --sel, --accent (and the rest the workspace uses)", () => {
-  for (const t of ["--bg", "--surface", "--line", "--fg", "--muted", "--accent", "--sel", "--st-wait", "--st-run", "--st-idle", "--st-done", "--st-end", "--term-bg", "--term-cursor", "--ansi-0", "--ansi-15", "--backdrop"]) {
-    assert.match(tealBlock, new RegExp(`${t}\\s*:`), t);
+  for (const t of ["--bg", "--surface", "--line", "--fg", "--muted", "--accent", "--sel", "--st-wait", "--st-run", "--st-idle", "--st-done", "--st-end", "--backdrop"]) {
+    assert.match(lightBlock, new RegExp(`${t}\\s*:`), t);
   }
-  for (const t of ["--sidebar-w", "--font-mono", "--tap"]) assert.match(rootBlock, new RegExp(`${t}\\s*:`), t);
+  for (const t of ["--sidebar-w", "--font-ui", "--font-mono", "--tap", "--term-bg", "--term-cursor", "--ansi-0", "--ansi-15"]) assert.match(rootBlock, new RegExp(`${t}\\s*:`), t);
 });
 
-test("css defines --sidebar-w with the clamp and the 26ch fallback", () => {
-  assert.match(rootBlock, /--sidebar-w:\s*clamp\(180px,\s*var\(--sidebar-user,\s*26ch\),\s*min\(520px,\s*50vw\)\)/);
+test("css defines --sidebar-w with the clamp and the 16.75rem fallback", () => {
+  assert.match(rootBlock, /--sidebar-w:\s*clamp\(180px,\s*var\(--sidebar-user,\s*16\.75rem\),\s*min\(520px,\s*50vw\)\)/);
   assert.match(css, /\.sidebar-handle\s*{[^}]*cursor:\s*col-resize/);
   assert.match(css, /@media \(max-width:\s*719px\)[\s\S]*\.sidebar-handle\s*{\s*display:\s*none/);
 });
 
-test("the terminal background is the token, not a hard-coded colour; chrome is monospace", () => {
+test("the terminal background is the token, not a hard-coded colour; the chrome is sans (--font-ui), terminals and code are mono", () => {
   assert.match(css, /\.cell-body\s*{[^}]*background:\s*var\(--term-bg\)/);
-  assert.match(css, /body\s*{[^}]*font:[^;}]*var\(--font-mono\)/);
+  assert.match(css, /body\s*{[^}]*font:[^;}]*var\(--font-ui\)/);
+  assert.match(css, /code\s*{[^}]*font-family:\s*var\(--font-mono\)/);
 });
 
 test("the workspace classes later tasks rely on exist", () => {
-  for (const c of [".shell", ".sidebar", ".sidebar-section", ".section-head", ".row", ".row.selected", ".dot", ".tabstrip", ".tab", ".tab.active", ".main", ".grid", ".cell", ".cell.focused", ".cell-head", ".statusbar", ".drawer", ".pane-switcher", ".empty"]) {
+  for (const c of [".shell", ".sidebar", ".sidebar-section", ".section-head", ".row", ".row.selected", ".dot", ".tabstrip", ".tab", ".tab.active", ".main", ".grid", ".cell", ".cell.focused", ".cell-head", ".top-bar", ".drawer", ".pane-switcher", ".empty"]) {
     const esc = c.replace(/\./g, "\\.");
     assert.match(css, new RegExp(`(^|[\\s,}])${esc}([\\s,:{.\\[>]|$)`, "m"), c);
   }
@@ -196,109 +206,60 @@ test("an engine without `inert` (Safari before 15.5) still cannot click the back
 test("settings panel wiring: outside .shell, .shell inert while open, entry in the sidebar footer, zoom key ignored, history rules registered", () => {
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
   const shell = read("Shell.tsx");
-  assert.match(shell, /<div class="shell" data-testid="shell" inert=\{open \? true : undefined\}>/);
-  assert.match(shell, /<\/div>\s*\n\s*\{open && <SettingsPanel \/>\}\s*\n\s*<\/>/, "the panel is rendered next to .shell, not inside it");
+  assert.match(shell, /<div class=\{`shell\$\{rail \? " is-rail" : ""\}`\} data-testid="shell" inert=\{open \|\| cmd \? true : undefined\}>/);
+  assert.match(shell, /<\/div>\s*\n\s*(?:\)\}\s*\n\s*)?\{open && <SettingsPanel \/>\}\s*\n\s*\{cmd && <CommandPalette [^\n]*\n\s*<\/>/, "the panel is rendered next to .shell (and the room), not inside it"); // [lc62] the `)}` closes the room/classic ternary
   assert.match(shell, /import "\.\/settingsstore\.ts"/);
   assert.match(shell, /initPanel\(window\)/);
-  assert.match(read("Sidebar.tsx"), /data-testid="settings-open"/);
+  assert.match(read("SidebarFoot.tsx"), /data-testid="settings-open"/); // the foot of the 2.0 sidebar [lc67 T4b]
   assert.match(read("MainArea.tsx"), /panelOpen\.get\(\)/);
   assert.doesNotMatch(read("SettingsPanel.tsx"), /\buseEffect\b/, "layout effects: focus and the Escape handler must exist the moment the panel shows");
   assert.match(read("SettingsPanel.tsx"), /role="dialog" aria-modal="true" aria-label="Settings" data-testid="settings-panel"/);
 });
 
-test("SPIKE usage meters: chips in the status bar, a read-only Usage section, bars are <progress> elements coloured by level classes (no style attributes)", () => {
+test("usage meters: rings in the top bar, a read-only Usage section, bars are <progress> elements coloured by level classes (no style attributes) [lc76-1c]", () => {
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
-  assert.match(read("StatusBar.tsx"), /data-testid=\{`usage-\${id}`\}/);
-  assert.match(read("StatusBar.tsx"), /<UsageChip key=\{c\.id\} id=\{c\.id\} chip=\{c\.chip\} \/>/);
-  assert.match(read("StatusBar.tsx"), /\(alert \|\| chips\.length > 0\)/);
+  const rings = read("UsageRings.tsx");
+  assert.match(rings, /data-testid=\{`usage-\$\{r\.id\}`\}/);
+  assert.match(rings, /!alert && items\.length === 0 && !spend/);
   assert.match(read("SettingsPanel.tsx"), /data-section=\{s\.id\}/);
-  assert.match(read("SettingsPanel.tsx"), /<progress class=\{`usage-progress level-/);
+  assert.match(read("UsageBar.tsx"), /<progress class=\{`usage-progress level-/);
   assert.match(css, /\.level-warn\s*{[^}]*--lv:\s*var\(--st-wait\)/);
   assert.match(css, /\.level-crit\s*{[^}]*--lv:\s*var\(--danger\)/);
   assert.match(css, /\.usage-progress::-webkit-progress-value\s*{[^}]*background:\s*var\(--lv\)/);
   assert.match(css, /\.usage-progress::-moz-progress-bar\s*{[^}]*background:\s*var\(--lv\)/);
-  assert.match(/(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "", /min-height:\s*var\(--row-h\)/);
-  // the status-bar pill is label + a thin <progress> bar (a class-driven width, no style attribute) + the value; the full sentence is its aria-label
-  assert.match(read("StatusBar.tsx"), /<progress class=\{`usage-progress level-\${chip\.level}`\} max=\{100\} value=\{chip\.percent\} aria-hidden="true" \/>/);
-  assert.match(read("StatusBar.tsx"), /aria-label=\{chip\.aria\}/);
-  assert.doesNotMatch(read("StatusBar.tsx"), /style=/);
-  const bar = /\.usage-chip\.meter \.usage-bar\s*{([^}]*)}/.exec(css)?.[1] ?? "";
-  assert.match(bar, /width:\s*64px/); // so both pills fit a 360 px phone
-  assert.match(bar, /flex:\s*none/);
-  // the pace tick: a second, transparent <progress> over the bar; its value edge is the mark (no style attribute anywhere in the pill or the panel)
-  assert.match(read("StatusBar.tsx"), /<progress class="usage-tick" max=\{1\} value=\{chip\.tick\} aria-hidden="true" \/>/);
+  // the full sentence is the ring's accessible name; the popover draws the SAME bar as the page (with its pace tick, no style attribute)
+  assert.match(rings, /<Popover label=\{r\.aria\}/);
+  assert.match(rings, /<UsageBar key=\{row\.label\} row=\{row\} \/>/);
+  assert.doesNotMatch(rings, /style=/);
+  assert.match(read("UsageBar.tsx"), /<progress class="usage-tick" max=\{1\} value=\{row\.tick\} aria-hidden="true" \/>/);
   assert.match(css, /\.usage-tick::-webkit-progress-value\s*{[^}]*background:\s*transparent;[^}]*border-right:/);
-  assert.match(css, /\.usage-tick::-moz-progress-bar\s*{[^}]*background:\s*transparent;[^}]*border-right:/);
-  assert.doesNotMatch(read("SettingsPanel.tsx"), /style=/);
-  // the panel bars get the same tick (only a row with a pace verdict has one: the Claude rows)
-  assert.match(read("SettingsPanel.tsx"), /<div class="usage-bar">\s*<progress class=\{`usage-progress level-[^\n]*\/>\s*\{row\.tick !== undefined && <progress class="usage-tick" max=\{1\} value=\{row\.tick\} aria-hidden="true" \/>\}/);
-  assert.match(/(?:^|\n)\.usage-bar\s*{([^}]*)}/.exec(css)?.[1] ?? "", /position:\s*relative/);
-  // the pill text is 15 px (0.9375rem) through one token
-  assert.match(css, /--fs-pill:\s*0\.9375rem/);
-  assert.match(/(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "", /font-size:\s*var\(--fs-pill\)/);
 });
 
-test("lc52 Settings usage tab: one heading per meter, styled like a row title from tokens", () => {
+test("lc52 usage page [lc67 C2-T1c: moved out of Settings]: one heading per meter, the readouts in one block order, the Settings panel has no meter markup left", () => {
   const panel = readFileSync(new URL("SettingsPanel.tsx", dir), "utf8");
-  assert.match(panel, /<h5 class="usage-meter-title">\{m\.title\}<\/h5>/);
-  assert.match(panel, /<p class="usage-small">tick = time elapsed in the window<\/p>/);
-  const at = (needle: string) => panel.indexOf(needle, panel.indexOf("function MetersControl"));
-  const order = ["rows.map(", "tick = time elapsed", "m.lines?.map(", "<QuotaSummaryLine", "usage-note"].map(at);
+  assert.doesNotMatch(panel, /usage-meter-title|usage-panel-|MetersControl|tick = time elapsed|meterRows|metersOf/);
+  const page = readFileSync(new URL("UsagePage.tsx", dir), "utf8");
+  const at = (needle: string) => page.indexOf(needle);
+  const order = ["c.rows.map(", "tick = time elapsed", "c.lines.map(", "<QuotaSummaryLine", "usage-note"].map(at);
   assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1]!)), `block order: rows, tick footnote, lines, summary, note (${order})`);
-  const rule = /(?:^|\n)\.usage-meter-title\s*{([^}]*)}/.exec(css)?.[1] ?? "";
-  assert.match(rule, /font-size:\s*var\(--fs-md\)/);
-  assert.match(rule, /font-weight:\s*600/);
-  assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgba?\(|\bpx\b/, "tokens only");
-  assert.match(css, /(?:^|\n)\.usage-block \+ \.usage-meter-title\s*{\s*margin-top:\s*var\(--space-3\);\s*}/, "the blocks sit in one flex column: the gap between a block and the next heading");
 });
 
-test("SPIKE usage chips on a phone: they get their own full-width status-bar line (wrapping inside it, ellipsis as the last resort), the other status items never wrap by themselves", () => {
-  assert.match(readFileSync(new URL("StatusBar.tsx", dir), "utf8"), /<span class="sb-usage">/);
-  assert.match(/(?:^|\n)\.statusbar \.sb-usage\s*{([^}]*)}/.exec(css)?.[1] ?? "", /display:\s*contents/); // a desktop: the chips sit in the one line as before
+test("usage rings on a phone [lc76-1c]: the texts and the spending leave the bar, rings that do not fit become one ring with a bottom sheet, the snooze chip stays", () => {
+  assert.match(readFileSync(new URL("UsageRings.tsx", dir), "utf8"), /<span class="top-usage" data-testid="top-usage" data-n=\{items\.length\}>/);
+  assert.match(/(?:^|\n)\.top-usage\s*{([^}]*)}/.exec(css)?.[1] ?? "", /flex-wrap:\s*wrap/);
   const narrow = [...css.matchAll(/@media \(max-width:\s*719px\)\s*{([\s\S]*?)\n}\n/g)].map((m) => m[1]).join("\n");
-  assert.match(/\.statusbar\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /flex-wrap:\s*wrap/);
-  assert.match(/\.statusbar \.sb-sel\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /flex:\s*1 1 0/); // shrinks (ellipsis) instead of wrapping
-  const usage = /\.statusbar \.sb-usage\s*{([^}]*)}/.exec(narrow)?.[1] ?? "";
-  assert.match(usage, /display:\s*flex/);
-  assert.match(usage, /flex:\s*1 0 100%/);
-  assert.match(usage, /order:\s*1/); // after the other items: they stay on line 1
-  assert.match(/\.statusbar\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /row-gap:\s*0/);
-  assert.match(usage, /flex-wrap:\s*wrap/);
-  const chip = /(?:^|\n)\.usage-chip\s*{([^}]*)}/.exec(css)?.[1] ?? "";
-  assert.match(chip, /max-width:\s*100%/);
-  assert.match(chip, /text-overflow:\s*ellipsis/);
+  assert.match(/\.ring-txt, \.top-spend\s*{([^}]*)}/.exec(narrow)?.[1] ?? "", /display:\s*none/);
+  // all rings while they fit (measured in Chromium): four become one below 430 px, three below 360 px
+  for (const [n, max] of [[4, 429], [3, 359]] as const) assert.match(css, new RegExp(`@media \\(max-width: ${max}px\\) \\{ \\.top-usage\\[data-n="${n}"\\] \\.rings \\{ display: none; \\} \\.top-usage\\[data-n="${n}"\\] \\.ring-one \\{ display: inline-flex; \\} \\}`));
+  assert.doesNotMatch(narrow, /\.top-usage \.alert-chip\s*{[^}]*display:\s*none/);
 });
 
-test("lc52 status bar: the chips come from the meters (one metersOf, one orderedChips), sit in a `meter-chips` wrapper with the alert chip outside it, and two +N chips are shown by CSS per width", () => {
-  const bar = readFileSync(new URL("StatusBar.tsx", dir), "utf8");
+test("top bar [lc52, lc76-1c]: the rings come from the meters (one metersOf), the alert chip stands before them, the reset timer is armed", () => {
+  const bar = readFileSync(new URL("UsageRings.tsx", dir), "utf8");
   assert.equal(bar.match(/metersOf\(/g)?.length, 1);
-  assert.equal(bar.match(/orderedChips\(/g)?.length, 1);
-  assert.match(bar, /orderedChips\(metersOf\(u, now\), now\)/);
-  assert.doesNotMatch(bar, /(?:claude|ollama|radius)Chip/, "no per-source chip any more");
+  assert.doesNotMatch(bar, /(?:claude|ollama|radius)Chip/, "no per-source code");
   assert.match(bar, /refreshAtNextReset\(u\.claude, nowMs\(\), refreshNow\)/);
-  assert.match(bar, /\{\(alert \|\| chips\.length > 0\) && \(/, "a bare `chips.length` would render a literal 0 in the bar when there is nothing to show");
-  assert.match(bar, /\{alert && <button type="button" class="alert-chip"[^\n]*<\/button>\}\s*\n\s*<span class="meter-chips">\s*\n\s*\{chips\.map\(/);
-  assert.match(bar, /<\/span>\s*\n\s*\{phone && <MoreChip testid="usage-more-phone" extra="usage-more-phone" n=\{phone\.n\} level=\{phone\.level\} \/>\}\s*\n\s*\{wide && <MoreChip testid="usage-more-wide" extra="usage-more-wide" n=\{wide\.n\} level=\{wide\.level\} \/>\}/);
-  assert.match(bar, /const phone = overflowOf\(chips, KEEP_PHONE\);/);
-  assert.match(bar, /const wide = overflowOf\(chips, KEEP_WIDE\);/);
-  assert.match(bar, /class=\{`usage-chip usage-more \$\{extra\} level-\$\{level\}`\} data-level=\{level\} data-testid=\{testid\} aria-label=\{label\} title=\{label\} onClick=\{\(\) => openPanel\("usage"\)\}/);
-  assert.match(bar, /const label = `\$\{n\} more usage meter\$\{n === 1 \? "" : "s"\}\$\{level === "ok" \? "" : level === "crit" \? ", one nearly used up" : ", one running high"\}`;/);
-  assert.match(bar, /\+\{n\}/);
-  assert.doesNotMatch(bar, /style=/);
-  // wide defaults next to the usage rules; the phone rules in their own block AFTER them (equal specificity: the later rule wins)
-  assert.match(css, /(?:^|\n)\.statusbar \.meter-chips\s*{\s*display:\s*contents;\s*}/);
-  assert.match(css, /(?:^|\n)\.meter-chips > \.usage-chip:nth-child\(n\+5\)\s*{\s*display:\s*none;\s*}/);
-  assert.match(css, /(?:^|\n)\.usage-more-phone\s*{\s*display:\s*none;\s*}/);
-  const wideAt = css.indexOf("\n.usage-more-phone {");
-  const phoneBlock = css.indexOf("@media (max-width: 719px) {\n  .meter-chips");
-  assert.ok(wideAt > 0 && phoneBlock > wideAt, "the phone block comes after the wide defaults");
-  const phone = /@media \(max-width: 719px\) {\n  \.meter-chips([\s\S]*?)\n}\n/.exec(css)?.[0] ?? "";
-  assert.match(phone, /\.meter-chips > \.usage-chip:nth-child\(n\+3\)\s*{\s*display:\s*none;\s*}/);
-  assert.match(phone, /\.usage-more-wide\s*{\s*display:\s*none;\s*}/);
-  assert.match(phone, /\.usage-more-phone\s*{\s*display:\s*inline-flex;\s*}/);
-  assert.doesNotMatch(css.slice(css.indexOf(".meter-chips")), /nth-of-type/);
-  assert.ok(phoneBlock > css.indexOf("\n.usage-chip.level-warn, .usage-chip.level-crit"), "after the usage chip rules, not before");
-  assert.doesNotMatch(css.slice(wideAt, wideAt + 900).replace(/\/\*[\s\S]*?\*\//g, ""), /#[0-9a-fA-F]{3,8}\b|rgba?\(/, "tokens only");
+  assert.match(bar, /\{alert && <button type="button" class="alert-chip"[^\n]*<\/button>\}\s*\n\s*<span class="rings">/);
 });
 
 test("settings Notifications row: tap-size buttons, no style attributes, no colour literals in its classes", () => {
@@ -325,6 +286,16 @@ test("settings alert delay row: a radio group of tap-size chips, the checked one
   assert.match(src, /data-testid=\{`delay-\$\{id\}`\}/);
 });
 
+test("[lc76 p2] dialogs look like the settings panel: hero radius, space-5 padding, title in --fg at --fs-xl (tokens only)", () => {
+  const body = /(?:^|\n)\.dialog\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(body, /border-radius:\s*var\(--radius-hero\)/);
+  assert.match(body, /padding:\s*var\(--space-5\)/);
+  const title = /(?:^|\n)\.dialog h2\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+  assert.match(title, /font-size:\s*var\(--fs-xl\)/);
+  assert.match(title, /color:\s*var\(--fg\)/);
+  assert.doesNotMatch(title, /var\(--accent\)/);
+});
+
 test("reply dialog: iOS-safe textarea (16px), tap-size buttons, the existing .dialog sheet, tokens only, no style attributes", () => {
   assert.match(css, /(?:^|\n)\.reply-text\s*{[^}]*font-size:\s*max\(16px/);
   assert.match(css, /\.reply-dialog \.dialog-actions button\s*{[^}]*min-height:\s*var\(--tap\)/);
@@ -332,7 +303,7 @@ test("reply dialog: iOS-safe textarea (16px), tap-size buttons, the existing .di
   assert.ok(rules.length > 0);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
   assert.doesNotMatch(rules, /position:\s*fixed/, "no new fixed positioning: the dialog is the existing .backdrop/.dialog");
-  assert.match(css, /@media \(min-width: 700px\) { \.backdrop { align-items: center; } \.dialog { border-radius: var\(--radius\); } }/);
+  assert.match(css, /@media \(min-width: 700px\) { \.backdrop { align-items: center; } \.dialog { border-radius: var\(--radius-hero\); } }/);
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
   const dlg = read("ReplyDialog.tsx");
   assert.match(dlg, /class="backdrop"/);
@@ -347,7 +318,7 @@ test("sidebar edit-order mode: tap-size move buttons, tokens only, nothing fixed
   assert.ok(rules.length > 0);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
   assert.doesNotMatch(rules, /position:\s*fixed/);
-  assert.doesNotMatch(readFileSync(new URL("Sidebar.tsx", dir), "utf8"), /\bstyle=/);
+  for (const f of ["Sidebar.tsx", "SessionList.tsx"]) assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /\bstyle=/, f);
 });
 
 test("inline tab rename: iOS-safe input (16px), tap-size pencil and buttons, tokens only, the strip's horizontal scroll untouched", () => {
@@ -415,7 +386,7 @@ test("usage alert switch: its own status line, tap-size button, exact hint, toke
   const rules = [...css.matchAll(/(?:^|\n)(\.usage-alert-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
   assert.ok(rules.length > 0);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
-  assert.match(read("app.css"), /\/\* usage alert \*\//, "its own CSS block (the banner comment)");
+  assert.match(cssSource(), /\/\* usage alert \*\//, "its own CSS block (the banner comment)");
   assert.match(read("SettingsPanel.tsx"), /id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl/);
 });
 
@@ -432,21 +403,19 @@ test("quota guard row: switch and chip testids, status line, summary lines in th
   const panel = read("SettingsPanel.tsx");
   assert.match(panel, /id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl/);
   assert.match(src, /data-testid=\{`quota-summary-\$\{source\}`\}/);
-  assert.match(panel, /const LEGACY = \["claude", "ollama", "radius"\] as const;/);
-  assert.match(panel, /const isLegacy = \(id: string\): id is typeof LEGACY\[number\] => \(LEGACY as readonly string\[\]\)\.includes\(id\);/);
-  assert.match(panel, /\{isLegacy\(m\.id\) && <QuotaSummaryLine source=\{m\.id\} \/>\}/);
+  assert.match(read("UsagePage.tsx"), /\{c\.summary !== undefined && <QuotaSummaryLine source=\{c\.summary\} \/>\}/);
+  assert.match(read("usagepage.ts"), /export const LEGACY = \["claude", "ollama", "radius"\] as const;/);
   assert.match(src, /role="radiogroup" aria-label="When a quota is used up" aria-describedby="quota-failover-note"/);
   assert.match(src, /data-testid=\{`quota-failover-\$\{m\}`\}/);
   assert.match(src, /role="status" data-testid="quota-failover-status"/);
-  assert.match(panel, /id: "meters", title: "Quotas", Control: MetersControl/);
-  assert.match(panel, /data-testid=\{`usage-panel-\$\{m\.id\}`\}/);
+  assert.match(read("UsagePage.tsx"), /data-testid=\{`usage-panel-\$\{c\.id\}`\}/);
   assert.doesNotMatch(panel, /ClaudeUsageControl|OllamaUsageControl|RadiusUsageControl/);
   for (const f of ["QuotaGuardControl.tsx", "quotaguard.ts"]) assert.doesNotMatch(read(f), /\bstyle=|dangerouslySetInnerHTML/, f);
   for (const sel of [".quota-guard-switch", ".quota-guard-chip"]) assert.match(css, new RegExp(`(?:^|\\n)\\${sel}\\s*{[^}]*min-height:\\s*var\\(--tap\\)`), sel);
   const rules = [...css.matchAll(/(?:^|\n)(\.quota-guard-[\w-]+[^{\n]*){([^}]*)}/g)].map((m) => m[0]).join("\n");
   assert.ok(rules.length > 0);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "colours only through the tokens");
-  assert.match(read("app.css"), /\/\* quota guard \*\//, "its own CSS block (the banner comment)");
+  assert.match(cssSource(), /\/\* quota guard \*\//, "its own CSS block (the banner comment)");
 });
 
 test("quick replies editor: iOS-safe input (16px), tap-size buttons, tokens only, no inline style", () => {
@@ -469,8 +438,8 @@ test("snooze and quiet hours: tap-size buttons and chip, an iOS-safe time input 
   assert.doesNotMatch(readFileSync(new URL("SnoozeControls.tsx", dir), "utf8"), /\bstyle=/);
 });
 
-// --- terminal backgrounds (spec rev 2, T5): ONE `/* backgrounds` block at the END of app.css; nothing outside `.main[data-bg]` / `[data-bgp=` may match without a background ---
-const rawCss = readFileSync(new URL("app.css", dir), "utf8");
+// --- terminal backgrounds (spec rev 2, T5): ONE `/* backgrounds` block at the END of the app CSS; nothing outside `.main[data-bg]` / `[data-bgp=` may match without a background ---
+const rawCss = cssSource();
 const bgAt = rawCss.indexOf("/* backgrounds");
 const bgEnd = rawCss.indexOf("/* end backgrounds */");
 const bgBlock = stripComments(rawCss.slice(bgAt, bgEnd)); // between the markers: a later block (T7's settings swatches) is not part of it
@@ -510,11 +479,11 @@ test("backgrounds: the [data-bgp] rules declare ONLY --bg-image, --bg-size and -
   }
 });
 
-test("backgrounds: the veil shorthand is one picture layer under ONE translucent veil over --bg", () => {
+test("backgrounds: the veil shorthand is one picture layer under ONE translucent veil over --term-bg", () => {
   const main = BG_RULES.find((r) => r.sel === ".main[data-bg]");
   assert.ok(main, ".main[data-bg] exists");
   assert.match(main.body, /--bg-veil:\s*color-mix\(in srgb, var\(--term-bg\) \d+%, transparent\)/);
-  assert.match(main.body, /background:\s*linear-gradient\(var\(--bg-veil\), var\(--bg-veil\)\), var\(--bg-image, none\) center \/ var\(--bg-size, cover\) var\(--bg-repeat, no-repeat\), var\(--bg\)/);
+  assert.match(main.body, /background:\s*linear-gradient\(var\(--bg-veil\), var\(--bg-veil\)\), var\(--bg-image, none\) center \/ var\(--bg-size, cover\) var\(--bg-repeat, no-repeat\), var\(--term-bg\)/);
 });
 
 test("backgrounds: every terminal layer is transparent !important (xterm 6 writes an inline background); headers, placeholders and the History overlay are NOT in the list", () => {
@@ -555,11 +524,11 @@ test("GUARD backgrounds: the existing opaque terminal rules are untouched", () =
   assert.match(css, /(?:^|\n)\.term-wrap\s*{[^}]*overflow: hidden; width: var\(--fw, 640px\); height: var\(--fh, 384px\); background: var\(--term-bg\);/);
   assert.match(css, /(?:^|\n)\.term-wrap \.xterm, \.term-wrap \.xterm-viewport\s*{\s*background-color:\s*var\(--term-bg\) !important;/);
   assert.match(css, /(?:^|\n)\.term-frame\s*{[^}]*border-radius: var\(--radius\); background: var\(--term-bg\);/);
-  assert.match(css, /(?:^|\n)\.pane\s*{[^}]*border: 1px solid var\(--line\); background: var\(--bg\);/);
-  assert.match(css, /(?:^|\n)\.main\s*{ flex: 1; min-height: 0; position: relative; background: var\(--bg\); }/);
+  assert.match(css, /(?:^|\n)\.pane\s*{[^}]*border: 1px solid var\(--line\); background: var\(--term-bg\);/);
+  assert.match(css, /(?:^|\n)\.main\s*{ flex: 1; min-height: 0; position: relative; background: var\(--term-bg\); }/);
 });
 
-test("GUARD backgrounds: no backdrop-filter and no background-attachment anywhere in app.css", () => {
+test("GUARD backgrounds: no backdrop-filter and no background-attachment anywhere in the app CSS", () => {
   assert.doesNotMatch(css, /backdrop-filter/);
   assert.doesNotMatch(css, /background-attachment/);
 });
@@ -645,10 +614,9 @@ test("timeline bars: SVG attributes are case-sensitive, so the bar uses lowercas
 
 test("timeline entry: the sidebar row is ALWAYS present, before settings, a plain link without a count; the drawer toggle keeps its test id and its fixed label and has no dot; Shell passes no count", () => {
   const side = readFileSync(new URL("Sidebar.tsx", dir), "utf8");
-  const a = side.indexOf('data-testid="timeline-open"');
-  const st = side.indexOf('data-testid="settings-open"');
-  assert.ok(a > 0 && st > a, "timeline-open sits before settings-open in the footer");
-  assert.match(side, /<a class="link timeline-entry" data-testid="timeline-open" href=\{timelineHref\} aria-current=\{p\.sel\.timeline \? "page" : undefined\} onClick=\{p\.onNavigate\}>Timeline<\/a>/);
+  const view = readFileSync(new URL("sidebarview.ts", dir), "utf8");
+  assert.match(view, /testid: "timeline-open", label: "Activity", icon: "activity", href: timelineHref, current: o\.sel\.timeline === true/, "the entry is a plain link without a count, always listed"); // [lc67 T4a] a workspace entry now
+  assert.ok(side.indexOf("<SidebarNav") > 0 && side.indexOf("<SidebarNav") < side.indexOf("<SidebarFoot"), "the workspace nav (with the timeline) comes before the foot, which holds settings");
   const strip = readFileSync(new URL("TabStrip.tsx", dir), "utf8");
   assert.match(strip, /data-testid="drawer-toggle" aria-label="Sessions and agents" aria-expanded=\{drawerOpen\}/);
   const shell = readFileSync(new URL("Shell.tsx", dir), "utf8");
@@ -656,10 +624,11 @@ test("timeline entry: the sidebar row is ALWAYS present, before settings, a plai
   for (const f of [side, strip, shell]) assert.doesNotMatch(f, gone);
   for (const f of [side, strip]) assert.doesNotMatch(f, /\sstyle=/);
   assert.match(css, /data-testid="settings-open"|settings-entry/, "GUARD: the settings entry is still there");
-  const view = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
-  assert.match(view, /<div class="main-area timeline-view" data-testid="timeline-view">/);
-  assert.match(view, /<h2>Timeline<\/h2>/);
-  assert.doesNotMatch(view, /\sstyle=|dangerouslySetInnerHTML/);
+  const tview = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
+  assert.match(tview, /<div class="main-area timeline-view" data-testid="timeline-view" data-zoom=\{zoom\}>/);
+  assert.match(tview, /<h2>Activity<\/h2>/, "the page title is the sidebar's word [lc76 p2]");
+  assert.doesNotMatch(tview, /<h2>Timeline<\/h2>/);
+  assert.doesNotMatch(tview, /\sstyle=|dangerouslySetInnerHTML/);
   assert.match(shell, /resolved\.kind === "timeline" \? <TimelineView \/>/, "the route renders the view");
 });
 
@@ -675,7 +644,7 @@ test("timeline entry CSS: its own block, a tap-size row, no colour literal", () 
 });
 
 test("agent row age [lc47]: one rule, tokens only, never wraps or shrinks (the title ellipsizes first), the selected row keeps its contrast colour", () => {
-  const css = readFileSync(new URL("app.css", dir), "utf8");
+  const css = cssSource();
   const rule = css.match(/^\.row-age\s*{[^}]*}/m)?.[0] ?? "";
   assert.match(rule, /flex:\s*none/);
   assert.match(rule, /white-space:\s*nowrap/);
@@ -684,4 +653,57 @@ test("agent row age [lc47]: one rule, tokens only, never wraps or shrinks (the t
   assert.deepEqual(rule.match(/#[0-9a-fA-F]{3,8}\b/g), null, "no colour literal");
   assert.match(css, /\.row\.selected \.row-age\s*{[^}]*color:\s*var\(--on-sel\)/);
   assert.equal((css.match(/^\.row-age\s*{/gm) ?? []).length, 1);
+});
+
+test("reply dialog last message [lc61]: the block sits above the chips, an accessible toggle, text only, no inline style, old test ids stay", () => {
+  const src = readFileSync(new URL("ReplyDialog.tsx", dir), "utf8");
+  const block = src.indexOf('<section class="reply-last"');
+  assert.ok(block > 0, "the reply-last section exists");
+  assert.ok(block < src.indexOf('class="quick-row"'), "above the chips");
+  assert.match(src, /data-testid="reply-last"/);
+  assert.match(src, /<button[^>]*data-testid="reply-last-toggle"[^>]*aria-expanded=[^>]*aria-controls="reply-last-text"|<button[^>]*aria-expanded=[^>]*aria-controls="reply-last-text"[^>]*data-testid="reply-last-toggle"/);
+  assert.match(src, /id="reply-last-text"/);
+  assert.match(src, /dir="auto" tabindex=\{0\} role="region" aria-label="Last message, scrollable"/, "the collapsed block is a focusable scroll region");
+  assert.doesNotMatch(src, /\bstyle=/);
+  assert.doesNotMatch(src, /dangerouslySetInnerHTML|innerHTML/);
+  assert.doesNotMatch(src, /aria-live/);
+  for (const id of ["reply-dialog", "reply-text", "reply-send", "reply-cancel", "quick-reply-row"]) assert.match(src, new RegExp(`data-testid="${id}"`), id);
+});
+
+test("reply dialog last message [lc61]: the text keeps its line breaks, wraps anywhere, and the expanded block scrolls inside a cap", () => {
+  const rule = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(/\./g, "\\.")}\\s*{([^}]*)}`).exec(css)?.[1] ?? "";
+  const text = rule(".reply-last-text");
+  assert.match(text, /white-space:\s*pre-wrap/);
+  assert.match(text, /overflow-wrap:\s*anywhere/);
+  assert.match(text, /max-height:/);
+  assert.match(text, /overflow-y:\s*auto/, "the collapsed block scrolls: its end must never be cut off unreachably");
+  assert.match(text, /display:\s*flex;\s*flex-direction:\s*column-reverse/, "the collapsed block opens at the END of the text");
+  const open = rule(".reply-last-text.expanded");
+  assert.match(open, /max-height:/);
+  assert.match(open, /overflow-y:\s*auto/);
+  assert.match(open, /display:\s*block/, "the expanded block reads from the top");
+  assert.match(rule(".reply-last-toggle"), /min-height:\s*var\(--tap\)/);
+});
+
+// Type [lc63 T0b]: the interface is sans (--font-ui, system stack, no webfont); monospace is for terminals, code and ids. Sizes are rem/em/tokens. The px that remain are listed here and nowhere else:
+// the iOS no-zoom guard max(16px, ...) on inputs, the timeline's SVG tick labels, the ?inputdiag overlay and the 9px preview in a palette card (a fixed 56 x 40 box).
+const PX_FONT_ALLOWED = [".inputdiag", ".tl-tick-label", ".palette-preview"];
+test("no font size in px outside the 16px iOS guard and the short allow-list; the room obeys the same rule", () => {
+  const found: string[] = [];
+  for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    for (const d of m[2].split(";")) {
+      const t = d.trim();
+      if (!/^font(?:-size)?\s*:/.test(t) || !/\d\s*px\b/.test(t) || /max\(16px/.test(t)) continue;
+      found.push(m[1].trim());
+    }
+  }
+  assert.deepEqual([...new Set(found)].sort(), [...PX_FONT_ALLOWED].sort());
+});
+
+test("--font-ui is a sans stack with no webfont and is what the chrome inherits; --font-mono stays in the places that show terminals, code and ids", () => {
+  const root = rootBlock;
+  assert.match(root, /--font-ui:[^;]*system-ui[^;]*sans-serif/);
+  assert.doesNotMatch(css, /--font-sans/, "the old alias of the mono stack is gone");
+  const users = [...css.matchAll(/([^{}]+)\{[^}]*(?:font-family|font):[^;}]*var\(--font-mono\)/g)].map((m) => m[1].trim()).sort();
+  assert.deepEqual(users, [".inputdiag", ".mono", ".pp-line", ".tl-tick-label", "code"].sort());
 });

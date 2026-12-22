@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright-core";
-import { configRoot, noFill, openPage, openPaneMenu, pgrep, PREFIX, rawClient, sleep, startHarness, tabUrl, throwawayName, trackWs, waitTabKnown, waitUntil, type Harness, type RawClient, type Throwaway } from "./harness.ts";
+import { configRoot, noFill, openPage, openPaneMenu, pgrep, PREFIX, rawClient, sleep, startHarness, tabUrl, throwawayName, trackWs, unfoldStopped, waitTabKnown, waitUntil, type Harness, type RawClient, type Throwaway } from "./harness.ts";
 
 let h: Harness;
 const contexts: BrowserContext[] = [];
@@ -106,8 +106,11 @@ test("new session: dialog -> progress -> opens the tab, the stub pi marker exist
   const steps = log.received.filter((m) => m.t === "session.progress" && m.name === name).map((m) => m.step as string);
   assert.deepEqual(steps.filter((x, i) => x !== steps[i - 1]), ["server", "workspace", "agent", "done"], `progress steps received: ${steps.join(",")}`);
 
-  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 20_000);
+  // the new session opens in its room [lc63 T6]; the terminals are one click away
+  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 20_000);
   await row(page, name, "running").waitFor();
+  await page.getByTestId("room-page").waitFor({ timeout: 20_000 });
+  await page.getByTestId("nav-terminals").click();
   await page.locator(".main .cell[data-pane]").first().waitFor();
   const starts = h.piStarts();
   assert.equal(starts.length, startsBefore + 1, "the stub pi was started exactly once");
@@ -174,7 +177,7 @@ test("a symlinked directory asks for confirmation and the resolved path works", 
   await sleep(400); // past the 250 ms refusal guard, far inside the global 2 s cooldown: a validation refusal must not arm that cooldown
   await dlg.getByRole("button", { name: "Use this path" }).click();
   try {
-    await waitUntil("the new session's route", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 60_000);
+    await waitUntil("the new session's route", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 60_000);
   } catch (err) {
     throw new Error(`${(err as Error).message}; dialog: ${(await dlg.innerText().catch(() => "gone")).replace(/\s+/g, " ").slice(0, 200)}\n${auditTail()}\n${diag(name)}`);
   }
@@ -245,6 +248,7 @@ test("delete: only for stopped non-default sessions, the typed name is required,
   assert.equal(existsSync(sessionDir(name)), true);
 
   await stopViaWs(name);
+  await unfoldStopped(page); // [lc76-2b] not the session on screen
   await row(page, name, "stopped").waitFor({ timeout: 30_000 });
   await gap();
   await page.getByRole("button", { name: `Menu of ${name}` }).click();
@@ -269,6 +273,7 @@ test("default has no Delete (and a running session's menu has none either)", asy
   const { page } = await open();
   const def = Object.entries(h.sessionList()).find(([, s]) => s.default);
   assert.ok(def, "herdr lists a default session");
+  await unfoldStopped(page); // [lc76-2b] the never-started default session is a stopped one
   await row(page, def[0]).waitFor();
   await page.getByRole("button", { name: `Menu of ${def[0]}` }).click(); // read only: nothing in the menu is clicked
   await page.locator(".row-menu-body button:focus").waitFor();

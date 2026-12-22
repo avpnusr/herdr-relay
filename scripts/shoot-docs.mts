@@ -1,18 +1,23 @@
 // README screenshots from a fully ISOLATED DEMO: own herdr config dir, own HOME, own app server, fake content. Nothing of the real machine shows up.
 // Needs `npm run build` (the app serves dist/web). Usage: timeout 600 node scripts/shoot-docs.mts   (no arguments; writes docs/screenshots/*.png)
+// The app has one design in four palettes (auto|light|dark|contrast); every shot but palettes.png runs on the default `auto` with a LIGHT device (colorScheme light), and the script leaves `auto` set.
 // The background shots need a picture: DOCS_BG_PICTURE=<path to a JPEG> node scripts/shoot-docs.mts. The file is READ (never copied into the repo, never
 // modified); the demo app stores its own copy under /tmp/demo. Without the variable the background shots are SKIPPED (a clear line in the log) and every
 // other shot still runs.
-// Writes docs/screenshots/: grid-desktop.png (status bar with BOTH usage meters), spend-limits-desktop.png (Settings > Quota > Monthly limits, invented spend, one row PAUSED), usage-limits-desktop.png (Settings > Usage: Claude 5-hour + 7-day AND Ollama session + weekly),
-// sessions-desktop.png, phone-terminal.png, phone-settings.png (Notifications: push, wait before alert, snooze, quiet hours, usage alerts), phone-snooze.png (the snooze chip
+// Writes docs/screenshots/: grid-desktop.png (the Terminals page: sidebar with Team room / Terminals / Worker queue / Ideas, status bar with the four usage chips), spend-limits-desktop.png (the Monthly limits block of the Usage & budget page, invented spend, one row PAUSED), usage-limits-desktop.png (shot last; the whole Usage & budget page with Today by session: Claude 5-hour + 7-day, Ollama session + weekly, OpenAI 5-hour + week, Radius plan credit, each card with its provider mark),
+// sessions-desktop.png, phone-terminal.png, phone-settings.png (Settings > Alerts on a phone, five tabs: push, wait before alert, snooze, quiet hours), phone-snooze.png (the snooze chip
 // beside the Settings rows), phone-quick-replies.png (the reply dialog with its chip row), team-dialog.png and team-confirm.png (the New session dialog with a team; the
-// confirm screen is NEVER confirmed: no team starts), palettes.png, phone-ideas.png (390x1000 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
+// confirm screen is NEVER confirmed: no team starts), palettes.png (Settings > Look, the Color palette cards, on four 390x640 phones: Auto, Light, Dark, High contrast, a label under each), phone-ideas.png (390x1180 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
+// The Team room shots (scripts/shoot-docs-room.mts; real fake-`pi` panes with planted session files and a planted worker queue): team-room-desktop.png (1440 px: the lead's question, quick replies, reply field, roster cards),
+// team-room-drawer.png (an agent's drawer), command-menu.png (Ctrl+K), team-room-phone.png and team-room-phone-chat.png (390 px), room-queue.png (the Worker queue page).
+// DOCS_ONLY_ROOM=1 runs only the Team room shots (steps 1-10 are skipped), for iterating on them.
+// The background picture can be made with `node scripts/make-docs-bg.mts /tmp/docs-bg.jpg` (an own neutral picture, no third-party content).
 // The Timeline shots: timeline-desktop.png (1100 px, the planted lanes of the demo shop with a bar's card open) and timeline-phone.png (390 px, the group select on `shop`).
 // With DOCS_BG_PICTURE: background-desktop.png (the 2x2 grid of `shop` with the picture at the "Strong" chip), background-strengths.png (the phone terminal at
 // Strong / Medium / Faint side by side) and phone-background-settings.png (the Settings > Background section of a phone).
 // The ideas are seeded through the real file rules (ideasfile.ts: ideasDir / ensureIdeasDir / appendIdeaLine) into the DEMO home, fake texts about the demo shop.
 //
-// Usage data: Claude comes through the REAL server path from a fake cache file; Ollama cannot be fed to the app (its base URL is fixed on purpose), so `fakeOllama(page)` rewrites
+// Usage data: Claude comes through the REAL server path from a fake cache file; Ollama cannot be fed to the app (its base URL is fixed on purpose), so `fakeUsage(page)` (also Radius and OpenAI, made-up numbers) rewrites
 // ONLY the `usage` frames the server sends to the browser (a Playwright routeWebSocket proxy). Nothing else of the product is touched or bypassed.
 // The Team dialog needs `teamSetupDir`: tests/e2e/teamstub.ts builds a stub script dir (real catalogue shape and models, no real scripts, no agents) under /tmp, removed at cleanup.
 //
@@ -32,6 +37,7 @@ import { chooseTeam, cleanEnv, openSettingsTab, pickPreset, sleep, waitUntil } f
 import { makeTeamStub, type TeamStub } from "../tests/e2e/teamstub.ts";
 import { appendIdeaLine, ensureIdeasDir, ideasDir } from "../src/server/ideasfile.ts";
 import { encodeEvent, type IdeaBy, type IdeaKind, type IdeaStatus } from "../src/shared/ideas.ts";
+import { piBin, piKit, shootRoom } from "./shoot-docs-room.mts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(REPO, "docs", "screenshots");
@@ -185,8 +191,8 @@ const agent = (session: string, pane: string, label: string, name: string | unde
   if (name !== undefined) hd(session, "agent", "rename", pane, name);
 };
 
-/** The fake Ollama reading (legacy plan: 38 % of the session and 19 % of the week used). Rewrites ONLY server->client `usage` frames in the browser; everything else passes through untouched. */
-async function fakeOllama(page: Page): Promise<void> {
+/** The fake Ollama (legacy plan: 38 % of the session and 19 % of the week used), Radius (12.40 of 100 USD) and OpenAI (plus: 37 % of the 5 hours, 12 % of the week) readings, made-up numbers. Rewrites ONLY server->client `usage` frames in the browser; everything else (Claude included) passes through untouched. */
+async function fakeUsage(page: Page): Promise<void> {
   await page.routeWebSocket(/\/ws(\?.*)?$/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((m) => server.send(m));
@@ -200,6 +206,13 @@ async function fakeOllama(page: Page): Promise<void> {
             session: { remainingPercent: 62, resetsAt: new Date(now + 3 * 3600_000).toISOString() },
             weekly: { remainingPercent: 81, resetsAt: new Date(now + 4 * 86400_000).toISOString() },
           };
+          (o.usage as Record<string, unknown>).radius = { state: "ok", checkedAt: now, periodEnd: now + 12 * 86400_000, allowance: 100, used: 12.4, overflow: false, available: 87.6 };
+          (o.usage as Record<string, unknown>).radiusPoll = { state: "ok", checkedAt: now }; // without it the Radius chip is hidden
+          (o.usage as Record<string, unknown>).openai = {
+            state: "ok", checkedAt: now, plan: "plus",
+            windows: [{ seconds: 18_000, usedPercent: 37, resetsAt: now + 2 * 3600_000 }, { seconds: 604_800, usedPercent: 12, resetsAt: now + 4 * 86400_000 }],
+          };
+          (o.usage as Record<string, unknown>).openaiPoll = { state: "ok", checkedAt: now };
           ws.send(JSON.stringify(o));
           return;
         } catch { /* not what we expected: forward as it came */ }
@@ -291,21 +304,29 @@ function plantTimeline(): void {
   }
 }
 
-/** Invented spend of three herdr sessions this month (marker + reply lines, the product's own file shape) for the spend-limits shot. */
+/** Invented spend for the Usage page shots, in the product's own file shape: (a) this month's spend of three herdr sessions (marker + reply lines; dated at the start of the month, so it is NOT today's), (b) TODAY's spend per header cwd
+ * (about $14 with the planted lanes: Today by session maps a cwd to the herdr session whose pane sits in it; the cwd of no pane lands in Other). Both the Usage page and the room's Usage strip read these. */
 function plantBudget(): void {
   const now = Date.now();
   const iso = (ts: number): string => new Date(ts).toISOString();
   const line = (o: unknown): string => JSON.stringify(o);
   const dir = join(DEMO, ".pi", "agent", "sessions", "budget-demo");
   mkdirSync(dir, { recursive: true });
-  const t0 = Math.max(new Date(new Date(now).getFullYear(), new Date(now).getMonth(), 1).getTime() + 60_000, now - 3 * 3600_000);
+  const t0 = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), 1).getTime() + 60_000; // shortcut: on the 1st of the month these count as today; shoot on another day
+  const reply = (at: number, cost: number): string => line({ type: "message", timestamp: iso(at), message: { role: "assistant", stopReason: "stop", model: "claude-sonnet-4-5", usage: { cost: { total: cost } } } });
   for (const [name, spend] of [["shop", 87.4], ["docs", 12.1], ["trading-bot", 151.2]] as const) {
     const lines = [
       line({ type: "session", version: 3, id: `demo-budget-${name}`, timestamp: iso(t0), cwd: join(DEMO, "projects", "budget") }),
       line({ type: "custom", customType: "herdr-session", timestamp: iso(t0 + 1000), data: { name } }),
-      line({ type: "message", timestamp: iso(t0 + 2000), message: { role: "assistant", stopReason: "stop", model: "claude-sonnet-4-5", usage: { cost: { total: spend } } } }),
+      reply(t0 + 2000, spend),
     ];
     writeFileSync(join(dir, `${iso(t0).replace(/[:.]/g, "-").slice(0, 19)}_${name}.jsonl`), lines.join("\n") + "\n");
+  }
+  // today: shop-api and handbook are the panes' cwds of the sessions shop and docs; projects/default has no pane (Other). The lanes planted for the Timeline and the room add about $3 to shop-api.
+  const today = Math.max(new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate()).getTime() + 60_000, now - 90 * 60_000);
+  for (const [proj, spend] of [["shop-api", 5.4], ["handbook", 3.1], ["default", 2.5]] as const) {
+    const lines = [line({ type: "session", version: 3, id: `demo-today-${proj}`, timestamp: iso(today), cwd: join(DEMO, "projects", proj) }), reply(today + 1000, spend)];
+    writeFileSync(join(dir, `${iso(today).replace(/[:.]/g, "-").slice(0, 19)}_today-${proj}.jsonl`), lines.join("\n") + "\n");
   }
 }
 
@@ -380,11 +401,11 @@ try {
   await login.close();
 
   const open = async (w: number, h: number, phone: boolean, scale = 1): Promise<{ ctx: BrowserContext; page: Page }> => {
-    const ctx = await browser!.newContext({ viewport: { width: w, height: h }, storageState: state, deviceScaleFactor: scale, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+    const ctx = await browser!.newContext({ viewport: { width: w, height: h }, storageState: state, deviceScaleFactor: scale, colorScheme: "light", ...(phone ? { isMobile: true, hasTouch: true } : {}) });
     await ctx.addInitScript(pushStub);
     const page = await ctx.newPage();
     page.setDefaultTimeout(20_000);
-    await fakeOllama(page); // before the first navigation: every page of the demo shows both meters
+    await fakeUsage(page); // before the first navigation: every page of the demo shows all four meters
     return { ctx, page };
   };
   const cells = (page: Page, n: number) => waitUntil(`${n} cells`, async () => (await page.locator(".main .cell[data-pane]:visible").count()) === n, 20_000);
@@ -395,7 +416,7 @@ try {
     return buf;
   };
   const tabHash = (s: string, tab: string, pane?: string) => `${url}/#/s/${s}/t/${encodeURIComponent(tab)}${pane ? `/p/${encodeURIComponent(pane)}` : ""}`;
-  const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies") => { // the panel opens on Look; the push, snooze and quiet rows are on Alerts
+  const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies" | "diagnostics") => { // the panel opens on Look; the push, snooze and quiet rows are on Alerts
     if (await page.getByTestId("drawer-toggle").isVisible()) await page.getByTestId("drawer-toggle").click();
     await page.getByTestId("settings-open").click();
     await page.getByTestId("settings-panel").waitFor();
@@ -409,25 +430,13 @@ try {
     await page.getByTestId("settings-panel").waitFor({ state: "detached" });
   };
 
+  if (process.env.DOCS_ONLY_ROOM !== "1") { // DOCS_ONLY_ROOM=1 (while working on the room shots): skip the shots 1-10
   // 1) the grid and 5) the sessions (the docs session, its lifecycle menu open), desktop
   const d = await open(1280, 800, false);
   await d.page.goto(tabHash("shop", shop.tab));
   await cells(d.page, 4);
-  await waitUntil("agent rows", async () => (await d.page.locator('[data-testid="agent-row"]').count()) >= 4);
-  await waitUntil("both usage meters", async () => (await d.page.locator('[data-testid="usage-claude"]:visible, [data-testid="usage-ollama"]:visible').count()) === 2);
+  await waitUntil("all four usage meters", async () => (await d.page.locator('[data-testid="usage-claude"]:visible, [data-testid="usage-ollama"]:visible, [data-testid="usage-openai"]:visible, [data-testid="usage-radius"]:visible').count()) === 4);
   await shot(d.page, "grid-desktop");
-  // the Usage section: a tap on a meter opens Settings there (Claude 5-hour + 7-day with pace ticks, Ollama session + weekly)
-  await d.page.locator('[data-testid="usage-claude"]').click();
-  await d.page.getByTestId("settings-panel").waitFor();
-  await d.page.locator('[data-testid="usage-panel-ollama"]').waitFor();
-  await d.page.evaluate(() => { // the Usage section is the last one: blank room below it lets the section start at the top of the panel (only the scroll position changes)
-    const body = document.querySelector(".settings-body") as HTMLElement;
-    body.style.paddingBottom = "700px";
-    (document.querySelector('[data-section="usage"]') as HTMLElement).scrollIntoView({ block: "start" });
-  });
-  await shot(d.page, "usage-limits-desktop");
-  await d.page.getByTestId("settings-close").click();
-  await d.page.getByTestId("settings-panel").waitFor({ state: "detached" });
   await d.page.goto(tabHash("docs", docs.tab));
   await cells(d.page, 2);
   await d.page.locator('[data-testid="session-row"][data-session="docs"]').waitFor();
@@ -456,7 +465,7 @@ try {
   await p.ctx.close();
 
   // 3) phone: Settings > Notifications (push switched on through the stubbed browser push API, wait before alerting, usage alerts, snooze, quiet hours); a taller phone so the whole section fits
-  const ps = await open(390, 990, true, 2);
+  const ps = await open(390, 1040, true, 2);
   const p2 = ps;
   await p2.page.goto(tabHash("shop", shop.tab, tl));
   await p2.page.getByTestId("drawer-toggle").waitFor();
@@ -474,22 +483,26 @@ try {
   await p2.page.getByTestId("settings-close").click();
   await p2.ctx.close();
 
-  // 4) the three palettes side by side (same view, 390x600 phones, joined by a tiny page)
-  const q = await open(390, 600, true, 1);
-  await q.page.goto(tabHash("shop", shop.tab, tl));
-  await q.page.getByTestId("drawer-toggle").waitFor();
-  await waitUntil("one pane", async () => (await q.page.locator(".main [data-pane]:visible").count()) === 1);
+  // 4) the four palettes side by side (Settings > Look, the Color palette cards, on a 390x640 phone, joined by a tiny page with a label under each; the page behind wears the palette; Auto follows the device, a light one here)
+  const q = await open(390, 640, true, 1);
+  await q.page.goto(`${url}/#/s/shop`);
+  await q.page.getByTestId("room-page").waitFor();
+  const PALETTES = [["auto", "Auto (a light device)"], ["light", "Light"], ["dark", "Dark"], ["contrast", "High contrast"]] as const;
   const shots: string[] = [];
-  for (const id of ["teal", "graphite", "contrast"]) {
-    await setPalette(q.page, id);
-    await sleep(2000);
+  await openSettings(q.page);
+  for (const [id] of PALETTES) {
+    await q.page.getByTestId(`palette-${id}`).click();
+    await waitUntil(`palette ${id}`, async () => (await q.page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === id);
+    await q.page.mouse.move(2, 2);
+    await sleep(1500);
     shots.push((await q.page.screenshot()).toString("base64"));
   }
-  await setPalette(q.page, "teal");
+  await q.page.getByTestId("palette-auto").click(); // the demo's own default
+  await waitUntil("palette auto", async () => (await q.page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === "auto");
   await q.ctx.close();
-  const join3 = await browser.newContext({ viewport: { width: 1230, height: 600 }, deviceScaleFactor: 1 });
+  const join3 = await browser.newContext({ viewport: { width: 1650, height: 690 }, deviceScaleFactor: 1 });
   const jp = await join3.newPage();
-  await jp.setContent(`<body style="margin:0;background:#fff;display:flex;gap:30px;padding:0 0">${shots.map((b) => `<img src="data:image/png;base64,${b}" width="390" height="600">`).join("")}</body>`);
+  await jp.setContent(`<body style="margin:0;background:#fff;display:flex;gap:30px">${shots.map((b, i) => `<div style="display:flex;flex-direction:column;align-items:center;gap:8px"><img src="data:image/png;base64,${b}" width="390" height="640"><div style="font:15px system-ui,-apple-system,sans-serif;color:#111">${PALETTES[i]![1]}</div></div>`).join("")}</body>`);
   await jp.waitForFunction(() => [...document.images].every((i) => i.complete));
   const pal = await jp.screenshot({ path: join(OUT, "palettes.png") });
   console.log(`palettes.png ${(pal.length / 1024).toFixed(0)} KB`);
@@ -517,6 +530,7 @@ try {
   await dlg.getByLabel("Session name").fill("webshop");
   await chooseTeam(dlg, "team-mode-team");
   await pickPreset(dlg, "full"); // the Full preset: nine rows checked, the status says Full
+  await t.page.mouse.move(2, 2); // the pointer off the pressed chip: its hover colour is not the subject
   // the shot shows the preset chips, the status and the rows with their model menus
   const tb = (await dlg.boundingBox())!;
   await shot(t.page, "team-dialog", { clip: { x: Math.max(0, tb.x - 32), y: Math.max(0, tb.y - 32), width: tb.width + 64, height: tb.height + 64 } });
@@ -541,6 +555,7 @@ try {
   await sn.page.getByTestId("settings-close").click();
   await sn.page.getByTestId("settings-panel").waitFor({ state: "detached" });
   await sn.page.getByTestId("alert-chip").waitFor();
+  await sn.page.mouse.move(2, 500); // the pointer was left where Close was, over the usage ring, which opens on hover
   await sleep(1500);
   const bar = await sn.page.screenshot();
   const both = await browser.newContext({ viewport: { width: 810, height: 844 }, deviceScaleFactor: 2 });
@@ -557,10 +572,10 @@ try {
 
   // 9) phone: the Ideas view of `shop` (2 doing with agent notes, 1 planned, 3 open from the owner, 3 done: collapsed) with one row open, and the Add window
   seedIdeas("shop");
-  const id = await open(390, 1000, true, 2); // a taller phone: every group and the Done row fit with one row open
+  const id = await open(390, 1180, true, 2); // a taller phone: every group and the Done row fit with one row open
   await id.page.goto(`${url}/#/s/shop/ideas`);
   await id.page.getByTestId("ideas-view").waitFor();
-  await waitUntil("the seeded list", async () => (await id.page.getByTestId("idea-row").count()) === 6 && (await id.page.getByTestId("ideas-chip").innerText()).replace(/\s+/g, " ").trim().replace("·", "").replace(/\s+/g, " ") === "Ideas 6 ▶2"); // the phone chip hides the dot: `Ideas 6 ▶2`
+  await waitUntil("the seeded list", async () => (await id.page.getByTestId("idea-row").count()) === 6);
   await id.page.locator('[data-testid="idea-row"][data-id="a1b2c001"] .idea-head').click(); // the first doing row: its status chips show
   await id.page.getByTestId("idea-status-doing").waitFor();
   await shot(id.page, "phone-ideas");
@@ -574,7 +589,7 @@ try {
   const ib = (await idlg.boundingBox())!;
   const ix = Math.max(0, ib.x - 16);
   const iy = Math.max(0, ib.y - 16);
-  await shot(id.page, "ideas-add", { clip: { x: ix, y: iy, width: Math.min(390 - ix, ib.width + 32), height: Math.min(1000 - iy, ib.height + 32) } });
+  await shot(id.page, "ideas-add", { clip: { x: ix, y: iy, width: Math.min(390 - ix, ib.width + 32), height: Math.min(1180 - iy, ib.height + 32) } });
   await idlg.getByTestId("idea-cancel").click(); // nothing is added
   await id.ctx.close();
 
@@ -607,13 +622,14 @@ try {
     };
 
     // the 2x2 grid of `shop` with the picture at the "Strong" chip (the same viewport as grid-desktop.png; the raster is a little smaller: a photo does not compress in PNG)
-    const bd = await open(1280, 800, false, 0.85);
+    const bd = await open(1280, 800, false, 0.8);
     await bd.page.goto(tabHash("shop", shop.tab));
     await cells(bd.page, 4);
-    await waitUntil("agent rows", async () => (await bd.page.locator('[data-testid="agent-row"]').count()) >= 4);
     await bgPick(bd.page);
     await bgStrength(bd.page, "subtle");
     await bgClose(bd.page);
+    await bd.page.evaluate(() => document.querySelectorAll("*").forEach((e) => { e.scrollTop = 0; })); // the Settings panel scrolled the sidebar: the picture shows it from the top
+    await bd.page.mouse.move(2, 500); // off the usage ring, which opens on hover
     await shot(bd.page, "background-desktop");
 
     await bd.ctx.close();
@@ -623,13 +639,13 @@ try {
     const bs = await open(1280, 800, false, 0.6);
     await bs.page.goto(tabHash("shop", shop.tab));
     await cells(bs.page, 4);
-    await waitUntil("agent rows", async () => (await bs.page.locator('[data-testid="agent-row"]').count()) >= 4);
     await bgPick(bs.page);
     const strengths: { label: string; b64: string }[] = [];
     for (const [dim, label] of [["subtle", "Strong"], ["medium", "Medium"], ["strong", "Faint"]] as const) {
       await bgOpen(bs.page);
       await bgStrength(bs.page, dim);
       await bgClose(bs.page);
+      await bs.page.mouse.move(2, 500); // off the usage ring, which opens on hover
       await sleep(2000);
       strengths.push({ label, b64: (await bs.page.screenshot({ clip: { x: 700, y: 40, width: 580, height: 750 } })).toString("base64") });
     }
@@ -655,6 +671,8 @@ try {
     const bb = (await bset.page.locator('[data-section="background"]').boundingBox())!;
     await shot(bset.page, "phone-background-settings", { clip: { x: 0, y: Math.max(0, bb.y - 8), width: 390, height: Math.min(1200, bb.height + 16) } });
     await bset.ctx.close();
+  }
+
   }
 
   // 11) the Timeline page: the planted lanes of the demo shop (the desktop with a bar's card open, the phone with the group select on `shop`)
@@ -689,13 +707,10 @@ try {
   await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: 0, width: 390, height: Math.min(844, plg.y + plg.height + 16) } });
   await tlp.ctx.close();
 
-  // 12) Settings > Quota > Monthly limits: invented spend, two limits typed through the real input (shop at 58 %, trading-bot over its limit = PAUSED)
+  // 12) Usage & budget > Monthly limits: invented spend, two limits typed through the real input (shop at 58 %, trading-bot over its limit = PAUSED)
   plantBudget();
   const bd = await open(1100, 900, false);
-  await bd.page.goto(url);
-  await bd.page.locator('[data-testid="usage-claude"]').click();
-  await bd.page.getByTestId("settings-panel").waitFor();
-  await bd.page.getByTestId("settings-tab-quota").click();
+  await bd.page.goto(`${url}/#/usage`);
   const bLim = bd.page.getByTestId("budget-limits");
   await bLim.waitFor();
   await waitUntil("the three planted rows", async () => (await bLim.getByTestId("budget-row").count()) >= 3, 30_000);
@@ -707,10 +722,23 @@ try {
   await waitUntil("the paused row", async () => (await bLim.getByTestId("budget-continue").count()) === 1, 60_000);
   await bd.page.waitForTimeout(600);
   await bLim.scrollIntoViewIfNeeded();
-  const bPanel = (await bd.page.getByTestId("settings-panel").boundingBox())!; // the whole panel: the block alone is cut by the panel's scroll area
-  const bTop = (await bLim.boundingBox())!.y - 40; // from the section heading down, the rest of the Quota tab is not the subject
-  await shot(bd.page, "spend-limits-desktop", { clip: { x: Math.max(0, bPanel.x), y: bTop, width: Math.min(1100 - Math.max(0, bPanel.x), bPanel.width), height: Math.min(900, bPanel.y + bPanel.height) - bTop } });
+  const bb2 = (await bLim.boundingBox())!; // the block with a little air around it (the page's own edge is not the subject)
+  const bx = Math.max(0, bb2.x - 24);
+  const by = Math.max(0, bb2.y - 44); // from the section heading
+  await shot(bd.page, "spend-limits-desktop", { clip: { x: bx, y: by, width: Math.min(1100 - bx, bb2.width + 48), height: Math.min(900 - by, bb2.height + 72) } });
   await bd.ctx.close();
+
+  // 13) the Team room, its drawer, the command menu, the strips, the phone and the worker queue (scripts/shoot-docs-room.mts: fake pi agents with planted session files and a planted queue)
+  await shootRoom({ url, demo: DEMO, session: "shop", workspace: shop.workspace, cwd: join(DEMO, "projects", "shop-api"), pi: piKit(hd, DEMO), piPath: piBin(DEMO), hd, oldTab: shop.tab, open, shot, sleep, waitUntil, out: OUT });
+
+  // 14) the whole Usage & budget page (four provider cards, Today by session, the limits) in a tall window, after the spend is planted: the same numbers as the room's Usage strip
+  const up = await open(1280, 1500, false);
+  await up.page.goto(`${url}/#/usage`);
+  await up.page.locator('[data-testid="usage-panel-openai"]').waitFor();
+  await waitUntil("today's rows", async () => (await up.page.getByTestId("today-row").count()) >= 3, 30_000);
+  await up.page.waitForTimeout(800);
+  await shot(up.page, "usage-limits-desktop");
+  await up.ctx.close();
 } finally {
   await browser?.close().catch(() => {});
   cleanup();

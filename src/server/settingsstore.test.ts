@@ -37,9 +37,9 @@ test("a missing file gives defaults and no log line", () => {
 
 test("a valid file is loaded", () => {
   const dir = tmp();
-  writeFileSync(fileOf(dir), '{"palette":"graphite"}');
+  writeFileSync(fileOf(dir), '{"palette":"light"}');
   const { lines, log } = logger();
-  assert.deepEqual(createSettingsStore({ dir, log }).get(), { ...DEFAULT_SETTINGS, palette: "graphite" });
+  assert.deepEqual(createSettingsStore({ dir, log }).get(), { ...DEFAULT_SETTINGS, palette: "light" });
   assert.equal(lines.length, 0);
 });
 
@@ -102,7 +102,7 @@ test("an unreadable file (EACCES) gives defaults and one log line, and the store
     assert.equal(lines.length, 1);
     assert.ok(!JSON.stringify(lines).includes("contrast"), "content never logged");
     chmodSync(fileOf(dir), 0o600);
-    assert.equal(s.set("palette", "graphite"), "ok", "the store works after the file is readable again");
+    assert.equal(s.set("palette", "light"), "ok", "the store works after the file is readable again");
   } finally {
     chmodSync(fileOf(dir), 0o600);
   }
@@ -132,16 +132,16 @@ test("a pending coalesced value survives a failed later set: the disk eventually
   const { lines, log } = logger();
   const clock = { t: 20_000 };
   const s = createSettingsStore({ dir, log, now: () => clock.t });
-  assert.equal(s.set("palette", "graphite"), "ok"); // written to disk
+  assert.equal(s.set("palette", "light"), "ok"); // written to disk
   clock.t += 300;
   const seen: string[] = [];
   s.onChange((x) => seen.push(x.palette));
   assert.equal(s.set("palette", "contrast"), "ok"); // coalesced (B, pushed)
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" }, "B is not on disk yet");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" }, "B is not on disk yet");
   clock.t += 1000; // window clear again
   chmodSync(dir, 0o500); // the write of C fails
   try {
-    assert.equal(s.set("palette", "teal"), "failed"); // C is refused, B stays the pushed value
+    assert.equal(s.set("palette", "auto"), "failed"); // C is refused, B stays the pushed value
     assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "contrast" }, "memory keeps B, the last pushed value");
     assert.deepEqual(seen, ["contrast"], "C was never pushed");
     clock.t += 1000;
@@ -172,12 +172,12 @@ test("a failing disk attempts at most one write per second for window-clear sets
   });
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    assert.equal(s.set("palette", "graphite"), "failed"); // attempt 1 (window clear)
+    assert.equal(s.set("palette", "light"), "failed"); // attempt 1 (window clear)
     clock.t += 400;
     assert.equal(s.set("palette", "contrast"), "ok"); // coalesced inside the second: NO attempt, pushed
     assert.equal(attempts, 1);
     clock.t += 600;
-    assert.equal(s.set("palette", "teal"), "failed"); // attempt 2, one second after attempt 1
+    assert.equal(s.set("palette", "auto"), "failed"); // attempt 2, one second after attempt 1
     assert.equal(attempts, 2, "at most one attempt per second");
     assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "contrast" }, "the last pushed value stays in memory");
     failing = false;
@@ -194,20 +194,20 @@ test("set writes atomically with mode 0600 and no leftover temp files; unchanged
   const dir = tmp();
   const { log } = logger();
   const s = createSettingsStore({ dir, log });
-  assert.equal(s.set("palette", "graphite"), "ok");
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" });
+  assert.equal(s.set("palette", "light"), "ok");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" });
   assert.equal(mode(fileOf(dir)), 0o600, "final file mode 0600");
   assert.deepEqual(readdirSync(dir), ["settings.json"], "no temp file left behind");
   // same value: unchanged, no write (the file content and mtime stay)
   const before = statSync(fileOf(dir));
-  assert.equal(s.set("palette", "graphite"), "unchanged");
+  assert.equal(s.set("palette", "light"), "unchanged");
   const after = statSync(fileOf(dir));
   assert.equal(after.mtimeMs, before.mtimeMs, "no write for an unchanged value");
   // invalid values
   assert.equal(s.set("palette", "pink"), "bad");
-  assert.equal(s.set("theme", "teal"), "bad");
+  assert.equal(s.set("theme", "auto"), "bad");
   assert.equal(s.set("palette", "x".repeat(33)), "bad");
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" }, "file untouched by refused sets");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" }, "file untouched by refused sets");
   // flush with nothing pending resolves without writing
   const mtime = statSync(fileOf(dir)).mtimeMs;
   await s.flush();
@@ -226,16 +226,16 @@ test("at most one write per second: three sets within 1 s -> one file write, the
   const s = createSettingsStore({ dir, log, now: () => clock.t });
   const seen: string[] = [];
   s.onChange((x) => seen.push(x.palette));
-  assert.equal(s.set("palette", "graphite"), "ok"); // window clear: written at once
+  assert.equal(s.set("palette", "light"), "ok"); // window clear: written at once
   clock.t += 300;
   assert.equal(s.set("palette", "contrast"), "ok"); // coalesced
   clock.t += 300;
-  assert.equal(s.set("palette", "teal"), "ok"); // coalesced
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" }, "still the first write only");
-  assert.deepEqual(seen, ["graphite", "contrast", "teal"], "onChange fired for each real change");
+  assert.equal(s.set("palette", "auto"), "ok"); // coalesced
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" }, "still the first write only");
+  assert.deepEqual(seen, ["light", "contrast", "auto"], "onChange fired for each real change");
   await s.flush(); // the coalesced remainder lands, the last value wins
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "teal" });
-  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "teal" });
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "auto" });
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "auto" });
   // a set after the window passes writes through again
   clock.t += 1000;
   seen.length = 0;
@@ -258,7 +258,7 @@ test("a failing set with nothing owed arms no retry: 100 simulated seconds chang
   });
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    assert.equal(s.set("palette", "graphite"), "failed"); // refused: nothing is owed, nothing is pushed
+    assert.equal(s.set("palette", "light"), "failed"); // refused: nothing is owed, nothing is pushed
     assert.deepEqual(s.get(), DEFAULT_SETTINGS);
     assert.equal(lines.filter((l) => l.event === "settings_write_failed").length, 1, "the first failure logs once");
     for (let i = 0; i < 100; i++) {
@@ -289,7 +289,7 @@ test("an owed value retries with a doubling backoff (capped), logs once and reco
   });
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    assert.equal(s.set("palette", "graphite"), "failed"); // attempt 1: window clear, refused
+    assert.equal(s.set("palette", "light"), "failed"); // attempt 1: window clear, refused
     const seen: string[] = [];
     s.onChange((x) => seen.push(x.palette));
     assert.equal(s.set("palette", "contrast"), "ok"); // same ms: coalesced, pushed, now owed
@@ -328,7 +328,7 @@ test("a failing write answers failed, keeps the old value, fires no onChange, le
   const { lines, log } = logger();
   const clock = { t: 5_000 };
   const s = createSettingsStore({ dir, log, now: () => clock.t });
-  assert.equal(s.set("palette", "graphite"), "ok"); // establish a value on disk
+  assert.equal(s.set("palette", "light"), "ok"); // establish a value on disk
   const seen: string[] = [];
   const unsub = s.onChange((x) => seen.push(x.palette));
   clock.t += 1000; // past the spacing window: the next set writes through (and fails)
@@ -345,15 +345,15 @@ test("a failing write answers failed, keeps the old value, fires no onChange, le
     } finally {
       process.removeListener("unhandledRejection", onRej);
     }
-    assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "graphite" }, "the old value is kept");
+    assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "light" }, "the old value is kept");
     assert.deepEqual(seen, [], "no onChange on a failed write");
-    assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" }, "the file keeps the old value");
+    assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" }, "the file keeps the old value");
     assert.deepEqual(readdirSync(dir), ["settings.json"], "no temp file left behind");
     assert.equal(lines.filter((l) => l.event === "settings_write_failed").length, 1, "the whole outage is ONE line (state-change logging)");
     clock.t += 1000; // a new second: the next window-clear set attempts again, but does not log again
-    assert.equal(s.set("palette", "teal"), "failed");
+    assert.equal(s.set("palette", "auto"), "failed");
     assert.equal(lines.filter((l) => l.event === "settings_write_failed").length, 1, "still one line: no state change");
-    assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "graphite" }, "still the old value");
+    assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "light" }, "still the old value");
   } finally {
     chmodSync(dir, 0o700);
     unsub();
@@ -379,13 +379,13 @@ test("onChange unsubscribes and get() returns a fresh object", () => {
   const s = createSettingsStore({ dir, log });
   const seen: string[] = [];
   const unsub = s.onChange((x) => seen.push(x.palette));
-  assert.equal(s.set("palette", "graphite"), "ok");
+  assert.equal(s.set("palette", "light"), "ok");
   unsub();
-  assert.equal(s.set("palette", "teal"), "ok");
-  assert.deepEqual(seen, ["graphite"], "no callback after unsubscribe");
+  assert.equal(s.set("palette", "auto"), "ok");
+  assert.deepEqual(seen, ["light"], "no callback after unsubscribe");
   const got = s.get();
   (got as { palette?: string }).palette = "hacked";
-  assert.equal(s.get().palette, "teal", "get() returns a copy");
+  assert.equal(s.get().palette, "auto", "get() returns a copy");
 });
 
 test("flush forces the pending write even inside the spacing window", async () => {
@@ -393,7 +393,7 @@ test("flush forces the pending write even inside the spacing window", async () =
   const { log } = logger();
   const clock = { t: 50_000 };
   const s = createSettingsStore({ dir, log, now: () => clock.t });
-  assert.equal(s.set("palette", "graphite"), "ok");
+  assert.equal(s.set("palette", "light"), "ok");
   clock.t += 1; // inside the window
   assert.equal(s.set("palette", "contrast"), "ok");
   await s.flush();
@@ -439,11 +439,11 @@ test("the startup read refuses everything but a plain readable regular file, wit
   }
   // a normal file: silent
   const okDir = tmp();
-  writeFileSync(fileOf(okDir), '{"palette":"graphite"}');
+  writeFileSync(fileOf(okDir), '{"palette":"light"}');
   const ok = logger();
   const s = createSettingsStore({ dir: okDir, log: ok.log });
   assert.equal(ok.lines.length, 0);
-  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "graphite" });
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "light" });
   // and a missing file stays the silent normal first run
   const miss = logger();
   createSettingsStore({ dir: tmp(), log: miss.log });
@@ -462,8 +462,8 @@ test("a failing read on an open fd (EIO) gives defaults and one 'unreadable' lin
   assert.equal(lines.length, 1, "one warning");
   assert.equal(lines[0]?.fields.reason, "unreadable");
   assert.ok(!JSON.stringify(lines).includes("contrast"), "content never logged");
-  assert.equal(s.set("palette", "graphite"), "ok", "the store works after the read failure (never a crash)");
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" });
+  assert.equal(s.set("palette", "light"), "ok", "the store works after the read failure (never a crash)");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" });
 });
 
 // --- alertDelay (alert delay spec) ---------------------------------------------------------------
@@ -494,15 +494,15 @@ test("palette and alertDelay coalesce into one write carrying both current value
   const { log } = logger();
   const clock = { t: 10_000 };
   const s = createSettingsStore({ dir, log, now: () => clock.t });
-  assert.equal(s.set("palette", "graphite"), "ok"); // window clear: written at once
+  assert.equal(s.set("palette", "light"), "ok"); // window clear: written at once
   clock.t += 300;
   assert.equal(s.set("alertDelay", "15"), "ok"); // coalesced
   clock.t += 300;
   assert.equal(s.set("alertDelay", "1"), "ok"); // coalesced
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite" }, "still the first write only");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" }, "still the first write only");
   await s.flush();
-  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "graphite", alertDelay: "1" }, "one write, both keys, the last values");
-  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "graphite", alertDelay: "1" });
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light", alertDelay: "1" }, "one write, both keys, the last values");
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "light", alertDelay: "1" });
 });
 
 // --- sessionOrder (session order spec, O2) -------------------------------------------------------
@@ -510,17 +510,17 @@ test("palette and alertDelay coalesce into one write carrying both current value
 test("readSettings keeps the per-key parse: a broken order next to a valid palette keeps the palette", () => {
   const dir = tmp();
   const { lines, log } = logger();
-  writeFileSync(fileOf(dir), '{"palette":"graphite","sessionOrder":"x"}');
+  writeFileSync(fileOf(dir), '{"palette":"light","sessionOrder":"x"}');
   const s = createSettingsStore({ dir, log });
-  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "graphite" });
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "light" });
   const ignored = lines.filter((l) => l.event === "settings_file_default");
   assert.equal(ignored.length, 1, "exactly one log line");
-  assert.ok(!JSON.stringify(lines).includes("graphite"), "the line never carries file content"); // safe: 8 chars cannot fit mkdtemp's 6-char random suffix
+  assert.ok(!JSON.stringify(lines).includes("light"), "the line never carries file content"); // safe: 8 chars cannot fit mkdtemp's 6-char random suffix
   // the marker name is far longer than mkdtemp's 6-char random suffix, so no tmp path can
   // ever contain it (the flake: 's0' matched the random dir name ~0.13% of runs)
   const dir2 = tmp();
   const { lines: lines2, log: log2 } = logger();
-  writeFileSync(fileOf(dir2), JSON.stringify({ palette: "teal", sessionOrder: Array.from({ length: 5000 }, (_, i) => `SESSION-NAME-MARKER-77-${i}`) }));
+  writeFileSync(fileOf(dir2), JSON.stringify({ palette: "auto", sessionOrder: Array.from({ length: 5000 }, (_, i) => `SESSION-NAME-MARKER-77-${i}`) }));
   const s2 = createSettingsStore({ dir: dir2, log: log2 });
   assert.deepEqual(s2.get().sessionOrder, [], "over the cap: order []");
   assert.equal(lines2.filter((l) => l.event === "settings_file_default").length, 1);
@@ -576,11 +576,11 @@ test("setOrder: reset to [], unchanged-from-empty, bad values, failures, coalesc
   const clock3 = { t: 10_000 };
   let writes3 = 0;
   const s3 = createSettingsStore({ dir: dir3, log: log3, now: () => clock3.t, writer: (json: string) => { writes3 += 1; mkdirSync(dir3, { recursive: true }); writeFileSync(fileOf(dir3), json); } });
-  assert.equal(s3.set("palette", "graphite"), "ok");
+  assert.equal(s3.set("palette", "light"), "ok");
   clock3.t += 300;
   assert.equal(s3.setOrder(["a", "b"]), "ok");
   clock3.t += 300;
-  assert.equal(s3.set("palette", "teal"), "ok");
+  assert.equal(s3.set("palette", "auto"), "ok");
   assert.equal(writes3, 1, "the window coalesced both into the pending write");
   await s3.flush();
   assert.equal(writes3, 2, "the drain wrote them once");
@@ -622,13 +622,13 @@ test("put: ok / unchanged / bad / failed through the shared apply path", async (
   const clock3 = { t: 10_000 };
   let writes3 = 0;
   const s3 = createSettingsStore({ dir: dir3, log: log3, now: () => clock3.t, writer: (json: string) => { writes3 += 1; mkdirSync(dir3, { recursive: true }); writeFileSync(fileOf(dir3), json); } });
-  assert.equal(s3.set("palette", "graphite"), "ok");
+  assert.equal(s3.set("palette", "light"), "ok");
   clock3.t += 300;
   assert.equal(s3.put("usageAlert", { on: false }), "ok");
   assert.equal(writes3, 1);
   await s3.flush();
   assert.equal(writes3, 2);
-  assert.deepEqual(read(dir3), { ...DEFAULT_SETTINGS, palette: "graphite", usageAlert: { on: false } }, "one later write carries both");
+  assert.deepEqual(read(dir3), { ...DEFAULT_SETTINGS, palette: "light", usageAlert: { on: false } }, "one later write carries both");
 });
 
 test("put(quotaGuard): ok / unchanged / bad; the file holds the key; a hostile file value loads as the default", async () => {
@@ -799,4 +799,32 @@ test("put(quotaFailover): ok / unchanged / bad; the file holds the key; the guar
   assert.equal(h.get().quotaFailover, "return", "the default mode");
   assert.equal(hlines.length, 1, "one warning line");
   assert.ok(!JSON.stringify(hlines).includes("sometimes"), "no file content in the log");
+});
+
+// --- lc63 T0b: a legacy palette in the file stays readable and unchanged on disk --------
+
+test("[lc63] a stored legacy palette teal reads as dark, silently; setting dark is unchanged (file keeps teal)", () => {
+  const dir = tmp();
+  writeFileSync(fileOf(dir), '{"palette":"teal"}');
+  const { lines, log } = logger();
+  const s = createSettingsStore({ dir, log });
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "dark" }, "teal maps to dark silently");
+  assert.equal(lines.length, 0, "no warning line");
+  assert.equal(s.set("palette", "dark"), "unchanged", "the mapped value equals the current one");
+  assert.equal(readFileSync(fileOf(dir), "utf8"), '{"palette":"teal"}', "the file may hold teal forever (no rewrite needed)");
+  assert.equal(s.set("palette", "light"), "ok", "a real change writes through");
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "light" });
+});
+
+// --- lc63 T6: default palette auto; a stored dark stays dark ------------------------------
+
+test("[lc63 T6] missing file defaults to auto; a stored dark stays dark after load", () => {
+  const dir = tmp();
+  const { lines, log } = logger();
+  assert.equal(createSettingsStore({ dir, log }).get().palette, "auto", "fresh install -> auto");
+  writeFileSync(fileOf(dir), '{"palette":"dark"}');
+  const s = createSettingsStore({ dir, log });
+  assert.deepEqual(s.get(), { ...DEFAULT_SETTINGS, palette: "dark" }, "stored dark stays dark");
+  assert.equal(lines.length, 0);
+  assert.equal(s.set("palette", "dark"), "unchanged");
 });

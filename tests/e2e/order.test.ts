@@ -95,6 +95,7 @@ const btn = (page: Page, which: "up" | "down", name: string) => page.locator(`[d
 
 /** The two extra throwaways in the order the sidebar shows them now: [upper, lower]. */
 async function pair(page: Page): Promise<[string, string]> {
+  await waitUntil("both extra throwaways to be listed", async () => (await rowNames(page)).filter((n) => n === A.name || n === B.name).length === 2, 15_000);
   const rows = (await rowNames(page)).filter((n) => n === A.name || n === B.name);
   assert.equal(rows.length, 2, "both extra throwaways are listed");
   return [rows[0], rows[1]];

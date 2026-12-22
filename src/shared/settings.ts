@@ -9,8 +9,13 @@ import { DEFAULT_QUOTA_GUARD, FAILOVERS, validQuotaGuard, type Failover, type Qu
 import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
 import { DEFAULT_BUDGETS, validBudgets, type Budgets } from "./budgets.ts";
 
-export const PALETTE_IDS = ["teal", "graphite", "contrast"] as const;
+export const PALETTE_IDS = ["auto", "light", "dark", "contrast"] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
+
+/** PERMANENT: settings.json may hold teal/graphite forever; the file parser maps them to dark silently (no rewrite). */
+export const LEGACY_PALETTES = { teal: "dark", graphite: "dark" } as const;
+const legacyPalette = (v: string): PaletteId | undefined =>
+  Object.hasOwn(LEGACY_PALETTES, v) ? LEGACY_PALETTES[v as keyof typeof LEGACY_PALETTES] : undefined;
 
 // Alert delay (alert delay spec): how long the lead must stay finished before the phone
 // buzzes. Fixed enum of minutes; "0" restores today's immediate (3 s debounce) behaviour.
@@ -150,7 +155,7 @@ export interface Settings extends PutValues {
 
 // the table defaults are picked up dynamically: a later task adds one PutValues line and one
 // PUT_TABLE entry, and DEFAULT_SETTINGS gains the key without touching this line
-export const DEFAULT_SETTINGS: Settings = Object.freeze({ palette: "teal", alertDelay: "2", sessionOrder: Object.freeze([]), ...tableDefaults() });
+export const DEFAULT_SETTINGS: Settings = Object.freeze({ palette: "auto", alertDelay: "2", sessionOrder: Object.freeze([]), ...tableDefaults() });
 
 // The session order cap (session order spec): at most 200 names, ~13 KB worst case, far under the 64 KiB file cap.
 export const SESSION_ORDER_MAX = 200;
@@ -181,16 +186,24 @@ export function alertDelayMs(s: Pick<Settings, "alertDelay">): number {
 
 // label: shown in the panel and the radio card; note: one line under it;
 // statusBar: the palette's --bg, for the <meta name="theme-color"> (css tests assert they match).
-export const PALETTES: Record<PaletteId, { label: string; note: string; statusBar: string }> = Object.freeze({
-  teal: Object.freeze({
-    label: "Herdr Teal",
-    note: "Today's dark teal look.",
-    statusBar: "#0a1418",
+const STATUS_LIGHT = "#fffcfa";
+const STATUS_DARK = "#101114";
+export const PALETTES: Record<PaletteId, { label: string; note: string; statusBar: string; statusBarDark?: string }> = Object.freeze({
+  auto: Object.freeze({
+    label: "Auto (follow the device)",
+    note: "Follows your device's light or dark look.",
+    statusBar: STATUS_LIGHT, // auto = the LIGHT value
+    statusBarDark: STATUS_DARK,
   }),
-  graphite: Object.freeze({
-    label: "Graphite",
-    note: "Neutral dark greys with a blue accent.",
-    statusBar: "#111315",
+  light: Object.freeze({
+    label: "Light",
+    note: "Warm light background with dark text.",
+    statusBar: STATUS_LIGHT,
+  }),
+  dark: Object.freeze({
+    label: "Dark",
+    note: "The familiar dark look.",
+    statusBar: STATUS_DARK,
   }),
   contrast: Object.freeze({
     label: "High contrast",
@@ -216,12 +229,24 @@ export function validateSetting(
 ): { key: "palette"; value: PaletteId } | { key: "alertDelay"; value: AlertDelayId } | undefined {
   if (typeof key !== "string" || !isStr(value)) return undefined;
   if (value.length === 0 || value.length > MAX_SETTING_VALUE_CHARS) return undefined;
-  if (key === "palette" && PALETTE_SET.has(value)) return { key: "palette", value: value as PaletteId };
+  if (key === "palette") {
+    if (PALETTE_SET.has(value)) return { key: "palette", value: value as PaletteId };
+    // legacy accepted for one release (old open tabs); remove with the release after T6
+    const legacy = legacyPalette(value);
+    if (legacy !== undefined) return { key: "palette", value: legacy };
+  }
   if (key === "alertDelay" && ALERT_DELAY_SET.has(value)) return { key: "alertDelay", value: value as AlertDelayId };
   return undefined;
 }
 
 const CORRUPT_WARNING = "settings.json is missing, corrupt, unreadable or holds an unknown value; using defaults";
+
+/** The file parser's palette reader: new ids plus the PERMANENT legacy map, silently. */
+const filePalette = (v: unknown): PaletteId | undefined => {
+  if (typeof v !== "string") return undefined;
+  if (PALETTE_SET.has(v)) return v as PaletteId;
+  return legacyPalette(v); // PERMANENT: the file may hold teal/graphite forever, no warning
+};
 
 /**
  * Parse the settings file's text. Always returns fresh settings (defaults when anything is
@@ -250,8 +275,8 @@ export function parseSettingsFile(text: string, nowMs: number = Date.now()): { s
   if (rec.palette === undefined && rec.alertDelay === undefined && rec.sessionOrder === undefined && !tableKeys.some((k) => rec[k] !== undefined)) return { settings: defaults() }; // no known key: defaults, no warning
   const out = defaults();
   let warned = false;
-  const v = rec.palette !== undefined ? validateSetting("palette", rec.palette) : undefined;
-  if (v !== undefined && v.key === "palette") out.palette = v.value;
+  const p = rec.palette !== undefined ? filePalette(rec.palette) : undefined;
+  if (p !== undefined) out.palette = p;
   else if (rec.palette !== undefined) warned = true;
   const d = rec.alertDelay !== undefined ? validateSetting("alertDelay", rec.alertDelay) : undefined;
   if (d !== undefined && d.key === "alertDelay") out.alertDelay = d.value;

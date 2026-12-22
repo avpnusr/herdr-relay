@@ -9,7 +9,7 @@ The file must exist (it may be just `{}`), it must be valid JSON, and **an unkno
 names the key instead of being ignored. The service prints the reason (it shows up in the journal) and exits.
 
 The environment variable `HERDR_WEBUI_CONFIG` overrides the path of the file (the systemd unit sets it to `~/.config/herdr-webui/config.json`). One more
-variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch, the Claude usage poll and the Radius poll all refuse to run). The
+variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch, the Claude usage poll, the Radius poll and the OpenAI poll all refuse to run). The
 login token hash, the settings file and the push files live in the **same directory** as the config file.
 
 Examples use placeholders: replace `/home/<user>`, hosts and origins with your own.
@@ -32,7 +32,8 @@ A typical file for a phone behind an HTTPS proxy (see [Install](Install.md)):
   "cookieSecure": true,
   "ollamaKeyFile": "/home/<user>/.config/herdr-webui/ollama.key",
   "claudeCredentialsFile": "/home/<user>/.claude/.credentials.json",
-  "radiusKeyFile": "/home/<user>/.config/herdr-webui/radius.key"
+  "radiusKeyFile": "/home/<user>/.config/herdr-webui/radius.key",
+  "openaiAuthFile": "/home/<user>/.pi/agent/auth.json"
 }
 ```
 
@@ -61,6 +62,7 @@ The service always accepts the loopback names and its own bind address on its po
 | `sessionPath` | colon-separated absolute directories, at most 2048 characters | the service's `PATH`, plus `~/.linuxbrew/bin` if it exists | the `PATH` inside sessions you start from the browser. It must contain the directory of your `pi` launcher (`~/.local/bin`), and the directories of `sops` and `jq` if your pi launcher needs them |
 | `sessionNamePrefix` | `""` or a name prefix | `""` | when set, new, start, stop and delete refuse every session name that does not start with it. A prefix is a letter or digit, then up to 40 letters, digits, `.`, `_`, `-` |
 | `alertIgnoreSessions` | list of up to 20 name prefixes (same form as above) | `["webui-test-"]` | sessions whose names start with one of these never produce push alerts or activity-log rows. `[]` watches every session |
+| `hideSessions` | list of up to 20 name prefixes (same form as above) | `["webui-test-"]` | sessions whose names start with one of these are left out of the session list in the sidebar and pages (a link to one by name still works). `[]` lists every session |
 
 ### Usage meters and push
 
@@ -69,7 +71,8 @@ The service always accepts the loopback names and its own bind address on its po
 | `ollamaKeyFile` | absolute path | unset | a file that holds only your Ollama API key (up to 4 KiB, no whitespace inside). Unset means no Ollama meter and **no network call to Ollama, ever**. The file is read again on every fetch, so a rotated key works without a restart. It must be a regular file (not a link) and should not be readable by others (a warning is logged once if it is) |
 | `claudeCredentialsFile` | absolute path | unset | the Claude Code OAuth credentials file the **Claude usage poll** reads. Unset means **no poll and no network call to Anthropic, ever**. On this host it is `~/.claude/.credentials.json`. It must be a regular file (not a link, not a FIFO) of your own user, mode **exactly `0600`**, at most 64 KiB. The service only reads it, **never** writes to `~/.claude` and **never** refreshes the token; it reads it again on every poll, so a token that Claude Code renews works without a restart. The token goes only to `https://api.anthropic.com/api/oauth/usage` (TLS verification must be on) and never into a log line, an audit line, an error or the browser |
 | `claudeUsageFile` | absolute path | `~/.cache/herdr-webui/claude-usage.json` | the Claude usage cache that the `usage-export` pi extension writes and the service reads. The extension learns this path at install time, so re-run the quota-guard installer after you change it. The spend-limit state file `budget-state.json` (mode `0600`) is kept in the same folder, see [Spend limits](Spend-limits.md) |
-| `radiusKeyFile` | absolute path | unset | a file that holds **only** your Radius API key (up to 4 KiB, printable characters, no whitespace inside). Unset means **no Radius meter, no network call to Radius and no provider failover, ever**. The file must be a regular file (not a link) of your own user, mode **exactly `0600`**; the service only reads it, never writes to it and never refreshes it. The key goes only to `https://radius.pi.dev` (GET only, redirects refused) and never into a log line, an audit line, an error or the browser. `~/.pi/agent/auth.json` is **never** read. With the key set, the service polls the plan credit and writes `radius-usage.json` next to `claudeUsageFile` (no second config key) |
+| `radiusKeyFile` | absolute path | unset | a file that holds **only** your Radius API key (up to 4 KiB, printable characters, no whitespace inside). Unset means **no Radius meter, no network call to Radius and no provider failover, ever**. The file must be a regular file (not a link) of your own user, mode **exactly `0600`**; the service only reads it, never writes to it and never refreshes it. The key goes only to `https://radius.pi.dev` (GET only, redirects refused) and never into a log line, an audit line, an error or the browser. The Radius key is never read from `~/.pi/agent/auth.json` (the OpenAI meter is the one reader of that file, and only of its `openai-codex` entry). With the key set, the service polls the plan credit and writes `radius-usage.json` next to `claudeUsageFile` (no second config key) |
+| `openaiAuthFile` | absolute path | unset | the file with pi's OpenAI (ChatGPT) login, normally `~/.pi/agent/auth.json`. Unset means **no OpenAI meter and no network call to the provider, ever**. The service reads **only** the `openai-codex` entry of it: the file must be a regular file (not a link, not a FIFO) of your own user, mode **exactly `0600`**, at most 256 KiB. The token goes only to `https://chatgpt.com` (GET only, redirects refused) and never into a log line, an audit line, an error or the browser. The service **never** refreshes the token and never writes to the file: pi renews the login when you use it. The reading stays in memory (no file is written) and the service polls every 5 minutes |
 | `pushSubject` | `https://` URL (no user or password) or `mailto:` address, at most 256 characters | the first `https:` entry of `allowedOrigins` | the VAPID `sub` claim sent with push notifications. It goes to Apple and Google, so it is never your personal mail address by default. Without an `https:` origin and without this key the service starts and serves the app, but push is off |
 
 More: [Usage and quota](Usage-and-quota.md), [Notifications and activity](Notifications-and-activity.md).

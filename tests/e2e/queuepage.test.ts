@@ -1,4 +1,5 @@
-// E2E for the queue page [lc59 E1] (plan docs/superpowers/plans/2026-12-18-queue-view.md, Task E1; spec docs/superpowers/specs/2026-12-18-queue-view-design.md).
+// E2E for the queue view [lc59 E1] (plan docs/superpowers/plans/2026-12-18-queue-view.md, Task E1; spec docs/superpowers/specs/2026-12-18-queue-view-design.md).
+// The Classic queue PAGE is gone [lc63 T6]: the queue is a view of the Team Room now (the old route #/s/<s>/queue redirects there).
 // The app runs with HOME = h.home (a TEMP dir), so its queue dir is <h.home>/.local/share/herdr-webui/queue and NOTHING of the real home is touched (asserted in after()).
 // The fixture is a REAL app-created herdr session (the app starts it with the stub `pi` of tests/e2e/stubs in its PATH, see harness.ts) with a SECOND pane that
 // carries a pi agent named "backend" (`herdr agent start backend --kind pi --pane <id>`): that is the pane the queue view matches (agent pi, agentName backend, gen of the terminal).
@@ -131,67 +132,75 @@ async function openQueue(fx: Fixture, size = { width: 1100, height: 900 }): Prom
   const p = await openPage(h, true, size);
   contexts.push(p.context);
   p.page.setDefaultTimeout(20_000);
-  await p.page.goto(`${h.url}/#/s/${encodeURIComponent(fx.name)}/queue`);
-  await p.page.getByTestId("queue-page").waitFor({ timeout: 30_000 });
+  await p.page.goto(`${h.url}/#/s/${encodeURIComponent(fx.name)}/queue`); // an old bookmark: it redirects to the queue of the room
+  await waitUntil("the queue route of the room", async () => (await p.page.evaluate(() => location.hash)) === `#/s/${encodeURIComponent(fx.name)}/room/queue`, 15_000);
+  await p.page.getByTestId("room-queue").waitFor({ timeout: 30_000 });
   return { page: p.page, context: p.context };
 }
-const workerBlock = (page: Page) => page.getByTestId("queue-worker-backend");
+const workerBlock = (page: Page) => page.getByTestId("room-queue-worker-backend");
 
 // ---- the cases --------------------------------------------------------------------------------------------------------------
 
-test("queue (a): the page shows the running brief, the two queued ones and the finished count; the chip of the tab strip opens it", async () => {
+test("queue (a): the room's queue shows the running brief, the two queued ones and the finished count; the sidebar's Worker queue entry opens it", async () => {
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN); // a start BEFORE the send: no relaunch warning
   const { page } = await openQueue(f);
   await workerBlock(page).waitFor({ timeout: 30_000 });
   const text = await workerBlock(page).innerText();
-  assert.match(text, /sent \d+ min ago, waiting for done/, `the running brief: ${text}`);
+  assert.match(text, /sent \d+ min ago/, `the running brief: ${text}`);
+  assert.equal(/waiting for done/.test(text), false, "the age line does not repeat the status");
+  assert.match(text, /Kit Backend developer/, `the head shows the persona name and the role: ${text}`);
   assert.match(text, /run-one/, `the running brief: ${text}`);
   assert.match(text, /run-two/, `the queued briefs: ${text}`);
   assert.match(text, /run-three/, `the queued briefs: ${text}`);
   assert.match(text, /added \d+ min ago/, `the age of a queued brief: ${text}`);
   assert.match(text, /finished 1/, `the finished count: ${text}`);
-  assert.equal(await workerBlock(page).locator(".queue-pane").innerText(), "agent running", "the pane of the worker runs");
-  assert.equal(await workerBlock(page).locator(".queue-list li").count(), 2, "two queued briefs");
-  assert.equal(await page.getByTestId("queue-relaunched-backend").count(), 0, "no relaunch warning");
+  const meta = (await workerBlock(page).locator(".r-q-meta").innerText()).trim();
+  assert.match(meta, /^(?:Needs you|Needs input|Unknown|Working|Waiting|Finished|Paused|Idle)$/, `the meta is one status word from the card: ${meta}`);
+  assert.equal(/\bagent\b/.test(meta), false, "the pane is ok so its text is omitted");
+  assert.equal(await page.locator('[data-testid="room-queue"] h2').count(), 0, "no second queue heading");
+  assert.equal(await workerBlock(page).locator(".r-q-list li").count(), 2, "two queued briefs");
+  assert.equal(await page.getByTestId("room-queue-relaunched-backend").count(), 0, "no relaunch warning");
 
-  // the chip of the tab strip opens the page
+  // the chip of the tab strip is gone: the sidebar's Worker queue entry opens the room's own queue
   await page.goto(`${h.url}/#/s/${encodeURIComponent(f.name)}`);
-  const chip = page.getByTestId("queue-chip");
-  await chip.waitFor({ timeout: 20_000 });
-  await chip.click();
-  await page.getByTestId("queue-page").waitFor({ timeout: 20_000 });
-  assert.equal(await chip.getAttribute("aria-current"), "page", "the chip is the current page");
+  const entry = page.getByTestId("nav-queue");
+  await entry.waitFor({ timeout: 20_000 });
+  await entry.click();
+  await waitUntil("the queue route of the room", async () => (await page.evaluate(() => location.hash)) === `#/s/${encodeURIComponent(f.name)}/room/queue`, 15_000);
+  await page.getByTestId("room-queue").waitFor({ timeout: 20_000 });
+  await page.getByTestId("room-queue-worker-backend").waitFor({ timeout: 20_000 });
+  assert.match(await page.getByTestId("room-queue-worker-backend").innerText(), /run-one/, "the room's queue shows the same running brief");
 });
 
-test("queue (b): a worker started after the brief was sent shows the relaunch warning; started earlier it does not", async () => {
+test("queue (b): a worker started after the brief was sent shows the relaunch warning in the room's queue; started earlier it does not", async () => {
   const sentAt = plantLog(f);
   writeState(f, sentAt + MIN); // the worker was restarted AFTER the send
   const { page } = await openQueue(f);
-  const warn = page.getByTestId("queue-relaunched-backend");
+  const warn = page.getByTestId("room-queue-relaunched-backend");
   await warn.waitFor({ timeout: 30_000 });
   assert.match(await warn.innerText(), /restarted after this brief was sent/, "the warning text");
 
   writeState(f, sentAt - MIN); // the worker was started BEFORE the send
   await page.reload();
-  await page.getByTestId("queue-page").waitFor({ timeout: 20_000 });
-  await waitUntil("the warning to be gone", async () => (await page.getByTestId("queue-relaunched-backend").count()) === 0, 20_000);
+  await page.getByTestId("room-queue").waitFor({ timeout: 20_000 });
+  await waitUntil("the warning to be gone", async () => (await page.getByTestId("room-queue-relaunched-backend").count()) === 0, 20_000);
 });
 
-test("queue (c): a done appended to the log shows up without a reload", async () => {
+test("queue (c): a done appended to the log shows up in the room's queue without a reload", async () => {
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
   await workerBlock(page).waitFor({ timeout: 30_000 });
-  assert.match(await workerBlock(page).innerText(), /waiting for done/, "the brief waits for done");
+  assert.match(await workerBlock(page).innerText(), /sent \d+ min ago/, "the brief is marked as sent");
   const r = appendQueue(queueDir(), f.name, { t: "done", task: "run-one", worker: "backend", by: "worker", ts: Date.now() });
   assert.equal(r, "ok", "the done line was written");
   await waitUntil("the page to show the finished brief", async () => /finished 2/.test(await workerBlock(page).innerText().catch(() => "")), 20_000);
   const text = await workerBlock(page).innerText();
-  assert.equal(/waiting for done/.test(text), false, `the brief is not waiting any more: ${text}`);
+  assert.equal(/sent \d+ min ago/.test(text), false, `the brief is not the running one any more: ${text}`);
 });
 
-test("queue (d): a stopped session shows the empty state of the shell, no worker block and no chip", async () => {
+test("queue (d): a stopped session shows the empty state of the shell, no worker block and no queue entry", async () => {
   const s = await createFixture("stop", false);
   // the lifecycle has a global 2 s cooldown and a per-name lock: the stop is retried until it lands
   const deadline = Date.now() + 90_000;
@@ -205,55 +214,62 @@ test("queue (d): a stopped session shows the empty state of the shell, no worker
   p.page.setDefaultTimeout(20_000);
   await p.page.goto(`${h.url}/#/s/${encodeURIComponent(s.name)}/queue`);
   await waitUntil("the stopped session to say so", async () => {
-    if ((await p.page.getByTestId("empty-message").count()) > 0) return /is stopped/.test(await p.page.getByTestId("empty-message").innerText());
-    const m = await p.page.getByTestId("queue-message").count();
-    return m > 0 && /not running/.test(await p.page.getByTestId("queue-message").innerText());
+    // a stopped session resolves deterministically to the shell's empty message (no queue of its own)
+    if ((await p.page.getByTestId("empty-message").count()) === 0) return false;
+    return /is stopped/.test(await p.page.getByTestId("empty-message").innerText());
   }, 60_000);
-  assert.equal(await p.page.locator('[data-testid^="queue-worker-"]').count(), 0, "no worker block");
-  await waitUntil("the chip to be gone", async () => (await p.page.getByTestId("queue-chip").count()) === 0, 60_000);
+  assert.equal(await p.page.locator('[data-testid^="room-queue-worker-"]').count(), 0, "no worker block");
+  await waitUntil("no Worker queue entry for a stopped session", async () => (await p.page.getByTestId("nav-queue").count()) === 0, 60_000);
 });
 
-test("queue (e): a hostile task id and a garbage line are skipped: the page renders and shows no markup", async () => {
+test("queue (e): a hostile task id and a garbage line are skipped: the room's queue renders and shows no markup", async () => {
   const hostile = JSON.stringify({ t: "add", id: "aaaa0009", worker: "backend", brief: f.brief("bad"), task: "<b>x</b>", dir: f.proj, by: "lead", ts: Date.now() }) + "\n";
   const sentAt = plantLog(f, hostile + "this is not json\n");
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
   await workerBlock(page).waitFor({ timeout: 30_000 });
-  const notes = await page.locator(".queue-note").allInnerTexts();
+  const notes = await page.locator(".r-q-note").allInnerTexts();
   assert.ok(notes.some((n) => /2 unreadable line\(s\) in the queue log were skipped/.test(n)), `the skipped note: ${JSON.stringify(notes)}`);
-  assert.equal(await page.locator('[data-testid="queue-page"] b').count(), 0, "no element from the log");
-  assert.equal((await page.getByTestId("queue-page").innerText()).includes("<b>x</b>"), false, "the hostile task is not shown");
+  assert.equal(await page.locator('[data-testid="room-queue"] b').count(), 0, "no element from the log");
+  assert.equal((await page.getByTestId("room-queue").innerText()).includes("<b>x</b>"), false, "the hostile task is not shown");
 });
 
-test("queue (f): a 390 px phone: the page does not overflow and the chip is visible and tappable", async () => {
+test("queue (f): a 390 px phone: the room's queue does not overflow and More takes the phone to the queue", async () => {
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN);
   const p = await openPage(h, true, { width: 390, height: 800 });
   contexts.push(p.context);
   p.page.setDefaultTimeout(20_000);
   await p.page.goto(`${h.url}/#/s/${encodeURIComponent(f.name)}/queue`);
-  await p.page.getByTestId("queue-page").waitFor({ timeout: 30_000 });
+  await p.page.getByTestId("room-queue").waitFor({ timeout: 30_000 });
   await workerBlock(p.page).waitFor({ timeout: 30_000 });
   const m = await p.page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>('[data-testid="queue-page"]')!;
+    const el = document.querySelector<HTMLElement>('[data-testid="room-queue"]')!;
     return { doc: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }, page: { sw: el.scrollWidth, cw: el.clientWidth } };
   });
   assert.ok(m.doc.sw <= m.doc.cw, `the document overflows: ${JSON.stringify(m)}`);
   assert.ok(m.page.sw <= m.page.cw, `the queue page overflows: ${JSON.stringify(m)}`);
-  await p.page.goto(`${h.url}/#/s/${encodeURIComponent(f.name)}`);
-  const chip = p.page.getByTestId("queue-chip");
-  await chip.waitFor({ timeout: 20_000 });
-  assert.ok(await chip.isVisible(), "the chip is visible on a phone");
-  await chip.click();
-  await p.page.getByTestId("queue-page").waitFor({ timeout: 20_000 });
+  // [lc67 C1-T6] the queue left the bottom bar: the bar has Team, Chat, Ideas and More; the queue is in the drawer
+  for (const id of ["room-pnav-team", "room-pnav-chat", "room-pnav-ideas"]) {
+    const item = p.page.getByTestId(id);
+    await item.waitFor({ timeout: 20_000 });
+    assert.ok(await item.isVisible(), `${id} is on the bottom bar of a phone`);
+  }
+  assert.equal(await p.page.getByTestId("room-pnav-queue").count(), 0, "the queue is not in the bottom bar any more");
+  // More opens the drawer, and the drawer has the queue
+  await p.page.getByTestId("drawer-toggle").click();
+  await waitUntil("the sidebar to be open", async () => await p.page.getByTestId("sidebar").evaluate((el) => el.classList.contains("open")), 15_000);
+  await p.page.getByTestId("nav-queue").click();
+  await waitUntil("the queue route of the room", async () => (await p.page.evaluate(() => location.hash)) === `#/s/${encodeURIComponent(f.name)}/room/queue`, 15_000);
+  await p.page.getByTestId("room-queue").waitFor({ timeout: 20_000 });
 });
 
-test("queue (g): the page shows no path, no file name and no terminal id", async () => {
+test("queue (g): the room's queue shows no path, no file name and no terminal id", async () => {
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
   await workerBlock(page).waitFor({ timeout: 30_000 });
-  const text = await page.getByTestId("queue-page").innerText();
+  const text = await page.getByTestId("room-queue").innerText();
   for (const s of ["/home", ".jsonl", ".herdr-team", "state.json", f.proj, "term_", f.terminal]) {
     assert.equal(text.includes(s), false, `the page shows "${s}": ${text}`);
   }

@@ -1,0 +1,26 @@
+/* command.css: the command menu (Ctrl/Cmd+K), every selector .cmd-prefixed; the ORDER of the files is the cascade (third: after ui.css, before shell.css) [lc67 C2-T3]. Tokens only. Motion is covered by chrome.css's reduced-motion rule. */
+.backdrop.cmd-root { align-items: flex-start; justify-content: center; padding: max(var(--space-4), 12dvh) var(--space-4) var(--space-4); }
+.cmd { width: min(40rem, 100%); max-height: min(34rem, 100%); display: flex; flex-direction: column; overflow: hidden; background: var(--surface); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--r-3); box-shadow: var(--shadow-sheet); }
+.cmd-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); border-bottom: 1px solid var(--line); }
+.cmd-bar .r-ico { flex: none; width: 1.125rem; height: 1.125rem; color: var(--muted); }
+.cmd-input { flex: 1; min-width: 0; min-height: 3rem; padding: 0; border: 0; border-radius: var(--r-1); background: transparent; color: var(--fg); }
+.cmd-input:focus-visible { outline: none; } /* the whole bar carries the ring (the sheet clips anything outside it) */
+.cmd-bar:focus-within { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: var(--r-3) var(--r-3) 0 0; }
+.cmd-esc { flex: none; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--r-1); color: var(--muted); font: inherit; font-size: var(--fs-xs); line-height: 1.6; }
+.cmd-list { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow-y: auto; list-style: none; }
+.cmd-group { padding: var(--space-3) var(--space-3) var(--space-1); color: var(--muted); font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+.cmd-row { display: flex; align-items: center; gap: var(--space-3); min-height: 2.5rem; padding: 0 var(--space-3); border-radius: var(--r-1); color: var(--fg); font-size: var(--fs-md); cursor: pointer; }
+.cmd-row .r-ico { flex: none; width: 1.125rem; height: 1.125rem; color: var(--muted); }
+.cmd-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+.cmd-hint { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-sm); unicode-bidi: isolate; }
+.cmd-row.is-on { background: var(--accent-bg); color: var(--accent-fg); box-shadow: inset 3px 0 0 var(--accent); }
+.cmd-row.is-on .r-ico, .cmd-row.is-on .cmd-hint { color: inherit; }
+[data-palette="contrast"] .cmd-row.is-on { outline: 3px solid var(--accent); outline-offset: -3px; } /* the high-contrast palette: a ring, not only a tint */
+.cmd-empty { margin: 0; padding: var(--space-5) var(--space-4); color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; }
+@media (pointer: coarse) { .cmd-esc { display: none; } }
+@media (max-width: 719px) { /* a sheet at the top: the on-screen keyboard leaves room for the list */
+  .backdrop.cmd-root { padding: calc(var(--space-2) + env(safe-area-inset-top)) calc(var(--space-2) + env(safe-area-inset-right)) var(--space-2) calc(var(--space-2) + env(safe-area-inset-left)); }
+  .cmd-list { max-height: min(60dvh, 28rem); padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); }
+  .cmd-row { min-height: 2.75rem; }
+  .cmd-input { min-height: 3.25rem; }
+}

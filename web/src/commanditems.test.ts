@@ -1,0 +1,149 @@
+// lc67 C2-T2: the command menu's items: plain data built from what the sidebar, the top bar and the room already know. Pure, no DOM.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { AgentStatus, PaneNode, SessionState, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
+import type { Idea } from "../../src/shared/ideas.ts";
+import { ICON_PATHS } from "./room/icons.ts";
+import { buildCards } from "./room/roomview.ts";
+import { CARD_CAP, GROUPS, LABEL_MAX, buildItems, cleanLabel, type CommandInput, type CommandItem } from "./commanditems.ts";
+import { rank } from "./commandmatch.ts";
+import { ideasHref, roomHref, timelineHref, usageHref } from "./route.ts";
+import { navEntries, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
+
+const NOW = 1_000_000;
+const ses = (name: string, state: SessionState = "running"): SessionSummary => ({ name, state, directory: "/x", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 } });
+const pane = (id: string, name: string | undefined, status: AgentStatus): PaneNode => ({ paneId: id, tabId: "w1:t1", workspaceId: "w1", cwd: "/x", title: "", agent: "pi", status, ...(name !== undefined ? { agentName: name } : {}) });
+const tree = (...ps: PaneNode[]): SessionTree => ({ name: "alpha", instance: "i", workspaces: [], panes: Object.fromEntries(ps.map((p) => [p.paneId, p])) });
+const idea = (id: string, text: string, status: Idea["status"] = "open"): Idea => ({ id, kind: "idea", text, status, by: "web", createdAt: 1, updatedAt: 1 });
+const input = (over: Partial<CommandInput> = {}): CommandInput => ({
+  sessions: [ses("alpha"), ses("beta"), ses("old", "stopped")], order: [], nav: { session: "alpha", state: "running", sel: {} },
+  cards: buildCards({ tree: tree(pane("w1:p1", undefined, "idle"), pane("w1:p2", "backend", "working")), now: NOW }), ideas: [idea("i1", "Ship the palette", "doing")], now: NOW, ...over,
+});
+const by = (items: CommandItem[], g: string) => items.filter((i) => i.group === g);
+
+test("groups come in the plan's order and each item has a stable id, a group, a label and a drawable icon", () => {
+  const items = buildItems(input());
+  assert.deepEqual(GROUPS, ["Actions", "Pages", "Sessions", "Agents", "Settings", "Ideas"]);
+  const seen = [...new Set(items.map((i) => i.group))];
+  assert.deepEqual(seen, [...GROUPS]);
+  assert.equal(new Set(items.map((i) => i.id)).size, items.length, "ids are unique");
+  for (const i of items) { assert.ok(i.label.length > 0 && i.label.length <= LABEL_MAX, i.id); assert.ok(i.icon in ICON_PATHS, `${i.id}: ${i.icon}`); }
+});
+
+test("Actions: New session, Settings, Usage & budget, Diagnostics, Sign out, with the ids and runs the UI maps", () => {
+  const a = by(buildItems(input()), "Actions");
+  assert.deepEqual(a.map((i) => [i.id, i.label]), [["act:new", "New session"], ["act:settings", "Settings"], ["act:usage", "Usage & budget"], ["act:diagnostics", "Diagnostics"], ["act:signout", "Sign out"]]);
+  assert.deepEqual(a.map((i) => i.run), [{ call: "newSession" }, { call: "settings" }, { href: usageHref() }, { call: "panel", arg: "diagnostics" }, { call: "signout" }]);
+  assert.deepEqual(rank(buildItems(input()), "log out").map((i) => i.id), ["act:signout"], "Sign out is found by the words people try");
+});
+
+test("Pages: the sidebar's exact labels and hrefs (workspace entries, then Terminals), id page:<testid>", () => {
+  const nav = input().nav;
+  const want = [...workspaceEntries(nav), terminalsEntry(nav)!];
+  const p = by(buildItems(input()), "Pages");
+  assert.deepEqual(p.map((i) => i.id), want.map((e) => `page:${e.testid}`));
+  assert.deepEqual(p.map((i) => i.label), want.map((e) => e.label));
+  assert.deepEqual(p.map((i) => i.run), want.map((e) => ({ href: e.href })));
+  assert.deepEqual(p.map((i) => i.label).slice(0, 5), ["Team room", "Conversations", "Worker queue", "Ideas", "Activity"]);
+  assert.equal(p.find((i) => i.id === "page:timeline-open")!.run.hasOwnProperty("href"), true);
+  assert.deepEqual((p.find((i) => i.id === "page:timeline-open")!.run as { href: string }).href, timelineHref);
+  assert.deepEqual(navEntries(nav).length, 5, "guard: the sidebar still has its five session entries");
+});
+
+test("without a showable session: only Activity as a page, no agents, no ideas (the empty state says why)", () => {
+  const items = buildItems(input({ nav: { session: undefined, state: undefined, sel: {} } })); // cards and ideas are still in the input: they belong to no session
+  assert.deepEqual(by(items, "Pages").map((i) => i.id), ["page:timeline-open"]);
+  assert.equal(by(items, "Agents").length + by(items, "Ideas").length, 0);
+  const stopped = buildItems(input({ nav: { session: "old", state: "stopped", sel: {} } }));
+  assert.deepEqual(by(stopped, "Pages").map((i) => i.id), ["page:timeline-open"], "a stopped session has no room, ideas or terminals pages");
+});
+
+test("Sessions: the top bar's switcher (running and disconnected, the sidebar's order), href = the session, the current one says so", () => {
+  const s = by(buildItems(input({ sessions: [ses("beta"), ses("alpha"), ses("d", "disconnected"), ses("old", "stopped")], order: ["beta"] })), "Sessions");
+  assert.deepEqual(s.map((i) => i.id), ["ses:beta", "ses:alpha", "ses:d"]);
+  assert.deepEqual(s.map((i) => i.run), [{ href: "#/s/beta" }, { href: "#/s/alpha" }, { href: "#/s/d" }]);
+  assert.deepEqual(s.map((i) => i.hint), [undefined, "current", "disconnected"]);
+});
+
+test("Agents: one per agent of the SELECTED session; running one calls goToAgent's data and is NEVER an href (so never a terminal)", () => {
+  const a = by(buildItems(input()), "Agents");
+  assert.deepEqual(a.map((i) => i.id).sort(), ["agent:w1:p1", "agent:w1:p2"]);
+  for (const i of a) {
+    assert.equal(Object.hasOwn(i.run, "href"), false, i.id);
+    assert.deepEqual(i.run, { call: "agent", session: "alpha", pane: i.id.slice("agent:".length) });
+    assert.doesNotMatch(JSON.stringify(i), /terminals/i, "no terminal anywhere in an agent item");
+  }
+  const w = a.find((i) => i.id === "agent:w1:p2")!;
+  assert.match(w.label, /\S/);
+  assert.match(w.hint ?? "", /^Backend developer · /);
+});
+
+test("Settings sections: one per settings tab, opening the panel on that tab's first section", () => {
+  const s = by(buildItems(input()), "Settings");
+  assert.deepEqual(s.map((i) => i.id), ["set:appearance", "set:notifications", "set:usage", "set:quickreplies", "set:diagnostics"]);
+  assert.deepEqual(s.map((i) => i.label), ["Look settings", "Alerts settings", "Quota settings", "Replies settings", "Diagnostics settings"]);
+  assert.deepEqual(s.map((i) => i.run), s.map((i) => ({ call: "panel", arg: i.id.slice(4) })));
+});
+
+test("Ideas: the selected session's, label = the text (first 80 chars), hint = status, href = its ideas page", () => {
+  const long = "x".repeat(200);
+  const i = by(buildItems(input({ ideas: [idea("i1", "Ship the palette", "doing"), idea("i2", long)] })), "Ideas");
+  assert.deepEqual(i.map((x) => [x.id, x.hint]), [["idea:i1", "doing"], ["idea:i2", "open"]]);
+  assert.equal(i[0]!.label, "Ship the palette");
+  assert.equal(i[1]!.label.length, LABEL_MAX);
+  assert.deepEqual(i[0]!.run, { href: ideasHref("alpha") });
+});
+
+test("hostile names: markup stays text, controls and bidi overrides go, whitespace collapses, 10 000 chars are cut, an empty name falls back to its kind", () => {
+  const hostile = "<img src=x onerror=alert(1)>‮ evil\n\t name⁦⁩\u0000​";
+  assert.equal(cleanLabel(hostile, "X"), "<img src=x onerror=alert(1)> evil name");
+  assert.equal(cleanLabel("a\n\n\t b   c", "X"), "a b c");
+  assert.equal(cleanLabel("a\nb", "X"), "a b", "a line break between words is a space, not a join");
+  assert.equal(cleanLabel("a ‮ b", "X"), "a b", "a mark between spaces leaves one space");
+  assert.equal(cleanLabel("x".repeat(10_000), "X").length, LABEL_MAX);
+  for (const empty of ["", "   ", "‮‬\n", "​​"]) assert.equal(cleanLabel(empty, "Idea"), "Idea", JSON.stringify(empty));
+  const items = buildItems(input({
+    sessions: [ses(hostile), ses("x".repeat(10_000)), ses("‮")],
+    cards: buildCards({ tree: tree(pane("w1:p1", hostile, "working"), pane("w1:p2", "‮\n", "idle")), now: NOW }),
+    ideas: [idea("h", hostile), idea("e", "\n‮")],
+  }));
+  for (const i of items) for (const s of [i.label, i.hint ?? ""]) {
+    assert.doesNotMatch(s, /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/, `${i.id}: ${JSON.stringify(s)}`);
+    assert.ok(s.length <= LABEL_MAX, i.id);
+  }
+  assert.ok(items.every((i) => i.label.trim().length > 0), "no empty label");
+  assert.deepEqual(by(items, "Sessions").map((i) => i.label).slice(2), ["Session"]);
+  assert.equal(by(items, "Ideas")[1]!.label, "Idea");
+});
+
+test("each group reads at most 200 inputs before ranking", () => {
+  const sessions = Array.from({ length: 500 }, (_, i) => ses(`s${String(i).padStart(3, "0")}`));
+  const ideas = Array.from({ length: 500 }, (_, i) => idea(`i${i}`, `idea ${i}`));
+  const panes = Array.from({ length: 300 }, (_, i) => pane(`w1:p${i}`, `a${i}`, "idle"));
+  const items = buildItems(input({ sessions, ideas, cards: buildCards({ tree: tree(...panes), now: NOW }) }));
+  assert.equal(CARD_CAP, 200);
+  assert.equal(by(items, "Sessions").length, 200);
+  assert.equal(by(items, "Ideas").length, 200);
+  assert.equal(by(items, "Agents").length, 200);
+  assert.equal(by(items, "Ideas")[0]!.id, "idea:i0", "the first 200 in the list's order");
+});
+
+test("the pure modules touch no DOM: no document, window, location or localStorage", () => {
+  for (const f of ["commanditems.ts", "commandmatch.ts", "commandkeys.ts"]) {
+    const src = readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\/.*$/gm, "");
+    assert.doesNotMatch(src, /\bdocument\b|\bwindow\b|\blocation\b|localStorage|sessionStorage|innerHTML|\sstyle=/, f);
+    assert.ok(src.split("\n").length < 200, f);
+  }
+  assert.ok(readFileSync(new URL("commandstate.ts", import.meta.url), "utf8").split("\n").length < 200);
+});
+
+test("the home route stays the room: roomHref is what the Team room page links to (guard for the Pages test)", () => {
+  assert.equal(by(buildItems(input()), "Pages")[0]!.run.hasOwnProperty("href") && (by(buildItems(input()), "Pages")[0]!.run as { href: string }).href, roomHref("alpha"));
+});
+
+test("the Activity page is found by its old name: 'tim' and 'timeline' put it first [lc67 C2-T3]", () => {
+  const items = buildItems(input());
+  for (const q of ["tim", "timeline"]) assert.equal(rank(items, q)[0]?.id, "page:timeline-open", q);
+  assert.equal(items.find((i) => i.id === "page:timeline-open")!.label, "Activity", "the label is still Activity");
+});

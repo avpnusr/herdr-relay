@@ -3,10 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { colorLiterals, stripComments } from "./colortest.ts";
+import { cssSource } from "./csssource.ts";
 
 const tab = readFileSync(new URL("TodayUsage.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
-const rawCss = readFileSync(new URL("app.css", import.meta.url), "utf8");
+const rawCss = cssSource();
 
 test("no inline style, no confirm(), no raw HTML injection: every session name is a text node", () => {
   assert.doesNotMatch(tab, /\sstyle=/);
@@ -45,10 +46,9 @@ test("the status line is a polite live region", () => {
   assert.match(tab, /<p class="usage-small" data-testid="today-status" role="status">/);
 });
 
-test("SettingsPanel: the today row sits in the usage section right after the generated Quotas row (the Monthly limits row follows it, lc55)", () => {
-  assert.match(panel, /import \{ TodayUsageControl \} from "\.\/TodayUsage\.tsx"/);
-  assert.match(panel, /id: "usage", title: "Usage", rows: \[\{ id: "meters", title: "Quotas", Control: MetersControl \}, \{ id: "today", title: "Today by session", Control: TodayUsageControl \}, \{ id: "budgets", title: "Monthly limits", Control: BudgetLimitsControl \}\] \}/);
-  assert.equal((panel.match(/id: "today"/g) ?? []).length, 1);
+test("the today control lives on the Usage page [lc67 C2-T1c], no longer in the Settings panel", () => {
+  assert.doesNotMatch(panel, /TodayUsage|id: "today"/);
+  assert.match(readFileSync(new URL("UsagePage.tsx", import.meta.url), "utf8"), /import \{ TodayUsageControl \} from "\.\/TodayUsage\.tsx"/);
 });
 
 const start = rawCss.indexOf("/* today usage");

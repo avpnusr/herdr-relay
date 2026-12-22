@@ -14,17 +14,27 @@ export const palette = signal<PaletteId>(readPalette(typeof document === "undefi
 /** The wait before a finished lead alerts (a server setting shared by all devices): "2" until the first `settings` message. */
 export const alertDelay = signal<AlertDelayId>(DEFAULT_SETTINGS.alertDelay);
 
-/** Applies a palette to the page: the attribute and the one theme-color meta first, then the signal (its subscribers read the computed style). */
+/**
+ * Applies a palette to the page: the attribute and the theme-color metas first, then the signal (its subscribers read the computed style).
+ * `auto` has TWO metas (light first, then dark, each with its media query: the status bar follows the device); every other palette has ONE bare meta.
+ * Existing metas are reused, the surplus is removed, missing ones are created.
+ */
 export function applyPalette(id: PaletteId): void {
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-palette", id);
-    const [first, ...rest] = Array.from(document.querySelectorAll('meta[name="theme-color"]')); // the static page has two media-query metas: one meta serves every palette
-    for (const m of rest) m.remove();
-    const meta = first ?? document.createElement("meta");
-    if (!first) document.head.append(meta);
-    meta.setAttribute("name", "theme-color");
-    meta.removeAttribute("media");
-    meta.setAttribute("content", PALETTES[id].statusBar);
+    const p = PALETTES[id];
+    const want: [string | undefined, string][] = id === "auto"
+      ? [["(prefers-color-scheme: light)", p.statusBar], ["(prefers-color-scheme: dark)", p.statusBarDark ?? p.statusBar]]
+      : [[undefined, p.statusBar]];
+    const have = Array.from(document.querySelectorAll('meta[name="theme-color"]'));
+    want.forEach(([media, content], i) => {
+      const meta = have[i] ?? document.createElement("meta");
+      if (!have[i]) document.head.append(meta);
+      meta.setAttribute("name", "theme-color");
+      if (media === undefined) meta.removeAttribute("media"); else meta.setAttribute("media", media);
+      meta.setAttribute("content", content);
+    });
+    for (const m of have.slice(want.length)) m.remove();
   }
   palette.set(id);
 }

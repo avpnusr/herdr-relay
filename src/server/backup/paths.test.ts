@@ -38,6 +38,10 @@ test("isAllowedEntry accepts every allowlisted name with its class and refuses o
   assert.equal(isAllowedEntry("data/ideas/w1pM.jsonl", "data"), true);
   assert.equal(isAllowedEntry("data/ideas/my-session_1.jsonl", "data"), true);
 
+  // [lc68] the OpenAI auth file is never a backup key target
+  assert.equal(isAllowedEntry("key/openaiAuthFile", "key"), false);
+  assert.equal(isAllowedEntry("key/openaiAuthFile", "config"), false);
+
   // traversal, leading /, NUL, backslash, empty or extra segments
   assert.equal(isAllowedEntry("data/ideas/../x.jsonl", "data"), false);
   assert.equal(isAllowedEntry("config/../config.json", "config"), false);

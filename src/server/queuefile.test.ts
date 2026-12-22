@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 // Node 22 has no fs.mkfifoSync
 const mkfifo = (p: string): void => { const r = spawnSync("mkfifo", ["-m", "0600", p]); if (r.status !== 0) throw new Error(`mkfifo: ${r.stderr}`); };
-import { BRIEF_MAX_BYTES, ENTRY_ID_RE, QUEUE_PER_SESSION, QUEUE_PER_WORKER, encodeQueueEvent, type QueueEvent } from "../shared/queue.ts";
+import { BRIEF_MAX_BYTES, ENTRY_ID_RE, QUEUE_PER_SESSION, QUEUE_PER_WORKER, encodeQueueEvent, parseQueueLine, type QueueEvent } from "../shared/queue.ts";
 import { QUEUE_SESSIONS_MAX, appendQueue, addEntry, checkBrief, ensureQueueDir, listQueueSessions, queueDir, readQueue, readTeam } from "./queuefile.ts";
 
 const uid = (): number => process.getuid?.() ?? 0;
@@ -719,4 +719,52 @@ test("listQueueSessions: only <n>.jsonl with a valid session name, sorted", () =
   const d = tmpDir("qf-ls-");
   for (const n of ["s2.jsonl", "s1.jsonl", "s10.jsonl", "x.tmp", "x.txt", "a b.jsonl", ".hidden.jsonl", "s3.jsonl"]) writeFileSync(join(d, n), "");
   assert.deepEqual(listQueueSessions(d), ["s1", "s10", "s2", "s3"]);
+});
+
+// --- lc67 B3b1: addEntry extras -------------------------------------------------------------
+test("addEntry extras: title/summary/kind/dependsOn land in the line and fold into an assign", () => {
+  const { home, proj } = mkProj();
+  const r = add({ home, proj, title: "Added", summary: "Sum", kind: "review", dependsOn: ["t1", "t2"] } as never);
+  assert.ok(r.ok);
+  const raw = readFileSync(join(queueDir(home), "s1.jsonl"), "utf8");
+  const ev = parseQueueLine(raw.trimEnd());
+  assert.ok(ev && ev.t === "add");
+  if (ev && ev.t === "add") {
+    assert.equal(ev.title, "Added");
+    assert.equal(ev.summary, "Sum");
+    assert.equal(ev.kind, "review");
+    assert.deepEqual(ev.dependsOn, ["t1", "t2"]);
+  }
+  const q = readQueue(queueDir(home), "s1");
+  assert.ok(q && q.state === "ok");
+  if (q && q.state === "ok") {
+    assert.equal(q.q.assigns.length, 1);
+    assert.equal(q.q.assigns[0]!.from, "lead");
+    assert.equal(q.q.assigns[0]!.entryId, r.id);
+    assert.deepEqual(q.q.assigns[0]!.dependsOn, ["t1", "t2"]);
+  }
+});
+test("addEntry extras: any extra without title refused; bad values and self-dependency refused", () => {
+  const { home, proj } = mkProj();
+  for (const over of [{ summary: "S" }, { kind: "task" }, { dependsOn: ["t1"] }]) {
+    assert.deepEqual(add({ home, proj, ...over } as never), { ok: false, why: "a title is required", code: "refused" });
+  }
+  assert.deepEqual(add({ home, proj, title: "bad\ntitle" } as never), { ok: false, why: "bad title", code: "refused" });
+  assert.deepEqual(add({ home, proj, title: "T", summary: "bad\nsum" } as never), { ok: false, why: "bad summary", code: "refused" });
+  assert.deepEqual(add({ home, proj, title: "T", kind: "weird" } as never), { ok: false, why: "bad kind", code: "refused" });
+  assert.deepEqual(add({ home, proj, title: "T", dependsOn: ["a", "a"] } as never), { ok: false, why: "bad dependencies", code: "refused" });
+  assert.deepEqual(add({ home, proj, title: "T", dependsOn: ["lc56-x"] } as never), { ok: false, why: "a task cannot depend on itself", code: "refused" });
+});
+
+// --- lc67 b6b: addEntry newId avoids assign ids too ------------------------------------------
+test("addEntry: newId avoids assign ids as well as entry ids", () => {
+  const { home, proj } = mkProj();
+  const qd = queueDir(home);
+  assert.equal(ensureQueueDir(qd), "ok");
+  const taken = "aaaaaaaa";
+  assert.equal(appendQueue(qd, "s1", { t: "assign", id: taken, task: "old", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Old", dir: proj, ts: 1 }), "ok");
+  const seq = [taken, "bbbbbbbb"];
+  let i = 0;
+  const r = add({ home, proj, rand: () => { if (i >= seq.length) throw new Error("rand over"); return seq[i++]!; } });
+  assert.ok(r.ok && r.id === "bbbbbbbb", JSON.stringify(r));
 });

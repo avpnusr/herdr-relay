@@ -32,6 +32,9 @@ import type { ActivityStore } from "./activitystore.ts";
 import { normalizePrompt, promptRef } from "../shared/prompt.ts";
 import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
 import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
+import { feedFrame, threadFrame, threadPageFrame } from "../shared/teamfeed.ts";
+import { activityFrame } from "../shared/teamactivity.ts";
+import type { ActivityService } from "./activityservice.ts";
 
 export interface Limits {
   loginMax: number; // attempts per source address per window
@@ -72,7 +75,7 @@ export const DEFAULT_LIMITS: Limits = {
   loginMax: 10,
   globalLoginMax: 50,
   loginWindowMs: 10 * 60_000,
-  sessionTtlMs: 24 * 3600_000, // spec: about 24 h, not pi-command-center's 7 days
+  sessionTtlMs: 30 * 24 * 3600_000, // owner choice [lc78]; sessions live in memory, so a server restart still ends them
   sessionMax: 50,
   maxUrlLength: 2048,
   inputPerSec: 100,
@@ -118,6 +121,27 @@ const ANSI_HISTORY_MAX_CONCURRENT = 4;
 const ansiReads = new WeakMap<object, number>();
 const CONVERSATION_MAX_CONCURRENT = 2; // server-wide pane.conversation reads (each can render up to ~768 KiB)
 const conversationReads = new WeakMap<object, number>();
+const LASTMESSAGE_COOLDOWN_MS = 1_000; // one pane.lastmessage read per (session, pane) per 1 s
+// reply dialog [lc61]: its own server-wide cap (4), never sharing conversationReads (a History load must not starve it)
+const LASTMESSAGE_MAX_CONCURRENT = 4;
+const lastMessageReads = new WeakMap<object, number>();
+const THREAD_COOLDOWN_MS = 1_000; // one pane.thread read per (session, pane) per 1 s
+// team conversations [lc64]: its own server-wide cap (4), never sharing the other counters
+const THREAD_MAX_CONCURRENT = 4;
+const threadReads = new WeakMap<object, number>();
+// [lc74] one pane.thread.page read at a time server wide (16 MiB parsed on the event loop) and a
+// server-wide page cooldown per (session, pane): several sockets cannot page the same pane twice a second
+const PAGE_MAX_CONCURRENT = 1;
+const pageReads = new WeakMap<object, number>();
+const threadPageBy = new WeakMap<object, Map<string, number>>();
+const FEED_COOLDOWN_MS = 2_000; // one team.messages read per session per 2 s
+// team conversations feed [lc64]: its own server-wide cap (2), never sharing the other counters
+const FEED_MAX_CONCURRENT = 2;
+const feedReads = new WeakMap<object, number>();
+const ACTIVITY_COOLDOWN_MS = 2_000; // one team.activity read per session per 2 s
+// recent activity [lc65]: its own server-wide cap (2), never sharing the other counters
+const ACTIVITY_MAX_CONCURRENT = 2;
+const activityReads = new WeakMap<object, number>();
 const HISTORY_IN_FLIGHT_MAX = 2; // concurrent pane.read replies per connection (each can be ~2 MB raw)
 const IDEA_MAX_SUBS = 4; // ideas subscriptions per connection (ideas view spec)
 const IDEA_SUB_PER_SEC = 4; // ideas.sub per connection per second: a sub FOLDS a list, so a flood must not (M2b)
@@ -166,6 +190,8 @@ export function runConnection(ws: WebSocket, ctx: {
   views: ViewRegistry; // what the owner is looking at (view messages)
   team: TeamService; // the team start feature (start team spec)
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
+  /** Session-name prefixes left out of the session list sent to the browser (cfg.hideSessions); absent = none. */
+  hideSessions?: readonly string[];
   /** [lc58 N1] the owner's input log: absent = not tracked. */
   inputLog?: { touch(session: string, pane: string): void };
   settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
@@ -173,7 +199,7 @@ export function runConnection(ws: WebSocket, ctx: {
   /** [lc35 T18] the container feature: absent = every containers.* answer says why 'off' */
   containers?: import("./containers.ts").Containers;
   /** [lc44 P2d] the Conversation view: absent = pane.conversation answers no_conversation */
-  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: ActivityService };
   /** [lc49 T4] the diagnostics collector: absent = every diag.get is answered with nothing */
   diag?: () => Diag;
   /** [lc50 T4] today's usage collector: absent = every usage.today is answered with nothing */
@@ -193,6 +219,7 @@ export function runConnection(ws: WebSocket, ctx: {
   send: (m: ServerMsg) => void;
 }): Connection {
   const { hub, connStreams, audit, limits } = ctx;
+  const shown = (l: SessionSummary[]): SessionSummary[] => (ctx.hideSessions?.length ? l.filter((s) => !ctx.hideSessions!.some((p) => s.name.startsWith(p))) : l);
   let dead = false;
   let pingAlive = true;
   let windowStart = ctx.now();
@@ -202,6 +229,14 @@ export function runConnection(ws: WebSocket, ctx: {
   const lastHistoryBy = new Map<string, number>();
   // pane.conversation cooldown per (session, pane), same rules as history (a big text payload)
   const lastConversationBy = new Map<string, number>();
+  // pane.lastmessage cooldown per (session, pane), its own 1 s window
+  const lastMessageBy = new Map<string, number>();
+  // pane.thread cooldown per (session, pane), its own 1 s window
+  const threadBy = new Map<string, number>();
+  // team.messages cooldown per session, its own 2 s window
+  const feedBy = new Map<string, number>();
+  // team.activity cooldown per session, its own 2 s window
+  const activityBy = new Map<string, number>();
   // per-connection in-flight pane.read cap: each reply can be ~2 MB before capping
   let historyInFlight = 0;
   // per-sid term.input budget (only sids the stream manager has open; entries are
@@ -345,8 +380,8 @@ export function runConnection(ws: WebSocket, ctx: {
     switch (m.t) {
       case "list.sub":
         listUnsub?.();
-        listUnsub = hub.onList((sessions) => send({ t: "list", sessions }));
-        send({ t: "list", sessions: hub.sessions() });
+        listUnsub = hub.onList((sessions) => send({ t: "list", sessions: shown(sessions) }));
+        send({ t: "list", sessions: shown(hub.sessions()) });
         return;
       case "tree.unsub":
       case "tree.sub": {
@@ -478,6 +513,197 @@ export function runConnection(ws: WebSocket, ctx: {
             doneConv();
             send({ t: "error", code: "failed", ref: cref }); // should not happen: the reader never rejects
           },
+        );
+        return;
+      }
+      case "pane.lastmessage": {
+        // the Reply dialog's last message [lc61]: the reader enforces every file rule; this
+        // handler only limits and relays. Never audited, never logged (text and path).
+        const lkey = `${m.session}\u0000${m.pane}`;
+        const lref = `lastmessage:${m.session}/${m.pane}`;
+        for (const [k, at] of [...lastMessageBy]) if (ctx.now() - at >= LASTMESSAGE_COOLDOWN_MS) lastMessageBy.delete(k);
+        const llast = lastMessageBy.get(lkey);
+        if (llast !== undefined && ctx.now() - llast < LASTMESSAGE_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: lref });
+        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: lref });
+        const lmInFlight = lastMessageReads.get(ctx.hub) ?? 0;
+        if (lmInFlight >= LASTMESSAGE_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: lref });
+        if (ctx.conversation === undefined) return send({ t: "error", code: "no_conversation", ref: lref });
+        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
+        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: lref });
+        lastMessageBy.set(lkey, ctx.now());
+        historyInFlight++;
+        lastMessageReads.set(ctx.hub, lmInFlight + 1);
+        const doneLast = (): void => {
+          historyInFlight--;
+          lastMessageReads.set(ctx.hub, Math.max(0, (lastMessageReads.get(ctx.hub) ?? 1) - 1));
+        };
+        void ctx.conversation.reader.lastMessage(path, ctx.conversation.root).then(
+          (r) => {
+            doneLast();
+            if (!r.ok) return send({ t: "error", code: "no_conversation", ref: lref }); // never any detail
+            send({
+              t: "pane.lastmessage",
+              session: m.session,
+              pane: m.pane,
+              text: r.text,
+              ...(r.at !== undefined ? { at: r.at } : {}),
+              truncated: r.truncated,
+            });
+          },
+          () => {
+            doneLast();
+            send({ t: "error", code: "failed", ref: lref }); // should not happen: the reader never rejects
+          },
+        );
+        return;
+      }
+      case "pane.thread": {
+        // team conversations [lc64]: the service owns parsing/caching; this handler limits
+        // and relays only. No side effects beyond the counters.
+        const tkey = `${m.session}\u0000${m.pane}`;
+        const tref = `thread:${m.session}/${m.pane}`;
+        for (const [k, at] of [...threadBy]) if (ctx.now() - at >= THREAD_COOLDOWN_MS) threadBy.delete(k);
+        const tlast = threadBy.get(tkey);
+        if (tlast !== undefined && ctx.now() - tlast < THREAD_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: tref });
+        if (ctx.conversation?.thread === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
+        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
+        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
+        threadBy.set(tkey, ctx.now());
+        const thread = ctx.conversation.thread;
+        const hit = thread.peek(path);
+        if (hit !== undefined) {
+          if (m.version !== undefined && m.version === hit.version) send(threadFrame(m.session, m.pane, { same: true, version: hit.version }));
+          else send(threadFrame(m.session, m.pane, { entries: hit.entries, more: hit.more, version: hit.version, used: hit.used, home: hit.home }));
+          return;
+        }
+        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: tref });
+        const thInFlight = threadReads.get(ctx.hub) ?? 0;
+        if (thInFlight >= THREAD_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: tref });
+        historyInFlight++;
+        threadReads.set(ctx.hub, thInFlight + 1);
+        const doneThread = (): void => {
+          historyInFlight--;
+          threadReads.set(ctx.hub, Math.max(0, (threadReads.get(ctx.hub) ?? 1) - 1));
+        };
+        void thread.get(path).then(
+          (r) => {
+            doneThread();
+            if (!r.ok) return send({ t: "error", code: "no_conversation", ref: tref }); // never any detail
+            if (m.version !== undefined && m.version === r.version) send(threadFrame(m.session, m.pane, { same: true, version: r.version }));
+            else send(threadFrame(m.session, m.pane, { entries: r.entries, more: r.more, version: r.version, used: r.used, home: r.home }));
+          },
+          () => {
+            doneThread();
+            send({ t: "error", code: "failed", ref: tref });
+          },
+        );
+        return;
+      }
+      case "pane.thread.page": {
+        // team conversations older messages [lc74]: the service reads/parses; this handler
+        // limits and relays only. No side effects beyond the counters.
+        const pkey = `${m.session}\u0000${m.pane}`;
+        const pref = `thread-page:${m.session}/${m.pane}`;
+        let pageBy = threadPageBy.get(ctx.hub);
+        if (pageBy === undefined) { pageBy = new Map(); threadPageBy.set(ctx.hub, pageBy); }
+        for (const [k, at] of [...pageBy]) if (ctx.now() - at >= THREAD_COOLDOWN_MS) pageBy.delete(k);
+        const plast = pageBy.get(pkey);
+        if (plast !== undefined && ctx.now() - plast < THREAD_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: pref });
+        if (ctx.conversation?.thread === undefined) return send({ t: "error", code: "no_conversation", ref: pref });
+        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
+        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: pref });
+        pageBy.set(pkey, ctx.now());
+        const thread = ctx.conversation.thread;
+        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: pref });
+        const pInFlight = threadReads.get(ctx.hub) ?? 0;
+        if (pInFlight >= THREAD_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: pref });
+        const pageInFlight = pageReads.get(ctx.hub) ?? 0;
+        if (pageInFlight >= PAGE_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: pref });
+        historyInFlight++;
+        threadReads.set(ctx.hub, pInFlight + 1);
+        pageReads.set(ctx.hub, pageInFlight + 1);
+        const donePage = (): void => {
+          historyInFlight--;
+          threadReads.set(ctx.hub, Math.max(0, (threadReads.get(ctx.hub) ?? 1) - 1));
+          pageReads.set(ctx.hub, Math.max(0, (pageReads.get(ctx.hub) ?? 1) - 1));
+        };
+        void thread.page(path, m.before, m.skip).then(
+          (r) => {
+            donePage();
+            if (!r.ok) return send({ t: "error", code: "no_conversation", ref: pref }); // never any detail
+            send(threadPageFrame(m.session, m.pane, m.before, { entries: r.entries, more: r.more }));
+          },
+          () => {
+            donePage();
+            send({ t: "error", code: "failed", ref: pref });
+          },
+        );
+        return;
+      }
+      case "team.messages": {
+        // team conversations feed [lc64]: the service owns scanning/merging; this handler
+        // limits and relays only. No side effects beyond the counters.
+        const fkey = m.session;
+        const fref = `feed:${m.session}`;
+        for (const [k, at] of [...feedBy]) if (ctx.now() - at >= FEED_COOLDOWN_MS) feedBy.delete(k);
+        const flast = feedBy.get(fkey);
+        if (flast !== undefined && ctx.now() - flast < FEED_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: fref });
+        if (ctx.conversation?.feed === undefined) return send({ t: "error", code: "no_conversation", ref: fref });
+        feedBy.set(fkey, ctx.now());
+        const feed = ctx.conversation.feed;
+        const hit = feed.peek(m.session);
+        if (hit !== undefined) {
+          if (m.version !== undefined && m.version === hit.version) send(feedFrame(m.session, { same: true, version: hit.version }));
+          else send(feedFrame(m.session, hit));
+          return;
+        }
+        const feedInFlight = feedReads.get(ctx.hub) ?? 0;
+        if (feedInFlight >= FEED_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: fref });
+        feedReads.set(ctx.hub, feedInFlight + 1);
+        const doneFeed = (): void => {
+          feedReads.set(ctx.hub, Math.max(0, (feedReads.get(ctx.hub) ?? 1) - 1));
+        };
+        void feed.get(m.session).then(
+          (r) => {
+            doneFeed();
+            if (r === undefined) return send({ t: "error", code: "no_conversation", ref: fref }); // never any detail
+            if (m.version !== undefined && m.version === r.version) send(feedFrame(m.session, { same: true, version: r.version }));
+            else send(feedFrame(m.session, r));
+          },
+          () => {
+            doneFeed();
+            send({ t: "error", code: "failed", ref: fref });
+          },
+        );
+        return;
+      }
+      case "team.activity": {
+        // recent activity [lc65]: the service owns scanning/folding; this handler limits and relays only.
+        const aref = `teamactivity:${m.session}`;
+        for (const [k, at] of [...activityBy]) if (ctx.now() - at >= ACTIVITY_COOLDOWN_MS) activityBy.delete(k);
+        const alast = activityBy.get(m.session);
+        if (alast !== undefined && ctx.now() - alast < ACTIVITY_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: aref });
+        if (ctx.conversation?.activity === undefined) return send({ t: "error", code: "no_conversation", ref: aref });
+        activityBy.set(m.session, ctx.now());
+        const activity = ctx.conversation.activity;
+        const hit = activity.peek(m.session);
+        if (hit !== undefined) {
+          if (m.version !== undefined && m.version === hit.version) send(activityFrame(m.session, { same: true, version: hit.version }));
+          else send(activityFrame(m.session, { items: hit.items, version: hit.version }));
+          return;
+        }
+        const aInFlight = activityReads.get(ctx.hub) ?? 0;
+        if (aInFlight >= ACTIVITY_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: aref });
+        activityReads.set(ctx.hub, aInFlight + 1);
+        const doneActivity = (): void => { activityReads.set(ctx.hub, Math.max(0, (activityReads.get(ctx.hub) ?? 1) - 1)); };
+        void activity.get(m.session).then(
+          (r) => {
+            doneActivity();
+            if (r === undefined) return send({ t: "error", code: "no_conversation", ref: aref });
+            if (m.version !== undefined && m.version === r.version) send(activityFrame(m.session, { same: true, version: r.version }));
+            else send(activityFrame(m.session, { items: r.items, version: r.version }));
+          },
+          () => { doneActivity(); send({ t: "error", code: "failed", ref: aref }); },
         );
         return;
       }
@@ -944,6 +1170,16 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && r.t === "budget.get") ref = "budget.get";
         // [lc59] queue.get is read-only, attributable by EXACT name (a queue.getx never remaps)
         else if (raw && typeof raw === "object" && r.t === "queue.get") ref = "queue.get";
+        // [lc61] pane.lastmessage is read-only, attributable by EXACT name (a pane.lastmessagex never remaps)
+        else if (raw && typeof raw === "object" && r.t === "pane.lastmessage") ref = "lastmessage";
+        // [lc64] pane.thread is read-only, attributable by EXACT name (a pane.threadx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "pane.thread") ref = "thread";
+        // [lc74] pane.thread.page is read-only, attributable by EXACT name (a pane.thread.pagex never remaps)
+        else if (raw && typeof raw === "object" && r.t === "pane.thread.page") ref = "thread-page";
+        // [lc64] team.messages is read-only, attributable by EXACT name (a team.messagesx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "team.messages") ref = "feed";
+        // [lc65] team.activity is read-only, attributable by EXACT name (a team.activityx never remaps)
+        else if (raw && typeof raw === "object" && r.t === "team.activity") ref = "teamactivity";
         // a malformed view (or anything else) stays bare: only push/settings/term are attributable
       } catch {
         /* not even JSON */
@@ -986,6 +1222,6 @@ export function runConnection(ws: WebSocket, ctx: {
   }, limits.stillValidMs);
   validTimer.unref();
 
-  send({ t: "list", sessions: hub.sessions() });
+  send({ t: "list", sessions: shown(hub.sessions()) });
   return { kill, sidEnded };
 }

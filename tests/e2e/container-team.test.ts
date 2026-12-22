@@ -211,7 +211,7 @@ test("row 1 the dialog: Team (small, 4 workers) + the container box -> the confi
   assert.deepEqual({ started: done.team?.started, failed: done.team?.failed }, { started: 4, failed: [] }, `done.team: ${JSON.stringify(done.team)}`);
   assert.match((await dlg.getByTestId("team-result").innerText()).replace(/\s+/g, " "), /Team started: 4 workers\./);
   await dlg.getByTestId("team-open").click();
-  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name1}/t/`), 30_000);
+  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name1}/room`, 30_000); // the team opens in its room [lc63 T6]
   await page.locator(`[data-testid="session-row"][data-session="${name1}"]`).waitFor();
   assert.equal(await page.locator(`[data-testid="session-row"][data-session="${name1}"] [data-testid="container-tag"]`).count(), 1, "the sidebar row carries the container tag");
 });

@@ -12,7 +12,7 @@ export const TEAM_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$/;
 // [lc51] the built-in allowlist (Global Constraints): pattern alone is not enough, a model id must be on this list
 // before it reaches an argv (the catalogue's own defaults are always allowed too)
 export const TEAM_ALLOWED_MODELS: readonly string[] = [
-  "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
+  "claude-bridge/claude-sonnet-5-6", "claude-bridge/claude-opus-5-6", "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
   "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
   "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214",
   "ollama-cloud/kimi-k3.1-pro",

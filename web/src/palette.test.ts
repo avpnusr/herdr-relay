@@ -1,154 +1,212 @@
-// The palettes are CSS blocks selected by data-palette on <html>. These tests parse app.css (the single source of truth) and hold the contrast rule
-// of docs/superpowers/specs/2026-12-03-settings-and-palettes-design.md: graphite and contrast pass everywhere, teal (today's look) has a listed set of exceptions.
+// The palettes are CSS blocks selected by data-palette on <html> [lc63 T0b]: light (the default look of the Team room), dark, contrast and auto (light, dark under prefers-color-scheme: dark).
+// ONE token set; the terminal tokens (--term-*, --ansi-*) are NOT part of it: they sit in the plain :root block, dark in every palette, with one override for contrast.
+// These tests parse the app CSS (cssSource() + the room's stylesheet) and hold the contrast rule: WCAG AA, 4.5 for text and 3.0 for UI (focus ring, state dots).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PALETTE_IDS, PALETTES } from "../../src/shared/settings.ts";
 import { blockOf, colorLiterals, contrast, stripComments } from "./colortest.ts";
+import { cssSource, roomCssSource } from "./csssource.ts";
 
-const css = stripComments(readFileSync(new URL("app.css", import.meta.url), "utf8"));
+const css = stripComments(cssSource());
+const roomCss = stripComments(roomCssSource());
 const block = (selector: string): Map<string, string> => blockOf(css, selector);
 
-const SELECTORS = { teal: ':root, [data-palette="teal"]', graphite: '[data-palette="graphite"]', contrast: '[data-palette="contrast"]' } as const;
+const SELECTORS = { light: ':root, [data-palette="light"], [data-palette="auto"]', dark: '[data-palette="dark"]', contrast: '[data-palette="contrast"]' } as const;
 type Id = keyof typeof SELECTORS;
 const IDS = Object.keys(SELECTORS) as Id[];
-const palette = (id: Id) => block(SELECTORS[id]);
 const plain = () => block(":root");
 
+/** `@media (prefers-color-scheme: dark) { [data-palette="auto"] { ... } }` : the nested block is indented, so blockOf (line-start selectors) does not see it. */
+const AUTO_MEDIA = /\n@media \(prefers-color-scheme: dark\)\s*{\s*\[data-palette="auto"\]\s*{([^}]*)}\s*}/;
+function declarations(body: string): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const d of body.split(";")) { const i = d.indexOf(":"); if (i > 0) m.set(d.slice(0, i).trim(), d.slice(i + 1).trim()); }
+  return m;
+}
+const autoDark = (): Map<string, string> => {
+  const body = AUTO_MEDIA.exec(css)?.[1];
+  assert.ok(body !== undefined, "the auto media block exists with exactly this shape");
+  return declarations(body);
+};
+const palette = (id: Id): Map<string, string> => block(SELECTORS[id]);
 const color = (id: Id, name: string): string => {
   const v = palette(id).get(name);
   assert.ok(v !== undefined, `${id} defines ${name}`);
   return v;
 };
+const isTerm = (n: string): boolean => /^--(?:term-|ansi-)/.test(n);
 
 test("contrast(): the WCAG formula (black on white is 21, equal colours are 1)", () => {
   assert.equal(Math.round(contrast("#000", "#fff")), 21);
   assert.equal(contrast("#123456", "#123456"), 1);
 });
 
-test("every palette block defines exactly the variables of the teal block, including the terminal tokens", () => {
-  const teal = [...palette("teal").keys()].sort();
-  for (const n of ["--ansi-0", "--ansi-15", "--term-cursor", "--term-cursor-accent", "--term-sel", "--backdrop", "--term-bg", "--term-fg", "--ctl", "--bg", "--accent"]) assert.ok(teal.includes(n), n);
-  assert.equal(teal.filter((n) => /^--ansi-\d+$/.test(n)).length, 16);
-  for (const id of ["graphite", "contrast"] as const) assert.deepEqual([...palette(id).keys()].sort(), teal, id);
+test("light, dark, contrast and the auto media block define exactly the same variables, and none of them is a terminal token", () => {
+  const light = [...palette("light").keys()].sort();
+  for (const n of ["color-scheme", "--bg", "--surface", "--surface-2", "--fg", "--muted", "--faint", "--line", "--accent", "--on-accent", "--accent-bg", "--danger", "--ok", "--warn", "--ctl",
+    "--backdrop", "--shadow-1", "--shadow-card", "--chip-ok-bg", "--chip-pause-fg", "--tint-milo", "--tint-rose"]) assert.ok(light.includes(n), n);
+  for (const id of ["dark", "contrast"] as const) assert.deepEqual([...palette(id).keys()].sort(), light, id);
+  assert.deepEqual([...autoDark().keys()].sort(), light, "auto (dark)");
+  assert.deepEqual(light.filter(isTerm), []);
+  assert.equal(light.filter((n) => n.startsWith("--tint-")).length, 15, "one tint per persona and spare");
 });
 
-test("the plain :root keeps the non-colour tokens and no palette colour", () => {
+test("color-scheme per palette: light, dark, dark; auto is `light dark` and its dark block says dark; the room sets none of its own", () => {
+  assert.equal(color("light", "color-scheme"), "light");
+  assert.equal(color("dark", "color-scheme"), "dark");
+  assert.equal(color("contrast", "color-scheme"), "dark");
+  assert.equal(blockOf(css, '[data-palette="auto"]').get("color-scheme"), "light dark");
+  assert.equal(autoDark().get("color-scheme"), "dark");
+  assert.doesNotMatch(plain().get("color-scheme") ?? "", /./, "the plain :root block sets no color-scheme: the palette decides");
+  assert.doesNotMatch(roomCss, /color-scheme\s*:/);
+});
+
+test("the auto media block equals the dark block, value for value (no light-dark(): the block is written twice and held equal here)", () => {
+  assert.deepEqual([...autoDark()], [...palette("dark")]);
+  assert.doesNotMatch(css + roomCss, /light-dark\(/);
+});
+
+test("the cascade: light, then auto, then the media block, then dark, then contrast; a preview element can carry any of them", () => {
+  const at = (s: string): number => css.indexOf(s);
+  const order = [at(SELECTORS.light), at('\n[data-palette="auto"] {'), css.search(AUTO_MEDIA), at(SELECTORS.dark), at(SELECTORS.contrast)];
+  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), order.join(","));
+  assert.ok(palette("light").size > 60);
+});
+
+test("the terminal tokens live in the plain :root block (dark in every palette), contrast overrides them, and no palette block holds one", () => {
   const p = plain();
-  for (const n of ["--sidebar-w", "--tap", "--row-h", "--shadow-1", "--shadow-2", "--font-mono", "--radius", "--space-1", "--fs-md"]) assert.ok(p.has(n), n);
-  assert.ok(!p.has("--bg"));
-  assert.match(css, /(?:^|\n):root\s*{[^}]*color-scheme:\s*dark/);
-  for (const n of palette("teal").keys()) assert.ok(!p.has(n), `${n} belongs to the palette blocks`);
+  for (const n of ["--term-bg", "--term-fg", "--term-muted", "--term-cursor", "--term-cursor-accent", "--term-sel", "--term-match", "--term-match-active"]) assert.ok(p.has(n), n);
+  assert.equal([...p.keys()].filter((n) => /^--ansi-\d+$/.test(n)).length, 16);
+  const over = blockOf(css, ':root[data-palette="contrast"]');
+  assert.deepEqual([...over.keys()].sort(), [...p.keys()].filter(isTerm).sort(), "the contrast override has the same terminal keys");
+  for (const id of IDS) assert.deepEqual([...palette(id).keys()].filter(isTerm), [], id);
+  assert.equal(p.get("--term-bg"), "#101319");
+  assert.equal(over.get("--term-bg"), "#000000");
+});
+
+test("the plain :root keeps the non-colour tokens and no palette colour (shadows are colours: they live in the palette blocks)", () => {
+  const p = plain();
+  for (const n of ["--sidebar-w", "--tap", "--row-h", "--font-ui", "--font-mono", "--radius", "--radius-card", "--radius-hero", "--radius-ctl", "--space-1", "--fs-md", "--ease"]) assert.ok(p.has(n), n);
+  assert.ok(!p.has("--bg") && !p.has("--shadow-1"));
+  for (const n of palette("light").keys()) assert.ok(!p.has(n), `${n} belongs to the palette blocks`);
+  assert.match(p.get("--font-ui") ?? "", /system-ui[^;]*sans-serif$/);
+  assert.doesNotMatch(p.get("--font-ui") ?? "", /mono/i, "the UI font is sans");
 });
 
 test("colorLiterals finds every kind of colour literal and ignores variables, transparent, currentColor and color-mix over variables", () => {
   assert.deepEqual(colorLiterals("a { color: #fff; background: rgb(1 2 3); border-color: oklch(0.5 0.1 20); outline: 1px solid red; fill: hwb(1 2% 3%); }"), ["#fff", "rgb(", "oklch(", "hwb(", "red"]);
   assert.deepEqual(colorLiterals("a { color: var(--fg); background: transparent; border-color: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-wait) 38%, transparent); }"), []);
   assert.deepEqual(colorLiterals(".red-box { color: var(--red); } .grid .black { margin: 0; }"), []);
+  // lc69-t3: a url() is a path, not a colour (the avatar folders teal/coral/lime/indigo), but a real colour next to it or a hex inside it still counts
+  assert.deepEqual(colorLiterals("a { mask-image: url(/avatars/teal/indicator.webp); -webkit-mask-image: url(/avatars/coral/indicator.webp); }"), []);
+  assert.deepEqual(colorLiterals("a { color: teal; } b { background: red url(/avatars/lime/x.webp); } c { background: url(/x/#fff.png); }"), ["#fff", "teal", "red"]);
 });
 
-test("no colour literal outside the palette blocks except --shadow-* (variables, transparent, currentColor and color-mix over variables only)", () => {
-  let rest = css;
-  for (const id of IDS) rest = rest.replace(new RegExp(`(?:^|\\n)${SELECTORS[id].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*{[^}]*}`), "\n");
-  const noShadow = rest.replace(/--shadow-\d\s*:[^;]*;/g, "");
-  assert.deepEqual(colorLiterals(noShadow), []);
-});
-
-test("the palettes select on an attribute of any element (a preview can carry its own palette); graphite and contrast come after teal in the cascade", () => {
-  assert.match(css, /\[data-palette="graphite"\]\s*{/);
-  assert.ok(css.indexOf(SELECTORS.teal) < css.indexOf(SELECTORS.graphite) && css.indexOf(SELECTORS.graphite) < css.indexOf(SELECTORS.contrast));
-});
-
-const TEXT = ["--fg", "--muted", "--accent", "--danger"];
-const BACKS = ["--bg", "--surface", "--surface-2", "--field", "--hover", "--accent-bg", "--sel", "--banner-bg", "--st-wait-bg", "--st-run-bg", "--st-idle-bg", "--st-end-bg"];
-const PAIRS: [string, string][] = [
-  ["--on-accent", "--accent"], ["--on-sel", "--sel"], ["--on-danger", "--danger-bg"], ["--banner-fg", "--banner-bg"],
-  ["--st-wait", "--st-wait-bg"], ["--st-run", "--st-run-bg"], ["--st-idle", "--st-idle-bg"], ["--st-end", "--st-end-bg"],
-  ["--st-wait", "--bg"], ["--st-run", "--bg"], ["--st-idle", "--bg"], ["--st-done", "--bg"], ["--ctl", "--bg"],
-];
-const allPairs = (): [string, string][] => [...TEXT.flatMap((t) => BACKS.map((b): [string, string] => [t, b])), ...PAIRS];
-
-for (const id of ["graphite", "contrast"] as const) {
-  test(`${id}: every text token on every background token, and every paired token, is at least 4.5 : 1`, () => {
-    const low = allPairs().map(([t, b]) => [t, b, contrast(color(id, t), color(id, b))] as const).filter(([, , r]) => r < 4.5);
-    assert.deepEqual(low.map(([t, b, r]) => `${t} on ${b}: ${r.toFixed(2)}`), []);
-  });
-
-  test(`${id}: ANSI 1-7 and 9-15 are at least 4.5 : 1 on the terminal background, bright black (8) at least 2.5 : 1`, () => {
-    const bg = color(id, "--term-bg");
-    for (let i = 1; i < 16; i++) {
-      const r = contrast(color(id, `--ansi-${i}`), bg);
-      assert.ok(r >= (i === 8 ? 2.5 : 4.5), `--ansi-${i} on --term-bg is ${r.toFixed(2)}`);
-    }
-    assert.ok(contrast(color(id, "--term-fg"), bg) >= 4.5);
-    assert.ok(contrast(color(id, "--term-cursor"), bg) >= 3);
-  });
+/** All CSS (the app files and the room's) with the palette blocks and the terminal tokens taken out. */
+function withoutPalettes(text: string): string {
+  let rest = text.replace(AUTO_MEDIA, "\n");
+  for (const sel of [...Object.values(SELECTORS), '[data-palette="auto"]', ':root[data-palette="contrast"]']) rest = rest.replace(new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*{[^}]*}`), "\n");
+  return rest.replace(/--(?:term|ansi)-[\w-]+\s*:[^;]*;/g, "");
 }
 
-// Teal is today's look and is not retuned: the failures below are known and the ONLY allowed ones, so a new failure still shows.
-const TEAL_EXCEPTIONS = new Set(["--hover", "--accent-bg", "--sel", "--banner-bg", "--st-wait-bg", "--st-run-bg", "--st-idle-bg", "--st-end-bg"].map((b) => `--muted on ${b}`));
-
-test("teal: --fg and --accent pass everywhere; the only failures are the listed --muted on tinted backgrounds", () => {
-  const failing = allPairs().filter(([t, b]) => contrast(color("teal", t), color("teal", b)) < 4.5).map(([t, b]) => `${t} on ${b}`);
-  assert.deepEqual(failing.filter((f) => !TEAL_EXCEPTIONS.has(f)), []);
-  for (const e of TEAL_EXCEPTIONS) assert.ok(failing.includes(e), `${e} is listed but passes: shorten the exception list`);
-  assert.ok(!failing.some((f) => f.startsWith("--fg ") || f.startsWith("--accent ")));
-});
-
-test("teal's terminal colours are exactly xterm's own defaults (teal changes nothing), the legacy ANSI table is exempt from the contrast rule", () => {
-  const xterm = ["#2e3436", "#cc0000", "#4e9a06", "#c4a000", "#3465a4", "#75507b", "#06989a", "#d3d7cf", "#555753", "#ef2929", "#8ae234", "#fce94f", "#729fcf", "#ad7fa8", "#34e2e2", "#eeeeec"];
-  assert.deepEqual(xterm.map((_, i) => color("teal", `--ansi-${i}`).toLowerCase()), xterm);
-  assert.equal(color("teal", "--term-cursor"), "#ffffff");
-  assert.equal(color("teal", "--term-cursor-accent"), "#000000");
-  assert.equal(color("teal", "--term-sel"), "rgba(255, 255, 255, 0.3)");
-});
-
-test("the status-bar colour of each palette is its --bg (what the server renders into the theme-color meta)", () => {
-  assert.deepEqual(IDS, [...PALETTE_IDS]);
-  for (const id of IDS) assert.equal(color(id, "--bg").toLowerCase(), PALETTES[id].statusBar, id);
-});
-
-test("specific tuned values: graphite --muted #9aa5b1, contrast --danger #ff8f8f, cursor accents, scrims", () => {
-  assert.equal(color("graphite", "--muted"), "#9aa5b1");
-  assert.equal(color("contrast", "--danger"), "#ff8f8f");
-  assert.equal(color("graphite", "--term-cursor-accent"), "#111315");
-  assert.equal(color("contrast", "--term-cursor-accent"), "#000000");
-  assert.equal(color("graphite", "--term-cursor"), "#6cb6ff");
-  assert.equal(color("contrast", "--term-cursor"), "#ffd400");
-  for (const id of ["graphite", "contrast"] as const) assert.equal(color(id, "--backdrop"), "rgba(0, 0, 0, 0.7)");
+test("no colour literal in ANY css (the app files and room/room.css) outside the palette blocks and the terminal tokens", () => {
+  assert.deepEqual(colorLiterals(withoutPalettes(css)), []);
+  assert.deepEqual(colorLiterals(withoutPalettes(roomCss)), []);
+  assert.ok(roomCss.length > 5000, "the room stylesheet was read");
 });
 
 test("the three palettes really differ (a preview element with its own data-palette shows a different --bg)", () => {
   assert.equal(new Set(IDS.map((id) => color(id, "--bg"))).size, 3);
   assert.equal(new Set(IDS.map((id) => color(id, "--accent"))).size, 3);
+  assert.equal(color("light", "--bg"), "#FFFCFA", "light is the room's page colour");
 });
 
-// Every token of every block against the exact values of the spec (lines 33-35): a value cannot drift to another colour that still passes contrast.
-const hex = (v: string) => (/^#[0-9a-f]{3}$/i.test(v) ? `#${[...v.slice(1)].map((c) => c + c).join("")}` : v).toLowerCase();
-const tokens = (list: string): Record<string, string> => Object.fromEntries([...list.matchAll(/(--[\w-]+)\s+(#[0-9a-fA-F]{3,6})/g)].map((m) => [m[1], hex(m[2])]));
-const ansiOf = (list: string): Record<string, string> => Object.fromEntries(list.trim().split(/\s+/).map((c, i) => [`--ansi-${i}`, hex(c)]));
-const actual = (id: Id): Record<string, string> => Object.fromEntries([...palette(id)].map(([k, v]) => [k, hex(v)]));
+const TEXT = ["--fg", "--muted", "--accent", "--danger"];
+const BACKS = ["--bg", "--surface", "--surface-2", "--field", "--hover", "--side-bg", "--accent-bg", "--sel", "--banner-bg", "--st-wait-bg", "--st-run-bg", "--st-idle-bg", "--st-end-bg"];
+const PAIRS: [string, string][] = [
+  ["--on-accent", "--accent"], ["--on-sel", "--sel"], ["--on-danger", "--danger-bg"], ["--banner-fg", "--banner-bg"],
+  ["--st-wait", "--st-wait-bg"], ["--st-run", "--st-run-bg"], ["--st-idle", "--st-idle-bg"], ["--st-end", "--st-end-bg"],
+  ["--st-wait", "--bg"], ["--st-run", "--bg"], ["--st-idle", "--bg"], ["--st-done", "--bg"], ["--ctl", "--bg"],
+  ["--accent-strong", "--accent-bg"], ["--fg", "--tint-milo"], ["--muted", "--tint-milo"],
+  ...["ok", "input", "idle", "pause"].map((s): [string, string] => [`--chip-${s}-fg`, `--chip-${s}-bg`]),
+];
+const allPairs = (): [string, string][] => [...TEXT.flatMap((t) => BACKS.map((b): [string, string] => [t, b])), ...PAIRS];
+// UI parts (not text): the focus ring on both surfaces, the state dots, the control frame. 3.0.
+const UI: [string, string][] = [["--accent", "--bg"], ["--accent", "--surface"], ["--accent", "--field"], ["--ok", "--surface"], ["--ok", "--bg"], ["--warn", "--surface"], ["--warn", "--bg"], ["--ctl", "--surface"]];
 
-const GRAPHITE: Record<string, string> = {
-  ...tokens("--bg #111315 --surface #181b1e --surface-2 #1f2327 --field #0d0f10 --hover #262b30 --fg #e3e6ea --muted #9aa5b1 --line #2a2f35 --line-strong #4a525b --accent #6cb6ff --on-accent #06182a --accent-bg #17314d --sel #283a52 --on-sel #eef3f8 --danger #ff8f8f --danger-bg #b32f2f --on-danger #fff --banner-bg #3a2c0a --banner-fg #ffd27a --st-wait #f5a524 --st-wait-bg #3a2d12 --st-run #6cb6ff --st-run-bg #16304d --st-idle #9aa4ad --st-idle-bg #23282d --st-done #56d38f --st-end #56d38f --st-end-bg #143626 --term-bg #111315 --term-fg #e3e6ea --ctl #e879f9"),
-  ...ansiOf("#22262a #ff6b6b #56d38f #f2c94c #6cb6ff #d28bf2 #4fd1c5 #e3e6ea #555d66 #ff8f8f #7be6aa #ffe07a #9bcfff #e3adff #7fe4da #ffffff"),
-  "--term-cursor": "#6cb6ff", "--term-cursor-accent": "#111315", "--term-sel": "rgba(108, 182, 255, 0.35)", "--backdrop": "rgba(0, 0, 0, 0.7)",
-};
-const CONTRAST: Record<string, string> = {
-  ...tokens("--bg #000 --surface #0a0a0a --surface-2 #141414 --field #000 --hover #222 --fg #fff --muted #c9c9c9 --line #6a6a6a --line-strong #fff --accent #ffd400 --on-accent #000 --accent-bg #3a3000 --sel #003a7a --on-sel #fff --danger #ff8f8f --danger-bg #d00000 --on-danger #fff --banner-bg #4a3b00 --banner-fg #ffe680 --st-wait #ffb000 --st-wait-bg #4a3200 --st-run #4dc3ff --st-run-bg #00324d --st-idle #d0d0d0 --st-idle-bg #262626 --st-done #4dff9a --st-end #4dff9a --st-end-bg #00381d --term-bg #000 --term-fg #fff --ctl #ff5cff"),
-  ...ansiOf("#000000 #ff5555 #55ff55 #ffff55 #6aa5ff #ff77ff #55ffff #ffffff #8a8a8a #ff8080 #80ff80 #ffff80 #99c2ff #ff9fff #80ffff #ffffff"),
-  "--term-cursor": "#ffd400", "--term-cursor-accent": "#000000", "--term-sel": "rgba(77, 195, 255, 0.45)", "--backdrop": "rgba(0, 0, 0, 0.7)",
-};
-const TEAL_NEW: Record<string, string> = {
-  ...ansiOf("#2e3436 #cc0000 #4e9a06 #c4a000 #3465a4 #75507b #06989a #d3d7cf #555753 #ef2929 #8ae234 #fce94f #729fcf #ad7fa8 #34e2e2 #eeeeec"),
-  "--term-cursor": "#ffffff", "--term-cursor-accent": "#000000", "--term-sel": "rgba(255, 255, 255, 0.3)", "--backdrop": "rgba(3, 9, 12, 0.7)", "--ctl": "#e879f9",
-};
+for (const id of IDS) {
+  test(`${id}: every text token on every background token, and every paired token (chips included), is at least 4.5 : 1`, () => {
+    const low = allPairs().map(([t, b]) => [t, b, contrast(color(id, t), color(id, b))] as const).filter(([, , r]) => r < 4.5);
+    assert.deepEqual(low.map(([t, b, r]) => `${t} on ${b}: ${r.toFixed(2)}`), []);
+  });
 
-test("graphite: every token equals the spec's table", () => assert.deepEqual(actual("graphite"), GRAPHITE));
-test("contrast: every token equals the spec's table", () => assert.deepEqual(actual("contrast"), CONTRAST));
-test("teal: the new tokens (terminal colours, cursor, selection, scrim, --ctl) equal the spec's values", () => {
-  const a = actual("teal");
-  assert.deepEqual(Object.fromEntries(Object.keys(TEAL_NEW).map((k) => [k, a[k]])), TEAL_NEW);
+  test(`${id}: the focus ring, the state dots and the control frame are at least 3.0 : 1 on the surfaces they sit on`, () => {
+    const low = UI.map(([t, b]) => [t, b, contrast(color(id, t), color(id, b))] as const).filter(([, , r]) => r < 3);
+    assert.deepEqual(low.map(([t, b, r]) => `${t} on ${b}: ${r.toFixed(2)}`), []);
+  });
+
+  test(`${id}: every persona tint carries --fg and --muted at 4.5 : 1`, () => {
+    for (const [n] of [...palette(id)].filter(([k]) => k.startsWith("--tint-"))) {
+      assert.ok(contrast(color(id, "--fg"), color(id, n)) >= 4.5, `--fg on ${n}`);
+      assert.ok(contrast(color(id, "--muted"), color(id, n)) >= 4.5, `--muted on ${n}`);
+    }
+  });
+}
+
+test("terminals: the fixed ANSI table, the foreground and the cursor read on the terminal background in every palette; the search highlight keeps the text readable and shows against the background", () => {
+  const fixed = plain();
+  const over = blockOf(css, ':root[data-palette="contrast"]');
+  for (const [name, t] of [["fixed", fixed], ["contrast", over]] as const) {
+    const bg = t.get("--term-bg") as string;
+    for (let i = 1; i < 16; i++) {
+      const r = contrast(t.get(`--ansi-${i}`) as string, bg);
+      assert.ok(r >= (i === 8 ? 2.5 : 4.5), `${name} --ansi-${i} on --term-bg is ${r.toFixed(2)}`);
+    }
+    assert.ok(contrast(t.get("--term-fg") as string, bg) >= 4.5, `${name} fg`);
+    assert.ok(contrast(t.get("--term-muted") as string, bg) >= 4.5, `${name} muted`);
+    assert.ok(contrast(t.get("--term-cursor") as string, bg) >= 3, `${name} cursor`);
+    for (const m of ["--term-match", "--term-match-active"]) {
+      const v = t.get(m) as string;
+      assert.ok(contrast(t.get("--term-fg") as string, v) >= 4.5, `${name} ${m}: the text stays readable on the highlight`);
+      assert.ok(contrast(v, bg) >= 3, `${name} ${m} shows against the background`);
+      assert.match(v, /^#[0-9A-Fa-f]{6}$/, `${m} is #RRGGBB (the search add-on takes nothing else)`);
+    }
+  }
+});
+
+test("the status-bar colour of each palette is its --bg (what the server renders into the theme-color meta); auto is the light one, with the dark one for the dark meta", () => {
+  assert.deepEqual([...PALETTE_IDS].sort(), ["auto", "contrast", "dark", "light"]);
+  for (const id of IDS) assert.equal(color(id, "--bg").toLowerCase(), PALETTES[id].statusBar.toLowerCase(), id);
+  assert.equal(PALETTES.auto.statusBar.toLowerCase(), color("light", "--bg").toLowerCase());
+  assert.equal(PALETTES.auto.statusBarDark?.toLowerCase(), color("dark", "--bg").toLowerCase());
+});
+
+test("terminal wiring: termTheme reads only --term-* and --ansi-* (never a page token); the search decorations read --term-match and --term-match-active", () => {
+  const term = readFileSync(new URL("term.ts", import.meta.url), "utf8");
+  const fn = term.slice(term.indexOf("export function termTheme"), term.indexOf("/** Cols/rows the container would hold"));
+  assert.ok(fn.length > 200);
+  const reads = [...fn.matchAll(/["'`](--[\w-]+(?:\$\{[^}]*\})?[\w-]*)["'`]/g)].map((m) => m[1]);
+  assert.ok(reads.length >= 6, reads.join(","));
+  assert.deepEqual(reads.filter((n) => !/^--(?:term-|ansi-)/.test(n)), []);
+  const hist = readFileSync(new URL("ScrollHistory.tsx", import.meta.url), "utf8");
+  assert.match(hist, /matchBackground:\s*hex\("--term-match"\)/);
+  assert.match(hist, /activeMatchBackground:\s*hex\("--term-match-active"\)/);
+  assert.doesNotMatch(hist, /hex\("--(?:accent|accent-bg|bg|surface)/);
+});
+
+test("the terminal frame and the history overlay are dark in every palette (color-scheme: dark), the gap between cells is the terminal surface", () => {
+  assert.match(css, /\.term-frame,\s*\.scroll-overlay\s*{[^}]*color-scheme:\s*dark/);
+  assert.match(css, /(?:^|\n)\.main\s*{[^}]*background:\s*var\(--term-bg\)/);
+  assert.match(css, /\.frame-hint\s*{[^}]*color:\s*var\(--term-muted\)/);
+});
+
+test("the background presets are built from the terminal tokens, not from the page's", () => {
+  const presets = css.split("\n").filter((l) => /^\[data-bgp="\d"\]/.test(l));
+  assert.equal(presets.length, 4);
+  for (const l of presets) assert.doesNotMatch(l, /var\(--(?:accent|fg|bg|surface)(?![\w-])/, l.slice(0, 40));
+  const raw = cssSource(); // the end marker is a comment: look in the raw text
+  assert.doesNotMatch(raw.slice(raw.indexOf(".main[data-bg] {"), raw.indexOf("/* end backgrounds */")), /var\(--(?:bg|surface|fg|accent)(?![\w-])/);
 });
 
 test("wiring pin: every terminal re-themes on a palette change (subscribed in its creation effect, released in the cleanup, style read once per change)", () => {
@@ -161,3 +219,69 @@ test("wiring pin: every terminal re-themes on a palette change (subscribed in it
   assert.ok(off > cleanup && src.indexOf("made.dispose();", cleanup) > off, "released in the effect's cleanup before the terminal is disposed");
   assert.match(src.slice(sub, cleanup), /const cs = getComputedStyle\(document\.documentElement\);[^\n]*options\.theme = termTheme\(/);
 });
+
+// lc67-c1-t1: the Team Room 2.0 token layer (colours in the palette blocks, scales in the plain :root) and the retuned dark/light palettes.
+const STATUS = ["work", "done", "idle", "attn", "err", "pause"];
+const NEW_COLOURS = [...STATUS, ...STATUS.map((s) => `${s}-bg`), "attn-strong", "attn-line", "on-attn", "accent-fg", "task-blue", "task-lav", "task-mint", "halo-work", "halo-attn", "live"].map((n) => `--${n}`);
+
+test("the 2.0 colour tokens (status language, accent-fg, task surfaces, halos) exist in light, dark, contrast and the auto media block", () => {
+  for (const n of NEW_COLOURS) {
+    for (const id of IDS) assert.ok(palette(id).has(n), `${id} defines ${n}`);
+    assert.ok(autoDark().has(n), `auto (dark) defines ${n}`);
+  }
+});
+
+test("the 2.0 scales sit in the plain :root: space 7..12, radii 1..3, type 2xl/3xl, durations 1..3; the old scales stay", () => {
+  const p = plain();
+  for (let i = 1; i <= 12; i++) assert.ok(p.has(`--space-${i}`), `--space-${i}`);
+  for (const n of ["--r-1", "--r-2", "--r-3", "--fs-2xl", "--fs-3xl", "--dur-1", "--dur-2", "--dur-3", "--fs-xs", "--fs-xl", "--radius-card", "--tap"]) assert.ok(p.has(n), n);
+  assert.deepEqual(["--r-1", "--r-2", "--r-3"].map((n) => p.get(n)), ["12px", "16px", "22px"]);
+  assert.deepEqual(["--dur-1", "--dur-2", "--dur-3"].map((n) => p.get(n)), ["150ms", "220ms", "300ms"]);
+  assert.match(p.get("--fs-2xl") ?? "", /rem$/);
+  assert.match(p.get("--fs-3xl") ?? "", /rem$/);
+  const px = (n: string) => parseInt(p.get(n) ?? "", 10);
+  for (let i = 2; i <= 12; i++) assert.ok(px(`--space-${i}`) > px(`--space-${i - 1}`), `--space-${i} grows`);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*{\s*\*\s*{[^}]*transition:\s*none\s*!important/, "reduced motion switches every transition off, the --dur-* ones included");
+});
+
+test("the retuned palettes: dark ground #101114 (auto copy too), light ground #FFFCFA, accent #1234ED on light and #8998FF on dark with the right ink", () => {
+  assert.equal(color("dark", "--bg"), "#101114");
+  assert.equal(autoDark().get("--bg"), "#101114");
+  assert.equal(color("light", "--bg"), "#FFFCFA");
+  assert.equal(color("light", "--accent"), "#1234ED");
+  assert.equal(color("dark", "--accent"), "#8998FF");
+  assert.equal(autoDark().get("--accent"), "#8998FF");
+  assert.equal(color("dark", "--on-accent"), "#101114");
+  assert.equal(color("light", "--on-accent"), "#FFFFFF");
+  assert.equal(color("contrast", "--bg"), "#000000", "contrast is unchanged");
+  assert.equal(color("contrast", "--accent"), "#FFD400");
+});
+
+for (const id of IDS) {
+  test(`${id}: the 2.0 status tokens carry their text on their own soft surface, the page and the cards at 4.5 : 1; ink on the strong fills; the dot is 3.0 : 1`, () => {
+    const low: string[] = [];
+    const need = (t: string, b: string, min: number) => { const r = contrast(color(id, t), color(id, b)); if (r < min) low.push(`${t} on ${b}: ${r.toFixed(2)}`); };
+    for (const s of STATUS) for (const b of [`--${s}-bg`, "--bg", "--surface"]) need(`--${s}`, b, 4.5);
+    need("--on-attn", "--attn-strong", 4.5);
+    need("--attn", "--attn-bg", 4.5);
+    need("--accent-fg", "--accent-bg", 4.5);
+    need("--accent-fg", "--bg", 4.5);
+    for (const t of ["task-blue", "task-lav", "task-mint"]) { need("--fg", `--${t}`, 4.5); need("--muted", `--${t}`, 4.5); }
+    need("--live", "--bg", 3);
+    need("--attn-strong", "--bg", 1.5); // a fill, not text: it only has to be a visible shape
+    assert.deepEqual(low, []);
+  });
+}
+
+// lc76-p0: provider accents (design E). A logo or a usage ring in this colour is a UI part: 3.0 on the page and on the cards.
+const PROVIDERS = ["claude", "ollama", "radius", "openai"];
+for (const id of IDS) {
+  test(`${id}: every provider accent exists and is at least 3.0 : 1 on --bg and --surface`, () => {
+    const low: string[] = [];
+    for (const p of PROVIDERS) for (const b of ["--bg", "--surface"]) {
+      const r = contrast(color(id, `--prov-${p}`), color(id, b));
+      if (r < 3) low.push(`--prov-${p} on ${b}: ${r.toFixed(2)}`);
+    }
+    assert.deepEqual(low, []);
+  });
+}

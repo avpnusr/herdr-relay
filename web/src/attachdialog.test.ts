@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { clampSel } from "./attach.ts";
 import { colorLiterals, stripComments } from "./colortest.ts";
+import { cssSource } from "./csssource.ts";
 
 const dialog = readFileSync(new URL("ReplyDialog.tsx", import.meta.url), "utf8");
-const rawCss = readFileSync(new URL("app.css", import.meta.url), "utf8");
+const rawCss = cssSource();
 const block = stripComments(rawCss.slice(rawCss.indexOf("/* attach picture"), rawCss.indexOf("/* end attach picture */")));
 
 test("clampSel: a valid caret is unchanged; one past the text is clamped to its length; undefined stays undefined; end is never below start", () => {
@@ -22,7 +23,7 @@ test("clampSel: a valid caret is unchanged; one past the text is clamped to its 
 test("source: the label wraps the file input, accepts image/*, the input is disabled from the view and cleared after every pick; no style=, no innerHTML", () => {
   assert.match(dialog, /<label class="attach-pick" data-testid="attach-pick" aria-disabled=\{att\.pickDisabled \? "true" : undefined\}>\s*<span>Attach picture<\/span>\s*<input\s+type="file" accept="image\/\*" class="attach-input" data-testid="attach-input" disabled=\{att\.pickDisabled\}/);
   assert.match(dialog, /input\.value = ""; if \(f !== undefined\) startAttach\(session, pane, f\);/);
-  assert.doesNotMatch(dialog, /tabindex/i, "the input stays reachable by Tab");
+  assert.doesNotMatch(dialog, /<input[^>]*tabindex/i, "the input stays reachable by Tab"); // the last-message scroll regions [lc61] are focusable on purpose, the file input must not carry a tabindex
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
 });
 

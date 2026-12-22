@@ -80,7 +80,7 @@ export function ScrollHistory({ session, pane, instance, font, openLink, onClose
       const q = queryRef.current;
       searched.current = q;
       if (q === "") { search.clearDecorations(); t.clearSelection(); setCount(undefined); return; }
-      const o = { caseSensitive: false, incremental, decorations: { matchBackground: hex("--accent-bg"), activeMatchBackground: hex("--accent"), matchOverviewRuler: hex("--accent"), activeMatchColorOverviewRuler: hex("--accent") } };
+      const o = { caseSensitive: false, incremental, decorations: { matchBackground: hex("--term-match"), activeMatchBackground: hex("--term-match-active"), matchOverviewRuler: hex("--term-match-active"), activeMatchColorOverviewRuler: hex("--term-match-active") } };
       if (!(dir === "next" ? search.findNext(q, o) : search.findPrevious(q, o))) setCount({ resultIndex: -1, resultCount: 0 });
     };
     const fit = () => { // whole cells of the live font, measured from the rendered terminal like the live fit does

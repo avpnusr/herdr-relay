@@ -133,6 +133,8 @@ export function planRestore(payload: Payload, o: { configDir: string; home: stri
   // under homeReal) and must pass both path checks
   // a crafted config must not make restore replace the Claude credentials (secrev)
   const claudeFiles = [cfg.claudeCredentialsFile, cfg.containers?.credentials.claudeTokenFile].filter((x): x is string => x !== undefined);
+  // [lc68] a crafted config must not make restore replace the OpenAI auth file either
+  const openaiFiles = [cfg.openaiAuthFile].filter((x): x is string => x !== undefined);
   const planKey = (rel: string, configuredPath: string | undefined, data: Buffer): void => {
     if (configuredPath === undefined) {
       refused.push(`${rel}: not set in config.json`);
@@ -156,6 +158,10 @@ export function planRestore(payload: Payload, o: { configDir: string; home: stri
     const tReal = real(mapped);
     if (claudeFiles.some((f) => tReal === real(mapHome(f)))) {
       refused.push(`${rel}: names a Claude credentials file`);
+      return;
+    }
+    if (openaiFiles.some((f) => tReal === real(mapHome(f)))) {
+      refused.push(`${rel}: names the OpenAI auth file`);
       return;
     }
     const deny = keyTargetProblem(mapped, homeReal, keyAllowUnder);

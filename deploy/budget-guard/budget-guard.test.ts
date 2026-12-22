@@ -94,7 +94,7 @@ const mkCtx = (hasUI = true): Ui => {
   return { calls, ctx, ctrl };
 };
 const sleepsOfRig = (r: Rig): number[] => r.sleeps;
-const TEXT = "budget: paused (herdr-webui) - open Settings > Quota to continue";
+const TEXT = "budget: paused (herdr-webui) - open Usage & budget to continue";
 
 test("session_start appends the marker with the env name", () => {
   const { opts } = rig();

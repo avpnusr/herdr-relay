@@ -248,7 +248,7 @@ test("switch off: no delivery and NO marking; turning it on delivers once, an un
   assert.deepEqual(r.delivered, []);
   r.setSettings({ ...DEFAULT_SETTINGS, usageAlert: { on: true } });
   assert.deepEqual(r.delivered, [["claude5h", 95]]);
-  r.setSettings({ ...DEFAULT_SETTINGS, usageAlert: { on: true }, palette: "graphite" });
+  r.setSettings({ ...DEFAULT_SETTINGS, usageAlert: { on: true }, palette: "light" });
   assert.equal(r.delivered.length, 1);
   r.setSettings({ ...DEFAULT_SETTINGS, usageAlert: { on: false } });
   r.setSettings({ ...DEFAULT_SETTINGS, usageAlert: { on: true } });

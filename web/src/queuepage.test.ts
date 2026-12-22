@@ -1,9 +1,8 @@
-// [lc59 F3] The queue page: the pure sentences (pageView) and source-text checks of QueuePage.tsx / app.css (tsx cannot load under node; the repo has no DOM render harness).
+// [lc59 F3] The queue sentences (pageView), shared by the room queue view [lc63 T6: the Classic QueuePage.tsx is gone].
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import type { AssignmentView } from "../../src/shared/assignview.ts";
 import type { EntryView, QueueAnswer, QueueWorkerView } from "../../src/shared/queueview.ts";
-import { stripComments } from "./colortest.ts";
 import { pageView } from "./queuepage.ts";
 
 const MIN = 60_000;
@@ -11,6 +10,7 @@ const NOW = 10_000_000_000;
 const ent = (id: string, task: string, o: Partial<EntryView> = {}): EntryView => ({ id, task, by: "lead", addedAt: NOW - 5 * MIN, ...o });
 const worker = (o: Partial<QueueWorkerView> = {}): QueueWorkerView => ({ worker: "backend", held: false, pane: "ok", relaunched: false, queued: [], queuedCount: 0, doneCount: 0, done: [], ...o });
 const ans = (workers: QueueWorkerView[], o: Partial<QueueAnswer> = {}): QueueAnswer => ({ state: "ok", holdAll: false, skipped: 0, workers, ...o });
+const assignment = (o: Partial<AssignmentView> = {}): AssignmentView => ({ task: "aaaaaaaa", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Build the API", dependsOn: [], at: NOW - 5 * MIN, state: "open", recordedFor: false, ...o });
 const one = (o: Partial<QueueWorkerView> = {}, a: Partial<QueueAnswer> = {}) => pageView(ans([worker(o)], a), "idle", NOW).blocks[0]!;
 
 test("no answer yet: Loading... while waiting or idle, 'No answer from the server.' for noanswer; never blocks", () => {
@@ -59,10 +59,10 @@ test("the pane sentence and the status word (only with pane ok); the held flag",
   assert.equal(one({ held: true }).held, true);
 });
 
-test("running: 'sent N min ago, waiting for done', 'just now' under a minute, dropped, hours", () => {
-  assert.deepEqual(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 12 * MIN }) }).running, { task: "t1", text: "sent 12 min ago, waiting for done" });
-  assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 20_000 }) }).running?.text, "sent just now, waiting for done");
-  assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 125 * MIN }) }).running?.text, "sent 2 h 5 min ago, waiting for done");
+test("running [lc76 p2]: 'sent N min ago', 'just now' under a minute, dropped, hours; never 'waiting for done'", () => {
+  assert.deepEqual(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 12 * MIN }) }).running, { task: "t1", text: "sent 12 min ago" });
+  assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 20_000 }) }).running?.text, "sent just now");
+  assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 125 * MIN }) }).running?.text, "sent 2 h 5 min ago");
   assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - MIN, dropped: true }) }).running?.text, "dropped; the worker may still have it");
 });
 
@@ -88,19 +88,48 @@ test("queued lines: 'added N min ago' / 'added just now'; more only when queuedC
   assert.equal(one({ queued: twenty, queuedCount: 20 }).more, undefined);
 });
 
-test("done: nothing at 0; 'finished N' alone without entries; with the newest (first) entry's task and age", () => {
+test("[lc76 3c] done: a count line, then recently finished items with title, summary and age", () => {
   assert.equal(one({ doneCount: 0 }).done, undefined);
   assert.equal(one({ doneCount: 4 }).done, "finished 4");
+  assert.equal(one({ doneCount: 4 }).recent, undefined);
   const d = [ent("aaaaaaaa", "newest", { doneAt: NOW - 3 * MIN }), ent("bbbbbbbb", "older", { doneAt: NOW - 90 * MIN })];
-  assert.equal(one({ doneCount: 7, done: d }).done, "finished 7, latest: newest, 3 min ago");
-  assert.equal(one({ doneCount: 1, done: [ent("aaaaaaaa", "x", { doneAt: NOW - 5 })] }).done, "finished 1, latest: x, just now");
+  const b = one({ doneCount: 7, done: d }, { assignments: [assignment({ task: "newest", title: "Build the API", state: "done", doneAt: NOW - 3 * MIN, doneSummary: "API is ready" }), assignment({ task: "older", title: "Fix the login bug", state: "done", doneAt: NOW - 90 * MIN, summary: "The form rejects tokens" })] });
+  assert.equal(b.done, "finished 7");
+  assert.deepEqual(b.recent, [{ title: "Build the API", summary: "API is ready", text: "3 min ago" }, { title: "Fix the login bug", summary: "The form rejects tokens", text: "1 h 30 min ago" }]);
+  assert.deepEqual(one({ doneCount: 1, done: [ent("aaaaaaaa", "x", { doneAt: NOW - 5 })] }).recent, [{ title: "x", text: "just now" }]);
 });
 
-test("a valid but odd-looking task id passes through untouched", () => {
-  const b = one({ running: ent("aaaaaaaa", "a.b-c_1", { sentAt: NOW }), queued: [ent("bbbbbbbb", "X.9_z")], queuedCount: 1, doneCount: 1, done: [ent("cccccccc", "q-1", { doneAt: NOW })] });
-  assert.equal(b.running?.task, "a.b-c_1");
-  assert.equal(b.queued[0]?.task, "X.9_z");
-  assert.match(b.done!, /latest: q-1,/);
+test("[lc76 3c] task titles: an assignment title replaces a bare id in running, queued and recently finished; unknown ids pass through", () => {
+  const b = one({
+    running: ent("dddddddd", "aaaaaaaa", { sentAt: NOW - MIN }),
+    queued: [ent("eeeeeeee", "cccccccc")], queuedCount: 1,
+    doneCount: 1, done: [ent("ffffffff", "bbbbbbbb", { doneAt: NOW - 3 * MIN })],
+  }, { assignments: [assignment({ task: "aaaaaaaa", title: "Build the API" }), assignment({ task: "cccccccc", title: "Write the docs" }), assignment({ task: "bbbbbbbb", title: "Fix the login bug", state: "done", doneAt: NOW - 3 * MIN, doneSummary: "Login fixed" })] });
+  assert.equal(b.running?.task, "Build the API");
+  assert.deepEqual(b.queued, [{ id: "eeeeeeee", task: "Write the docs", text: "added 5 min ago" }]);
+  assert.deepEqual(b.recent, [{ title: "Fix the login bug", summary: "Login fixed", text: "3 min ago" }]);
+  assert.equal(one({ running: ent("aaaaaaaa", "a.b-c_1", { sentAt: NOW }), queued: [ent("bbbbbbbb", "X.9_z")], queuedCount: 1, doneCount: 1, done: [ent("cccccccc", "q-1", { doneAt: NOW })] }).recent?.[0]?.title, "q-1");
+});
+
+test("[lc76 3c] waiting: declared waits and open dependencies say 'waiting for <role>: <what>'; done dependencies do not", () => {
+  const a = ans([worker({ worker: "backend" })], {
+    assignments: [
+      assignment({ task: "aaaaaaaa", worker: "backend", title: "Build the API", dependsOn: ["bbbbbbbb"] }),
+      assignment({ task: "bbbbbbbb", worker: "tests", title: "Test the API" }),
+      assignment({ task: "cccccccc", worker: "tests", title: "Already done", state: "done" }),
+    ],
+    waits: [{ worker: "tests", on: "lead", text: "need the api shape", by: "lead", since: NOW - MIN }],
+  });
+  const blocks = pageView(a, "idle", NOW).blocks;
+  assert.deepEqual(blocks.map((b) => b.worker), ["backend", "tests"]);
+  assert.deepEqual(blocks[0]?.waiting, ["waiting for Tester: Test the API"]);
+  assert.deepEqual(blocks[1]?.waiting, ["waiting for Lead: need the api shape"]);
+  const none = one({}, { assignments: [assignment({ task: "aaaaaaaa", worker: "backend", dependsOn: ["done"] }), assignment({ task: "done", worker: "tests", title: "Done", state: "done" })] });
+  assert.equal(none.waiting, undefined);
+  const only = pageView(ans([], { assignments: [assignment({ task: "aaaaaaaa", worker: "backend", title: "Build the API", dependsOn: ["bbbbbbbb"] }), assignment({ task: "bbbbbbbb", worker: "tests", title: "Test the API" })] }), "idle", NOW);
+  assert.equal(only.message, undefined, "a waiting worker is shown instead of 'No queue yet.'");
+  assert.deepEqual(only.blocks.map((b) => b.worker), ["backend"]);
+  assert.deepEqual(only.blocks[0]?.waiting, ["waiting for Tester: Test the API"]);
 });
 
 test("the answer is not mutated and blocks keep the worker order", () => {
@@ -110,36 +139,69 @@ test("the answer is not mutated and blocks keep the worker order", () => {
   assert.equal(JSON.stringify(a), before);
 });
 
-// ---- source pins ----
-const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
-const page = read("QueuePage.tsx");
-const css = stripComments(read("app.css"));
-
-test("QueuePage.tsx: loop in an effect keyed by [session], the session guard, no raw HTML, no style, no button, the test ids", () => {
-  assert.match(page, /useEffect\(\(\) => startQueue\(session\), \[session\]\)/);
-  assert.match(page, /cur\?\.session === session/);
-  assert.doesNotMatch(page, /dangerouslySetInnerHTML|innerHTML/);
-  assert.doesNotMatch(page, /\sstyle=/);
-  assert.doesNotMatch(page, /<button/);
-  assert.doesNotMatch(page, /role="alert"/, "a standing fact on a page the user opened, not an interruption");
-  assert.match(page, /role="status"/);
-  assert.doesNotMatch(page, /Date\.now/);
-  assert.match(page, /nowMs\(\)/);
-  for (const id of ['"queue-page"', '"queue-message"']) assert.ok(page.includes(`data-testid=${id}`), id);
-  for (const id of ["queue-worker-${", "queue-relaunched-${", "queue-lost-${"]) assert.ok(page.includes(id), id);
-  assert.match(page, /<span class="queue-task" dir="auto">\{\w+\.task\}<\/span>/);
+test("[lc76 fx5] block looks assignments up by worker and task: a shared task id keeps each worker's own title", () => {
+  // backend first, tests second: the old task-only Map let the other worker's assignment win
+  const a = ans([worker({ worker: "backend", running: ent("rrrrrrrr", "shared", { sentAt: NOW - MIN }), queued: [ent("qqqqqqqq", "shared", { addedAt: NOW - 4 * MIN })], queuedCount: 1 })], {
+    assignments: [
+      assignment({ task: "shared", worker: "backend", title: "Backend build" }),
+      assignment({ task: "shared", worker: "tests", title: "Tests verify" }),
+    ],
+  });
+  const b = pageView(a, "idle", NOW).blocks[0]!;
+  assert.equal(b.running?.task, "Backend build");
+  assert.deepEqual(b.queued, [{ id: "qqqqqqqq", task: "Backend build", text: "added 4 min ago" }]);
 });
 
-test("app.css: the queue page rules exist, use existing tokens only, and never define a custom property", () => {
-  for (const sel of [".queue-page", ".queue-worker", ".queue-warning", ".queue-held", ".queue-list", ".queue-task", ".queue-age"]) assert.ok(css.includes(`${sel} {`) || css.includes(`${sel}{`), sel);
-  assert.match(css, /\.queue-worker\s*{[^}]*border:\s*1px solid var\(--line-strong\)/);
-  assert.match(css, /\.queue-task\s*{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.queue-age\s*{[^}]*color:\s*var\(--muted\)/);
-  assert.equal((css.match(/^\s*--queue/gm) ?? []).length, 0);
+test("[lc76 fx5] done rows match the exact recorded done assignment (worker, task, doneAt); a mismatch falls back to the id", () => {
+  const a = ans([
+    worker({ worker: "backend", doneCount: 2, done: [ent("d1", "shared", { doneAt: NOW - 3 * MIN }), ent("d2", "shared", { doneAt: NOW - 90 * MIN })] }),
+    worker({ worker: "tests", doneCount: 1, done: [ent("d3", "shared", { doneAt: NOW - 5 * MIN })] }),
+  ], {
+    assignments: [
+      assignment({ task: "shared", worker: "backend", title: "Backend newest", state: "done", doneAt: NOW - 3 * MIN, doneSummary: "new summary" }),
+      assignment({ task: "shared", worker: "tests", title: "Tests only", state: "done", doneAt: NOW - 5 * MIN, doneSummary: "tests summary" }),
+      assignment({ task: "shared", worker: "backend", title: "Backend oldest", state: "done", doneAt: NOW - 90 * MIN, doneSummary: "old summary" }),
+    ],
+  });
+  const blocks = pageView(a, "idle", NOW).blocks;
+  assert.deepEqual(blocks[0]?.recent, [
+    { title: "Backend newest", summary: "new summary", text: "3 min ago" },
+    { title: "Backend oldest", summary: "old summary", text: "1 h 30 min ago" },
+  ]);
+  assert.deepEqual(blocks[1]?.recent, [{ title: "Tests only", summary: "tests summary", text: "5 min ago" }]);
+
+  const mismatch = one({ doneCount: 2, done: [ent("d4", "x", { doneAt: NOW - 3 * MIN }), ent("d5", "open", { doneAt: NOW - 4 * MIN })] }, {
+    assignments: [
+      assignment({ task: "x", worker: "backend", title: "Other done time", state: "done", doneAt: NOW - 8 * MIN, doneSummary: "wrong" }),
+      assignment({ task: "open", worker: "backend", title: "Not done" }),
+    ],
+  });
+  assert.deepEqual(mismatch.recent, [{ title: "x", text: "3 min ago" }, { title: "open", text: "4 min ago" }], "no exact done record: the id stays");
 });
 
-test("QueuePage.tsx says so when a worker has nothing running or queued", () => {
-  const src = readFileSync(new URL("./QueuePage.tsx", import.meta.url), "utf8");
-  assert.match(src, /w\.running === undefined && w\.queued\.length === 0 && <p class="queue-empty">Nothing running or queued\.<\/p>/);
-  assert.match(src, /status: \{w\.status\}/);
+test("[lc76 fx5] waiting uses an open dependency of another worker with the same task id; queued assignments are not waiting", () => {
+  const shared = ans([worker({ worker: "backend" })], {
+    assignments: [
+      assignment({ task: "shared", worker: "tests", title: "Tests verify" }),
+      assignment({ task: "main", worker: "backend", title: "Backend build", dependsOn: ["shared"] }),
+      assignment({ task: "shared", worker: "backend", title: "Backend own" }),
+    ],
+  });
+  assert.deepEqual(pageView(shared, "idle", NOW).blocks[0]?.waiting, ["waiting for Tester: Tests verify"]);
+
+  const selfOnly = one({}, {
+    assignments: [
+      assignment({ task: "main", worker: "backend", title: "Backend build", dependsOn: ["shared"] }),
+      assignment({ task: "shared", worker: "backend", title: "Backend own" }),
+    ],
+  });
+  assert.equal(selfOnly.waiting, undefined, "never waits for its own task");
+
+  const queued = one({}, {
+    assignments: [
+      assignment({ task: "main", worker: "backend", title: "Backend build", state: "queued", dependsOn: ["dep"] }),
+      assignment({ task: "dep", worker: "tests", title: "Tests verify" }),
+    ],
+  });
+  assert.equal(queued.waiting, undefined, "a queued brief is not waiting yet");
 });

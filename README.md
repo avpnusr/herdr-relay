@@ -2,35 +2,43 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when the lead agent needs you.
 
-![The pane grid: four panes of one tab, each with its agent state](docs/screenshots/grid-desktop.png)
+![The Team room, the home of a session: the request that needs you with quick replies, the team summary and a card per agent, with the four usage rings in the top bar](docs/screenshots/team-room-desktop.png)
 
-herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user, built for working from machines that have no terminal, above all a phone. You see every session, tab and pane with the state of the agent in it, read the live terminals, answer an agent with one tap, and get a push alert when it needs you.
+Every agent has a face that shows its state: idle, working, needs you, finished, or paused.
+
+![Animation of three team members, Milo, Kit and Ada, each in five states. Idle: breathes and blinks. Working: looks around with running dots and a blue light. Needs you or waits: tilts to the side with an amber light. Finished: bounces once, smiles, green light. Paused or unknown: holds still](docs/screenshots/avatar-states.webp)
+
+herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user, built for working from machines that have no terminal, above all a phone. You open a session on its Team room, see every agent with its state, read the live terminals, answer an agent with one tap, and get a push alert when it needs you.
 
 | On the phone | Settings: the alerts tab |
 |---|---|
-| ![A single pane on a phone: a one-line status bar with the connection dot, the two usage meters below it, and the pane header lowered to its buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the four tabs Look, Alerts, Quota and Replies: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
+| ![A single pane on a phone: the session switcher, search and a usage ring on top, the Team room link and Spaces, the tabs, and the pane with its Take control, History, Reply and more buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the five tabs Look, Alerts, Quota, Replies and Diagnostics: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
+
+The app has one design (the Team look) in light, dark and high contrast.
 
 > **Naming:** the project is called **herdr-relay**; the app, its systemd unit, its directories (`~/.config/herdr-webui`, `~/.local/share/herdr-webui`) and its
 > browser storage keys still carry the historical name **herdr-webui**. They are not renamed so existing installs keep working.
 
 ## What you get
 
-- **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
+- **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state; the terminals under **Terminals**. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
-- **Reply box:** answer a waiting agent without a terminal; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
+- **Reply box:** answer a waiting agent without a terminal; see the end of the agent's last message above the chips; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** pick a preset (Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
-- **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze and quiet hours. A tap on an alert opens that agent's pane and its Reply box. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
-- **Usage meters:** your Claude (5-hour and 7-day), Ollama and Radius limits with a pace tick, a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
-- **Today by session:** in Settings > Quota, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
-- **Work timeline:** one chart of the day (or 7 or 30 days): a row per agent, grouped by team, bars for the time they worked, lines for the handoffs between them and a marker when the lead needed you. Read from pi's own session files. [Work timeline](docs/wiki/Work-timeline.md)
-- **Spend limits:** a monthly budget per herdr session in Settings > Quota; at 80 % you get a push alert, at 100 % the session's agents pause (new turns wait) until you raise the limit or tap Continue. [Spend limits](docs/wiki/Spend-limits.md)
+- **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze and quiet hours. A tap on an alert opens the Team room with that agent's reply field. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
+- **Usage meters:** your Claude (5-hour and 7-day), Ollama, Radius and OpenAI subscription limits as rings in the top bar, each with its provider's mark, a popover with pace ticks and reset times, and a page **Usage & budget** with the full picture; a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Today by session:** on the Usage & budget page, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
+- **Activity:** the work timeline, one chart of the day (or 7 or 30 days): a row per agent, grouped by team, bars for the time they worked, lines for the handoffs between them and a marker when the lead needed you. Read from pi's own session files. [Activity](docs/wiki/Work-timeline.md)
+- **Spend limits:** a monthly budget per herdr session on the Usage & budget page; at 80 % you get a push alert, at 100 % the session's agents pause (new turns wait) until you raise the limit or tap Continue. [Spend limits](docs/wiki/Spend-limits.md)
 - **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, the four version ids compared, and a warning when a container project's `.git` was flagged, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
-- **Worker queue:** the lead queues briefs for each worker; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck; a read-only queue page shows what is running and waiting. [Worker queue](docs/wiki/Worker-queue.md)
-- **Your look:** three color palettes, your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
+- **Worker queue:** the lead queues briefs for each worker and records every assignment with a title; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck; a read-only queue screen in the Team room shows what is running, waiting and done, with the result of a review. [Worker queue](docs/wiki/Worker-queue.md)
+- **Team room (the home of a session):** a card per agent with a moving face for its state, its provider's logo, its **Current task** and **Recent activity**; the requests that need you at the top with quick replies and a reply field (an agent can also ask you a question with options through `herdr-queue ask`); a drawer per agent; a **Message** button for any agent; handoffs between agents; and the lines agents exchange (a message feed, and each agent's own thread above the reply box; messages shown with their markdown formatted). [Team room](docs/wiki/Team-room.md)
+- **Your look:** one design in four palettes (Auto follows the device, Light, Dark, High contrast; the terminals stay dark), your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
 - **Backup and restore:** one encrypted file with the configuration, the login and the settings, to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)
-- **A quiet header:** one bright button per pane (Reply, only while the agent waits), everything you read once (directory, size, Zoom) in a **⋯** menu. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
+- **A quiet pane header:** one bright button per pane (Reply, only while the agent waits), everything you read once (directory, size, Zoom) in a **⋯** menu. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
+- **Find anything fast:** the command menu (Ctrl or Cmd + K) jumps to a page, a session, an agent, a setting or an idea.
 - **Safe by default:** loopback bind, a login token, Host and Origin checks, read-only terminals enforced on the server. [Security model](docs/wiki/Security-model.md)
 
 ## Quick start
@@ -86,9 +94,9 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
-**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md) · [Worker queue](docs/wiki/Worker-queue.md)
+**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md) · [Worker queue](docs/wiki/Worker-queue.md) · [Team room](docs/wiki/Team-room.md)
 
-**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Work timeline](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
+**Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Activity](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 
 **Personalize:** [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 
@@ -110,7 +118,7 @@ A web terminal is a remote shell as your user. The service binds to loopback, re
 - [Node.js](https://nodejs.org) **22.18 or newer** (it runs the `.ts` files directly) and npm.
 - [herdr](https://herdr.dev) **0.9.5** (protocol 22), usually `~/.local/bin/herdr`.
 - A modern browser; iOS 16.4+ or Android Chrome for push.
-- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter, a Radius key file for the Radius meter and the provider failover.
+- Optional: HTTPS in front of the service (needed for a phone), Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter, a Radius key file for the Radius meter and the provider failover, a pi login for OpenAI (`openaiAuthFile`) for the OpenAI meter.
 
 Runtime packages are only `ws`, `@xterm/xterm` and `web-push`. Details: [Install](docs/wiki/Install.md).
 

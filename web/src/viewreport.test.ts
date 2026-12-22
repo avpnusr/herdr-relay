@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ClientMsg } from "../../src/shared/protocol.ts";
+import type { ClientMsg, PaneNode, SessionTree } from "../../src/shared/protocol.ts";
 import { parseRoute, type Route } from "./route.ts";
-import { replayHooks } from "./store.ts";
-import { ACTIVE_MS, HEARTBEAT_MS, startViewReporter, viewMessage } from "./viewreport.ts";
+import { replayHooks, trees } from "./store.ts";
+import { ACTIVE_MS, HEARTBEAT_MS, realEnv, startViewReporter, viewMessage } from "./viewreport.ts";
 
 const TAB: Route = { name: "tab", session: "s1", tab: "w1:t1" };
 const NONE: ClientMsg = { t: "view" };
@@ -25,7 +25,7 @@ test("viewMessage: a target only when visible, focused, active and on a tab rout
 });
 
 function env(init: { visible?: boolean; focused?: boolean; hash?: string } = {}) {
-  const st = { t: 1_000_000, visible: init.visible ?? true, focused: init.focused ?? true, hash: init.hash ?? "#/s/s1/t/w1%3At1", online: true };
+  const st = { t: 1_000_000, visible: init.visible ?? true, focused: init.focused ?? true, hash: init.hash ?? "#/s/s1/t/w1%3At1", online: true, lead: {} as Record<string, string | undefined> };
   const sent: ClientMsg[] = [];
   const listeners = new Map<string, Set<() => void>>();
   let seq = 0;
@@ -39,6 +39,7 @@ function env(init: { visible?: boolean; focused?: boolean; hash?: string } = {})
     setInterval: (fn: () => void, ms: number) => { const id = ++seq; intervals.set(id, { every: ms, next: st.t + ms, fn }); return id; },
     clearInterval: (h: unknown) => { intervals.delete(h as number); },
     getRoute: () => parseRoute(st.hash),
+    leadTab: (session: string) => st.lead[session],
     isVisible: () => st.visible,
     isFocused: () => st.focused,
     listen: (type: string, fn: () => void) => { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn); return () => { listeners.get(type)?.delete(fn); }; },
@@ -157,4 +158,72 @@ test("reporter: an offline send (false) is harmless", () => {
   r.advance(HEARTBEAT_MS * 2);
   assert.ok(r.sent.length >= 3);
   stop();
+});
+
+// The room as home [lc63 T0c]: the room's hero shows the lead, so the LEAD's tab is the viewed target on any room view.
+const ROOM: Route = { name: "room", session: "s1" };
+const LEAD: ClientMsg = { t: "view", session: "s1", tab: "w1:t7" };
+test("viewMessage on a room route: the lead's tab of THAT session (the room only, NOT the queue view); no lead -> none; the same gates as a tab (visible, focused, active)", () => {
+  const lead = (session: string) => (session === "s1" ? "w1:t7" : undefined);
+  const m = (o: { visible?: boolean; focused?: boolean; idle?: number; route?: Route; leadTab?: (s: string) => string | undefined }) =>
+    viewMessage({ visible: o.visible ?? true, focused: o.focused ?? true, lastActivityAt: 1000, now: 1000 + (o.idle ?? 0), route: o.route ?? ROOM, leadTab: o.leadTab ?? lead });
+  assert.deepEqual(m({}), LEAD);
+  assert.deepEqual(m({ route: { name: "room", session: "s1", view: "queue" } }), NONE, "the queue view shows no hero: the lead is not being looked at [T8 P2-5]");
+  assert.deepEqual(m({ route: { name: "room", session: "s2" } }), NONE, "s2 has no lead pane: nothing is reported");
+  assert.deepEqual(m({ leadTab: () => undefined }), NONE);
+  assert.deepEqual(m({ idle: ACTIVE_MS }), LEAD);
+  assert.deepEqual(m({ idle: 60_001 }), NONE);
+  assert.deepEqual(m({ visible: false }), NONE);
+  assert.deepEqual(m({ focused: false }), NONE);
+  assert.deepEqual(viewMessage({ visible: true, focused: true, lastActivityAt: 1000, now: 1000, route: ROOM }), NONE, "without a lookup the room reports nothing");
+  assert.deepEqual(m({ route: TAB }), AT, "a tab route is unchanged (the lookup is not consulted)");
+  assert.deepEqual(m({ route: TAB, leadTab: () => "w9:t9" }), AT);
+  for (const route of [{ name: "queue", session: "s1" }, { name: "ideas", session: "s1" }, { name: "session", session: "s1" }, { name: "terminals", session: "s1" }, { name: "home" }] as Route[]) assert.deepEqual(m({ route }), NONE, route.name);
+});
+
+test("reporter on the room: reports the lead tab, re-sends it on the heartbeat, and when the lead moves tab (the tree changed) or the lead appears or goes", () => {
+  const r = env({ hash: "#/s/s1/room" });
+  r.st.lead.s1 = "w1:t7";
+  const stop = startViewReporter(r.e);
+  assert.deepEqual(r.sent, [LEAD]);
+  r.advance(HEARTBEAT_MS);
+  assert.deepEqual(r.sent, [LEAD, LEAD], "the heartbeat repeats it");
+  r.fire("trees"); // a tree update that changes nothing
+  assert.equal(r.sent.length, 2);
+  r.st.lead.s1 = "w1:t9"; r.fire("trees");
+  assert.deepEqual(r.sent.at(-1), { t: "view", session: "s1", tab: "w1:t9" }, "the lead moved to another tab");
+  r.st.lead.s1 = undefined; r.fire("trees");
+  assert.deepEqual(r.sent.at(-1), NONE, "the lead pane is gone");
+  r.st.lead.s1 = "w1:t7"; r.fire("trees");
+  assert.deepEqual(r.sent.at(-1), LEAD);
+  r.st.hash = "#/s/s1/room/queue"; r.fire("hashchange");
+  assert.deepEqual(r.sent.at(-1), NONE, "the room queue reports nothing");
+  r.st.hash = "#/s/s1/t/w1%3At1"; r.fire("hashchange");
+  assert.deepEqual(r.sent.at(-1), AT, "leaving the room for a tab");
+  r.st.hash = "#/s/s1/room"; r.st.visible = false; r.fire("visibilitychange");
+  assert.deepEqual(r.sent.at(-1), NONE);
+  stop();
+  assert.ok([...r.listeners.values()].every((s) => s.size === 0));
+});
+
+test("the real lead lookup reads the store's trees: the tab of the FIRST LEAD pane (an agent with no name or named lead), not the first pane; none for shells, workers only or an unknown session", () => {
+  const pane = (id: string, tabId: string, extra: Partial<PaneNode> = {}): PaneNode => ({ paneId: id, tabId, workspaceId: "w1", cwd: "/x", title: "", ...extra });
+  const tree = (panes: Record<string, PaneNode>, tabs: { tabId: string; label: string; paneIds: string[] }[]): SessionTree => ({ name: "a", instance: "i1", panes, workspaces: [{ workspaceId: "w1", label: "main", tabs }] });
+  const before = trees.get();
+  try {
+    trees.set(new Map([["a", tree(
+      { "w1:p1": pane("w1:p1", "w1:t1"), "w1:p2": pane("w1:p2", "w1:t2", { status: "working", agent: "pi", agentName: "worker" }), "w1:p3": pane("w1:p3", "w1:t3", { status: "idle", agent: "pi" }) },
+      [{ tabId: "w1:t1", label: "shell", paneIds: ["w1:p1"] }, { tabId: "w1:t2", label: "worker", paneIds: ["w1:p2"] }, { tabId: "w1:t3", label: "lead", paneIds: ["w1:p3"] }],
+    )], ["w", tree({ "w1:p1": pane("w1:p1", "w1:t1", { status: "idle", agent: "pi", agentName: "w1" }) }, [{ tabId: "w1:t1", label: "x", paneIds: ["w1:p1"] }])]]));
+    assert.equal(realEnv.leadTab("a"), "w1:t3");
+    assert.equal(realEnv.leadTab("w"), undefined, "a worker is no lead");
+    assert.equal(realEnv.leadTab("nope"), undefined);
+    assert.equal(realEnv.leadTab("__proto__"), undefined);
+    const seen: number[] = [];
+    const off = realEnv.listen("trees", () => seen.push(1));
+    trees.set(new Map());
+    off();
+    trees.set(new Map(before));
+    assert.equal(seen.length, 1, "the trees listener fires on a tree update and stops after the disposer");
+  } finally { trees.set(before); }
 });

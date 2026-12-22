@@ -19,7 +19,7 @@ import type { BrowserContext, Page } from "playwright-core";
 import { jpeg } from "../../src/server/jpegfixture.ts";
 import { png as pngFixture } from "../../src/server/pngfixture.ts";
 import {
-  openPage, openPane, screenText, sleep, startHarness, waitTabKnown, waitUntil,
+  anonymousState, openPage, openPane, screenText, sleep, startHarness, waitTabKnown, waitUntil,
   type E2EPage, type Harness, type Throwaway, type WsLog,
 } from "./harness.ts";
 
@@ -343,7 +343,7 @@ test("attach (d): a too big and an unreadable file are refused in the browser: n
 
 // The "an anonymous client burns no budget" proof is the UNIT parity matrix: this row runs in a login of its own (its own budget) and cannot show it.
 test("attach (e): an anonymous upload is 401; the wrong verbs are 405/404", async () => {
-  const anonCtx = await h.browser.newContext(); // no cookie: an anonymous client
+  const anonCtx = await h.browser.newContext({ storageState: anonymousState(h.url) }); // no cookie: an anonymous client
   contexts.push(anonCtx);
   const anonPage = await anonCtx.newPage();
   const res = await anonPage.request.post(`${h.url}/api/upload`, { headers: { "Content-Type": "image/png", Origin: h.url }, data: png(64, 64) });

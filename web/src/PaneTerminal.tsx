@@ -24,6 +24,7 @@ import { containersStatus, isContainerSession } from "./containers.ts";
 import { closeComposerFor, composerSlot, openComposer, terminalMayFocus } from "./composer.ts";
 import { ReplyDialog } from "./ReplyDialog.tsx";
 import { PaneHeader } from "./PaneHeader.tsx";
+import { personasOf } from "./room/roomview.ts";
 import { extraCtrl, registerPaneIO } from "./paneio.ts";
 import { headerText, paneKey, paneLabel } from "./panes.ts";
 import { shouldRelease } from "./mainstate.ts";
@@ -164,6 +165,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   const tree = all.get(session);
   const node = tree !== undefined && Object.hasOwn(tree.panes, pane) ? tree.panes[pane] : undefined;
   const instance = tree?.instance;
+  const persona = tree !== undefined && node?.agent !== undefined ? personasOf(tree).get(pane) : undefined; // the room card's person, for the header avatar
 
   // 1. the xterm instance: one per (session, pane)
   useEffect(() => {
@@ -546,7 +548,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
         <div class="desk" ref={desk}>
           <div class="term-frame" ref={frameEl} data-st={node?.status ?? "unknown"} data-mode={mode}>
             <PaneHeader
-              variant={variant} label={label} title={heading} status={node?.status} controlling={controlling} canControl={phase === "live"}
+              variant={variant} label={label} title={heading} persona={persona} status={node?.status} controlling={controlling} canControl={phase === "live"}
               held={held} elsewhere={controlledElsewhere} hasSel={hasSel} hasInstance={instance !== undefined && instance !== ""}
               cwd={node?.cwd} rows={phase === "live" ? view.rows : undefined} vis={view.vis} cut={view.cut} whole={whole && !(fillOk && fillHeldUi)} togglePending={togglePending} cursorHidden={view.cursorHidden} onToggleWhole={onToggleWhole}
               onZoom={onZoom} onHistory={openHistory} historyOpen={scrollOpen} onReply={() => openComposer(session, pane)} onTakeControl={() => takeControl(false)} onTakeOver={() => takeControl(true)}

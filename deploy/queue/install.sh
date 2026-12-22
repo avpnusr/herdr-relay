@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the herdr-queue command and its pi skill for THIS user (no sudo, idempotent, never touches anything it did not create).
 # Called by deploy/ideas/install.sh (ONE wizard step) but works standalone too:
-#   ~/.local/share/herdr-webui/queue-cli/   the program: a COPY of the tree it imports (src/shared/queue.ts, src/server/queuefile.ts, src/shared/ideas.ts, src/server/ideasfile.ts, src/server/ids.ts, deploy/queue/herdr-queue.ts)
+#   ~/.local/share/herdr-webui/queue-cli/   the program: a COPY of the tree it imports (src/shared/queue.ts, src/shared/queueassign.ts, src/shared/team.ts, src/server/queuefile.ts, src/server/assignfile.ts, src/shared/ideas.ts, src/server/ideasfile.ts, src/server/ids.ts, deploy/queue/herdr-queue.ts)
 #                                           plus dir.ts with the ABSOLUTE queue dir baked in and a package.json {"type":"module"}
 #   ~/.pi/agent/skills/herdr-queue/         SKILL.md (running pis must be restarted to load it)
 #   ~/.local/bin/herdr-queue                the wrapper: `exec '<absolute node>' '<absolute program>' "$@"`
@@ -41,7 +41,7 @@ done
 "$node_bin" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' \
   || die "Node >= 22.18 is required (the command runs .ts directly), found $("$node_bin" -p process.versions.node 2>/dev/null || echo unknown)"
 
-sources=(deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/server/queuefile.ts src/shared/queue.ts src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts)
+sources=(deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/server/queuefile.ts src/server/assignfile.ts src/shared/queue.ts src/shared/queueassign.ts src/shared/team.ts src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced
@@ -68,8 +68,11 @@ trap 'rm -rf "$stage"' EXIT
 # ---- the program: a copy of the tree, the baked dir, a package.json for ESM
 mkdir -p "$stage/p/src/shared" "$stage/p/src/server" "$stage/p/deploy/queue"
 cp "$repo/src/shared/queue.ts" "$stage/p/src/shared/queue.ts"
+cp "$repo/src/shared/queueassign.ts" "$stage/p/src/shared/queueassign.ts"
+cp "$repo/src/shared/team.ts" "$stage/p/src/shared/team.ts"
 cp "$repo/src/shared/ideas.ts" "$stage/p/src/shared/ideas.ts"
 cp "$repo/src/server/queuefile.ts" "$stage/p/src/server/queuefile.ts"
+cp "$repo/src/server/assignfile.ts" "$stage/p/src/server/assignfile.ts"
 cp "$repo/src/server/ideasfile.ts" "$stage/p/src/server/ideasfile.ts"
 cp "$repo/src/server/ids.ts" "$stage/p/src/server/ids.ts"
 cp "$repo/deploy/queue/herdr-queue.ts" "$stage/p/deploy/queue/herdr-queue.ts"
@@ -77,7 +80,7 @@ printf '// written by deploy/queue/install.sh: the absolute queue dir this insta
 printf '{"type":"module"}\n' > "$stage/p/package.json"
 printf 'herdr-webui queue command (installed by deploy/queue/install.sh)\n' > "$stage/p/$marker"
 chmod 755 "$stage/p" "$stage/p/src" "$stage/p/src/shared" "$stage/p/src/server" "$stage/p/deploy" "$stage/p/deploy/queue"
-chmod 644 "$stage/p/src/shared/queue.ts" "$stage/p/src/shared/ideas.ts" "$stage/p/src/server/queuefile.ts" "$stage/p/src/server/ideasfile.ts" "$stage/p/src/server/ids.ts" "$stage/p/deploy/queue/herdr-queue.ts" "$stage/p/deploy/queue/dir.ts" "$stage/p/package.json" "$stage/p/$marker"
+chmod 644 "$stage/p/src/shared/queue.ts" "$stage/p/src/shared/queueassign.ts" "$stage/p/src/shared/team.ts" "$stage/p/src/shared/ideas.ts" "$stage/p/src/server/queuefile.ts" "$stage/p/src/server/assignfile.ts" "$stage/p/src/server/ideasfile.ts" "$stage/p/src/server/ids.ts" "$stage/p/deploy/queue/herdr-queue.ts" "$stage/p/deploy/queue/dir.ts" "$stage/p/package.json" "$stage/p/$marker"
 
 # ---- the skill
 mkdir -p "$stage/s"

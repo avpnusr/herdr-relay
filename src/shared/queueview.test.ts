@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { foldQueue, type QueueState } from "./queue.ts";
 import {
-  QUEUE_DONE_SHOWN, QUEUE_QUEUED_SHOWN, buildWorkers, emptyAnswer, parseQueueAnswer,
-  type QueueAnswer, type QueueWorkerView, type WorkerPaneFacts,
+  QUEUE_DONE_SHOWN, QUEUE_QUEUED_SHOWN, WAITS_MAX, WAIT_GRACE_MS, WAIT_MAX_AGE_MS, buildWorkers, emptyAnswer, liveWaits,
+  parseQueueAnswer, type QueueAnswer, type QueueWaitView, type QueueWorkerView, type WorkerPaneFacts,
 } from "./queueview.ts";
 
 const line = (o: Record<string, unknown>): string => JSON.stringify(o) + "\n";
@@ -355,4 +355,256 @@ test("parseQueueAnswer: a done entry that was dropped still parses (buildWorkers
   const a: QueueAnswer = { state: "ok", holdAll: false, skipped: 0, workers: buildWorkers(q, {}) };
   assert.equal(a.workers[0]!.done[0]!.dropped, true);
   assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(a))), a);
+});
+
+// --- lc62 W1.2: liveWaits (the pure stale rule) -------------------------------------------
+
+type WaitEntry = { on?: string; text?: string; dir?: string; by?: "lead" | "worker"; ts: number };
+const waitMap = (...entries: Array<[string, WaitEntry]>): QueueState["waits"] => {
+  const m: QueueState["waits"] = new Map();
+  for (const [worker, w] of entries) {
+    m.set(worker, { on: w.on ?? "lead", text: w.text ?? `wait ${worker}`, dir: w.dir ?? "/p", by: w.by ?? "worker", ts: w.ts });
+  }
+  return m;
+};
+const fact = (over: Partial<WorkerPaneFacts> = {}): WorkerPaneFacts => ({ pane: "ok", ...over });
+
+test("[lc62] liveWaits constants: WAITS_MAX = 16, WAIT_GRACE_MS = 30_000", () => {
+  assert.equal(WAITS_MAX, 16);
+  assert.equal(WAIT_GRACE_MS, 30_000);
+});
+
+test("[lc62] liveWaits: workedAt 31 s after the wait drops it; 29 s and before keep it", () => {
+  const m = waitMap(["backend", { ts: 100_000 }]);
+  assert.deepEqual(liveWaits(m, { backend: fact({ workedAt: 100_000 + 31_000 }) }, 100_000), []);
+  assert.equal(liveWaits(m, { backend: fact({ workedAt: 100_000 + 29_000 }) }, 100_000).length, 1);
+  assert.equal(liveWaits(m, { backend: fact({ workedAt: 50_000 }) }, 100_000).length, 1);
+});
+
+test("[lc62] liveWaits: the exact grace boundary keeps at 30_000 and drops at 30_001", () => {
+  const m = waitMap(["backend", { ts: 100_000 }]);
+  assert.equal(liveWaits(m, { backend: fact({ workedAt: 100_000 + WAIT_GRACE_MS }) }, 100_000).length, 1);
+  assert.deepEqual(liveWaits(m, { backend: fact({ workedAt: 100_000 + WAIT_GRACE_MS + 1 }) }, 100_000), []);
+});
+
+test("[lc62] liveWaits: workedAt unknown (or no fact) keeps the wait", () => {
+  const m = waitMap(["backend", { ts: 100_000 }]);
+  assert.equal(liveWaits(m, { backend: fact() }, 100_000).length, 1);
+  assert.equal(liveWaits(m, {}, 100_000).length, 1);
+});
+
+test("[lc62] liveWaits: started > ts drops; started === ts and started < ts keep", () => {
+  const m = waitMap(["backend", { ts: 100_000 }]);
+  assert.deepEqual(liveWaits(m, { backend: fact({ started: 100_001 }) }, 100_000), []);
+  assert.equal(liveWaits(m, { backend: fact({ started: 100_000 }) }, 100_000).length, 1);
+  assert.equal(liveWaits(m, { backend: fact({ started: 99_999 }) }, 100_000).length, 1);
+});
+
+test("[lc62] liveWaits: sorted by worker, plain code-unit order, 17 waits cut to 16", () => {
+  const workers = Array.from({ length: 17 }, (_, i) => `w${String(i + 1).padStart(2, "0")}`);
+  const m = waitMap(...workers.slice().reverse().map((w) => [w, { ts: 1000 }] as [string, WaitEntry]));
+  const out = liveWaits(m, {}, 100_000);
+  assert.equal(out.length, 16);
+  assert.deepEqual(out.map((x) => x.worker), workers.slice(0, 16));
+  assert.equal(out.some((x) => x.worker === "w17"), false);
+});
+
+test("[lc62] liveWaits: sorts an unsorted map by worker", () => {
+  const m = waitMap(["tests", { ts: 1 }], ["backend", { ts: 1 }], ["frontend", { ts: 1 }]);
+  assert.deepEqual(liveWaits(m, {}, 100_000).map((x) => x.worker), ["backend", "frontend", "tests"]);
+});
+
+test("[lc62] liveWaits: hostile workers __proto__, constructor, toString do not read inherited facts", () => {
+  for (const worker of ["__proto__", "constructor", "toString"]) {
+    const m = waitMap([worker, { ts: 1000 }]);
+    const out = liveWaits(m, {}, 100_000);
+    assert.equal(out.length, 1, worker);
+    assert.equal(out[0]!.worker, worker);
+  }
+  // an inherited fact on the prototype is not read either (Object.hasOwn)
+  const proto = { toString: { pane: "ok", workedAt: 1_000_000 } };
+  const facts = Object.create(proto) as Record<string, WorkerPaneFacts>;
+  const m2 = waitMap(["toString", { ts: 0 }]);
+  assert.equal(liveWaits(m2, facts, 0).length, 1, "the inherited fact is ignored");
+});
+
+test("[lc62] liveWaits: items have exactly worker/on/text/by/since, never dir", () => {
+  const m = waitMap(["backend", { on: "tests", text: "the API", dir: "/secret/dir", by: "lead", ts: 1234 }]);
+  const out = liveWaits(m, {}, 100_000);
+  assert.deepEqual(out, [{ worker: "backend", on: "tests", text: "the API", by: "lead", since: 1234 }]);
+  assert.deepEqual(Object.keys(out[0]!).sort(), ["by", "on", "since", "text", "worker"]);
+  assert.equal(JSON.stringify(out).includes("/secret/dir"), false);
+});
+
+test("[lc62] liveWaits: an empty map gives []", () => {
+  assert.deepEqual(liveWaits(new Map(), {}, 0), []);
+});
+
+test("[lc62] liveWaits: a stale worker is dropped while a live one stays", () => {
+  const m = waitMap(["backend", { ts: 100_000 }], ["tests", { ts: 100_000 }]);
+  const out = liveWaits(m, {
+    backend: fact({ workedAt: 100_000 + WAIT_GRACE_MS + 1 }),
+    tests: fact({ workedAt: 100_000 + WAIT_GRACE_MS }),
+  }, 100_000);
+  assert.deepEqual(out.map((x) => x.worker), ["tests"]);
+});
+
+// --- lc62 W1.3a: QueueAnswer.waits and its strict parser ---------------------------------
+
+const twoWaits = (): QueueWaitView[] => [
+  { worker: "tests", on: "backend", text: "the order API", by: "worker", since: 1_000 },
+  { worker: "reviewer", on: "backend", text: "please review", by: "lead", since: 2_000 },
+];
+const withWaits = (): QueueAnswer => ({ ...sampleAnswer(), waits: twoWaits() });
+const waitsOnly = (): QueueAnswer => ({ state: "ok", holdAll: false, skipped: 0, workers: [], waits: twoWaits() });
+const withWaitsJson = (): any => JSON.parse(JSON.stringify(withWaits()));
+
+test("[lc62] parseQueueAnswer: a valid ok answer with waits round-trips as a NEW object", () => {
+  const a = withWaits();
+  const copy: QueueAnswer = JSON.parse(JSON.stringify(a));
+  const got = parseQueueAnswer(copy);
+  assert.deepEqual(got, a);
+  assert.notEqual(got, copy);
+  assert.notEqual(got!.waits, copy.waits);
+  assert.notEqual(got!.waits![0], copy.waits![0]);
+  assert.notEqual(got!.waits![1], copy.waits![1]);
+});
+
+test("[lc62] parseQueueAnswer: accepts a REAL queue frame the way the store strips t/session", () => {
+  const answer = withWaits();
+  const raw = JSON.stringify({ t: "queue", session: "s", ...answer });
+  const m = JSON.parse(raw);
+  const { t: _t, session, ...body } = m;
+  assert.equal(_t, "queue");
+  assert.equal(session, "s");
+  const got = parseQueueAnswer(body);
+  assert.deepEqual(got, answer);
+  assert.equal(got!.waits!.length, 2);
+  assert.ok(got!.waits!.some((w) => w.worker === "reviewer"));
+  assert.deepEqual(got!.waits!.map((w) => w.worker), ["tests", "reviewer"]);
+});
+
+test("[lc62] parseQueueAnswer: an answer without waits parses unchanged and has no waits key", () => {
+  const a = sampleAnswer();
+  assert.equal(Object.hasOwn(a, "waits"), false);
+  const got = parseQueueAnswer(JSON.parse(JSON.stringify(a)));
+  assert.deepEqual(got, a);
+  assert.equal(Object.hasOwn(got!, "waits"), false);
+});
+
+test("[lc62] parseQueueAnswer: waits refusals (shape, class, roles, times, state)", () => {
+  const deny = (label: string, mutate: (o: any) => unknown): void => {
+    assert.equal(parseQueueAnswer(mutate(withWaitsJson())), undefined, label);
+  };
+  const TIME_MAX = 8_640_000_000_000_000;
+  deny("empty waits array", (o) => { o.waits = []; return o; });
+  deny("17 waits", (o) => {
+    o.waits = Array.from({ length: 17 }, (_, i) => ({ worker: `w${String(i + 1).padStart(2, "0")}`, on: "backend", text: "ok", by: "worker", since: 1 }));
+    return o;
+  });
+  deny("duplicate worker", (o) => { o.waits[1].worker = "tests"; return o; });
+  deny("on === worker", (o) => { o.waits[0].on = "tests"; return o; });
+  for (const text of ["<b>x</b>", "a".repeat(81), "a\nb", "ok\n", "$(x)"]) deny(`text ${JSON.stringify(text)}`, (o) => { o.waits[0].text = text; return o; });
+  for (const role of ["a b", "*"]) {
+    deny(`worker ${role}`, (o) => { o.waits[0].worker = role; return o; });
+    deny(`on ${role}`, (o) => { o.waits[0].on = role; return o; });
+  }
+  deny("by server", (o) => { o.waits[0].by = "server"; return o; });
+  for (const since of [-1, 1.5, 2 ** 53, TIME_MAX + 1, "123"]) deny(`since ${String(since)}`, (o) => { o.waits[0].since = since; return o; });
+  deny("extra item key dir", (o) => { o.waits[0].dir = "/p"; return o; });
+  deny("item missing since", (o) => { delete o.waits[0].since; return o; });
+  deny("item is an array", (o) => { o.waits[0] = []; return o; });
+  deny("item is null", (o) => { o.waits[0] = null; return o; });
+  deny("waits is an object", (o) => { o.waits = {}; return o; });
+  deny("waits is a string", (o) => { o.waits = "nope"; return o; });
+  deny("waits on state none", (o) => { o.state = "none"; o.workers = []; return o; });
+  deny("extra top-level key", (o) => { o.extra = 1; return o; });
+});
+
+test("[lc62] parseQueueAnswer: parsed wait items have exactly worker/on/text/by/since", () => {
+  const got = parseQueueAnswer(JSON.parse(JSON.stringify(waitsOnly())))!;
+  assert.deepEqual(Object.keys(got.waits![0]!).sort(), ["by", "on", "since", "text", "worker"]);
+  assert.deepEqual(got.waits, twoWaits());
+});
+
+test("[lc62] parseQueueAnswer: __proto__ keys in JSON do not pollute and are refused", () => {
+  const base = JSON.stringify(withWaits());
+  const itemProto = base.replace('"worker":"tests"', '"__proto__":{"polluted":true},"worker":"tests"');
+  assert.equal(parseQueueAnswer(JSON.parse(itemProto)), undefined);
+  const topProto = base.replace(/^\{/, '{"__proto__":{"polluted":true},');
+  assert.equal(parseQueueAnswer(JSON.parse(topProto)), undefined);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test("[lc62] parseQueueAnswer: serialised parsed answer has none of dir/brief/terminal/pane/gen as keys", () => {
+  const got = parseQueueAnswer(JSON.parse(JSON.stringify(waitsOnly())))!;
+  const text = JSON.stringify(got);
+  assert.equal(/"(dir|brief|terminal|pane|gen)"/.test(text), false, text);
+});
+
+// --- lc62 W1.R: the server 6 h bound in liveWaits (now passed by the caller) -----------------
+
+test("[lc62] liveWaits: WAIT_MAX_AGE_MS is 6 h in ms", () => {
+  assert.equal(WAIT_MAX_AGE_MS, 6 * 3_600_000);
+  assert.equal(WAIT_MAX_AGE_MS, 21_600_000);
+});
+
+test("[lc62] liveWaits: 6 h bound — exactly 6 h kept, 6 h + 1 ms dropped, future kept, unknown/absent facts dropped", () => {
+  const ts = 1_000_000;
+  const m = waitMap(["backend", { ts }]);
+  assert.equal(liveWaits(m, {}, ts + WAIT_MAX_AGE_MS).length, 1, "exactly 6 h is kept");
+  assert.deepEqual(liveWaits(m, {}, ts + WAIT_MAX_AGE_MS + 1), [], "6 h + 1 ms is dropped");
+  assert.equal(liveWaits(m, {}, ts - 1_000).length, 1, "a future ts is kept");
+  assert.equal(liveWaits(m, { backend: fact({ pane: "unknown" }) }, ts + WAIT_MAX_AGE_MS).length, 1);
+  assert.deepEqual(liveWaits(m, { backend: fact({ pane: "unknown" }) }, ts + WAIT_MAX_AGE_MS + 1), []);
+  assert.deepEqual(liveWaits(m, { backend: fact({ pane: "absent" }) }, ts + WAIT_MAX_AGE_MS + 1), [], "old wait with an absent pane is dropped");
+});
+
+test("[lc62] liveWaits: the age filter runs BEFORE the cap of 16 (stale waits never crowd out live ones)", () => {
+  const now = 2_000_000;
+  const staleTs = now - WAIT_MAX_AGE_MS - 1;
+  const liveTs = now;
+  const entries: Array<[string, WaitEntry]> = [
+    ["aaa", { ts: staleTs }], ["bbb", { ts: staleTs }], ["ccc", { ts: staleTs }],
+    ...Array.from({ length: 16 }, (_, i) => [`live${String(i + 1).padStart(2, "0")}`, { ts: liveTs }] as [string, WaitEntry]),
+  ];
+  const out = liveWaits(waitMap(...entries), {}, now);
+  assert.equal(out.length, 16);
+  assert.deepEqual(out.map((x) => x.worker), Array.from({ length: 16 }, (_, i) => `live${String(i + 1).padStart(2, "0")}`));
+  assert.equal(out.some((x) => x.worker === "aaa" || x.worker === "bbb" || x.worker === "ccc"), false);
+});
+
+// --- lc67 B2b: QueueAnswer.assignments and parseQueueAnswer ---------------------------------------
+import { buildAssignments } from "./assignview.ts";
+const sampleAssignment = () => ({
+  task: "t1", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Title",
+  dependsOn: [], at: 1000, state: "open", recordedFor: false,
+}) as ReturnType<typeof buildAssignments>[number];
+test("[lc67] parseQueueAnswer: assignments on an ok answer round-trip as new objects", () => {
+  const a = { ...sampleAnswer(), assignments: [sampleAssignment()] };
+  const copy = JSON.parse(JSON.stringify(a));
+  const got = parseQueueAnswer(copy)!;
+  assert.deepEqual(got, a);
+  assert.notEqual(got, copy);
+  assert.notEqual(got.assignments, copy.assignments);
+  assert.notEqual(got.assignments![0], copy.assignments![0]);
+});
+test("[lc67] parseQueueAnswer: an assignment for the lead (worker lead, from/by lead) is accepted", () => {
+  const leadA = { ...sampleAssignment(), worker: "lead", task: "lc76-lead", title: "Running the team" };
+  const a = { ...sampleAnswer(), assignments: [leadA] };
+  const got = parseQueueAnswer(JSON.parse(JSON.stringify(a)))!;
+  assert.deepEqual(got, a);
+  assert.equal(got.assignments![0]!.worker, "lead");
+  assert.equal(got.assignments![0]!.recordedFor, false);
+});
+test("[lc67] parseQueueAnswer: assignments refusals (empty, state none, bad item, unknown key)", () => {
+  const fresh = (): any => JSON.parse(JSON.stringify({ ...sampleAnswer(), assignments: [sampleAssignment()] }));
+  assert.equal(parseQueueAnswer({ ...fresh(), assignments: [] }), undefined, "empty assignments");
+  assert.equal(parseQueueAnswer({ ...fresh(), state: "none", workers: [], assignments: [sampleAssignment()] }), undefined, "state none");
+  const badItem = fresh(); badItem.assignments[0].worker = "a b";
+  assert.equal(parseQueueAnswer(badItem), undefined, "invalid item");
+  const extra = fresh(); extra.extra = 1;
+  assert.equal(parseQueueAnswer(extra), undefined, "unknown top-level key");
+  const noKey = parseQueueAnswer(JSON.parse(JSON.stringify(sampleAnswer())))!;
+  assert.equal(Object.hasOwn(noKey, "assignments"), false, "old answer has no assignments key");
 });

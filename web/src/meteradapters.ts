@@ -1,9 +1,9 @@
 // lc52: the existing usage sources (Claude headers, Ollama API, Radius API) as provider-neutral Meters. A copy of what the retired per-provider chip and row functions said
 // today (their output is the oracle, see meteradapters.test.ts); the only new behaviour is the Ollama tick and pace. Units: Meter.checkedAt and resetsAt are epoch ms; Claude's file is in seconds.
-import type { ClaudeUsage, OllamaUsage, RadiusUsage, Usage } from "../../src/shared/usage.ts";
+import type { ClaudeUsage, OllamaUsage, OpenAiUsage, RadiusUsage, Usage } from "../../src/shared/usage.ts";
 import type { Meter, MeterWindow } from "./meters.ts";
 import {
-  claudeStatusText, clampPct, creditsUsed, formatAsOf, formatResetIn, localTime, ollamaStatusText, radiusIsStale, radiusStatusText, RESET_NOTE, usd, usd2, windowAt,
+  claudeStatusText, clampPct, creditsUsed, formatAsOf, formatResetIn, localTime, ollamaStatusText, OPENAI_RESET_NOTE, openAiIsStale, openAiStatusText, radiusIsStale, radiusStatusText, RESET_NOTE, usd, usd2, windowAt,
 } from "./usageformat.ts";
 
 const CLAUDE_WINDOWS = [
@@ -98,7 +98,43 @@ function radiusMeter(r: RadiusUsage | undefined, poll: Usage["radiusPoll"], nowM
   };
 }
 
-/** The three meters, always in this order and always all three (the Settings block renders even while unconfigured). `claudePoll` is ignored on purpose. */
+/** A window length the app has no name for: from its seconds, whole days, else whole hours, else minutes. */
+function unknownLen(sec: number): { id: string; label: string; chip: string; noun: string } {
+  const [n, unit, short] = sec % 86_400 === 0 ? [sec / 86_400, "day", "d"] : sec % 3600 === 0 ? [sec / 3600, "hour", "h"] : [Math.max(1, Math.round(sec / 60)), "minute", "m"];
+  return { id: `${sec}s`, label: `${n}-${unit}`, chip: `${n}${short}`, noun: `${n}-${unit}` };
+}
+
+function openAiMeter(o: OpenAiUsage, poll: Usage["openaiPoll"], nowMs: number): Meter {
+  const reading = o.state !== "unconfigured" ? o : undefined;
+  const ps = poll?.state;
+  const state: Meter["state"] = ps === "unauthorized" || ps === "rate_limited" || ps === "unavailable" ? ps
+    : reading === undefined ? "unconfigured" : ps === "token_expired" || openAiIsStale(reading, nowMs) ? "stale" : "ok";
+  const stale = state === "stale";
+  const windows: MeterWindow[] = [];
+  if (reading !== undefined) {
+    const asOf = formatAsOf(nowMs, reading.checkedAt);
+    reading.windows.forEach((w, i) => {
+      const known = w.seconds === 18_000 ? { id: "5h", label: "5-hour", chip: "5h", noun: "5-hour" } : w.seconds === 604_800 ? { id: "7d", label: "Week", chip: "7d", noun: "7-day" } : unknownLen(w.seconds);
+      const base = { id: known.id, label: known.label, chipLabel: `openai ${known.chip}`, resetsAt: w.resetsAt, ...(known.id === "5h" || known.id === "7d" ? fits(w.resetsAt, reading.checkedAt, w.seconds, nowMs) : {}) };
+      const name = `OpenAI ${known.noun}`;
+      if (w.resetsAt <= nowMs) { // known to have reset: the old reading no longer counts
+        windows.push({ ...base, usedPercent: 0, reset: true, chipValue: "0% · reset", resetNote: OPENAI_RESET_NOTE, aria: `${name} limit reset at ${localTime(w.resetsAt)}, new reading with the next poll` });
+        return;
+      }
+      const used = i === 0 && reading.limitReached === true ? Math.max(w.usedPercent, 100) : w.usedPercent;
+      const pct = Math.round(clampPct(used));
+      windows.push({ ...base, usedPercent: used, aria: `${name} limit ${pct} % used, resets ${formatResetIn(nowMs, w.resetsAt)}${stale ? `, as of ${asOf}` : ""}`, ...(stale ? { chipValue: `${pct}% · ${asOf}` } : {}) });
+    });
+  }
+  return {
+    id: "openai", providers: ["openai-codex"], title: "OpenAI", source: "api", authWord: "login", state, windows,
+    ...(reading !== undefined ? { checkedAt: reading.checkedAt, lines: [`checked ${formatAsOf(nowMs, reading.checkedAt)}`, ...(reading.plan !== undefined ? [`plan: ${reading.plan}`] : [])] } : {}),
+    ...opt("note", openAiStatusText(o, poll, nowMs)),
+  };
+}
+
+/** The three meters, always in this order and always all three (the Settings block renders even while unconfigured), plus OpenAI as the 4th ONLY when the payload has an `openai` key (never a card for users without openaiAuthFile). `claudePoll` is ignored on purpose. */
 export function metersOf(u: Usage, nowMs: number): Meter[] {
-  return [claudeMeter(u.claude, nowMs), ollamaMeter(u.ollama, nowMs), radiusMeter(u.radius, u.radiusPoll, nowMs)];
+  const ms = [claudeMeter(u.claude, nowMs), ollamaMeter(u.ollama, nowMs), radiusMeter(u.radius, u.radiusPoll, nowMs)];
+  return u.openai === undefined ? ms : [...ms, openAiMeter(u.openai, u.openaiPoll, nowMs)];
 }

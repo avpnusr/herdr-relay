@@ -1,0 +1,101 @@
+/* room-roster.css: the roster tiles and list (RosterTile, RosterList) [lc76 1b]. Selectors start with .room or .r-; colours only through tokens. */
+/* EVERY tile has the same size: auto-fill columns (a partial last row keeps the width) and ONE fixed block size for all, with fixed rows inside; what does not fit is cut with an ellipsis. */
+.r-roster.is-grid { --rc-h: 15.5rem; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); }
+.r-roster.is-grid.is-models { --rc-h: 17rem; }
+.r-tile { position: relative; display: flex; min-width: 0; border-radius: var(--radius-card); }
+.r-roster.is-grid .r-tile { block-size: var(--rc-h); }
+.r-tile > .r-card { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 1.5rem 1.25rem 1.75rem 2rem; align-content: stretch; justify-items: center; gap: 0; min-width: 0; min-height: 0; overflow: hidden; padding: 0.75rem; text-align: center; }
+.r-roster.is-models .r-tile > .r-card { grid-template-rows: minmax(0, 1fr) 1.5rem 1.25rem 1.5rem 1.75rem 2rem; }
+.r-tile-stage { display: grid; place-items: center; align-self: center; transition: translate .2s var(--ease); }
+.r-tile > .r-card .r-av { width: 88px; height: 88px; }
+.r-tile .r-tile-name, .r-tile .r-tile-role, .r-tile .r-mline, .r-tile .r-tile-foot { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+.r-tile .r-tile-name { font-size: 1.0625rem; line-height: 1.5rem; }
+.r-tile .r-tile-role { block-size: 1.25rem; color: var(--muted); font-size: 0.8125rem; line-height: 1.25rem; }
+.r-tile-status { display: flex; align-items: center; justify-content: center; max-width: 100%; min-width: 0; }
+.r-tile-status .r-chip { max-width: 100%; overflow: hidden; }
+.r-tile .r-tile-foot { justify-self: stretch; align-self: end; border-top: 1px solid var(--line); padding-top: 0.5rem; color: var(--muted); font-size: 0.8125rem; line-height: 1.25rem; }
+.r-mline { font-size: 0.8125rem; font-weight: 600; line-height: 1.5rem; }
+.r-mline.is-unconfirmed { color: var(--muted); font-weight: 400; font-style: italic; }
+
+/* the studio light: one soft ellipse in the persona's tint (room.css data-av) behind the portrait, above the surface, under the content */
+.r-card { position: relative; isolation: isolate; }
+.r-card::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: radial-gradient(ellipse 75% 60% at 50% 32%, var(--tint) 0%, var(--tint) 25%, transparent 100%); opacity: .85; transition: opacity .2s; }
+.r-card:focus-visible::before, .r-card:active::before { opacity: 1; }
+.r-card:active:not(:disabled) { border-color: var(--line-strong); }
+@media (hover: hover) {
+  .r-card:hover::before { opacity: 1; }
+  .r-card:hover .r-tile-stage, .r-cell .r-card:hover > .r-av { translate: 0 -3px; }
+  .r-tile:hover .r-tile-msg { background: var(--surface-2); }
+}
+
+/* the two corners: the provider logo and Message, 44 x 44, siblings of the card button */
+.r-tile > .r-logo-wrap { position: absolute; top: 0.25rem; left: 0.25rem; }
+.r-logo-wrap .ui-pop-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+.r-logo { position: relative; display: grid; place-items: center; --mark-size: 1.25rem; }
+.r-switch { position: absolute; right: -0.5rem; bottom: -0.375rem; color: var(--attn); font-size: 0.75rem; font-weight: 800; line-height: 1; }
+.r-prov-claude { color: var(--prov-claude); }
+.r-prov-ollama { color: var(--prov-ollama); }
+.r-prov-openai { color: var(--prov-openai); }
+.r-prov-radius { color: var(--prov-radius); }
+.r-pm-head { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-1); }
+.r-pm-head b { color: var(--fg); }
+.r-logo-wrap .ui-pop p { margin: 0 0 var(--space-1); overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-logo-wrap .ui-pop .r-pm-agent { margin: var(--space-2) 0 0; color: var(--muted); }
+.r-tile-msg { position: absolute; top: 0.25rem; right: 0.25rem; display: grid; place-items: center; width: 44px; height: 44px; min-width: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); }
+
+/* calm roster [lc76 design D]: in the roster a face only blinks; no breathing (the one-shots of room-avatar.css still play) */
+.r-tile .r-avl.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-rig, .r-row .r-avl.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-rig { animation: none; }
+
+/* heading row: title, count, Show models, Grid | List */
+.r-roster-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin: 0 0 var(--space-3); }
+.r-roster-head .r-subsec { margin: 0; }
+.r-roster-count { color: var(--muted); font-size: var(--fs-sm); }
+.r-roster-tools { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-inline-start: auto; }
+.r-roster-views { display: flex; gap: var(--space-1); }
+
+/* list view: fixed rows; the row and its card button share ONE column template, so the sibling logo and Message land in their columns */
+.r-roster.is-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.r-row { --cols: 3rem minmax(0, 1.3fr) minmax(0, 1.2fr) 7.5rem minmax(0, 1fr) 44px minmax(0, 1fr) 44px; display: grid; grid-template-columns: var(--cols); grid-template-rows: minmax(0, 1fr); column-gap: var(--space-3); align-items: center; block-size: 4rem; min-width: 0; padding-inline: var(--space-2); }
+.r-row > .r-row-card { grid-area: 1 / 1 / -1 / -1; align-self: stretch; display: grid; grid-template-columns: var(--cols); grid-template-rows: minmax(0, 1fr); gap: 0 var(--space-3); align-items: center; margin-inline: calc(-1 * var(--space-2)); padding: 0 var(--space-2); width: auto; min-width: 0; overflow: hidden; border-radius: var(--radius-ctl); }
+.r-row-card::before { content: none; }
+.r-row-av { display: grid; place-items: center; width: 3rem; height: 3rem; border-radius: 50%; background: var(--tint, var(--surface-2)); }
+.r-row .r-card .r-av { width: 2.75rem; height: 2.75rem; }
+.r-row .r-tile-name, .r-row .r-tile-role, .r-row .r-tile-foot, .r-row .r-mline { grid-row: 1; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+.r-row-av { grid-area: 1 / 1; }
+.r-row .r-tile-name { grid-column: 2; font-size: 1rem; }
+.r-row .r-tile-role { grid-column: 3; block-size: 1.25rem; color: var(--muted); font-size: 0.8125rem; line-height: 1.25rem; }
+.r-row .r-tile-status { grid-area: 1 / 4; justify-content: flex-start; }
+.r-row .r-tile-foot { grid-column: 5; color: var(--muted); font-size: 0.8125rem; }
+.r-row .r-mline { grid-column: 7; }
+.r-row > .r-logo-wrap { grid-area: 1 / 6; position: relative; }
+.r-row > .r-tile-msg { grid-area: 1 / 8; position: relative; top: auto; right: auto; }
+@media (max-width: 899px) {
+  .r-row { --cols: 3rem minmax(0, 1.3fr) 7.5rem minmax(0, 1fr) 44px 44px; }
+  .r-roster.is-models .r-row { --cols: 3rem minmax(0, 1.3fr) 7.5rem minmax(0, 1fr) 44px minmax(0, 1fr) 44px; }
+  .r-row .r-tile-role, .r-row .r-mline { display: none; }
+  .r-row .r-tile-status { grid-column: 3; }
+  .r-row .r-tile-foot { grid-column: 4; }
+  .r-row > .r-logo-wrap { grid-column: 5; }
+  .r-row > .r-tile-msg { grid-column: 6; }
+  .r-roster.is-models .r-row .r-mline { display: block; grid-column: 6; }
+  .r-roster.is-models .r-row > .r-tile-msg { grid-column: 7; }
+}
+@media (max-width: 719px) {
+  .r-roster.is-grid { --rc-h: 14rem; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+  .r-roster.is-grid.is-models { --rc-h: 15.5rem; }
+  .r-tile > .r-card .r-av { width: 64px; height: 64px; }
+  .r-roster-head .r-fchip { min-height: 2.75rem; }
+}
+/* phone: name, status (and the model) stand under each other beside the face, so the name keeps its width inside the same 4rem row */
+@media (max-width: 599px) {
+  .r-row, .r-roster.is-models .r-row { --cols: 3rem minmax(0, 1fr) 44px 44px; }
+  .r-row > .r-row-card { grid-template-rows: 1.5rem 1.625rem; align-content: center; }
+  .r-row .r-row-av { grid-area: 1 / 1 / -1 / 2; }
+  .r-row .r-tile-name { grid-area: 1 / 2; }
+  .r-row .r-tile-status { grid-area: 2 / 2; }
+  .r-row .r-tile-foot { display: none; }
+  .r-row > .r-logo-wrap, .r-roster.is-models .r-row > .r-logo-wrap { grid-column: 3; }
+  .r-row > .r-tile-msg, .r-roster.is-models .r-row > .r-tile-msg { grid-column: 4; }
+  .r-roster.is-models .r-row > .r-row-card { grid-template-rows: 1.25rem 1.625rem 1rem; }
+  .r-roster.is-models .r-row .r-mline { display: block; grid-area: 3 / 2; line-height: 1rem; }
+}

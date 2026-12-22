@@ -12,6 +12,7 @@ import {
 } from "./snooze.ts";
 import { applyServerMsg, lastError, resetOnLogout, setConnection, setTransport } from "./store.ts";
 import type { ClientMsg } from "../../src/shared/protocol.ts";
+import { cssSource } from "./csssource.ts";
 
 let sent: ClientMsg[];
 let online: boolean;
@@ -156,8 +157,8 @@ test("logout restores the defaults", () => {
   assert.deepEqual(quietHours.get(), DEFAULT_QUIET);
 });
 
-test("StatusBar: the chip button, openPanel('notifications') and a one-shot timer keyed on snooze.until", () => {
-  const src = readFileSync(new URL("StatusBar.tsx", import.meta.url), "utf8");
+test("UsageRings: the chip button, openPanel('notifications') and a one-shot timer keyed on snooze.until", () => {
+  const src = readFileSync(new URL("UsageRings.tsx", import.meta.url), "utf8");
   assert.match(src, /data-testid="alert-chip"/);
   assert.match(src, /openPanel\("notifications"\)/);
   assert.match(src, /setTimeout\(refreshNow, Math\.min\(ms \+ 50, 2_147_483_647\)\)/);
@@ -169,7 +170,7 @@ test("StatusBar: the chip button, openPanel('notifications') and a one-shot time
 });
 
 test("the chip CSS: its own /* snooze */ block, tap-size on touch, tokens only", () => {
-  const raw = readFileSync(new URL("app.css", import.meta.url), "utf8");
+  const raw = cssSource();
   const block = raw.slice(raw.indexOf("/* snooze */"));
   assert.ok(raw.includes("/* snooze */"));
   assert.match(block, /@media \(pointer: coarse\) \{ \.alert-chip \{ min-height: var\(--tap\); \} \}/);
@@ -344,7 +345,7 @@ test("SnoozeControls source: labelled time inputs, aria-pressed, role=status, th
   const panel = read("SettingsPanel.tsx");
   assert.match(panel, /id: "snooze", title: "Snooze alerts", Control: SnoozeControl/);
   assert.match(panel, /id: "quiet", title: "Quiet hours", Control: QuietHoursControl/);
-  const css = read("app.css");
+  const css = cssSource();
   const block = css.slice(css.indexOf("/* snooze */"));
   for (const sel of [".snooze-btn, .quiet-switch", ".quiet-input"]) assert.ok(block.includes(sel), sel);
   assert.match(block, /\.snooze-btn, \.quiet-switch \{ min-height: var\(--tap\); \}/);

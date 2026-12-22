@@ -1,0 +1,91 @@
+// The team of one session [lc62 A5b]: a card per agent pane. The cards are built ONCE by the page (waits included) and come in as a prop.
+import type { DrawerTab } from "./DrawerHeader.tsx";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { SessionTree } from "../../../src/shared/protocol.ts";
+import type { QueueAnswer } from "../../../src/shared/queueview.ts";
+import { activities, activityOf } from "../activitystore.ts";
+import type { FeedState } from "../feedstore.ts";
+import { browserStore } from "../sidebarwidth.ts";
+import { useSignal } from "../useSignal.ts";
+import { CollabPanel } from "./CollabPanel.tsx";
+import type { Handoff } from "./handoffmodel.ts";
+import { RosterCard } from "./RosterCard.tsx";
+import { cardLines, leadNameOf } from "./cardlines.ts";
+import { pingAt, rosterCount } from "./cardview.ts";
+import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+import { progressOf, progressView } from "./progressview.ts";
+import { RosterList } from "./RosterList.tsx";
+import { readRosterPrefs, saveModels, saveView, type RosterView } from "./rosterprefs.ts";
+import { RosterTile, type TileProps } from "./RosterTile.tsx";
+import { cardTask } from "./taskview.ts";
+import { FilterChips } from "./FilterChips.tsx";
+import { effectiveFilter } from "./layoutview.ts";
+import { countsOf, type FilterKey } from "./roomlayout.ts";
+import { canMessage, type Card } from "./roomview.ts";
+import { useStableLayout } from "./useStableLayout.ts";
+
+export function Roster({ session, tree, cards, handoffs, loaded, leadCard, queue, feed, now, running, onOpen, onMessage, openId }: { session: string; tree: SessionTree; cards: Card[]; handoffs: readonly Handoff[]; loaded: boolean; leadCard?: Card; queue: QueueAnswer | undefined; feed: FeedState | undefined; now: number; running: boolean; onOpen?: (c: Card, tab?: DrawerTab) => void; onMessage?: (c: Card) => void; openId?: string }) {
+  useSignal(activities); // subscribed: a new activity frame redraws the rows (the page holds the poll)
+  const [picked, setPicked] = useState<FilterKey>("all"); // page state: not persisted; a session switch starts at All
+  useEffect(() => setPicked("all"), [session]);
+  const filter = effectiveFilter(picked, cards);
+  const zone = useRef<HTMLDivElement>(null);
+  const hold = openId !== undefined; // a drawer is open: the grid and the live panel keep still
+  const { now: working, rest, pending, applyNow } = useStableLayout({ cards, filter, scope: session, hold, zoneRef: zone });
+  const leadName = leadNameOf(feed, tree);
+  const lines = (paneId: string) => cardLines(feed, paneId, now); // only a CONFIRMED lead message gets through cardLines
+  const taskFor = (c: Card) => cardTask(c, lines(c.paneId).fromLead, leadName, now);
+  const [prefs, setPrefs] = useState(() => readRosterPrefs(browserStore()));
+  const showModels = (on: boolean) => { saveModels(browserStore(), on); setPrefs((p) => ({ ...p, models: on })); };
+  const showAs = (view: RosterView) => { saveView(browserStore(), view); setPrefs((p) => ({ ...p, view })); };
+  const factsOf = (c: Card) => modelFacts(feed?.models?.find((m) => m.pane === c.paneId), configuredModelOf(queue, c.role), c.model);
+  const cardOf = (c: Card) => { const ping = pingAt(feed, c.paneId); const progress = progressView(progressOf(queue?.assignments, c.role, c.cs.task?.task), now); return <RosterCard key={c.paneId} card={c} now={now} running={running} leadName={leadName} showModels={prefs.models} facts={factsOf(c)} isLead={c.paneId === feed?.leadPane || c.role === "lead"} {...(ping !== undefined ? { ping } : {})} {...(progress !== undefined ? { progress } : {})} brief={taskFor(c)} activity={activityOf(session, c.paneId)} onOpen={onOpen} onMessage={onMessage} />; };
+  const tileOf = (c: Card): TileProps => {
+    const activity = activityOf(session, c.paneId);
+    const ping = pingAt(feed, c.paneId);
+    return { card: c, now, running, showModels: prefs.models, facts: factsOf(c), ...(activity !== undefined ? { activity } : {}), ...(ping !== undefined ? { ping } : {}), ...(onOpen !== undefined ? { onOpen } : {}), ...(onMessage !== undefined ? { onMessage } : {}) };
+  };
+  return (
+    <>
+      <div class="r-zone" ref={zone}>{/* the freeze zone: heading + pill + chips + grid, so a pointer moving from the grid to the pill never leaves it */}
+      <div class="r-sec"><h2>Your team</h2>
+        {pending > 0 && <div class="r-updates" role="status" data-testid="room-updates"><button type="button" onClick={applyNow}>{pending} update{pending === 1 ? "" : "s"} · Apply now</button></div>}
+      </div>
+      <FilterChips counts={countsOf(cards)} selected={filter} onSelect={setPicked} />
+      <div class="r-team">
+        {/* the panel comes after the cards in the page: below them up to 1180 px, beside them above (room-collab.css); with nothing to show it renders nothing */}
+        <div class={`r-now-body${working.length > 2 ? " is-many" : ""}`}>
+          {working.length > 0 && (
+            <section class="r-now" data-testid="room-now" aria-labelledby="room-now-h">
+              <h3 class="r-subsec" id="room-now-h">Working now</h3>
+              <div class="r-now-grid">{working.map(cardOf)}</div>
+            </section>
+          )}
+          <div class="r-now-aside">{onOpen !== undefined && onMessage !== undefined && <CollabPanel key={session} session={session} handoffs={handoffs} loaded={loaded} cards={cards} {...(leadCard !== undefined ? { leadCard } : {})} now={now} hold={hold} onOpen={onOpen} onMessage={onMessage} canMessage={(c) => canMessage(c, running)} />}</div>
+        </div>
+        {working.length + rest.length > 0 && (
+          <section class="r-rest" aria-labelledby="room-rest-h">
+            <div class="r-roster-head">
+              <h3 class="r-subsec" id="room-rest-h">Team roster</h3>
+              <span class="r-roster-count">{rosterCount(rest.length, cards.length, working.length)}</span>
+              <div class="r-roster-tools">
+                <button type="button" class="r-fchip" data-testid="roster-models" aria-pressed={prefs.models} onClick={() => showModels(!prefs.models)}>Show models</button>
+                <div class="r-roster-views" role="group" aria-label="Roster view">
+                  <button type="button" class="r-fchip" data-testid="roster-view-grid" aria-pressed={prefs.view === "grid"} onClick={() => showAs("grid")}>Grid</button>
+                  <button type="button" class="r-fchip" data-testid="roster-view-list" aria-pressed={prefs.view === "list"} onClick={() => showAs("list")}>List</button>
+                </div>
+              </div>
+            </div>
+            {rest.length > 0 && (
+              <div class={`r-roster is-${prefs.view}${prefs.models ? " is-models" : ""}`} data-testid="room-roster">
+                {prefs.view === "list" ? <RosterList rows={rest.map(tileOf)} /> : rest.map((c) => <RosterTile key={c.paneId} {...tileOf(c)} />)}
+              </div>
+            )}
+          </section>
+        )}
+        {working.length + rest.length === 0 && <p class="r-none" data-testid="room-filter-empty">Nobody matches this filter.</p>}
+      </div>
+      </div>
+    </>
+  );
+}

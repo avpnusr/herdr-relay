@@ -4,15 +4,15 @@
 
 ## What it is
 
-In **Settings > Quota** the block **Monthly limits** lists every herdr session with the money its pi agents spent this month and an input for a **monthly limit in USD**. A session without a limit is never touched, and that is the default.
+On the **Usage & budget** page (a usage ring in the top bar links to it) the block **Monthly limits** lists every herdr session with the money its pi agents spent this month and an input for a **monthly limit in USD**. A session without a limit is never touched, and that is the default.
 
 - At **80 %** of the limit you get one push alert ("80 % of the monthly limit used").
-- At **100 %** the session is **paused** and you get one push alert. The pause is **soft**: a turn that is already running ends normally, and each **new** turn of every agent of that session waits. The pi status line says `budget: paused (herdr-webui) - open Settings > Quota to continue`.
+- At **100 %** the session is **paused** and you get one push alert. The pause is **soft**: a turn that is already running ends normally, and each **new** turn of every agent of that session waits. The pi status line says `budget: paused (herdr-webui) - open Usage & budget to continue`.
 - The pause ends when you **raise or clear the limit**, tap **Continue this month** on the row, or the month changes (spend starts again at the 1st).
 
 The amount is pi's own **list-price estimate** of each reply (the same figure as in [Today by session](Usage-and-quota.md)), not a bill. The data comes from the session files that pi writes in `~/.pi/agent/sessions`, read on the server, read-only.
 
-![The Monthly limits block of the Quota tab with invented spend: trading-bot is over its limit of 150 and shows PAUSED with a Continue this month button, shop is at 87.40 of 150 and shows ok, default and docs have no limit](../screenshots/spend-limits-desktop.png)
+![The Monthly limits block of the Usage & budget page with invented spend: trading-bot is over its limit of 150 and shows PAUSED with a Continue this month button, shop is at 87.40 of 150 and shows ok, default and docs have no limit](../screenshots/spend-limits-desktop.png)
 
 ## Set it up (once)
 
@@ -22,7 +22,7 @@ The amount is pi's own **list-price estimate** of each reply (the same figure as
 
 ## How to use it
 
-1. Open **Settings > Quota** and find **Monthly limits**. The page asks again every 30 seconds while the tab is open.
+1. Open **Usage & budget** (tap a usage ring in the top bar and then **View usage & budget**, or use the command menu with Ctrl/Cmd+K) and find **Monthly limits**. The page asks again every 30 seconds while it is open.
 2. Type an amount (0.01 to 100000, at most two decimals) into the input of a session and press Enter or leave the field. An empty field means **no limit**. A wrong entry puts the old value back and says why.
 3. Read the state word of the row: `ok`, `80 % used`, `PAUSED`, `continued until the 1st of next month` or `no limit`.
 4. A paused row shows **Continue this month**. It lets the session run until the month changes, whatever the spend. You can set a new limit afterwards.
@@ -54,6 +54,6 @@ The amount is pi's own **list-price estimate** of each reply (the same figure as
 
 - [Usage and quota](Usage-and-quota.md)
 - [Notifications and activity](Notifications-and-activity.md)
-- [Work timeline](Work-timeline.md)
+- [Activity (work timeline)](Work-timeline.md)
 - [Known limits and untested cases](Known-limits-and-untested-cases.md#spend-limits)
 - [Security model](Security-model.md)

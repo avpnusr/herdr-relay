@@ -1,0 +1,47 @@
+/* [lc74 T3] the drawer's Overview and Activity tabs. Nothing here scrolls: the drawer body is the one scroller. */
+.r-ov, .r-ag { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.r-ov h3 { margin: 24px 0 8px; font-size: 0.8125rem; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
+.r-ov-status { margin: 4px 0 0; }
+.r-ov-ask { margin: 0 0 8px; white-space: pre-wrap; unicode-bidi: isolate; }
+.r-ov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.r-ov-who { display: flex; gap: 10px; align-items: flex-start; }
+.r-ov-who .r-av { flex: none; width: 32px; height: 32px; }
+.r-ov-who > span, .r-ov-done { display: flex; flex-direction: column; min-width: 0; }
+.r-ov-done small { color: var(--muted); }
+.r-ov .r-dd summary, .r-ag summary { min-height: 44px; align-content: center; cursor: pointer; }
+.r-ov .r-dd .r-btn { margin-top: 12px; text-decoration: none; }
+/* the clamp of a lead message: beats the drawer's "no inner clip" rule; overflow hidden is not a scroller */
+.r-drawer .r-ov .r-dmsg-text.r-dclamp:not(.is-open) { max-height: 4lh; overflow: hidden; }
+.r-drawer .r-ov .r-dmsg-text.is-open { max-height: none; overflow: visible; }
+
+.r-ag-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.r-ag-ev { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); column-gap: 12px; }
+.r-ag-ev time { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; padding-top: 10px; }
+.r-ag-body { position: relative; padding: 8px 0 12px 18px; border-left: 2px solid var(--line); min-width: 0; }
+.r-ag-body::before { content: ""; position: absolute; left: -6px; top: 15px; width: 10px; height: 10px; border-radius: 999px; background: var(--line-strong); }
+.r-ag-ev.is-done .r-ag-body::before { background: var(--accent); }
+.r-ag-body p { margin: 0; unicode-bidi: isolate; }
+.r-ag-body summary { margin: -10px 0; }
+.r-ag-body details[open] summary { margin-bottom: 0; }
+.r-ag-body ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.r-ag-body ul li { display: flex; flex-direction: column; }
+.r-ag-body ul span, .r-ag-detail { color: var(--muted); font-size: 0.875rem; }
+.r-ag-end { margin: 8px 0 0; color: var(--muted); font-size: 0.8125rem; }
+/* [lc76 19.2, 24] the collapsible task strip toggle and the links from the info tabs */
+.r-ds-toggle { flex: none; min-height: 44px; padding: 0 6px; white-space: nowrap; }
+.r-ag-body .r-link { margin-top: 4px; min-height: 44px; }
+
+/* [lc74 T8] the header: the model button, the menu and their popovers. A popover hangs below the header, over the body. */
+.r-dh { position: relative; z-index: 2; }
+.r-dh-id { flex: 1; }
+.r-dh-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
+@media (max-width: 719px) { .r-dh-line { flex-wrap: nowrap; } .r-dh-line > .r-chip { flex: none; } } /* one row: the model name is what gets cut */
+.r-dh-model { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-pill); background: none; color: inherit; cursor: pointer; }
+.r-dh-acts { flex: none; align-self: flex-start; display: flex; gap: 6px; margin-left: auto; }
+.r-dh-pop { position: absolute; top: calc(100% - 4px); border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-drawer); text-align: left; }
+.r-dh-menu { right: 14px; display: flex; flex-direction: column; width: min(16rem, calc(100% - 28px)); padding: 4px; }
+.r-dh-menu [role="menuitem"] { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--fg); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.r-dh-menu [role="menuitem"]:hover { background: var(--surface-2); }
+.r-dh-fb { padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--muted); font-size: 0.75rem; }
+@media (pointer: coarse) { .r-dh-model { min-height: 44px; min-width: 44px; } }
+.r-dh-line > div { min-width: 0; max-width: 100%; }

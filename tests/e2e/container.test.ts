@@ -240,7 +240,10 @@ test("create from the dialog: tick 'Run in a container' -> progress reaches done
   }
   const steps = log.received.filter((m) => m.t === "session.progress" && m.name === name).map((m) => m.step as string);
   assert.equal(steps.at(-1), "done", `progress: ${steps.join(",")} | audit: ${h.serverLog().split("\n").filter((l) => /container|session_new/.test(l)).slice(-6).join(" ")}`);
-  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 30_000);
+  await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 30_000); // the new session opens in its room [lc63 T6]
+  // the terminals are the explicit entry: the later cases open the lead tab
+  await page.goto(`${h.url}/#/s/${encodeURIComponent(name)}/terminals`);
+  await waitUntil("the lead tab", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 30_000);
   tabHash = await page.evaluate(() => location.hash);
   await page.locator(`[data-testid="session-row"][data-session="${name}"]`).waitFor();
   assert.equal(await page.locator(`[data-testid="session-row"][data-session="${name}"] [data-testid="container-tag"]`).count(), 1, "the sidebar row carries the container tag");

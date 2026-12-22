@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { ClientMsg } from "../../src/shared/protocol.ts";
 import type { QueueAnswer } from "../../src/shared/queueview.ts";
 import { diagEnv } from "./diag.ts";
-import { QUEUE_ANSWER_MS, QUEUE_POLL_MS, queueAnswer, queueState, startQueue } from "./queueview.ts";
+import { QUEUE_ANSWER_MS, QUEUE_POLL_MS, pokeQueue, queueAnswer, queueState, startQueue } from "./queueview.ts";
 import { applyServerMsg, lastError, progress, resetOnLogout, setConnection, setTransport } from "./store.ts";
 
 const GOOD: QueueAnswer = { state: "ok", holdAll: false, skipped: 0, workers: [] };
@@ -196,5 +196,23 @@ test("the disposer stops everything; reset (logout) clears answer and state", ()
   mock.timers.tick(QUEUE_POLL_MS * 4);
   assert.equal(asks(), 2);
   assert.equal(queueState.get(), "idle");
+  dispose();
+});
+
+test("[lc76] pokeQueue asks now; with an ask on the way one more follows its answer; the answer says when it was asked for", () => {
+  pokeQueue();
+  assert.equal(asks(), 0, "no loop: nothing is sent");
+  const dispose = startQueue("a");
+  pokeQueue(); // the first ask is still on the way: it was sent before the poke
+  assert.equal(asks(), 1);
+  frame("a");
+  assert.equal(asks(), 2, "the follow-up");
+  frame("a");
+  assert.equal(asks(), 2, "one follow-up only");
+  const before = Date.now();
+  pokeQueue();
+  assert.equal(asks(), 3, "idle: at once");
+  frame("a");
+  assert.ok(queueAnswer.get()!.askedAt! >= before);
   dispose();
 });

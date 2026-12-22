@@ -1,36 +1,51 @@
 // The shared worker-queue model (lc56): the event types, the strict line parser, the fold
 // of the append-only log and the ONE delivery-text builder. Browser-safe and pure: this
-// module imports NOTHING, no fs, no process, no timers. Bad log lines are counted (never
-// thrown); goText throws on PROGRAMMER input, never on file data. Item texts are DATA.
+// module imports only queueassign.ts (itself importless), no fs, no process, no timers.
+// Bad log lines are counted (never thrown); goText throws on PROGRAMMER input, never on
+// file data. Item texts are DATA.
+import { ROLE_RE, isAskOptions, isAssignFrom, isBriefName, isDepends, isKind, isProgressLabel, isSummary, isTitle, isVerdict } from "./queueassign.ts";
+export { ASK_OPTION_MAX, ASK_OPTIONS_MAX, ASSIGN_KINDS, BRIEF_NAME_RE, DEPENDS_MAX, SUMMARY_RE, TITLE_RE, VERDICTS } from "./queueassign.ts";
+export { ROLE_RE };
 
+/** The JS Date max: a larger time is unusable; the server and the browser parser both cap times here. */
+export const TIME_MAX = 8_640_000_000_000_000;
 export const QUEUE_WORKERS = ["backend", "frontend", "tests", "debugger"] as const;
 export const QUEUE_READ_ONLY_ROLES = ["architect", "planner", "explorer", "reviewer", "secrev"] as const;
 export const QUEUE_PER_WORKER = 20;
 export const QUEUE_PER_SESSION = 200;
 export const QUEUE_LINE_MAX = 4096;
+export const ASKS_KEPT = 8;
 export const BRIEF_MAX_BYTES = 256 * 1024;
-export const ROLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/; // also the prefix rule
 export const TASK_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/; // the first char is not '-' or '.' (secrev P2-3)
-export const BRIEF_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.md$/; // same first-char rule
 export const PROJECT_DIR_RE = /^\/[A-Za-z0-9._/@+:=,-]*$/; // the team script's HT_PATH_RE
 export const ENTRY_ID_RE = /^[0-9a-f]{8}$/;
+export const PROGRESS_MIN_MS = 30_000;
+export const PROGRESS_LOG_MAX = 512 * 1024;
 // the delivery-text chars: no space, no newline, no "!" - the same class as PROJECT_DIR_RE
 export const GO_BRIEF_RE = /^[A-Za-z0-9._/@+:=,-]+$/;
+// the declared wait text [lc62 W1]: closed class, 1..80 chars, no newline/markup
+export const WAIT_TEXT_RE = /^[A-Za-z0-9 .,:;'()\/+_-]{1,80}$/;
 
 export type QueueBy = "lead" | "worker";
 export type QueueEvent =
-  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number }
+  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number; title?: string; summary?: string; kind?: "task" | "review"; dependsOn?: string[] }
+  | { t: "assign"; id: string; task: string; worker: string; from: string; by: QueueBy; kind: "task" | "review"; title: string; summary?: string; brief?: string; dependsOn?: string[]; dir: string; ts: number }
   | { t: "sent"; id: string; ts: number }
   | { t: "unsent"; id: string }
-  | { t: "done"; task: string; worker: string; by: QueueBy; ts: number }
+  | { t: "done"; task: string; worker: string; by: QueueBy; ts: number; summary?: string; report?: string; verdict?: "approved" | "changes" }
+  | { t: "progress"; task: string; worker: string; done: number; total: number; label: string; ts: number }
   | { t: "drop"; id: string }
   | { t: "hold"; worker: string } // a role or "*"
-  | { t: "release"; worker: string }; // a role or "*"
+  | { t: "release"; worker: string } // a role or "*"
+  | { t: "wait"; worker: string; on: string; text: string; dir: string; by: QueueBy; ts: number }
+  | { t: "resume"; worker: string }
+  | { t: "ask"; id: string; text: string; options?: string[]; task?: string; dir: string; ts: number }
+  | { t: "askclear"; task?: string };
 
 const encoder = new TextEncoder(); // available in Node and browsers alike
 const byteLen = (s: string): number => encoder.encode(s).length;
 const isStr = (s: unknown): s is string => typeof s === "string";
-const isTs = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0; // epoch ms
+const isTs = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= TIME_MAX; // epoch ms, JS Date range
 const isBy = (s: unknown): s is QueueBy => s === "lead" || s === "worker"; // v2.1: never "server"
 const isRole = (s: unknown): s is string => isStr(s) && ROLE_RE.test(s);
 const isId = (s: unknown): s is string => isStr(s) && ENTRY_ID_RE.test(s);
@@ -47,11 +62,31 @@ const isWorkerOrStar = (s: unknown, allowStar: boolean): s is string =>
 /** One JSON line + "\n", the keys in the order of the type above. */
 export function encodeQueueEvent(e: QueueEvent): string {
   const o: Record<string, unknown> = { t: e.t };
-  if (e.t === "add") Object.assign(o, { id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts });
-  else if (e.t === "sent") Object.assign(o, { id: e.id, ts: e.ts });
+  if (e.t === "add") {
+    Object.assign(o, { id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts });
+    if (e.title !== undefined) o.title = e.title;
+    if (e.summary !== undefined) o.summary = e.summary;
+    if (e.kind !== undefined) o.kind = e.kind;
+    if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
+  } else if (e.t === "assign") {
+    o.id = e.id; o.task = e.task; o.worker = e.worker; o.from = e.from; o.by = e.by; o.kind = e.kind; o.title = e.title;
+    if (e.summary !== undefined) o.summary = e.summary;
+    if (e.brief !== undefined) o.brief = e.brief;
+    if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
+    o.dir = e.dir; o.ts = e.ts;
+  } else if (e.t === "sent") Object.assign(o, { id: e.id, ts: e.ts });
   else if (e.t === "unsent") Object.assign(o, { id: e.id });
-  else if (e.t === "done") Object.assign(o, { task: e.task, worker: e.worker, by: e.by, ts: e.ts });
+  else if (e.t === "done") {
+    Object.assign(o, { task: e.task, worker: e.worker, by: e.by, ts: e.ts });
+    if (e.summary !== undefined) o.summary = e.summary;
+    if (e.report !== undefined) o.report = e.report;
+    if (e.verdict !== undefined) o.verdict = e.verdict;
+  } else if (e.t === "progress") Object.assign(o, { task: e.task, worker: e.worker, done: e.done, total: e.total, label: e.label, ts: e.ts });
   else if (e.t === "drop") Object.assign(o, { id: e.id });
+  else if (e.t === "wait") Object.assign(o, { worker: e.worker, on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
+  else if (e.t === "resume") Object.assign(o, { worker: e.worker });
+  else if (e.t === "ask") Object.assign(o, { id: e.id, text: e.text, ...(e.options !== undefined ? { options: e.options } : {}), ...(e.task !== undefined ? { task: e.task } : {}), dir: e.dir, ts: e.ts });
+  else if (e.t === "askclear") { if (e.task !== undefined) o.task = e.task; }
   else Object.assign(o, { worker: e.worker }); // hold | release
   return JSON.stringify(o) + "\n";
 }
@@ -72,13 +107,46 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
   if (typeof o !== "object" || o === null || Array.isArray(o)) return undefined;
   if (Object.getPrototypeOf(o) !== Object.prototype) return undefined; // no inherited keys
   switch (o.t) {
-    case "add":
+    case "assign": {
+      if (!isId(o.id) || !isTask(o.task) || !isRole(o.worker)) return undefined;
+      // from is "lead" or a lowercase role ("Lead" / spaces refused)
+      if (!isAssignFrom(o.from)) return undefined;
+      if (!isBy(o.by) || !isKind(o.kind) || !isTitle(o.title)) return undefined;
+      // the lead's own task: worker lead only with from=lead and by=lead (a worker never records for the lead)
+      if (o.worker === "lead" && (o.from !== "lead" || o.by !== "lead")) return undefined;
+      if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+      if (o.brief !== undefined && !isBriefName(o.brief)) return undefined;
+      if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
+      if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir) || !isTs(o.ts)) return undefined;
+      return {
+        t: "assign", id: o.id, task: o.task, worker: o.worker, from: o.from, by: o.by, kind: o.kind, title: o.title,
+        ...(o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(o.brief !== undefined ? { brief: o.brief } : {}),
+        ...(o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
+        dir: o.dir, ts: o.ts,
+      };
+    }
+    case "add": {
       if (!isId(o.id) || !isRole(o.worker)) return undefined; // "*" is a hold/release-only form
       // the brief in the log must already be delivery-safe: goText can never see a worse one
       if (!isBrief(o.brief) || !GO_BRIEF_RE.test(o.brief) || !isTask(o.task)) return undefined;
       if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir)) return undefined;
       if (!isBy(o.by) || !isTs(o.ts)) return undefined;
-      return { t: "add", id: o.id, worker: o.worker, brief: o.brief, task: o.task, dir: o.dir, by: o.by, ts: o.ts };
+      const hasExtras = o.title !== undefined || o.summary !== undefined || o.kind !== undefined || o.dependsOn !== undefined;
+      if (hasExtras) {
+        if (o.title === undefined || !isTitle(o.title)) return undefined; // title REQUIRED with any other extra
+        if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+        if (o.kind !== undefined && !isKind(o.kind)) return undefined;
+        if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
+      }
+      return {
+        t: "add", id: o.id, worker: o.worker, brief: o.brief, task: o.task, dir: o.dir, by: o.by, ts: o.ts,
+        ...(hasExtras ? { title: o.title } : {}),
+        ...(hasExtras && o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(hasExtras && o.kind !== undefined ? { kind: o.kind } : {}),
+        ...(hasExtras && o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
+      };
+    }
     case "sent":
       if (!isId(o.id) || !isTs(o.ts)) return undefined;
       return { t: "sent", id: o.id, ts: o.ts };
@@ -88,7 +156,22 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
     case "done":
       if (!isTask(o.task) || !isRole(o.worker)) return undefined;
       if (!isBy(o.by) || !isTs(o.ts)) return undefined;
-      return { t: "done", task: o.task, worker: o.worker, by: o.by, ts: o.ts };
+      if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+      if (o.report !== undefined && !isBriefName(o.report)) return undefined;
+      if (o.verdict !== undefined && !isVerdict(o.verdict)) return undefined;
+      return {
+        t: "done", task: o.task, worker: o.worker, by: o.by, ts: o.ts,
+        ...(o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(o.report !== undefined ? { report: o.report } : {}),
+        ...(o.verdict !== undefined ? { verdict: o.verdict } : {}),
+      };
+    case "progress": {
+      if (!isTask(o.task) || !isRole(o.worker)) return undefined;
+      if (typeof o.done !== "number" || !Number.isSafeInteger(o.done) || o.done < 0) return undefined;
+      if (typeof o.total !== "number" || !Number.isSafeInteger(o.total) || o.total < 1 || o.total > 1_000_000) return undefined;
+      if (o.done > o.total || !isProgressLabel(o.label) || !isTs(o.ts)) return undefined;
+      return { t: "progress", task: o.task, worker: o.worker, done: o.done, total: o.total, label: o.label, ts: o.ts };
+    }
     case "drop":
       if (!isId(o.id)) return undefined;
       return { t: "drop", id: o.id };
@@ -96,6 +179,24 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
     case "release":
       if (!isWorkerOrStar(o.worker, true)) return undefined;
       return o.t === "hold" ? { t: "hold", worker: o.worker } : { t: "release", worker: o.worker };
+    case "wait":
+      if (!isRole(o.worker) || !isRole(o.on) || o.on === o.worker) return undefined;
+      if (!isStr(o.text) || !WAIT_TEXT_RE.test(o.text)) return undefined;
+      if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir)) return undefined;
+      if (!isBy(o.by) || !isTs(o.ts)) return undefined;
+      return { t: "wait", worker: o.worker, on: o.on, text: o.text, dir: o.dir, by: o.by, ts: o.ts };
+    case "resume":
+      if (!isRole(o.worker)) return undefined;
+      return { t: "resume", worker: o.worker };
+    case "ask": {
+      if (!isId(o.id) || !isSummary(o.text) || (o.options !== undefined && !isAskOptions(o.options))
+        || (o.task !== undefined && !isTask(o.task)) || !isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir) || !isTs(o.ts)) return undefined;
+      return { t: "ask", id: o.id, text: o.text, ...(o.options !== undefined ? { options: [...o.options] } : {}),
+        ...(o.task !== undefined ? { task: o.task } : {}), dir: o.dir, ts: o.ts };
+    }
+    case "askclear":
+      if (o.task !== undefined && !isTask(o.task)) return undefined;
+      return o.task !== undefined ? { t: "askclear", task: o.task } : { t: "askclear" };
     default:
       return undefined;
   }
@@ -115,10 +216,39 @@ export interface QueueEntry {
   dropped?: boolean;
 }
 
+export interface Assign {
+  id: string;
+  task: string;
+  worker: string;
+  from: string;
+  by: QueueBy;
+  kind: "task" | "review";
+  title: string;
+  summary?: string;
+  brief?: string;
+  dependsOn: string[];
+  dir: string;
+  ts: number;
+  entryId?: string;
+  sentAt?: number;
+  doneAt?: number;
+  doneSummary?: string;
+  report?: string;
+  verdict?: "approved" | "changes";
+  dropped?: boolean;
+  progress?: { done: number; total: number; label: string; at: number };
+  progressComplete?: true; // internal: the assignment has already reported done == total
+}
+
+export interface Ask { id: string; text: string; options?: string[]; task?: string; dir: string; ts: number }
+
 export interface QueueState {
   entries: QueueEntry[]; // in file order (first add): the FIFO is this order
+  assigns: Assign[]; // assignments, file order (first assign/add-with-title): survives the 400 cap by dropping done/dropped
   holdAll: boolean;
   holds: Set<string>;
+  waits: Map<string, { on: string; text: string; dir: string; by: QueueBy; ts: number }>; // declared waits, keyed by worker
+  asks: Map<string, Ask>; // asks, keyed by task or ""
   skipped: number; // invalid lines, counted
 }
 
@@ -126,27 +256,87 @@ export interface QueueState {
  *  unterminated last line is a write in flight: ignored, NOT counted); empty lines are
  *  ignored; every invalid line adds 1 to skipped. The first add of an id wins. */
 export function foldQueue(text: string): QueueState {
-  const s: QueueState = { entries: [], holdAll: false, holds: new Set(), skipped: 0 };
+  const s: QueueState = { entries: [], assigns: [], holdAll: false, holds: new Set(), waits: new Map(), asks: new Map(), skipped: 0 };
   const terminated = text.split("\n").slice(0, -1);
   const seen = new Set<string>(); // every add id (dropped entries included): a duplicate add is ignored
+  const seenAssign = new Set<string>(); // assignment ids (separate from add entry ids)
+  const ASSIGNS_MAX = 400;
+  const openAssign = (worker: string, task: string): Assign | undefined => {
+    for (let i = s.assigns.length - 1; i >= 0; i--) {
+      const a = s.assigns[i]!;
+      if (a.worker === worker && a.task === task && a.doneAt === undefined && !a.dropped) return a;
+    }
+    return undefined;
+  };
+  const mergeAssign = (a: Assign, e: { summary?: string; brief?: string; dependsOn?: string[] }): void => {
+    if (a.summary === undefined && e.summary !== undefined) a.summary = e.summary;
+    if (a.brief === undefined && e.brief !== undefined) a.brief = e.brief;
+    if (a.dependsOn.length === 0 && e.dependsOn !== undefined) a.dependsOn = [...e.dependsOn];
+  };
+  const capAssigns = (): void => {
+    if (s.assigns.length <= ASSIGNS_MAX) return;
+    let excess = s.assigns.length - ASSIGNS_MAX;
+    for (let i = 0; i < s.assigns.length && excess > 0; ) {
+      const a = s.assigns[i]!;
+      if (a.doneAt !== undefined || a.dropped) { s.assigns.splice(i, 1); excess--; }
+      else i++;
+    }
+  };
   for (const line of terminated) {
     if (line === "") continue;
     const e = parseQueueLine(line);
     if (e === undefined) { s.skipped++; continue; }
-    if (e.t === "add") {
+    if (e.t === "assign") {
+      if (seenAssign.has(e.id)) continue;
+      seenAssign.add(e.id);
+      const existing = openAssign(e.worker, e.task);
+      if (existing !== undefined) {
+        mergeAssign(existing, e);
+      } else {
+        const a: Assign = {
+          id: e.id, task: e.task, worker: e.worker, from: e.from, by: e.by, kind: e.kind, title: e.title,
+          dependsOn: e.dependsOn !== undefined ? [...e.dependsOn] : [], dir: e.dir, ts: e.ts,
+        };
+        if (e.summary !== undefined) a.summary = e.summary;
+        if (e.brief !== undefined) a.brief = e.brief;
+        s.assigns.push(a);
+      }
+    } else if (e.t === "add") {
       if (seen.has(e.id)) continue;
       seen.add(e.id);
       s.entries.push({ id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts });
+      if (e.title !== undefined && e.worker !== "lead") {
+        const base = e.brief.slice(e.brief.lastIndexOf("/") + 1);
+        const brief = isBriefName(base) ? base : undefined;
+        const existing = openAssign(e.worker, e.task);
+        if (existing !== undefined) {
+          mergeAssign(existing, { summary: e.summary, brief, dependsOn: e.dependsOn });
+          if (existing.entryId === undefined) existing.entryId = e.id;
+        } else {
+          const a: Assign = {
+            id: e.id, task: e.task, worker: e.worker, from: "lead", by: e.by, kind: e.kind ?? "task", title: e.title,
+            dependsOn: e.dependsOn !== undefined ? [...e.dependsOn] : [], dir: e.dir, ts: e.ts, entryId: e.id,
+          };
+          if (e.summary !== undefined) a.summary = e.summary;
+          if (brief !== undefined) a.brief = brief;
+          s.assigns.push(a);
+          seenAssign.add(e.id);
+        }
+      }
     } else if (e.t === "sent") {
       const en = s.entries.find((x) => x.id === e.id);
+      for (const a of s.assigns) if (a.entryId === e.id && a.sentAt === undefined) a.sentAt = e.ts;
       if (en === undefined || en.sentAt !== undefined) continue; // unknown id, or the first sentAt stays
       en.sentAt = e.ts;
+      s.waits.delete(en.worker); // the worker got work: its declared wait is over
     } else if (e.t === "unsent") {
       const en = s.entries.find((x) => x.id === e.id);
       if (en !== undefined) en.sentAt = undefined; // the ONLY effect: the entry is open again
+      for (const a of s.assigns) if (a.entryId === e.id) delete a.sentAt;
     } else if (e.t === "drop") {
       const en = s.entries.find((x) => x.id === e.id);
       if (en !== undefined) en.dropped = true; // sentAt stays: the worker may already have it
+      for (const a of s.assigns) if (a.entryId === e.id && a.sentAt === undefined && a.doneAt === undefined) a.dropped = true;
     } else if (e.t === "done") {
       // the LAST entry of this worker with this task that is sent and not yet done
       let en: QueueEntry | undefined;
@@ -155,13 +345,58 @@ export function foldQueue(text: string): QueueState {
         if (x.worker === e.worker && x.task === e.task && x.sentAt !== undefined && x.doneAt === undefined) { en = x; break; }
       }
       if (en !== undefined) en.doneAt = e.ts;
-    } else if (e.t === "hold") {
+      // close the LAST matching open assignment (done/dropped ones are not open)
+      let a: Assign | undefined;
+      for (let i = s.assigns.length - 1; i >= 0; i--) {
+        const x = s.assigns[i]!;
+        if (x.worker === e.worker && x.task === e.task && x.doneAt === undefined && !x.dropped) { a = x; break; }
+      }
+      if (a !== undefined) {
+        a.doneAt = e.ts;
+        if (e.summary !== undefined) a.doneSummary = e.summary;
+        if (e.report !== undefined) a.report = e.report;
+        if (a.kind === "review" && e.verdict !== undefined) a.verdict = e.verdict;
+        delete a.progress;
+        delete a.progressComplete;
+      }
+      s.waits.delete(e.worker); // a done clears the wait even when no entry matched
+    } else if (e.t === "progress") {
+      let a: Assign | undefined;
+      for (let i = s.assigns.length - 1; i >= 0; i--) {
+        const x = s.assigns[i]!;
+        if (x.worker === e.worker && x.task === e.task && x.doneAt === undefined && !x.dropped) { a = x; break; }
+      }
+      if (a !== undefined && a.entryId !== undefined) {
+        const en = s.entries.find((x) => x.id === a!.entryId);
+        if (en !== undefined && en.sentAt === undefined) a = undefined; // still queued, not an open assignment
+      }
+      if (a !== undefined && e.ts >= a.ts && (a.progress === undefined || e.ts >= a.progress.at)) {
+        a.progress = { done: e.done, total: e.total, label: e.label, at: e.ts };
+        if (e.done === e.total) a.progressComplete = true;
+      }
+    } else if (e.t === "wait") {
+      s.waits.set(e.worker, { on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
+    } else if (e.t === "resume") {
+      s.waits.delete(e.worker);
+    } else if (e.t === "ask") {
+      const key = e.task ?? "";
+      const ask: Ask = { id: e.id, text: e.text, dir: e.dir, ts: e.ts, ...(e.options !== undefined ? { options: [...e.options] } : {}), ...(e.task !== undefined ? { task: e.task } : {}) };
+      s.asks.delete(key); // N3: an update moves the key last (eviction is insertion order, never min ts)
+      s.asks.set(key, ask);
+      while (s.asks.size > ASKS_KEPT) {
+        const oldest = s.asks.keys().next().value;
+        if (oldest === undefined) break;
+        s.asks.delete(oldest);
+      }
+    } else if (e.t === "askclear") s.asks.delete(e.task ?? "");
+    else if (e.t === "hold") {
       if (e.worker === "*") s.holdAll = true;
       else s.holds.add(e.worker);
     } else { // release
       if (e.worker === "*") s.holdAll = false; // lifts ONLY holdAll
       else s.holds.delete(e.worker); // lifts ONLY this role
     }
+    if (s.assigns.length > ASSIGNS_MAX) capAssigns();
   }
   return s;
 }

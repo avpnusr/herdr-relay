@@ -34,7 +34,7 @@ cnt "full: 4 down splits (the build tab is a 2x2 with senior)" 4 'pane split .*-
 cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom'
 cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
 has "full: backend model" "ollama-cloud/deepseek-v4.1-flash:1214"
-has "full: architect model" "claude-bridge/claude-opus-5-5"
+has "full: architect model" "claude-bridge/claude-opus-5-6"
 [ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 20 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
 has "full: rendered protocol path" "$TMP/proj/.herdr-team/intercom-protocol.T.md"
@@ -157,16 +157,16 @@ jq -e . >/dev/null 2>&1 <<<"$RJ" && ok "roles --json: stdout parses (stderr merg
 HERDR_TEAM_MODEL_BACKEND="claude-bridge/x" run env -u HERDR_SESSION "$FULL" roles --json
 [ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$out")" = "claude-bridge/x" ] && ok "roles --json: HERDR_TEAM_MODEL_<ROLE> is honoured" || bad "env model override not in roles --json"
 # [lc51] the senior role and the lead entry
-[ "$(jq -r '.roles[] | select(.key == "senior") | [.persona,.model,.thinking,.tab] | join(" ")' <<<"$RJ")" = "senior-developer claude-bridge/claude-sonnet-5-5 high build" ] && ok "roles --json: senior row" || bad "senior row: $(jq -c '.roles[] | select(.key == "senior")' <<<"$RJ")"
-[ "$(jq -c '.lead' <<<"$RJ")" = '{"model":"claude-bridge/claude-sonnet-5-5"}' ] && ok "roles --json: lead entry carries the lead model" || bad "lead entry: $(jq -c '.lead' <<<"$RJ")"
+[ "$(jq -r '.roles[] | select(.key == "senior") | [.persona,.model,.thinking,.tab] | join(" ")' <<<"$RJ")" = "senior-developer claude-bridge/claude-sonnet-5-6 high build" ] && ok "roles --json: senior row" || bad "senior row: $(jq -c '.roles[] | select(.key == "senior")' <<<"$RJ")"
+[ "$(jq -c '.lead' <<<"$RJ")" = '{"model":"claude-bridge/claude-sonnet-5-6"}' ] && ok "roles --json: lead entry carries the lead model" || bad "lead entry: $(jq -c '.lead' <<<"$RJ")"
 [ "$(jq -r 'keys | join(",")' <<<"$RJ")" = "lead,roles" ] && ok "roles --json: top-level keys are exactly roles and lead" || bad "top-level keys: $(jq -c 'keys' <<<"$RJ")"
-HERDR_TEAM_MODEL_LEAD="claude-bridge/claude-opus-5-5" run env -u HERDR_SESSION "$FULL" roles --json
-[ "$(jq -r '.lead.model' <<<"$out")" = "claude-bridge/claude-opus-5-5" ] && ok "roles --json: the lead entry follows HERDR_TEAM_MODEL_LEAD" || bad "lead env: $out"
+HERDR_TEAM_MODEL_LEAD="claude-bridge/claude-opus-5-6" run env -u HERDR_SESSION "$FULL" roles --json
+[ "$(jq -r '.lead.model' <<<"$out")" = "claude-bridge/claude-opus-5-6" ] && ok "roles --json: the lead entry follows HERDR_TEAM_MODEL_LEAD" || bad "lead env: $out"
 run "$FULL" plan --session T --dir "$TMP/proj" --roles backend,senior
 rc0 "plan --roles backend,senior exits 0"
 has "senior has an agent start line" "agent start senior --kind pi"
 has "senior gets its intercom name" "--name T.senior"
-has "senior model" "--model claude-bridge/claude-sonnet-5-5 --thinking high --name T.senior"
+has "senior model" "--model claude-bridge/claude-sonnet-5-6 --thinking high --name T.senior"
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=ollama-cloud/glm-5.3
 has "up --dry-run shows the overridden model in the plan" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend
@@ -453,6 +453,11 @@ cnt "up: 4 agents started" 4 '^OK    (explorer|builder|tests|reviewer) '
 [ "$(jq -r '.rename|length' "$PU/.herdr-team/state.json")" = 0 ] && ok "state records renames (none)" || bad "state rename"
 grep -qxF '.herdr-team/' "$PU/.git/info/exclude" && ok ".herdr-team excluded from git" || bad "no git exclude"
 [ -f "$PU/.herdr-team/PROTOCOL.md" ] && [ -f "$PU/.herdr-team/lead-guidelines.md" ] && ok "scaffold written" || bad "scaffold missing"
+# [lc67 P5 T8] the lead is told how to ask the owner
+grep -q 'herdr-queue ask' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: ask the owner with herdr-queue ask" || bad "lead guidelines without the ask rule"
+# [lc67 P5 T8b] what the lead receives and what a tap does to several open asks
+grep -q 'Answer to <id or task>: <your option>' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: what the lead receives" || bad "lead guidelines without the answer text"
+grep -q 'one tap of the owner clears them all' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: one tap clears the asks" || bad "lead guidelines without the tap rule"
 ! grep -lE '\{(S|ROLES|NAMES|VARIANT)\}' "$PU"/.herdr-team/*.md >/dev/null && ok "no unrendered placeholders" || bad "unrendered placeholder left"
 grep -q 'T.builder' "$PU/.herdr-team/intercom-protocol.T.md" && ok "rendered protocol lists the names" || bad "protocol names"
 grep -qi 'they report only by' "$PU/.herdr-team/intercom-protocol.T.md" && ok "protocol: read-only roles report by intercom only" || bad "protocol wording"
@@ -580,7 +585,7 @@ fxrun "$FULL" up --session T --dir "$PROJ2" --roles backend,senior --model backe
 rc0 "up with a model override exits 0"
 ST="$PROJ2/.herdr-team/state.json"
 [ "$(jq -r '.roles.backend.model' "$ST")" = "ollama-cloud/glm-5.3" ] && ok "state records the overridden model" || bad "state backend model: $(jq -c .roles "$ST")"
-[ "$(jq -r '.roles.senior.model' "$ST")" = "claude-bridge/claude-sonnet-5-5" ] && ok "state records the table model of a role without an override" || bad "state senior model: $(jq -c .roles.senior "$ST")"
+[ "$(jq -r '.roles.senior.model' "$ST")" = "claude-bridge/claude-sonnet-5-6" ] && ok "state records the table model of a role without an override" || bad "state senior model: $(jq -c .roles.senior "$ST")"
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
 rc0 "relaunch --dry-run exits 0"
 has "relaunch without --model reuses the recorded model" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"

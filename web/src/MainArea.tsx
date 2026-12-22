@@ -2,6 +2,7 @@
 // or one pane at a time with a switcher on a phone. Every decision is pure (mainstate.ts); this component applies it.
 // Zoom and back are a layout change only: every pane is rendered as a child of the same grid with the same key, so a zoomed pane keeps its
 // xterm instance, stream, sid and lease (Review Focus 1).
+import { PHONE_QUERY } from "./breakpoint.ts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { SessionTree, TabNode } from "../../src/shared/protocol.ts";
@@ -13,27 +14,15 @@ import { PaneTerminal } from "./PaneTerminal.tsx";
 import { PlaceholderCell } from "./PlaceholderCell.tsx";
 import { tabHref } from "./route.ts";
 import { StatusPill } from "./StatusPill.tsx";
+import { cmdOpen } from "./commandstate.ts";
 import { panelOpen } from "./panelstate.ts";
 import { composerSlot, openComposer } from "./composer.ts";
-import { pendingReply, phoneTarget, replyReady } from "./pendingreply.ts";
 import { trees, viewState } from "./store.ts";
 import { useBackground } from "./useBackground.ts";
+import { useMedia } from "./usemedia.ts";
 import { useSignal } from "./useSignal.ts";
 
-const NARROW = "(max-width: 719px)"; // the same breakpoint as the drawer in app.css
-
-function useMedia(query: string): boolean {
-  const [on, setOn] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== "function") return;
-    const m = matchMedia(query);
-    const h = () => setOn(m.matches);
-    h();
-    m.addEventListener("change", h);
-    return () => m.removeEventListener("change", h);
-  }, [query]);
-  return on;
-}
+const NARROW = PHONE_QUERY; // the drawer breakpoint (chrome.css)
 
 /** Places a pane: the percentages go into --x --y --w --h through the CSSOM (a style attribute would break the CSP). */
 function CellFrame({ pane, rect, hidden, focused, children }: { pane: string; rect: Rect; hidden: boolean; focused: boolean; children: ComponentChildren }) {
@@ -99,7 +88,7 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
     const keyOf = (e: KeyboardEvent) => ({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, target: e.target as Element | null });
     const onZoom = (e: KeyboardEvent) => { // bubble phase, as before (xterm swallows a `z` typed into a terminal body: the same limit it always had)
       const z = zoomRef.current;
-      if (panelOpen.get()) return; // the settings panel is open: nothing behind it reacts
+      if (panelOpen.get() || cmdOpen.get()) return; // the settings panel or the command menu is open: nothing behind it reacts
       if (z.effFocused === undefined || z.narrow || z.panes < 2) return;
       if (!zoomKeyAllowed(keyOf(e))) return;
       e.preventDefault();
@@ -110,7 +99,7 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
     const onReply = (e: KeyboardEvent) => {
       if (e.isComposing) return; // an IME composition owns its keys
       const z = zoomRef.current;
-      if (panelOpen.get()) return;
+      if (panelOpen.get() || cmdOpen.get()) return;
       if (!replyKeyAllowed(keyOf(e))) return;
       const target = replyTarget({
         focused: z.effFocused, statusOf: z.statusOf, live: z.liveShown, composerOpen: composerSlot.get() !== undefined,
@@ -125,20 +114,6 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
     document.addEventListener("keydown", onReply, true);
     return () => { document.removeEventListener("keydown", onZoom); document.removeEventListener("keydown", onReply, true); };
   }, []);
-
-  // A push tap: once its pane is zoomed and mounted live (the dialog lives inside it), open the Reply box once and clear the marker.
-  // On a phone the pinned pane beats the zoom route (a chip tap, then a tap for the pane the route already names = no route change), so the marker's pane is pinned first.
-  // It waits behind the settings panel and any dialog or the History overlay like the `r` key does; the panel signal re-runs this, an overlay that just closes does not (the marker then expires after 20 s).
-  const pending = useSignal(pendingReply);
-  const panel = useSignal(panelOpen);
-  useEffect(() => {
-    const target = phoneTarget(pending, session, tabNode?.paneIds ?? []);
-    if (narrow && target !== undefined) setPhonePane(target);
-    if (!replyReady(pending, session, liveShown, Date.now())) return;
-    if (panelOpen.get() || document.querySelector(".backdrop, .scroll-overlay") !== null) return;
-    pendingReply.set(undefined);
-    openComposer(session, pending.pane);
-  }, [pending, session, liveShown.join(","), panel, narrow, tabNode?.paneIds.join(",")]);
 
   const focus = (p: string) => { setFocused(p); setRecent((r) => (plan.live.includes(p) ? touch(r, p) : r)); };
   const goLive = (p: string) => {

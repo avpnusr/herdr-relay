@@ -141,7 +141,7 @@ async function purge(h: Harness): Promise<void> {
   } finally { c.close(); }
 }
 
-const secondHarness = async (): Promise<Harness> => (h2 ??= await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "teal", alertDelay: "0" }) /* "Right away": the default 2 min delay would outlast the test */ }));
+const secondHarness = async (): Promise<Harness> => (h2 ??= await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "dark", alertDelay: "0" }) /* "Right away": the default 2 min delay would outlast the test */ }));
 
 /** Taps Off -> On and waits until the row says On. */
 async function turnOn(page: Page, log: WsLog): Promise<void> {
@@ -284,7 +284,9 @@ test("push (c2): logout-all leaves the device off: no auto re-subscribe, push.js
     assert.equal(storedSubs(h).length, 1);
     await closeSettings(page);
 
-    await page.getByRole("button", { name: /^log out all browsers/i }).click();
+    // [lc67 C1] the logout buttons live in the sidebar's account menu now
+    await page.getByTestId("side-account").click();
+    await page.getByTestId("side-logout-all").click();
     await page.getByLabel("Token").waitFor({ timeout: 15_000 }); // back at the login form
     h.invalidateState(); // the cached login of the harness is dead now
     await waitUntil("push.json to be empty", () => storedSubs(h).length === 0, 10_000);

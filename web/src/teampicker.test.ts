@@ -3,12 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { closeOnDone, confirmView } from "./team.ts";
+import { cssSource } from "./csssource.ts";
 
 const dir = new URL("./", import.meta.url);
 const read = (f: string): string => readFileSync(new URL(f, dir), "utf8");
 const picker = read("TeamPicker.tsx");
 const dialog = read("NewSessionDialog.tsx");
-const rawCss = read("app.css");
+const rawCss = cssSource();
 
 test("every test id of the picker and the dialog exists; the old question / fold ids are gone [lc51 T7]", () => {
   for (const id of ["team-picker", "team-status", "team-model-lead"]) assert.ok(picker.includes(`"${id}"`), id);
@@ -89,7 +90,7 @@ test("team CSS [lc51 T7]: rows, presets, selects and the confirm list are tap-si
   assert.match(rules, /\.team-row\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.match(rules, /\.team-model\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.match(rules, /\.team-choice\s*{[^}]*min-height:\s*var\(--tap\)/);
-  assert.match(rules, /\.team-preset\[aria-pressed="true"\]\s*{[^}]*background:\s*var\(--sel\)/);
+  assert.match(rules, /\.team-preset\[aria-pressed="true"\][^{}]*{[^}]*background:\s*var\(--sel\)/); // [theme-t9] the selector list also carries the :hover form
   assert.match(rules, /\.team-lines\s*{/);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
   assert.doesNotMatch(rules, /text-overflow/);
@@ -126,4 +127,17 @@ test("[lc51 T6] the dialog: models go out only for a team AND only when the serv
   assert.match(dialog, /models\?: Record<string, string> \}/);
   assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} models=\{menus \? meta!\.models : undefined\} lead=\{menus \? meta!\.lead : undefined\} \/>/);
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
+});
+
+test("[lc76 3c] portraits beside each preset and role, a composition row, friendly role names; the form logic stays in team.ts", () => {
+  assert.match(picker, /import \{ Avatar \} from "\.\/room\/Avatar\.tsx"/);
+  assert.match(picker, /import \{ roleLabel \} from "\.\/room\/rolelabel\.ts"/);
+  assert.doesNotMatch(picker, /import \{[^}]*roleLabel[^}]*\} from "\.\/team\.ts"/);
+  assert.match(picker, /data-testid="team-compose"/);
+  assert.match(picker, /<Avatar card=\{avatarCard\(r\.key\)\}/);
+  assert.ok((picker.match(/<Avatar/g) ?? []).length >= 4, "presets, lead, roles and the composition row have a portrait");
+  const rules = rawCss.slice(rawCss.indexOf("/* team picker [lc76 3c]"), rawCss.indexOf("/* end team picker */"));
+  assert.match(rules, /\.team-compose\s*{[^}]*display:\s*flex/);
+  assert.match(rules, /\.team-row-av\s*{[^}]*flex:\s*none/);
+  assert.match(read("team.ts"), /Main developer/, "the confirm wording in team.ts is unchanged");
 });

@@ -9,6 +9,7 @@
 
 **Everyday use**
 
+- [Team room](Team-room.md)
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
 - [Terminals: reading, control and history](Terminals-fill-and-control.md)
 - [Replying to agents](Replying-to-agents.md)
@@ -21,7 +22,7 @@
 - [Usage and quota](Usage-and-quota.md)
 - [Diagnostics](Diagnostics.md)
 - [Notifications and activity](Notifications-and-activity.md)
-- [Work timeline](Work-timeline.md)
+- [Activity (work timeline)](Work-timeline.md)
 - [Spend limits](Spend-limits.md)
 
 **Personalize**

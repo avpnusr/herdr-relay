@@ -71,18 +71,18 @@ Full team (`herdr-team-full.sh`):
 
 | role | persona | default model | thinking | tools | tab |
 |---|---|---|---|---|---|
-| architect | architect | claude-bridge/claude-opus-5-5 | high | read-only | design |
-| planner | planner | claude-bridge/claude-sonnet-5-5 | high | read-only | design |
+| architect | architect | claude-bridge/claude-opus-5-6 | high | read-only | design |
+| planner | planner | claude-bridge/claude-sonnet-5-6 | high | read-only | design |
 | explorer | explorer | ollama-cloud/glm-5.3-flash | low | read-only | design |
 | backend | backend-developer | ollama-cloud/deepseek-v4.1-flash:1214 | high | all | build |
-| frontend | frontend-developer | claude-bridge/claude-sonnet-5-5 | high | all | build |
+| frontend | frontend-developer | claude-bridge/claude-sonnet-5-6 | high | all | build |
 | tests | test-engineer | ollama-cloud/minimax-m3.1-flash | medium | all | build |
-| senior | senior-developer | claude-bridge/claude-sonnet-5-5 | high | all | build |
-| reviewer | code-reviewer | claude-bridge/claude-opus-5-5 | high | read-only | verify |
-| secrev | security-reviewer | claude-bridge/claude-opus-5-5 | high | read-only | verify |
-| debugger | debugger | claude-bridge/claude-sonnet-5-5 | high | all | verify |
+| senior | senior-developer | claude-bridge/claude-sonnet-5-6 | high | all | build |
+| reviewer | code-reviewer | claude-bridge/claude-opus-5-6 | high | read-only | verify |
+| secrev | security-reviewer | claude-bridge/claude-opus-5-6 | high | read-only | verify |
+| debugger | debugger | claude-bridge/claude-sonnet-5-6 | high | all | verify |
 
-Small team (`herdr-team-small.sh`): explorer (`explorer`, glm-5.3-flash, low, read-only), builder (`backend-developer`, deepseek-v4.1-flash:1214, high), tests (`test-engineer`, minimax-m3.1-flash, medium), reviewer (`code-reviewer`, claude-opus-5-5, high, read-only), all in tab `crew`. The lead defaults to `claude-bridge/claude-sonnet-5-5` high (`HERDR_TEAM_MODEL_LEAD` / `--model lead=...`, only used when `--create-session` starts the lead).
+Small team (`herdr-team-small.sh`): explorer (`explorer`, glm-5.3-flash, low, read-only), builder (`backend-developer`, deepseek-v4.1-flash:1214, high), tests (`test-engineer`, minimax-m3.1-flash, medium), reviewer (`code-reviewer`, claude-opus-5-6, high, read-only), all in tab `crew`. The lead defaults to `claude-bridge/claude-sonnet-5-6` high (`HERDR_TEAM_MODEL_LEAD` / `--model lead=...`, only used when `--create-session` starts the lead).
 
 "read-only" = `--tools read,grep,find,ls,intercom`. An allowlist hides extension tools, so `intercom` must be in it or the worker cannot talk to the team.
 

@@ -45,7 +45,7 @@ test("ws replays list, settings and tree subscriptions after reconnect but not t
     { t: "settings.sub" },
     { t: "usage.sub" },
     { t: "activity.sub" },
-    { t: "settings.set", key: "palette", value: "graphite" },
+    { t: "settings.set", key: "palette", value: "light" },
     { t: "tree.sub", session: "default" },
     { t: "term.open", sid: 1, session: "default", pane: "w1:p1", instance: "i1" },
     { t: "term.control", sid: 1 },

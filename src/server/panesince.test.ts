@@ -13,7 +13,7 @@ function tree(panes: PaneNode[]): SessionTree {
   return { name: "s", instance: "i1", workspaces: [], panes: record };
 }
 
-function mapOf(entries: [string, { status: string; gen?: string; since?: number }][]): SinceMap {
+function mapOf(entries: [string, { status: string; gen?: string; since?: number; workedAt?: number }][]): SinceMap {
   return new Map(entries);
 }
 
@@ -55,7 +55,7 @@ test("same id, different gen (reused id) stamps since = now", () => {
   const t = tree([pane({ paneId: "p", status: "working", gen: "g2" })]);
   const map = stampSince(prev, t, 5000);
   assert.equal(t.panes.p.since, 5000);
-  assert.deepEqual(map.get("p"), { status: "working", gen: "g2", since: 5000 });
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g2", since: 5000, workedAt: 5000 });
 });
 
 test("new pane while prev exists stamps since = now", () => {
@@ -154,4 +154,93 @@ test("a hostile since on a shell pane is dropped", () => {
   stampSince(undefined, t, 5000);
   assert.equal(t.panes.sh.since, undefined);
   assert.equal(t.panes.a.since, undefined, "positive control: the agent pane's hostile since goes too");
+});
+
+// --- lc62 W1.2: workedAt = the time the pane last ENTERED working -------------------------
+
+test("[lc62] workedAt: the first tree has none (nothing is invented)", () => {
+  const t = tree([pane({ paneId: "p", status: "working", gen: "g1" }), pane({ paneId: "shell1" })]);
+  const map = stampSince(undefined, t, 5000);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g1", since: undefined });
+  assert.equal(Object.hasOwn(map.get("p")!, "workedAt"), false);
+  assert.equal(map.has("shell1"), false);
+  assert.equal(JSON.stringify(t).includes("workedAt"), false);
+});
+
+test("[lc62] workedAt: idle -> working sets it to now; never on the tree", () => {
+  const prev = mapOf([["p", { status: "idle", gen: "g1", since: 100 }]]);
+  const t = tree([pane({ paneId: "p", status: "working", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.equal(t.panes.p.since, 5000);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g1", since: 5000, workedAt: 5000 });
+  assert.equal(Object.hasOwn(t.panes.p!, "workedAt"), false);
+  assert.equal(JSON.stringify(t).includes("workedAt"), false);
+});
+
+test("[lc62] workedAt: working -> working keeps the first value", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "p", status: "working", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g1", since: 100, workedAt: 200 });
+});
+
+test("[lc62] workedAt: working -> idle keeps the last time it worked", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "p", status: "idle", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual(map.get("p"), { status: "idle", gen: "g1", since: 5000, workedAt: 200 });
+});
+
+test("[lc62] workedAt: idle -> working again updates it to now", () => {
+  const prev = mapOf([["p", { status: "idle", gen: "g1", since: 300, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "p", status: "working", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g1", since: 5000, workedAt: 5000 });
+});
+
+test("[lc62] workedAt: unknown glitch while working keeps the entry exactly", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "p", status: "unknown", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.equal(t.panes.p.since, 100);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g1", since: 100, workedAt: 200 });
+});
+
+test("[lc62] workedAt: new pane starting working gets now; starting idle gets none", () => {
+  const prev = mapOf([["o", { status: "idle", gen: "g0", since: 50 }]]);
+  const t = tree([
+    pane({ paneId: "o", status: "idle", gen: "g0" }),
+    pane({ paneId: "n", status: "working", gen: "g2" }),
+    pane({ paneId: "m", status: "idle", gen: "g3" }),
+  ]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual(map.get("n"), { status: "working", gen: "g2", since: 5000, workedAt: 5000 });
+  assert.deepEqual(map.get("m"), { status: "idle", gen: "g3", since: 5000 });
+  assert.equal(Object.hasOwn(map.get("m")!, "workedAt"), false);
+});
+
+test("[lc62] workedAt: changed gen starting working gets now, the old value is not carried", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "p", status: "working", gen: "g2" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual(map.get("p"), { status: "working", gen: "g2", since: 5000, workedAt: 5000 });
+});
+
+test("[lc62] workedAt: prev is never mutated", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const before = [...prev.entries()].map(([k, v]) => [k, { ...v }] as const);
+  const t = tree([pane({ paneId: "p", status: "idle", gen: "g1" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.deepEqual([...prev.entries()], before, "prev map and its value objects unchanged");
+  assert.equal(prev.get("p")!.workedAt, 200);
+  assert.equal(map.get("p")!.workedAt, 200);
+});
+
+test("[lc62] workedAt: a pane without status (shell) is never in the map", () => {
+  const prev = mapOf([["p", { status: "working", gen: "g1", since: 100, workedAt: 200 }]]);
+  const t = tree([pane({ paneId: "sh" }), pane({ paneId: "p" })]);
+  const map = stampSince(prev, t, 5000);
+  assert.equal(map.has("sh"), false);
+  assert.equal(map.has("p"), false);
+  assert.equal(JSON.stringify(t).includes("workedAt"), false);
 });

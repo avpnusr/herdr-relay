@@ -1082,16 +1082,17 @@ const readyHub = async (): Promise<{ hub: Hub; inst: string; gen: (pane: string)
   return { hub, inst: hub.instanceOf("webui-test-1")!, gen: (pane: string) => hub.tree("webui-test-1")!.panes[pane].gen! };
 };
 
-test("promptGate: the exact table (gone, wrong instance, wrong gen, shell, blocked, working, unknown, idle, done)", async () => {
+test("promptGate: the exact table (gone, wrong instance, wrong gen, shell, blocked, working pi ok, working claude refused, unknown, idle, done)", async () => {
   await startServer({ snapshot: snap({
     panes: [
       P("w1:p1", { agent_status: "idle", terminal_id: "termA" }), P("w1:p2", { agent_status: "done", terminal_id: "termB" }),
       P("w1:p3", { agent_status: "blocked", terminal_id: "termC" }), P("w1:p4", { agent_status: "working", terminal_id: "termD" }),
       P("w1:p5", { agent_status: "unknown", terminal_id: "termE" }), P("w1:p6", { agent_status: undefined, terminal_id: "termF" }),
+      P("w1:p7", { agent_status: "working", terminal_id: "termG" }),
     ],
     tabs: [{ tab_id: "w1:t1", workspace_id: "w1", number: 1, label: "tab 1", focused: true, pane_count: 6, agent_status: "idle" }],
     layouts: [{ workspace_id: "w1", tab_id: "w1:t1", zoomed: false, focused_pane_id: "w1:p1", area: { x: 0, y: 0, width: 160, height: 100 }, panes: [{ pane_id: "w1:p1", focused: true, rect: { x: 0, y: 0, width: 80, height: 50 } }, { pane_id: "w1:p2", focused: false, rect: { x: 80, y: 0, width: 80, height: 50 } }, { pane_id: "w1:p3", focused: false, rect: { x: 0, y: 50, width: 80, height: 50 } }, { pane_id: "w1:p4", focused: false, rect: { x: 80, y: 50, width: 80, height: 50 } }, { pane_id: "w1:p5", focused: false, rect: { x: 0, y: 100, width: 80, height: 50 } }, { pane_id: "w1:p6", focused: false, rect: { x: 80, y: 100, width: 80, height: 50 } }], splits: [] }],
-    agents: [agentEntryOf("w1:p1", "idle", "termA"), agentEntryOf("w1:p2", "done", "termB"), agentEntryOf("w1:p3", "blocked", "termC"), agentEntryOf("w1:p4", "working", "termD"), agentEntryOf("w1:p5", "unknown", "termE")],
+    agents: [agentEntryOf("w1:p1", "idle", "termA"), agentEntryOf("w1:p2", "done", "termB"), agentEntryOf("w1:p3", "blocked", "termC"), agentEntryOf("w1:p4", "working", "termD"), agentEntryOf("w1:p5", "unknown", "termE"), { ...agentEntryOf("w1:p7", "working", "termG"), agent: "claude" }],
   }) });
   const { hub, inst, gen } = await readyHub();
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p99", inst, gen("w1:p1")), { ok: false, code: "not_found", why: "gone" }, "missing pane");
@@ -1099,7 +1100,8 @@ test("promptGate: the exact table (gone, wrong instance, wrong gen, shell, block
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p1", inst, "deadbeef"), { ok: false, code: "not_found", why: "gen" }, "wrong gen");
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p6", inst, "00000000"), { ok: false, code: "not_found", why: "not_agent" }, "a shell pane");
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p3", inst, gen("w1:p3")), { ok: false, code: "blocked", why: "blocked" }, "blocked");
-  assert.deepEqual(hub.promptGate("webui-test-1", "w1:p4", inst, gen("w1:p4")), { ok: false, code: "bad_request", why: "status" }, "working is refused per the Decision");
+  assert.deepEqual(hub.promptGate("webui-test-1", "w1:p4", inst, gen("w1:p4")), { ok: true }, "working pi is allowed (pi queues the text as steering)");
+  assert.deepEqual(hub.promptGate("webui-test-1", "w1:p7", inst, gen("w1:p7")), { ok: false, code: "bad_request", why: "status" }, "working non-pi (claude) is refused");
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p5", inst, gen("w1:p5")), { ok: false, code: "bad_request", why: "status" }, "unknown");
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p1", inst, gen("w1:p1")), { ok: true }, "idle");
   assert.deepEqual(hub.promptGate("webui-test-1", "w1:p2", inst, gen("w1:p2")), { ok: true }, "done");
@@ -1757,4 +1759,25 @@ test("lc47 B2 (f): after stamping, identical re-reads are still not re-notified"
   await new Promise((r) => setTimeout(r, 500)); // the 20 events arrive after the subscribe and invalidate re-reads
   assert.ok(countReq("session.snapshot") > reads0, "the events did invalidate re-reads");
   assert.equal(notes, 1, `identical stamped trees must not be re-pushed, got ${notes} notifications`);
+});
+
+// ---- [lc62] hub.workedAt = last time the pane ENTERED working -------------------------------
+
+test("lc62 hub.workedAt: idle -> working stamps it; unknown session/pane and never-worked are undefined", async () => {
+  const s0 = snap({ panes: [P("w1:p1"), P("w1:p2")], agents: [sinceAgent("w1:p1", "idle"), sinceAgent("w1:p2", "idle")] });
+  await startServer({ snapshot: s0, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: s0, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "idle", 3000, "first tree");
+  assert.equal(hub.workedAt("webui-test-1", "w1:p1"), undefined, "first tree: nothing invented");
+  const before = Date.now();
+  const s1 = snap({ panes: [P("w1:p1"), P("w1:p2")], agents: [sinceAgent("w1:p1", "working"), sinceAgent("w1:p2", "idle")] });
+  writeStateMerged({ snapshot: s1 });
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.status === "working", 3000, "status change to working");
+  const wa = hub.workedAt("webui-test-1", "w1:p1");
+  assert.ok(typeof wa === "number" && wa >= before - 50 && wa <= Date.now() + 50, "workedAt is now()");
+  assert.equal(hub.workedAt("webui-test-1", "w1:p2"), undefined, "pane that never worked");
+  assert.equal(hub.workedAt("nope", "w1:p1"), undefined, "unknown session");
+  assert.equal(hub.workedAt("webui-test-1", "w1:p9"), undefined, "unknown pane");
+  assert.equal(JSON.stringify(hub.tree("webui-test-1")).includes("workedAt"), false, "workedAt is never on the tree");
 });

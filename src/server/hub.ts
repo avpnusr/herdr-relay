@@ -23,7 +23,7 @@ import type {
   AgentStatus, SessionState, SessionSummary, SessionTree, PaneNode, TabNode, WorkspaceNode, TabLayout, PaneRect,
 } from "../shared/protocol.ts";
 import { PROTOCOL } from "../shared/protocol.ts";
-import { PROMPT_STATUSES } from "../shared/prompt.ts";
+import { promptAllowed } from "../shared/prompt.ts";
 import { foldLabel, RENAME_NEEDS_FROM } from "../shared/tablabel.ts";
 
 export interface Hub {
@@ -31,6 +31,8 @@ export interface Hub {
   /** Queued poll: an immediate tick when idle, a run-again flag while one runs (one timer chain). */
   refresh(): void;
   tree(name: string): SessionTree | undefined;
+  /** [lc62] epoch ms when the pane last ENTERED working; undefined when unknown or never worked. Sync, no herdr call. */
+  workedAt(name: string, paneId: string): number | undefined;
   onList(fn: (s: SessionSummary[]) => void): () => void;
   onTree(name: string, fn: (t: SessionTree | { disconnected: true }) => void): () => void;
   instanceOf(name: string): string | undefined;
@@ -315,7 +317,7 @@ export function createHub(deps: {
     if (p.status === undefined) return { ok: false, code: "not_found", why: "not_agent" }; // a shell pane (shells carry no gen: checked before the gen compare)
     if (p.gen !== gen) return { ok: false, code: "not_found", why: "gen" };
     if (p.status === "blocked") return { ok: false, code: "blocked", why: "blocked" };
-    if (!PROMPT_STATUSES.includes(p.status)) return { ok: false, code: "bad_request", why: "status" }; // working stays refused (spike D4), unknown too
+    if (!promptAllowed(p.status, p.agent)) return { ok: false, code: "bad_request", why: "status" }; // working only for pi (steering); unknown and other kinds stay refused
     return { ok: true };
   };
 
@@ -866,6 +868,7 @@ export function createHub(deps: {
     sessions: summaries,
     refresh,
     tree: (name) => watchers.get(name)?.tree,
+    workedAt: (name, paneId) => watchers.get(name)?.paneSince?.get(paneId)?.workedAt,
     onList(fn) {
       listSubs.add(fn);
       return () => listSubs.delete(fn);

@@ -168,6 +168,7 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
     ...STATE_NAMES.map((s) => mapHome(join(configDir, s))),
     ...(cfg.claudeCredentialsFile !== undefined ? [mapHome(cfg.claudeCredentialsFile)] : []),
     ...(cfg.containers?.credentials.claudeTokenFile !== undefined ? [mapHome(cfg.containers.credentials.claudeTokenFile)] : []),
+    ...(cfg.openaiAuthFile !== undefined ? [mapHome(cfg.openaiAuthFile)] : []), // [lc68] never collected, never a key target
   ];
   for (const c of configured) {
     const p = real(c.path);
@@ -204,7 +205,7 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
         if (walkProblem) {
           omitted.push({ name: "keydir/*", reason: walkProblem });
         } else {
-          const skip = [cfg.claudeCredentialsFile, cfg.containers?.credentials.claudeTokenFile]
+          const skip = [cfg.claudeCredentialsFile, cfg.containers?.credentials.claudeTokenFile, cfg.openaiAuthFile]
             .filter((x): x is string => x !== undefined)
             .map((x) => real(mapHome(x)));
           collectDir(files, omitted, keyDirPath, "keydir/", "key", CAPS.key, uid, skip);

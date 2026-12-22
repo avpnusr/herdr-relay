@@ -1,0 +1,151 @@
+/* panes.css: the stage, the pane frames and their headers, the terminal layers. Part of the app stylesheet: the ORDER of the six files is the cascade (main.tsx imports them in this order: base, shell, panes, chrome, settings, pages). */
+/* the stage: full size, what the font fit is computed from; the frame (title bar + terminal) is centered in it */
+.desk { position: absolute; inset: 0; display: flex; padding: 6px; overflow: hidden; }
+.pane-cell .desk { padding: 4px; } /* a grid cell keeps only a small edge: the terminal fills its cell */
+.pane-zoom .desk, .pane-single .desk { overflow: auto; } /* at the smallest font a wide frame scrolls instead of being cut */
+.term-frame {
+  --frame-c: var(--line-strong);
+  position: relative; flex: none; margin: auto; display: flex; flex-direction: column; overflow: hidden;
+  width: max(calc(var(--fw, 640px) + 2px), min(100%, 26em)); max-width: 100%; /* a wide terminal is cropped (or scrolled) inside the frame: the title bar never leaves the cell */
+  border: 1px solid var(--frame-c); border-radius: var(--radius); background: var(--term-bg);
+}
+.term-frame, .scroll-overlay { color-scheme: dark; } /* scroll bars, selection and form controls inside a terminal are dark in every palette */
+.term-frame[data-st="blocked"] { --frame-c: var(--st-wait); animation: frame-pulse 2.4s ease-in-out infinite; }
+.term-frame[data-st="working"] { --frame-c: var(--st-run); animation: frame-breathe 4.5s ease-in-out infinite; }
+.term-frame[data-st="done"] { --frame-c: var(--st-done); }
+.term-frame[data-st="idle"], .term-frame[data-st="unknown"] { --frame-c: var(--line-strong); }
+.term-frame::before, .term-frame::after { content: ""; position: absolute; z-index: 2; width: 10px; height: 10px; pointer-events: none; border: 2px solid var(--frame-c); }
+.term-frame::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; border-top-left-radius: var(--radius); }
+.term-frame::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; border-bottom-right-radius: var(--radius); }
+@keyframes frame-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--frame-c) 0%, transparent); }
+  50% { box-shadow: 0 0 10px 1px color-mix(in srgb, var(--frame-c) 45%, transparent); }
+}
+@keyframes frame-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--frame-c) 0%, transparent); }
+  50% { box-shadow: 0 0 8px 0 color-mix(in srgb, var(--frame-c) 30%, transparent); }
+}
+.term-area { position: relative; flex: none; width: 100%; } /* the box the history overlay covers; layout-neutral: no gesture, selection or pointer rule */
+.term-scroll { flex: none; width: 100%; overflow: hidden; }
+/* Scroll history: a read-only terminal laid over the live one, opened only by the History button. These rules apply to the overlay element ONLY; the live terminal and
+   .term-area keep exactly what they had (the overlay captures gestures inside itself, never on the live area). A slim bar on top holds the note and the two pills, so they cover no text. */
+.scroll-overlay { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; overflow: hidden; background: var(--term-bg); touch-action: none; overscroll-behavior: contain; }
+.scroll-bar { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); padding: 2px var(--space-1); background: var(--surface); border-bottom: 1px solid var(--line); }
+.scroll-bar button { min-height: 22px; padding: 0 var(--space-2); font-size: var(--fs-xs); }
+.scroll-views { display: inline-flex; gap: var(--space-1); } /* left side of the bar; the pressed one takes the global button[aria-pressed] accent */
+.scroll-search { flex: none; display: flex; align-items: center; gap: var(--space-1); padding: 2px var(--space-1); background: var(--surface); border-bottom: 1px solid var(--line); }
+.scroll-search input { flex: 1; min-width: 0; min-height: 22px; font-size: var(--fs-xs); }
+.scroll-search button { min-height: 22px; padding: 0 var(--space-2); font-size: var(--fs-xs); }
+.scroll-search-count { flex: none; min-width: 6ch; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+.scroll-live { border-radius: var(--radius-pill); }
+.scroll-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
+@media (max-width: 719px) {
+  .scroll-bar { flex-wrap: wrap; }
+  .scroll-note { flex: 1 0 100%; order: 1; white-space: normal; } /* the note gets its own line under the buttons instead of an ellipsis */
+}
+.scroll-term { position: relative; flex: 1; min-height: 0; overflow: hidden; overscroll-behavior: contain; touch-action: none; }
+@media (pointer: coarse) { .scroll-bar button, .scroll-search button, .scroll-search input { min-height: 32px; } }
+.pane-zoom .term-scroll, .pane-single .term-scroll { overflow-x: auto; overflow-y: hidden; }
+/* control is shown by the frame itself (pane text cannot reach a pseudo-element or the data-mode attribute) */
+.term-frame[data-mode="control"] { --frame-c: var(--ctl); }
+.term-frame[data-mode="control"]::before, .term-frame[data-mode="control"]::after { left: 0; right: 0; width: auto; height: 3px; border: 0; border-radius: 0; background: var(--ctl); }
+.term-frame[data-mode="control"]::before { top: 0; }
+.term-frame[data-mode="control"]::after { bottom: 0; }
+.term-frame > .cell-head { border-bottom: 1px solid var(--line); }
+.chip { flex: 0 1 auto; min-width: 0; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--fs-xs); }
+.chip-size { flex: none; }
+.cell-head button.chip-size { padding: 0 6px; } /* the tail/whole toggle: chip-sized, keeps the header button's tap height; pressed = accent (whole mode) */
+.chip-cursor { flex: none; color: var(--st-wait); border-color: var(--st-wait); } /* chrome only: the cursor row is in the rows cut above */
+.cell-head-cell .pill { flex: none; white-space: nowrap; } /* one line: the pill never wraps */
+.cell-head-cell { flex-wrap: nowrap; overflow: hidden; } /* a cell header is one line at every frame width: a wrapped first frame would leave holdTitle a taller header and the font would ratchet down */
+.cell-head-cell .cell-actions { flex: none; flex-wrap: nowrap; }
+.cell-head-cell:has(.cell-actions > :nth-child(5)) { flex-wrap: wrap; overflow: visible; } /* a 5th child (Take over or Copy next to Take control, History, Reply and the "⋯" menu, which are always there) may wrap the header: History and the menu stay reachable in a 400-510 px frame */
+.cell-head-cell:has(.cell-actions > :nth-child(5)) .cell-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; } /* it must be able to shrink: with flex: none it stays one row as wide as its buttons and the last ones (the "⋯" menu) leave the frame */
+.cell-head-cell:has(.pane-menu-body) { overflow: visible; } /* the open pane menu hangs below the one-line header: it must not be cut by its overflow */
+.term-frame[data-mode="control"] > .cell-head-cell { flex-wrap: wrap; overflow: visible; } /* controlling adds buttons (Release, Fit, Paste): they may wrap; the fit's title hold is keyed by the mode */
+.term-frame[data-mode="control"] > .cell-head-cell .cell-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; } /* same: Release, Fit, Paste wrap inside the frame instead of pushing "⋯" out of it */
+.cell-head-cell .cell-title { flex-basis: 0; min-width: 3ch; } /* the title gives way first (ellipsis) so the badge and the buttons stay on one line */
+.term-frame:has(.pane-menu-body) { overflow: visible; } /* the open menu may hang out of a short frame (open only briefly) */
+.pane-menu-wrap { position: relative; display: inline-flex; } /* the anchor of the popover */
+.pane-menu-body { position: absolute; top: 100%; right: 0; z-index: 5; margin-top: var(--space-1); display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 12ch; max-width: min(40ch, 80vw); padding: var(--space-2); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow-2); }
+.pane-menu-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); } /* the directory as one text line */
+.pane-cell .term-frame { container-type: inline-size; } /* its width is explicit (--fw), so size containment changes nothing; the header queries it */
+@container (max-width: 28.75rem) { .cell-head-cell .pill:not(.pill-control) { display: none; } } /* a frame this narrow has no room for the badge next to the buttons: the dot carries the state */
+.frame-hint { position: absolute; left: 0; right: 0; bottom: 4px; margin: 0; display: flex; justify-content: center; align-items: center; gap: var(--space-2); color: var(--term-muted); font-size: var(--fs-xs); pointer-events: none; }
+.frame-hint button { pointer-events: auto; min-height: 22px; padding: 0 var(--space-2); font-size: var(--fs-xs); }
+.pane-hint { margin: var(--space-1) var(--space-2); color: var(--term-muted); }
+.main-area { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane-placeholder { background: var(--surface); }
+.cell-placeholder { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); padding: var(--space-3); color: var(--muted); }
+
+.banner {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-1) var(--space-3); background: var(--banner-bg); color: var(--banner-fg);
+}
+.banner button { background: transparent; color: inherit; border-color: currentColor; }
+.banner-inline { margin: var(--space-1) var(--space-2); padding: var(--space-1) var(--space-3); background: var(--banner-bg); color: var(--banner-fg); border-radius: var(--radius-sm); }
+
+/* terminal chrome (toolbar of a single pane, the "Take control" row) */
+.term-wrap { flex: none; overflow: hidden; width: var(--fw, 640px); height: var(--fh, 384px); background: var(--term-bg); } /* the frame's cell box; the xterm may be wider (herdr pads frames) and is cropped to it */
+/* tail view: a cell that cut rows above shows the bottom of the pane. The frame (--fh) is as tall as the visible rows; the real xterm is bottom-anchored in
+   it and its top rows are clipped (clip, not hidden: a clip box cannot be scrolled by selection or focus). The edge is chrome only: a 2px line on the box. */
+.term-wrap[data-cut]:not([data-cut="0"]) { position: relative; display: flex; flex-direction: column; justify-content: flex-end; overflow: clip; }
+.term-wrap[data-cut]:not([data-cut="0"]) .xterm { flex: none; }
+.term-wrap[data-cut]:not([data-cut="0"])::after { content: ""; position: absolute; z-index: 1; top: 0; left: 0; right: 0; height: 2px; background: color-mix(in srgb, var(--term-muted) 70%, transparent); pointer-events: none; }
+.term-wrap .xterm, .term-wrap .xterm-viewport { background-color: var(--term-bg) !important; } /* xterm.css paints the viewport black */
+.extra-keys { display: none; flex: none; gap: var(--space-1); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+.extra-keys button { flex: 1; min-width: 0; padding: 0 var(--space-2); } /* seven keys must fit the phone at every interface text size: 7 x --tap would not at Extra large */
+@media (pointer: coarse) { .extra-keys { display: flex; } }
+
+/* terminals look [lc63 T4]: the team look around the terminals. Look only: no size, padding or position of the stage, frame or terminal changes here (the font fit measures them).
+   Everything that touches a terminal is DARK in every palette, so it reads the fixed --term-* tokens, never the page's --surface/--fg/--line; the tab strip and the top bar are page chrome and use the page tokens. */
+.term-frame { border-radius: var(--radius-card); color: var(--term-fg); }
+.term-frame[data-st="idle"], .term-frame[data-st="unknown"] { --frame-c: color-mix(in srgb, var(--term-fg) 22%, var(--term-bg)); }
+.term-frame[data-st="blocked"] { --frame-c: color-mix(in srgb, var(--st-wait) 65%, var(--term-fg)); }
+.term-frame[data-st="working"] { --frame-c: color-mix(in srgb, var(--st-run) 60%, var(--term-fg)); }
+.term-frame[data-st="done"] { --frame-c: color-mix(in srgb, var(--st-done) 60%, var(--term-fg)); }
+.term-frame:not([data-mode="control"])::before, .term-frame:not([data-mode="control"])::after { display: none; } /* the square corner marks do not fit a rounded card; the border colour says the state */
+.pane { border-radius: var(--radius-card); border-color: transparent; } /* the frame inside is the card */
+.cell.focused > .pane { border-color: var(--term-cursor); outline: 2px solid var(--term-cursor); box-shadow: 0 0 18px color-mix(in srgb, var(--term-cursor) 30%, transparent); }
+.term-frame > .cell-head, .pane-placeholder > .cell-head { background: color-mix(in srgb, var(--term-fg) 9%, var(--term-bg)); color: var(--term-fg); border-bottom-color: color-mix(in srgb, var(--term-fg) 16%, var(--term-bg)); }
+.cell.focused .cell-head { background: color-mix(in srgb, var(--term-cursor) 22%, var(--term-bg)); }
+.term-frame .cell-head button, .pane-placeholder .cell-head button, .pane-placeholder .cell-body button, .frame-hint button { border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-fg) 10%, var(--term-bg)); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); color: var(--term-fg); font-weight: 600; }
+.term-frame .cell-head button[aria-pressed="true"], .term-frame .cell-head button.primary { background: var(--term-cursor); border-color: var(--term-cursor); color: var(--term-bg); }
+@media (hover: hover) {
+  .term-frame .cell-head button:hover:not(:disabled), .pane-placeholder .cell-head button:hover:not(:disabled), .pane-placeholder .cell-body button:hover:not(:disabled), .frame-hint button:hover:not(:disabled) { background: color-mix(in srgb, var(--term-fg) 20%, var(--term-bg)); }
+  .term-frame .cell-head button[aria-pressed="true"]:hover:not(:disabled), .term-frame .cell-head button.primary:hover:not(:disabled) { background: var(--term-cursor); filter: brightness(1.1); }
+}
+.term-frame .cell-head .dot { border-color: color-mix(in srgb, var(--st, var(--term-muted)) 60%, var(--term-fg)); }
+.term-frame .cell-head .dot[data-st="blocked"], .term-frame .cell-head .dot[data-st="working"], .term-frame .cell-head .dot[data-st="done"], .term-frame .cell-head .dot[data-st="running"] { background: color-mix(in srgb, var(--st) 60%, var(--term-fg)); }
+.term-frame :focus-visible, .scroll-overlay :focus-visible, .pane-placeholder :focus-visible, .extra-keys :focus-visible { outline-color: var(--term-cursor); }
+.term-frame .chip { color: var(--term-muted); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); }
+.pane-menu-body { background: color-mix(in srgb, var(--term-fg) 12%, var(--term-bg)); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); border-radius: var(--radius-ctl); color: var(--term-fg); }
+.pane-menu-dir { color: var(--term-muted); }
+.pane-av { flex: none; width: 20px; height: 20px; object-fit: contain; user-select: none; }
+@container (max-width: 22rem) { .cell-head-cell .pane-av { display: none; } } /* a frame this narrow keeps the room for the name and the buttons */
+/* the history overlay */
+.scroll-overlay { color: var(--term-fg); }
+.scroll-bar, .scroll-search { background: color-mix(in srgb, var(--term-fg) 9%, var(--term-bg)); border-bottom-color: color-mix(in srgb, var(--term-fg) 16%, var(--term-bg)); }
+.scroll-bar button, .scroll-search button { border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-fg) 10%, var(--term-bg)); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); color: var(--term-fg); }
+.scroll-bar button[aria-pressed="true"], .scroll-search button[aria-pressed="true"] { background: var(--term-cursor); border-color: var(--term-cursor); color: var(--term-bg); }
+.scroll-search input { border-radius: var(--radius-pill); background: var(--term-bg); color: var(--term-fg); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); }
+.scroll-note, .scroll-search-count { color: var(--term-muted); }
+/* the touch keys under the terminal */
+.extra-keys { background: var(--term-bg); border-top-color: color-mix(in srgb, var(--term-fg) 14%, var(--term-bg)); color: var(--term-fg); color-scheme: dark; }
+.extra-keys button { min-height: 2.75rem; border-radius: var(--radius-ctl); background: color-mix(in srgb, var(--term-fg) 10%, var(--term-bg)); border-color: color-mix(in srgb, var(--term-fg) 26%, var(--term-bg)); color: var(--term-fg); font-weight: 600; }
+.extra-keys button[aria-pressed="true"] { background: var(--term-cursor); border-color: var(--term-cursor); color: var(--term-bg); }
+/* a pane beyond the live cap */
+.pane-placeholder { background: var(--term-bg); color: var(--term-fg); color-scheme: dark; border-radius: var(--radius-card); overflow: hidden; }
+.cell-placeholder { color: var(--term-muted); }
+/* tabs: pills like the room's chips (page chrome, page tokens) */
+.tab { min-height: var(--row-h); border-radius: var(--radius-pill); color: var(--muted); font-weight: 600; }
+.tab.active { background: var(--sel); color: var(--on-sel); }
+.tab.active .dot[data-st] { border-color: currentColor; }
+.tab.active .dot[data-st="blocked"], .tab.active .dot[data-st="working"], .tab.active .dot[data-st="done"] { background: currentColor; }
+@media (hover: hover) { .tab:not(.active):hover { background: var(--hover); } }
+@media (max-width: 719px) {
+  .tab { min-height: 2.75rem; }
+  .tabstrip .drawer-toggle, .tabstrip .tab-pencil { min-height: 2.75rem; }
+  .has-switcher .cell-head-single .pane-av { display: none; } /* the active switcher chip already names the pane */
+}
+/* end terminals look */

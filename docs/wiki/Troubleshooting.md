@@ -89,11 +89,20 @@ herdr session delete <name>                                  # the leftover sess
 | The quota guard never waits | it fails open: no usage file, an old Ollama file (over 15 minutes), or no key file. Or the extension was installed after the pi started | restart the pi sessions; see [Usage and quota](Usage-and-quota.md) |
 | The guard switch has no effect | `settings.json` was edited by hand and is group- or world-writable, so the guard ignores it | let the service write the file |
 
+### The OpenAI meter
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No OpenAI meter at all | no login configured: `openaiAuthFile` is unset, or pi was never signed in to OpenAI | set `openaiAuthFile` ([Configuration reference](Configuration-reference.md)); the journal shows `openai_poll_state` with the state `no_credentials` when the file or the entry is missing |
+| The OpenAI meter is dimmed and says "OpenAI login expired: use pi with openai-codex to renew" | the login in the file is expired | open pi with the OpenAI provider once, so pi renews the login; the poll notices the new file at once, otherwise it re-checks every 5 minutes |
+| The OpenAI meter says "openai login rejected" | the provider answered 401 | sign in again with pi (the ChatGPT login); each refusal in a row pauses the poll longer. Unset `openaiAuthFile` to turn the meter off |
+| The OpenAI meter says "openai unavailable" | the network failed, the provider answered an error, or it refused the request because of the client (a 403) | the journal line `openai_poll_failed` names the reason or the HTTP status; a repeated identical failure is logged **once**, so look at the `openai_poll_state` line too. The other meters keep working |
+
 ### The provider failover (Radius)
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| No Radius block in **Settings > Quota** ("Radius not configured: set `radiusKeyFile` in config.json") | no key file configured | set `radiusKeyFile` ([Configuration reference](Configuration-reference.md)); unset means no poll and no failover |
+| No Radius card on **Usage & budget** ("Radius not configured: set `radiusKeyFile` in config.json") | no key file configured | set `radiusKeyFile` ([Configuration reference](Configuration-reference.md)); unset means no poll and no failover |
 | The journal has `radius_poll_state` with `"state":"no_key"` | the key file is missing, is not yours, is a link or a FIFO, is bigger than 4 KiB, is not mode `0600`, or its content is not a key (printable characters, no whitespace inside) | check the path in `config.json` and `chmod 600 <file>`; the poll reads the file on every attempt, so a fixed key works at the next poll (within about 5 minutes) |
 | The journal has `radius_poll_state` with `"state":"unauthorized"` | Radius answered 401 or 403 | each 401 or 403 in a row pauses the poll longer: 30 minutes, then 2 hours, then 6 hours. Check that the key is valid and can read the billing API, or unset `radiusKeyFile` |
 | The journal has `radius_poll_state` with `"state":"rate_limited"` | Radius answered 429 | the poll backs off (1, 2, 4 ... minutes, at most 30 minutes) and keeps the old reading; after 15 minutes that reading is too old and the guard stops moving agents to Radius |

@@ -231,6 +231,7 @@ export function containersFor(o: {
       ...(o.cfg.claudeCredentialsFile !== undefined ? [o.cfg.claudeCredentialsFile] : []), // [lc38] the Claude OAuth token file: never a project, never inside one
       ...(o.cfg.claudeUsageFile !== undefined ? [dirname(o.cfg.claudeUsageFile)] : []), // [lc42 fix] the usage poller's dir: a project may not be, contain or lie inside it
       ...(o.cfg.radiusKeyFile !== undefined ? [o.cfg.radiusKeyFile] : []), // [lc42] the Radius API key file: same rule
+      ...(o.cfg.openaiAuthFile !== undefined ? [o.cfg.openaiAuthFile] : []), // [lc68] the OpenAI auth file: never a project, never inside one
       ...binaries, // [T17-fix2 m1] the entries ONLY: the dirname+grandparent rules were dropped (the entry itself covers containment both ways; the parents over-refused a whole ~/dev)
     ].filter((d) => d !== "");
     return {
@@ -271,6 +272,7 @@ export function containersFor(o: {
     execEnv, // [lc40] T5] the exec client's env (childEnv + HOME=podmanHome)
     ...(o.cfg.claudeCredentialsFile !== undefined ? { claudeCredentialsFile: o.cfg.claudeCredentialsFile } : {}),
     ...(o.cfg.radiusKeyFile !== undefined ? { radiusKeyFile: o.cfg.radiusKeyFile } : {}), // [lc42] the protected-tree rule for the key file's dir
+    ...(o.cfg.openaiAuthFile !== undefined ? { openaiAuthFile: o.cfg.openaiAuthFile } : {}), // [lc68] the protected-file rule for the OpenAI auth file
     assetsOpts: {
       extensions: ["quota-guard", "usage-export", "herdr-agent-state.ts"],
     },

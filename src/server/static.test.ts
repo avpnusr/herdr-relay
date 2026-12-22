@@ -38,7 +38,7 @@ const fakeRes = (): [{ status: number; headers: Record<string, unknown>; body: s
 };
 
 const upper = (html: string) => html.toUpperCase();
-const renderOk = (html: string) => html.replace("<html ", `<html data-palette="graphite" `);
+const renderOk = (html: string) => html.replace("<html ", `<html data-palette="dark" `);
 
 test("the render hook rewrites only the resolved index.html, with no-store and a byte-exact Content-Length", async () => {
   const dir = tmp();
@@ -50,7 +50,7 @@ test("the render hook rewrites only the resolved index.html, with no-store and a
   assert.equal(state.headers["Content-Type"], "text/html; charset=utf-8");
   assert.equal(state.headers["Cache-Control"], "no-store", "the rendered page is never cached");
   assert.equal(state.headers["Content-Length"], Buffer.byteLength(state.body, "utf8"), "Content-Length is the byte length");
-  assert.match(state.body, /<html data-palette="graphite"/);
+  assert.match(state.body, /<html data-palette="dark"/);
   assert.ok(state.body.includes("ü — ✓"), "multi-byte content survives");
 });
 

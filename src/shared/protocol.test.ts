@@ -80,19 +80,19 @@ test("parseClientMsg: term.input data over 1 MB is rejected", () => {
 
 test("settings messages round-trip", () => {
   ok('{"t":"settings.sub"}', { t: "settings.sub" });
-  ok('{"t":"settings.set","key":"palette","value":"teal"}', { t: "settings.set", key: "palette", value: "teal" });
-  ok('{"t":"settings.set","key":"palette","value":"graphite"}', { t: "settings.set", key: "palette", value: "graphite" });
+  ok('{"t":"settings.set","key":"palette","value":"dark"}', { t: "settings.set", key: "palette", value: "dark" });
+  ok('{"t":"settings.set","key":"palette","value":"auto"}', { t: "settings.set", key: "palette", value: "auto" });
   ok('{"t":"settings.set","key":"alertDelay","value":"5"}', { t: "settings.set", key: "alertDelay", value: "5" }); // the delay is a settings.set key like the palette
 });
 
 test("settings.set rejects malformed shapes", () => {
   bad('{"t":"settings.set","key":"palette"}'); // missing value
-  bad('{"t":"settings.set","value":"teal"}'); // missing key
-  bad('{"t":"settings.set","key":5,"value":"teal"}'); // non-string key
+  bad('{"t":"settings.set","value":"dark"}'); // missing key
+  bad('{"t":"settings.set","key":5,"value":"dark"}'); // non-string key
   bad('{"t":"settings.set","key":"palette","value":5}'); // non-string value
   bad('{"t":"settings.set","key":"palette","value":""}'); // empty value
   bad('{"t":"settings.set","key":"palette","value":"' + "a".repeat(33) + '"}'); // over-long value
-  bad('{"t":"settings.set","key":"palette","value":"teal","extra":1}'); // extra field
+  bad('{"t":"settings.set","key":"palette","value":"dark","extra":1}'); // extra field
   bad('{"t":"settings.sub","x":1}'); // extra field
   bad('{"t":"settings.set","key":"palette","value":null}');
   ok('{"t":"settings.set","key":"palette","value":"' + "a".repeat(32) + '"}',
@@ -101,7 +101,7 @@ test("settings.set rejects malformed shapes", () => {
 
 test("a settings ServerMsg carries Settings", () => {
   const msg: { t: "settings"; settings: Settings } = { t: "settings", settings: DEFAULT_SETTINGS };
-  assert.equal(msg.settings.palette, "teal");
+  assert.equal(msg.settings.palette, "auto");
 });
 
 test("parseClientMsg: session lifecycle messages round-trip", () => {
@@ -307,7 +307,7 @@ test("settings.put round-trips with the validated value; hostile shapes are unde
   bad('{"t":"settings.put","key":"usageAlert"}'); // missing value
   bad('{"t":"settings.put","key":"usageAlert","value":{"on":"yes"}}'); // invalid value
   bad('{"t":"settings.put","key":"usageAlert","value":true}');
-  ok('{"t":"settings.set","key":"palette","value":"teal"}', { t: "settings.set", key: "palette", value: "teal" }); // unchanged
+  ok('{"t":"settings.set","key":"palette","value":"dark"}', { t: "settings.set", key: "palette", value: "dark" }); // unchanged
   ok('{"t":"settings.order","order":[]}', { t: "settings.order", order: [] }); // unchanged
 });
 
@@ -452,6 +452,21 @@ test("pane.conversation shapes, the history note and no_conversation compile as 
   assert.equal(ask.t, "pane.conversation");
 });
 
+// --- pane.lastmessage (reply dialog [lc61]) -------------------------------------------------------
+
+const LAST_BASE: { t: "pane.lastmessage"; session: string; pane: string; instance: string } = { t: "pane.lastmessage", session: "webui-test-1", pane: "w1:p1", instance: "boot-1-1" };
+
+test("parseClientMsg: pane.lastmessage parses the exact frame and refuses bad fields or extra keys", () => {
+  ok(JSON.stringify(LAST_BASE), { ...LAST_BASE });
+  bad(JSON.stringify({ t: "pane.lastmessage", session: "webui-test-1", pane: "w1:p1" })); // missing instance
+  bad(JSON.stringify({ ...LAST_BASE, instance: "" }));
+  bad(JSON.stringify({ ...LAST_BASE, instance: "i".repeat(129) }));
+  bad(JSON.stringify({ ...LAST_BASE, session: "../x" })); // bad session name
+  bad(JSON.stringify({ ...LAST_BASE, pane: "-x" })); // bad pane id
+  bad(JSON.stringify({ ...LAST_BASE, extra: 1 })); // extra key
+  bad(JSON.stringify({ ...LAST_BASE, version: "abc123" })); // version is not part of this frame
+});
+
 // --- activity (activity feed spec, T4): [lc48] one write message (activity.clear) exists since then
 
 test("parseClientMsg: activity.sub and activity.list carry nothing but t; every other activity.* is refused", () => {
@@ -540,4 +555,81 @@ test("parseClientMsg: queue.get takes exactly t and session [lc59]", () => {
   bad('{"t":"queue.get","session":""}');
   bad('{"t":"queue.get","session":"herdr-relay","x":1}');
   bad('{"t":"queue.Get","session":"herdr-relay"}');
+});
+
+// --- pane.thread (team conversations [lc64]) ------------------------------------------------------
+
+const THREAD_BASE: { t: "pane.thread"; session: string; pane: string; instance: string } = { t: "pane.thread", session: "webui-test-1", pane: "w1:p1", instance: "boot-1-1" };
+
+test("[lc64] parseClientMsg: pane.thread parses with and without version; version is only present when sent", () => {
+  ok(JSON.stringify(THREAD_BASE), { ...THREAD_BASE });
+  ok(JSON.stringify({ ...THREAD_BASE, version: "abc123" }), { ...THREAD_BASE, version: "abc123" });
+  const bare = parseClientMsg(JSON.stringify(THREAD_BASE)) as Record<string, unknown>;
+  assert.equal("version" in bare, false, "no version key when absent");
+  const parsed = parseClientMsg(JSON.stringify({ ...THREAD_BASE, version: "abc123" }))!;
+  assert.deepEqual(parseClientMsg(JSON.stringify(parsed)), parsed, "round trip");
+});
+
+test("[lc64] parseClientMsg: pane.thread refusals (strict keys, shapes, version rules)", () => {
+  bad(JSON.stringify({ ...THREAD_BASE, extra: 1 })); // extra key
+  bad(JSON.stringify({ t: "pane.thread", session: "webui-test-1", pane: "w1:p1" })); // missing instance
+  bad(JSON.stringify({ ...THREAD_BASE, instance: "" }));
+  bad(JSON.stringify({ ...THREAD_BASE, instance: "i".repeat(129) }));
+  bad(JSON.stringify({ ...THREAD_BASE, instance: 5 }));
+  bad(JSON.stringify({ ...THREAD_BASE, instance: null }));
+  bad(JSON.stringify({ ...THREAD_BASE, session: "../x" })); // bad session name
+  bad(JSON.stringify({ ...THREAD_BASE, pane: "-x" })); // bad pane id
+  for (const v of ["", "a".repeat(65), "XYZ", 5, null]) bad(JSON.stringify({ ...THREAD_BASE, version: v }));
+});
+
+// --- pane.thread.page (older messages [lc74]) -----------------------------------------------------
+
+const PAGE_BASE: { t: "pane.thread.page"; session: string; pane: string; instance: string; before: number; skip: number } = {
+  t: "pane.thread.page", session: "webui-test-1", pane: "w1:p1", instance: "boot-1-1", before: 1000, skip: 1,
+};
+
+test("[lc74] parseClientMsg: pane.thread.page parses exact keys, before integer >= 0, skip 1..256", () => {
+  ok(JSON.stringify(PAGE_BASE), { ...PAGE_BASE });
+  ok(JSON.stringify({ ...PAGE_BASE, before: 0 }), { ...PAGE_BASE, before: 0 });
+  ok(JSON.stringify({ ...PAGE_BASE, before: Number.MAX_SAFE_INTEGER, skip: 256 }), { ...PAGE_BASE, before: Number.MAX_SAFE_INTEGER, skip: 256 });
+  const parsed = parseClientMsg(JSON.stringify(PAGE_BASE))!;
+  assert.deepEqual(parseClientMsg(JSON.stringify(parsed)), parsed, "round trip");
+});
+
+test("[lc74] parseClientMsg: pane.thread.page refusals (strict keys, numbers, shapes)", () => {
+  bad(JSON.stringify({ ...PAGE_BASE, extra: 1 }));
+  bad(JSON.stringify({ t: "pane.thread.page", session: "webui-test-1", pane: "w1:p1", instance: "boot-1-1", before: 1 })); // missing skip
+  bad(JSON.stringify({ ...PAGE_BASE, skip: 0 }));
+  bad(JSON.stringify({ ...PAGE_BASE, skip: 257 }));
+  bad(JSON.stringify({ ...PAGE_BASE, skip: -1 }));
+  bad(JSON.stringify({ ...PAGE_BASE, skip: 1.5 }));
+  bad(JSON.stringify({ ...PAGE_BASE, skip: "1" }));
+  bad(JSON.stringify({ ...PAGE_BASE, before: -1 }));
+  bad(JSON.stringify({ ...PAGE_BASE, before: 1.5 }));
+  bad(JSON.stringify({ ...PAGE_BASE, before: Number.MAX_SAFE_INTEGER + 1 }));
+  bad(JSON.stringify({ ...PAGE_BASE, before: "1000" }));
+  bad(JSON.stringify({ ...PAGE_BASE, instance: "" }));
+  bad(JSON.stringify({ ...PAGE_BASE, instance: "i".repeat(129) }));
+  bad(JSON.stringify({ ...PAGE_BASE, session: "../x" }));
+  bad(JSON.stringify({ ...PAGE_BASE, pane: "-x" }));
+});
+
+// --- team.messages (team conversations [lc64]) ----------------------------------------------------
+
+const FEED_BASE: { t: "team.messages"; session: string } = { t: "team.messages", session: "webui-test-1" };
+
+test("[lc64] parseClientMsg: team.messages parses with and without version; version only present when sent", () => {
+  ok(JSON.stringify(FEED_BASE), { ...FEED_BASE });
+  ok(JSON.stringify({ ...FEED_BASE, version: "abc123" }), { ...FEED_BASE, version: "abc123" });
+  const bare = parseClientMsg(JSON.stringify(FEED_BASE)) as Record<string, unknown>;
+  assert.equal("version" in bare, false, "no version key when absent");
+  const parsed = parseClientMsg(JSON.stringify({ ...FEED_BASE, version: "abc123" }))!;
+  assert.deepEqual(parseClientMsg(JSON.stringify(parsed)), parsed, "round trip");
+});
+
+test("[lc64] parseClientMsg: team.messages refusals (strict keys, session shape, hex version)", () => {
+  bad(JSON.stringify({ ...FEED_BASE, extra: 1 })); // extra key
+  bad(JSON.stringify({ ...FEED_BASE, session: "../x" })); // bad session name
+  bad(JSON.stringify({ ...FEED_BASE, session: "" }));
+  for (const v of ["", "a".repeat(65), "XYZ", 5, null]) bad(JSON.stringify({ ...FEED_BASE, version: v }));
 });

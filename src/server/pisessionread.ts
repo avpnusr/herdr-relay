@@ -104,7 +104,7 @@ export interface ReadResult { state: ReadState; skipped: number; stopped: boolea
  * tail waits for the next call unless it already exceeds lineMax (dropped, skipping = true). onLine
  * returning false stops with pos after that line. Yields the event loop after every chunk. Never throws:
  * a read error answers failed: true with the last consumed state. */
-export async function readNewLines(s: ReadSeams, fd: number, size: number, state: ReadState, o: ReadOpts, onLine: (line: string, first: boolean) => boolean | void): Promise<ReadResult> {
+export async function readNewLines(s: Pick<ReadSeams, "read">, fd: number, size: number, state: ReadState, o: ReadOpts, onLine: (line: string, first: boolean) => boolean | void): Promise<ReadResult> {
 
   const buf = Buffer.allocUnsafe(o.chunk);
   let pos = state.pos;

@@ -22,10 +22,10 @@ Installing the app on the Home Screen and push alerts do not work over plain `ht
 The token is shown once and cannot be shown again. Run `node src/server/main.ts rotate` on the host to create a new one, then restart the service; the old token works until then. See [Security model](Security-model.md).
 
 **How long do I stay signed in?**
-A browser login lives 24 hours. "Log out all browsers" in the sidebar ends all logins at once. See [First login and the phone app](First-login-and-phone.md).
+A browser login lives 30 days, or until the server restarts. **Log out all browsers** in the **Account** menu at the foot of the sidebar ends all logins at once. See [First login and the phone app](First-login-and-phone.md).
 
 **I lost my phone.**
-Open the app on another device and use **Log out all browsers** in the sidebar: every login ends and the stored push subscriptions are deleted. Then run `node src/server/main.ts rotate` on the host and restart the service so the old token stops working. See [Security model](Security-model.md) and [First login and the phone app](First-login-and-phone.md).
+Open the app on another device and use **Log out all browsers** in the **Account** menu at the foot of the sidebar: every login ends and the stored push subscriptions are deleted. Then run `node src/server/main.ts rotate` on the host and restart the service so the old token stops working. See [Security model](Security-model.md) and [First login and the phone app](First-login-and-phone.md).
 
 **Everyday use**
 
@@ -33,10 +33,22 @@ Open the app on another device and use **Log out all browsers** in the sidebar: 
 Panes open [read-only](Home.md#read-only-and-control) on purpose. Press **Take control** in the [pane](Home.md#pane) header to type, and **Release** when you are done. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
 
 **Can I answer an agent without taking control?**
-Yes. **Reply** (or the key `r`) sends text to an agent that waits for you, and quick-reply chips send a saved text in one tap. See [Replying to agents](Replying-to-agents.md).
+Yes. In the [Team room](Team-room.md) the request card has a reply field and quick-reply chips; on the terminals page **Reply** (or the key `r`) does the same. Neither takes control. See [Replying to agents](Replying-to-agents.md).
+
+**What is "Needs your answer"?**
+The lead of a team asked you a question on purpose (`herdr-queue ask`). The request card shows it with one button per answer the lead offered; a tap sends that answer. See [Worker queue](Worker-queue.md#ask-the-owner).
 
 **Why is Reply disabled for an agent?**
-Only an agent that is `idle` or `done` accepts a reply. A working or blocked agent, or a plain shell, is refused, and the dialog says why. See [Replying to agents](Replying-to-agents.md).
+An agent that is `idle` or `done` accepts a reply, and so does a working pi agent (pi reads the message after its current step). A blocked agent, a working agent of another kind and a plain shell are refused, and the dialog says why. See [Replying to agents](Replying-to-agents.md).
+
+**Where are the terminals?**
+A session opens on its [Team room](Team-room.md). Tap **Terminals** at the foot of the sidebar (on a phone: **More**, then **Terminals**), the **Terminals** button at the top right of the room, or **Open live terminal** in an agent's drawer. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
+
+**Can I write to an agent that is not waiting for me?**
+Yes, with the **Message** button on its card in the Team room, if it is idle, finished or a working pi agent. See [Team room](Team-room.md).
+
+**How do I get the dark look?**
+Open **Settings > Look** and choose **Dark** under **Color palette**. The default, **Auto**, follows your device. The terminals are dark in every palette. See [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md).
 
 **Why do some panes say "No live stream (4 panes are live at most)"?**
 A browser connection holds at most four live panes. Press **Go live** on a pane to swap it in. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
@@ -61,10 +73,13 @@ The "Finished" alert waits until the whole team is quiet, by default 2 minutes. 
 Use **Snooze alerts** (1 h or until 07:00) or **Quiet hours** in Settings > Alerts. A muted alert is dropped, not saved for later, but the activity log still records it and the [Work timeline](Work-timeline.md) shows it as a marker. See [Notifications and activity](Notifications-and-activity.md).
 
 **Why does the Claude meter show an old value or `0% · reset`?**
-Claude has no polling interface; the meter updates when some pi [session](Home.md#session) gets a Claude reply. After the reset time of a window it shows `0% · reset` until the next reply brings a new reading. See [Usage and quota](Usage-and-quota.md).
+Without the optional usage poll the meter updates only when some pi [session](Home.md#session) gets a Claude reply; with the poll it asks Anthropic's usage endpoint itself. After the reset time of a window it shows `0% · reset` until the next reading arrives. See [Usage and quota](Usage-and-quota.md).
+
+**The OpenAI meter says "openai login rejected".**
+The provider refused the stored login. Sign in again with pi (the ChatGPT login). See [Troubleshooting](Troubleshooting.md).
 
 **An agent seems stuck at "working" near my limit.**
-It may be the quota guard: it waits until the quota window is back instead of failing. Switch the guard off in Settings to let it run now. See [Usage and quota](Usage-and-quota.md).
+It may be the quota guard: it waits until the quota window is back instead of failing. Switch the guard off in **Settings > Quota** to let it run now. See [Usage and quota](Usage-and-quota.md).
 
 **Teams and containers**
 

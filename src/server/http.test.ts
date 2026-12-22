@@ -6,14 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cookieOf, CSP, HOST, login, ORIGIN, req, start, wsOpen } from "./http-fixture.ts";
 import { createSettingsStore } from "./settingsstore.ts";
+import { PALETTES } from "../shared/settings.ts";
 
-test("login ok sets a 24h __Host-hw_session cookie", async () => {
+test("login ok sets a 30-day __Host-hw_session cookie", async () => {
   const f = await start();
   const res = await login(f);
   assert.equal(res.status, 200);
   const set = String((res.headers["set-cookie"] as string[])[0]);
   assert.ok(set.startsWith("__Host-hw_session="), set);
-  assert.match(set, /Max-Age=86400/); // 24 h (spec), not 7 days
+  assert.match(set, /Max-Age=2592000(;|$)/); // 30 days (owner, lc78)
   assert.match(set, /HttpOnly/);
   assert.match(set, /Secure/);
   assert.match(set, /SameSite=Strict/);
@@ -179,13 +180,13 @@ test("a client aborting mid-login-body is a non-event, not an internal error", a
 
 test("GET /, /index.html and an extension-less fallback all carry the saved palette", async () => {
   const f = await start();
-  f.settings.set("palette", "graphite");
+  f.settings.set("palette", "light");
   for (const path of ["/", "/index.html", "/foo"]) {
     const res = await req(f, "GET", path);
     assert.equal(res.status, 200, `200 for ${path}`);
-    assert.match(res.body, /<html data-palette="graphite"/, `attribute on ${path}`);
+    assert.match(res.body, /<html lang="en" data-palette="light"/, `attribute on ${path}`);
     assert.equal((res.body.match(/<meta name="theme-color"/g) ?? []).length, 1, `one theme-color meta on ${path}`);
-    assert.ok(res.body.includes('content="#111315"'), `the graphite status bar on ${path}`);
+    assert.ok(res.body.includes(`content="${PALETTES.light.statusBar}"`), `the light status bar on ${path}`);
     assert.ok(!res.body.includes("prefers-color-scheme"), `media metas gone on ${path}`);
     assert.equal(res.headers["content-type"], "text/html; charset=utf-8");
     assert.equal(res.headers["cache-control"], "no-store", `no-store on ${path}`);
@@ -193,8 +194,22 @@ test("GET /, /index.html and an extension-less fallback all carry the saved pale
   // the change is live on the next request (read per request, no startup cache)
   f.settings.set("palette", "contrast");
   const again = await req(f, "GET", "/");
-  assert.match(again.body, /<html data-palette="contrast"/);
-  assert.ok(again.body.includes('content="#000000"'));
+  assert.match(again.body, /<html lang="en" data-palette="contrast"/);
+  assert.ok(again.body.includes(`content="${PALETTES.contrast.statusBar}"`));
+});
+
+test("[lc63] palette auto emits TWO theme-color metas with the light/dark media queries", async () => {
+  const f = await start();
+  f.settings.set("palette", "auto");
+  for (const path of ["/", "/index.html", "/foo"]) {
+    const res = await req(f, "GET", path);
+    assert.equal(res.status, 200, `200 for ${path}`);
+    assert.match(res.body, /<html lang="en" data-palette="auto"/, `attribute on ${path}`);
+    assert.equal((res.body.match(/<meta name="theme-color"/g) ?? []).length, 2, `two theme-color metas on ${path}`);
+    assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBar}" media="(prefers-color-scheme: light)">`), `light meta on ${path}`);
+    assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBarDark}" media="(prefers-color-scheme: dark)">`), `dark meta on ${path}`);
+    assert.ok(!res.body.includes(`content="${PALETTES.auto.statusBar}">`), `no bare meta on ${path}`);
+  }
 });
 
 test("HEAD / has the same headers and no body; Content-Length is the byte length, multi-byte included", async () => {
@@ -240,7 +255,20 @@ test("a hostile settings.json value never reaches any response", async () => {
   const store = createSettingsStore({ dir: settingsDir, log: () => {} });
   const f = await start({ settings: store });
   const res = await req(f, "GET", "/");
-  assert.match(res.body, /<html data-palette="teal"/, "defaults, not the hostile value");
+  assert.match(res.body, /<html lang="en" data-palette="auto"/, "defaults (auto), not the hostile value");
+  assert.equal((res.body.match(/<meta name="theme-color"/g) ?? []).length, 2, "auto carries two media metas");
   assert.ok(!res.body.includes("<script>alert"), "never echoed");
   rmSync(settingsDir, { recursive: true, force: true });
+});
+
+test("[lc63 T6] a fresh install's first paint is auto with two theme-color metas", async () => {
+  const f = await start();
+  const res = await req(f, "GET", "/");
+  assert.equal(res.status, 200);
+  assert.match(res.body, /<html lang="en" data-palette="auto"/);
+  assert.equal((res.body.match(/data-palette=/g) ?? []).length, 1);
+  assert.equal((res.body.match(/<meta name="theme-color"/g) ?? []).length, 2);
+  assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBar}" media="(prefers-color-scheme: light)">`));
+  assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBarDark}" media="(prefers-color-scheme: dark)">`));
+  assert.ok(!res.body.includes(`content="${PALETTES.auto.statusBar}">`), "no bare meta");
 });

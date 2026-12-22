@@ -11,6 +11,16 @@ export const rangeChips: { range: TimelineRange; text: string }[] = [{ range: "t
 /** Hours per screen when a range opens: the whole window fits. */
 export const defaultZoom = (r: TimelineRange): number => (r === "today" ? 24 : r === "7d" ? 168 : 744);
 
+/** Hours per screen that fit the data when a range's first picture arrives: the smallest step covering the earliest bar until `now`, never below 3 h, never above the range's own default; no bars gives the default. */
+export function fitZoom(r: TimelineRange, answer: TimelineAnswer | undefined, now: number): number {
+  const max = defaultZoom(r);
+  let first = Infinity;
+  for (const l of answer?.lanes ?? []) for (const b of l.bars) if (b.s < first) first = b.s;
+  if (!Number.isFinite(first)) return max;
+  const hours = Math.max(now - first, 0) / 3_600_000;
+  return ZOOM_HOURS.find((z) => z >= 3 && z >= hours && z <= max) ?? max;
+}
+
 /** One ZOOM_HOURS step (+1 = more hours per screen = zoom out); an off-grid zoom snaps to the next step in that direction; clamped at both ends. */
 export function stepZoom(zoom: number, dir: 1 | -1): number {
   const z = ZOOM_HOURS;

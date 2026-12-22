@@ -322,6 +322,40 @@ test("a key naming the Claude credentials or token file stops with BackupError",
   }
 });
 
+test("[lc68] openaiAuthFile: a key naming it is refused; it is never collected or listed as keydir/*", () => {
+  {
+    const { home, configPath } = makeHome();
+    const keys = join(home, "keys");
+    mkdirSync(keys, { recursive: true });
+    const auth = join(keys, "auth.json");
+    writeFileSync(auth, JSON.stringify({ "openai-codex": { access: "CANARY-ACCESS" } }));
+    chmodSync(auth, 0o600);
+    // textually distinct so validateConfig accepts it; the collector compares real paths
+    symlinkSync("keys", join(home, "link"));
+    writeFileSync(configPath, JSON.stringify({ openaiAuthFile: auth, ollamaKeyFile: join(home, "link", "auth.json") }));
+    assert.throws(
+      () => collectState({ configPath, home, noSecrets: false }),
+      (err: unknown) => err instanceof BackupError && err.message === "ollamaKeyFile names a state file",
+    );
+  }
+  {
+    const { home, configPath } = makeHome();
+    const keyDir = join(home, "kd");
+    mkdirSync(keyDir, { recursive: true });
+    const auth = join(keyDir, "auth.json");
+    writeFileSync(auth, JSON.stringify({ "openai-codex": { access: "CANARY-ACCESS" } }));
+    writeFileSync(join(keyDir, "ok.key"), "K");
+    writeFileSync(configPath, JSON.stringify({ openaiAuthFile: auth, containers: { credentials: { keyDir } } }));
+    const p = collectState({ configPath, home, noSecrets: false });
+    assert.ok(nameOf(p).includes("keydir/ok.key"), "the plain key file is collected");
+    assert.equal(nameOf(p).includes("keydir/auth.json"), false, "the OpenAI auth file is never collected");
+    assert.equal(p.manifest.omitted.some((o) => o.name === "keydir/auth.json"), false);
+    for (const f of p.files) assert.ok(!f.data.toString("latin1").includes("CANARY-ACCESS"), "the auth file was read");
+    const names = [...nameOf(p), ...p.manifest.omitted.map((o) => o.name)];
+    assert.equal(names.some((n) => n.includes("openaiAuthFile") || n.includes("auth.json")), false, "no entry derived from openaiAuthFile");
+  }
+});
+
 test("a key naming a state file through a symlinked config dir throws", () => {
   const home = tmp();
   const realCfg = tmp();

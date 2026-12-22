@@ -64,9 +64,15 @@ function schedule(): void {
   unref(tickTimer);
 }
 
-/** Starts the loop (asks at once); returns the disposer. A second call replaces the first. */
+/** Starts the loop (asks at once) for the first user; later users only count [x2fix]: the room and the Settings panel may both need it. The disposer is idempotent; the last one stops the loop. */
+let users = 0;
+let generation = 0; // the logout reset invalidates the disposers of the old users
 export function startDay(): () => void {
-  stopDay();
+  users++;
+  const gen = generation;
+  let released = false;
+  const release = (): (() => void) => () => { if (released || gen !== generation) return; released = true; if (--users === 0) stopDay(); };
+  if (active) return release();
   active = true;
   const begin = (): void => { if (diagEnv.visible()) ask(); schedule(); };
   offs = [
@@ -78,8 +84,7 @@ export function startDay(): () => void {
   ];
   stopped = false;
   begin();
-  const mine = offs;
-  return () => { if (offs === mine) stopDay(); };
+  return release();
 }
 
 function stopDay(): void {
@@ -98,4 +103,4 @@ dayHooks.snapshot = (day) => {
 };
 dayHooks.error = (_code, bare) => { if (bare) giveUp(); else settle(); }; // a refusal with the ref: keep the last snapshot, the next tick asks again; a BARE bad_request is an old server
 dayHooks.inFlight = () => inFlight;
-dayHooks.reset = () => { stopDay(); stopped = false; daySnapshot.set(undefined); dayState.set("idle"); };
+dayHooks.reset = () => { users = 0; generation++; stopDay(); stopped = false; daySnapshot.set(undefined); dayState.set("idle"); };

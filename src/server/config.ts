@@ -15,6 +15,8 @@ export interface Config {
   sessionNamePrefix: string;
   /** [lc30-fix] Session-name PREFIXES that never produce alerts (the e2e throwaway sessions). [] watches everything. */
   alertIgnoreSessions: string[];
+  /** Session-name PREFIXES left out of the session list the browser gets (the e2e throwaway sessions). [] lists everything; lookups by name are unaffected. */
+  hideSessions: string[];
   /** [lc35] The container-sessions config; absent = the feature is off (everything else unchanged). */
   containers?: ContainersConfig;
   sessionPath: string;
@@ -24,13 +26,14 @@ export interface Config {
   claudeUsageFile: string; // SPIKE usage meters: the pi extension's cache file the server reads
   claudeCredentialsFile?: string; // [lc38] the Claude OAuth credentials file the poller reads; unset = the poll is off
   radiusKeyFile?: string; // [lc42] the Radius API key file (the key ONLY) the radius poller reads; unset = the radius poll is off
+  openaiAuthFile?: string; // [lc68] the pi auth.json the OpenAI poller reads ONLY the openai-codex entry of; unset = the OpenAI poll is off
   pushSubject?: string; // push spec: VAPID sub claim, https: or mailto:; default = the first https: origin
   teamSetupDir?: string; // start team spec: the herdr-team-setup checkout; absent = the feature is off
   teamAgentCap: number; // start team spec: running agents counted with the new team and its lead; 0 = the resource guard is off
 }
 
 const KEYS = ["port", "host", "allowExternalBind", "allowedOrigins", "allowedHosts", "herdrBin", "cookieSecure",
-  "sessionNamePrefix", "alertIgnoreSessions", "containers", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "claudeCredentialsFile", "radiusKeyFile", "pushSubject",
+  "sessionNamePrefix", "alertIgnoreSessions", "hideSessions", "containers", "sessionPath", "systemdRunBin", "systemctlBin", "ollamaKeyFile", "claudeUsageFile", "claudeCredentialsFile", "radiusKeyFile", "openaiAuthFile", "pushSubject",
   "teamSetupDir", "teamAgentCap"];
 const SESSION_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const HOST_RE = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?$/;
@@ -105,6 +108,11 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
   if (typeof sessionNamePrefix !== "string" || (sessionNamePrefix !== "" && !SESSION_PREFIX_RE.test(sessionNamePrefix))) {
     fail("sessionNamePrefix", "must be empty or match ^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$");
   }
+  const hideSessions = get("hideSessions", ["webui-test-"]);
+  if (!Array.isArray(hideSessions) || hideSessions.length > 20
+    || !hideSessions.every((x) => typeof x === "string" && SESSION_PREFIX_RE.test(x) && x.length > 0)) {
+    fail("hideSessions", "must be a list of session-name prefixes (each matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$), at most 20 entries; [] lists every session");
+  }
   const alertIgnoreSessions = get("alertIgnoreSessions", ["webui-test-"]);
   if (!Array.isArray(alertIgnoreSessions) || alertIgnoreSessions.length > 20
     || !alertIgnoreSessions.every((x) => typeof x === "string" && SESSION_PREFIX_RE.test(x) && x.length > 0)) {
@@ -128,6 +136,15 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
   if (claudeCredentialsFile !== undefined && (typeof claudeCredentialsFile !== "string" || !isAbsolute(claudeCredentialsFile))) fail("claudeCredentialsFile", "must be an absolute path");
   const radiusKeyFile = get("radiusKeyFile", undefined);
   if (radiusKeyFile !== undefined && (typeof radiusKeyFile !== "string" || !isAbsolute(radiusKeyFile))) fail("radiusKeyFile", "must be an absolute path");
+  const openaiAuthFile = get("openaiAuthFile", undefined);
+  if (openaiAuthFile !== undefined) {
+    if (typeof openaiAuthFile !== "string" || !isAbsolute(openaiAuthFile)) fail("openaiAuthFile", "must be an absolute path");
+    if (resolve(openaiAuthFile) !== openaiAuthFile) fail("openaiAuthFile", "must be a normalised path");
+    // [lc68-fx1 F1] never a key path: the auth file would be sent whole as a Bearer to ollama/radius
+    if ([ollamaKeyFile, radiusKeyFile, claudeCredentialsFile].some((p) => typeof p === "string" && resolve(p) === openaiAuthFile)) {
+      fail("openaiAuthFile", "names the OpenAI auth file");
+    }
+  }
   const pushSubject = get("pushSubject", undefined);
   const teamSetupDir = get("teamSetupDir", undefined);
   if (teamSetupDir !== undefined) {
@@ -148,10 +165,11 @@ export function validateConfig(raw: unknown, home: string = homedir(), exists: (
     port, host: host as string, allowExternalBind,
     allowedOrigins: stringList(r, "allowedOrigins", validOrigin, "must be a list of origins like https://hw.example.org (no path, no trailing slash)") ?? [],
     allowedHosts: stringList(r, "allowedHosts", validHost, "must be a list of host[:port] values") ?? [],
-    herdrBin, cookieSecure, sessionNamePrefix, alertIgnoreSessions, ...(containers !== undefined ? { containers } : {}), sessionPath, systemdRunBin, systemctlBin,
+    herdrBin, cookieSecure, sessionNamePrefix, alertIgnoreSessions, hideSessions: hideSessions as string[], ...(containers !== undefined ? { containers } : {}), sessionPath, systemdRunBin, systemctlBin,
     ollamaKeyFile: ollamaKeyFile as string | undefined, claudeUsageFile: claudeUsageFile as string,
     claudeCredentialsFile: claudeCredentialsFile as string | undefined,
     radiusKeyFile: radiusKeyFile as string | undefined,
+    openaiAuthFile: openaiAuthFile as string | undefined,
     pushSubject: pushSubject as string | undefined,
     teamSetupDir: teamSetupDir as string | undefined, teamAgentCap,
   };

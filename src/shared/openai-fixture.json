@@ -1,0 +1,29 @@
+{
+  "plan_type": "plus",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 37,
+      "limit_window_seconds": 18000,
+      "reset_after_seconds": 5400,
+      "reset_at": 1797692400
+    },
+    "secondary_window": {
+      "used_percent": 12,
+      "limit_window_seconds": 604800,
+      "reset_after_seconds": 302400,
+      "reset_at": 1797951600
+    }
+  },
+  "code_review_rate_limit": null,
+  "additional_rate_limits": null,
+  "model_usage": [
+    { "model": "made-up-model", "used_percent": 5 }
+  ],
+  "credits": {
+    "approx_daily_credits": [1, 2, 3],
+    "approx_weekly_credits": [4, 5]
+  },
+  "rate_limit_reset_credits": [{ "at": 1797692400, "amount": 1 }]
+}

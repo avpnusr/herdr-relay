@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { TABS, layoutTab, rowTab, tabFor, nextTab } from "./settingstabs.ts";
+import { cssSource } from "./csssource.ts";
 
 const src = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
 
@@ -32,21 +33,21 @@ test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
   assert.equal(sections.length, 7);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 15); // [lc55] + usage/budgets
+  assert.equal(all.length, 13); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
   assert.deepEqual([...placed].sort(), sections.flatMap((s) => s.rows.map((r) => r.id)).sort());
   assert.equal(new Set(placed).size, placed.length, "no row twice");
   for (const s of sections) for (const r of s.rows) assert.ok(TABS.some((t) => t.id === rowTab(s.id, r.id)), `${s.id}/${r.id}`);
 });
 
-test("the quota tab holds the readouts and the two quota rows; the alerts tab keeps the rest of notifications", () => {
+test("the quota tab holds the link to the Usage page and the two quota rows; the alerts tab keeps the rest of notifications", () => {
   const sections = realSections();
   assert.equal(rowTab("notifications", "usage-alert"), "quota");
   assert.equal(rowTab("notifications", "quota-guard"), "quota");
   assert.equal(rowTab("notifications", "push"), "alerts");
   const q = layoutTab("quota", sections);
   assert.deepEqual(q.map((s) => s.id), ["usage"]);
-  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["meters", "today", "budgets", "usage-alert", "quota-guard"]);
+  assert.deepEqual(q[0]!.rows.map((r) => r.id), ["page", "usage-alert", "quota-guard"]);
   const a = layoutTab("alerts", sections);
   assert.deepEqual(a.map((s) => s.id), ["notifications"]);
   assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet"], "Alerts, Snooze, Wait before alerting, Quiet hours");
@@ -89,8 +90,8 @@ test("SettingsPanel.tsx: tablist with tabs and a tabpanel; only the active tab r
   assert.doesNotMatch(src, /\sstyle=/);
 });
 
-test("app.css: the tab bar is a flex row that wraps (five tabs: one row on the desktop panel, two on a phone); the labels are whole, never ellipsized", () => {
-  const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
+test("the app CSS: the tab bar is a flex row that wraps (five tabs: one row on the desktop panel, two on a phone); the labels are whole, never ellipsized", () => {
+  const css = cssSource();
   assert.match(css, /\.settings-tabs\s*{[^}]*display:\s*flex/);
   assert.match(css, /\.settings-tabs\s*{[^}]*flex-wrap:\s*wrap/);
   const btn = /\.settings-tabs button\s*{([^}]*)}/.exec(css)?.[1] ?? "";

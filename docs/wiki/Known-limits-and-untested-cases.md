@@ -35,7 +35,7 @@ Feature page: [Usage and quota](Usage-and-quota.md).
 
 **Not built yet**
 
-- Meters for other providers, and a cost-based **budget** meter for a provider that has no quota API: the status bar and the Settings tab are generated from a provider-neutral meter list, but only Claude, Ollama and Radius feed it.
+- Meters for other providers, and a cost-based **budget** meter for a provider that has no quota API: the top-bar rings and the Usage & budget page are generated from a provider-neutral meter list, but only Claude, Ollama, Radius and OpenAI feed it.
 
 **Good to know**
 
@@ -43,7 +43,31 @@ Feature page: [Usage and quota](Usage-and-quota.md).
 
 **Not tested**
 
-- The new status bar and Settings tab were checked in a headless browser against faked readings (wide and phone width), not on a real phone.
+- The usage rings and the Usage & budget page were checked in a headless browser against faked readings (wide and phone width), not on a real phone.
+
+## The OpenAI meter
+
+Feature page: [Usage and quota](Usage-and-quota.md).
+
+**Not tried yet**
+
+- The OpenAI meter in the app on a real plan: the provider's answer was read once by hand (status and field names), but the numbers were not yet compared with the provider's own usage page.
+- The OpenAI meter was checked in a headless browser against faked readings (wide and phone width), not on a real phone.
+
+**Not built yet**
+
+- The OpenAI meter feeds **nothing else**: no usage alert, no quota guard and no provider failover. Only the meter and its block in the Usage & budget page use it.
+
+**Good to know**
+
+- The endpoint is **not documented** by the provider. It may change, throttle the requests or refuse them (a 403 when the client does not look like the expected one); then the meter degrades to a short text instead of a bar. The other meters keep working.
+- The service **never refreshes** the login: pi renews it when you use it. An expired login shows a dim meter and the note "OpenAI login expired: use pi with openai-codex to renew".
+- The **weekly reset time slides**: it is not a fixed schedule (it moves while nothing is used), so the tick of the week is a hint and not a promise.
+- A **Team plan** shows only the weekly window; there is no 5-hour window to show.
+- The reading lives **in memory only**: after a restart the meter is empty for 5 to 30 seconds, until the first poll answers. There is no file with the numbers.
+- A **symlinked** auth file and a file whose mode is not exactly `0600` are refused: the meter then says "no credentials" instead of reading it.
+- A key file path (`ollamaKeyFile`, `radiusKeyFile`, `claudeCredentialsFile`) that is the same file as `openaiAuthFile` is refused in `config.json`.
+- A **restore** takes that path check from the config of the archive: a hand-made archive without `openaiAuthFile` skips this one check (the same gap as for the Claude credentials file).
 
 ## Provider failover (Radius)
 
@@ -61,7 +85,7 @@ Feature page: [Usage and quota](Usage-and-quota.md). Live check: [docs/live-prov
 
 - The switch needs pi to support `setModel` from `turn_start` (verified with pi 1.10.0). An older pi keeps the wait instead of the switch.
 - A Radius answer carries **no rate-limit headers**, so the plan credit comes from the Radius billing API, not from the reply. The numbers are the credit of the seat (a heavy tier seat) on the monthly billing date; unused credit does not carry over.
-- The model ids that exist on Radius today are `claude-opus-5-5`, `claude-sonnet-5-5`, `glm-5.3`, `glm-5.3-flash` (the same id on both providers). There is no cross-model fallback (never Opus to Sonnet).
+- The model ids that exist on Radius today are `claude-opus-5-5`, `claude-sonnet-5-5`, `glm-5.3`, `glm-5.3-flash` (the same id on both providers). `claude-opus-5-6` and `claude-sonnet-5-6` are not there yet, so a 5.6 session is never moved to Radius. There is no cross-model fallback (never Opus to Sonnet).
 - A reading older than 15 minutes is unknown: no agent moves **to** Radius, and an agent that is already on Radius keeps running.
 - The Radius credit is only one window: it resets monthly, not every 5 hours. A session on Radius with **Stay on the other provider** can stay there for weeks.
 - With the pay-as-you-go overflow off, the loss of a switch is bounded by the plan you paid for.
@@ -110,7 +134,7 @@ Feature pages: [Sessions and the pane grid](Sessions-and-the-pane-grid.md) and [
 
 **Not tried yet**
 
-- The push tap that opens the Reply box on a real phone: a cold start from the lock screen and an app that is already running.
+- The push tap that opens the room's reply field on a real phone: a cold start from the lock screen and an app that is already running.
 - The small age after the agent name on a real phone.
 
 **Good to know**
@@ -163,6 +187,7 @@ Feature page: [Replying to agents](Replying-to-agents.md).
 - How real pi and Claude Code treat the text. A trace shows pi takes one message with two lines; a line break in a shell submits early.
 - A reply sent right after the agent exited: the status can be up to 5 seconds old, and herdr refuses such a [pane](Home.md#pane) itself.
 - A reply that arrives during a permission dialog: the Enter would approve it.
+- A message to a **working** pi agent is sent without looking at the screen, so a confirmation dialog that pi opens in the middle of its turn, before herdr reports the agent as blocked, would receive the text and the Enter. The spike covered selection lists only. Message a working agent only when you do not expect it to ask for an approval.
 - A herdr restart between the check and the send: the reply is refused and nothing is typed.
 
 **Good to know**
@@ -215,7 +240,7 @@ Feature page: [Worker queue](Worker-queue.md).
 
 **Known limits:** the pane check of `herdr-queue` is advisory (any process of your user can claim a pane id); a worker that forgot `herdr-queue done` blocks until the lead runs `done`; the log is never compacted (delete it when nothing is open); renamed team roles are not queueable; there is no view in the browser yet; the idle clocks live in memory. **The line to the lead:** the check for an open dialog in the lead's pane reads the last lines of the screen and knows the usual pi dialogs (`/model`, `/settings`, the fork picker and others that show an `Esc to cancel` style hint); it can miss `/tree`, `/resume`, the `/login` list and a dialog of an extension with its own hints, and a lead pane that is scrolled up is never written to. A draft typed on the physical terminal (not in the web interface) is not seen: only input from the web interface counts. Any key sent from the web interface to the lead's pane, including automatic replies of the terminal (focus changes, mouse reports) while a tab holds control, silences the lines until the next turn of the lead starts (merely viewing the pane, which takes the control lease by itself, does not); a turn shorter than the 5-second check can be missed, which also keeps the lines silent. Only the last 512 panes with web input are remembered. A `free` line costs the lead one extra turn per drained queue.
 
-**Queue page limits:** a worker that forgot `done` still shows as running; the "restarted" warning needs a team started or relaunched with the current team script (a pi restarted by hand is not detected); the page is the server's view at the moment of the ask (every 5 seconds); two team-script runs at once on one `state.json` are last-writer-wins; a bare error answer from an old server while the page asks ends its loop (reload after updating the server); the page reads the team folder from the newest queued brief while the delivery uses the oldest open one; a queue log the server cannot read, or a queue folder that is not private, shows as "No queue yet" (the delivery does nothing for it either).
+**Queue screen limits:** a worker that forgot `done` still shows as running; the "restarted" warning needs a team started or relaunched with the current team script (a pi restarted by hand is not detected); the screen is the server's view at the moment of the ask (every 5 seconds); two team-script runs at once on one `state.json` are last-writer-wins; a bare error answer from an old server while the screen asks ends its loop (reload after updating the server); the screen reads the team folder from the newest queued brief while the delivery uses the oldest open one; a queue log the server cannot read, or a queue folder that is not private, shows as "No queue yet" (the delivery does nothing for it either).
 
 **Tried on the real host (2026-12-17):** the install through the Ideas installer, `herdr-queue add` with a relative path, a restart of the server with an idle worker (the first brief arrived about 76 seconds later), `done` by the worker and the second brief arriving about 1.5 minutes later (a 60-second idle wait plus the 5-second check), `herdr-queue list`.
 
@@ -224,6 +249,61 @@ Feature page: [Worker queue](Worker-queue.md).
 - A session paused by a spend limit: nothing is delivered until Continue (covered by tests only).
 - `hold` and `release` on a real team, and a worker that forgets `done`.
 - A pi that was restarted after the install loading the skill (the GO text already carries the instructions).
+
+## Team room
+
+Feature page: [Team room](Team-room.md).
+
+**Known limits**
+
+- There is **no Error state**: herdr reports none, and a turn that ended in an error is dropped on purpose, so such an agent shows as Idle or Finished.
+- **Teams started with `--prefix`** show no message handoffs: the observed messages follow the team prefix, which differs from the session name. Handoffs from the queue log still show.
+- An **unnamed agent started by hand** in a team session takes the top card when it finishes (only the lead is meant to).
+- Handoffs from messages need the pi session files (the same source and limits as the [Work timeline](Work-timeline.md)); without that data the Live collaboration panel shows only the handoffs of the queue log, and is not there when there is none.
+- A task name and a "Waiting for" line exist only when the queue log or a `herdr-queue waiting-for` says so. An agent that forgets to declare or to resume shows no wait, or one that lasts until it works again or 6 hours pass.
+- **Dependencies are declared, not detected.** A worker can claim a pane id for `waiting-for` (advisory, like the other queue commands: any process of your user can do the same).
+- After a **server restart** a wait the agent already left can show again until the agent next works (the server forgets when the pane last worked); the 6 hour limit still applies.
+- An **old browser tab** refuses the queue answer with the new `waits` field until it is reloaded (its queue screen stays empty).
+- Faces are fixed art per role and spare faces are chosen by a hash of the name.
+- **The phone terminals page has no bottom bar.** It keeps the **☰** button that opens the drawer; **Team**, **Chat**, **Ideas** and **More** are in the bar of the other pages, and on the terminals page you reach the room through the drawer.
+- **While the room is open, an alert for the lead can still ring** when the session has no lead pane: the room reports the lead's tab as the one you look at, and without a lead pane there is nothing to report. The same holds when the page is not focused or you did nothing for a minute.
+- **A stored `teal` stays in `settings.json` for good** and means Dark; the file is never rewritten for it (see [Settings](Settings-palettes-and-backgrounds.md#good-to-know)).
+- An old queue address `#/s/<session>/queue` redirects to the room's queue screen; there is no other queue page any more.
+- **Progress bars are self-reported.** A bar appears only when the agent ran `herdr-queue progress`; it is not measured by the relay, goes grey when the last report is older than 15 minutes, and there is no finish-time estimate.
+- **Links and pictures in messages.** Web links in agent messages open in a new tab, but not from a folded message, a table cell, the Reply dialog or a one-line preview, and not when the address is refused (see [Team room](Team-room.md#good-to-know)). A bare address with no path at the very end of a message stays text. An attached picture is not shown inline: it appears as its `picture: <path>` text.
+- **No copy button over plain `http://`.** The **Copy code** button of a code block in the drawer needs the browser clipboard, which is only available over HTTPS (or localhost).
+- **Drafts are lost on reload.** A message draft is kept per agent while the page is open, also over closing the drawer and switching tabs, and is lost when you reload or log out.
+- **Activity reading position.** The Activity tab keeps your place while it is open; if new events arrive while another tab is open, the position can shift when you come back.
+
+**Asking the owner** (see [Team room](Team-room.md) and [Worker queue](Worker-queue.md))
+
+- A request is shown only when the lead runs `herdr-queue ask`, or when the lead's last message ends in a question mark. A request that has neither is not seen as one.
+- After a **server restart** the server no longer knows what you typed into the lead's terminal before, so an old request can stay open until the lead clears it or you answer again.
+- If you type something **about another matter** into the lead's terminal, the server takes it as your answer and clears the open requests.
+- **One tap clears all open requests** of the session, not only the one you answered.
+- The room shows **at most 4** requests, and drops one that is **older than 24 hours**.
+- **No push alert** is sent for a request; the existing alerts for a blocked or finished lead still apply.
+- The room recognises the lead by its **missing agent name**: a lead that was given a name by hand is not found, and its request is not shown.
+
+**The moving faces**
+
+- The lights are **tints over the original picture**, not a real glow: the old picture shows through them. Some accessories were never light sources and do not light up.
+- At big sizes (the card at the top of the room) you can see the **feathered edges** of the old pictures: the art was drawn for small faces.
+- Five of the people (Kit, Pip, Remy, Sable and Scout) have **new open eyes** for the working and waiting looks; the other nine keep the eyes of their first picture.
+- Milo has his **own, older set of pictures** (640x512 instead of 512x512). It is scaled so that he is as big as his plain face.
+- A change of state **swaps the pictures**: the first time you see a state, the face can pop in for a moment.
+- The **bounce of a finished agent** plays every time its card comes back into view, not only when it finishes again.
+- The **compact card of a phone** is only 64 pixels wide and still moves: the movement is not switched off for small pictures.
+- The pictures are about **2 MB of WebP** and are **fetched per person**: only the people on the screen are loaded.
+- The moving faces were checked in a headless browser and by eye, not yet on a real phone.
+
+**Not tried yet**
+
+- The agent drawer with the **on-screen keyboard on a real iPhone**: the message field must stay above the keyboard (checked in a browser with a shrunk viewport, not on a real iPhone keyboard).
+- Tab trap and **Esc** in the drawer were checked in code and unit tests, not with a screen reader.
+- The disconnected card, and a push tap while the drawer is open, were checked in code only.
+- The rule that hides a wait once the agent worked after declaring (`workedAt`) is covered by unit tests only, not against a real herdr.
+- The look was checked in a browser at 1440, 820 and 390 px against mock data, not on a real team.
 
 ## Session order and renaming a tab
 
@@ -306,13 +386,15 @@ Feature page: [Settings, palettes and backgrounds](Settings-palettes-and-backgro
 - A very big iPhone photo (for example 48 megapixels, about 190 MB decoded): decode time and memory on the phone.
 - How readable a real photo is under each picture strength (the contrast test proves the numbers for a white picture, not for yours).
 - Scrolling smoothness on a phone with a picture behind the terminals.
-- How the four presets look in each of the three palettes.
+- How the four presets look next to each page palette (Auto, Light, Dark, High contrast); the terminals stay dark in all of them.
 - Firefox and WebKit (the automated tests run Chromium only).
 - The look of the size hint (the row and column chip at the bottom of a pane) over a picture.
 
 **Good to know**
 
 - If the server cannot write `settings.json`, the journal says `settings_write_failed`, and `settings_write_recovered` when the disk works again.
+- The installed app's splash screen and window colour come from the web manifest, which cannot follow a palette: they are the light colour. With Dark, High contrast, or Auto on a dark device the splash shows light for a moment on launch; the page itself and the browser bar follow your palette.
+- A settings file that never stored a palette used to open in the old dark teal look; it now follows the device (Auto), so a device in light mode shows the light look. A stored Teal or Graphite is read as Dark.
 
 ## Diagnostics
 
@@ -370,8 +452,66 @@ Feature page: [Spend limits](Spend-limits.md).
 - The real push alert at 80 % and at 100 % on a phone, and a real paused agent (the live check with the installer on the real home).
 - Whether the runs of pi's sub-agents carry the marker.
 
+## Team conversations
+
+Feature page: [Team room](Team-room.md#how-to-use-it).
+
+**Known limits**
+
+- **The session file must be yours and not world-writable** (a group-writable file, as a umask of 0002 makes, is read; the file must also be a plain file with one link, inside your own `~/.pi/agent/sessions`). A file that fails these checks shows no conversation and no messages, without an error.
+- **Pi agents of host sessions only.** A Claude Code pane, any other agent kind and a container session show "No conversation available for this agent" and "No message feed". A message a pi agent sent to such an agent still shows as a sent row.
+- **"Confirmed" is not authentication.** It means the sender's session file and the receiver's session file agree. A process of your user can write both files, so a forged pair would also show as confirmed. A message that only the receiver's file knows (for example one forged into a file) is shown as **unconfirmed**, without the sender's face, and never becomes a card line.
+- **Names are claims.** A message names its sender and receiver as `<session>.<role>`; the relay maps a role to an agent pane only when exactly one agent of the session has that role name (an unnamed agent counts as `lead`). Two agents with the same role name, or a team started with another prefix, show the raw name and no face. For example, a lead plus a second unnamed helper pi in the same session are two `lead` panes: neither is matched, so no card shows message lines.
+- **Messages in flight are invisible.** A message appears when the receiver's file records it, or when the sender's file records it as sent. One that was sent and has not been read yet shows only as "sent" (or not at all).
+- **After a restart or `/new` an entry can fall from confirmed to unconfirmed.** The feed is built in memory: after a server restart it re-reads at most the last 64 MiB of each session file, and the files of a sender that started a new session with `/new` are kept for ten minutes without a viewer and for the life of the pane otherwise; once they are gone the receiver's half stays, as unconfirmed. The same happens when an agent's pane is closed.
+- **The feed covers 24 hours and 200 messages**, newest kept; the lead's latest message to an agent (the source of its Current task title) counts for 12 hours. A message longer than 4000 characters is cut (the text says so).
+- **`/new` starts a new thread.** The conversation shows the agent's current session file only: after `/new` or a compaction the earlier part is no longer shown. It first shows the newest 60 entries. **Load earlier messages** loads an older page; the drawer keeps at most 600 messages and then says "Only the latest 600 messages are kept here". At the start of the file it says "No earlier messages available"; a failed page says "Could not load earlier messages" and the button can be tried again.
+- **Long lines.** A line over 1 MiB in a session file is skipped. A single final line larger than the 4 MiB thread read leaves no entries (the drawer then shows the last message or "No conversation yet"). An older-message page reads at most the last 16 MiB of the file.
+- **The thread is the agent's own record.** An agent can write lines of any kind into its own session file, including lines that look like your prompts; a message in the thread gets a face only when the feed confirms exactly that text (see above). An incoming message with no feed entry while the feed is available is tagged **not checked**; a repeated or differing one is tagged **unconfirmed**.
+- **At most 32 agents per session** are read for the feed (the lead first, then the others by pane number); the rest have no feed entries and no card lines.
+- **After a server restart** the first answers can lack messages until the feed has read every file (the first read goes up to 64 MiB per file in total budget); they appear on a later poll, and unconfirmed rows are held back until then.
+- **Prompts from the terminal and from the room look the same** in the thread.
+- **A session file claimed by two agents** (both report the same path) gives neither of them a task title or a message in the feed, but each drawer still shows that file's conversation, because the thread is read by path. It is read-only and shows only what the file holds.
+- **The lead's own card has no message lines** in this version.
+- **Tool calls are shown by name and one short line only** (the file for read, edit and write, the first 120 characters of a bash command); results are never shown.
+- **Cost:** the open room polls the feed every 5 seconds and an open thread every 2 seconds while the page is visible. The server answers from a short cache and caps the work (at most two feed requests and four thread requests being answered at a time for the whole server, and older-message pages one at a time; feed scans themselves run one after the other); a refused poll is retried quietly and shows no error.
+- Invisible format characters (zero-width characters, tag characters, bidirectional controls, Hangul fillers) are removed from the text; variation selectors are not, and are harmless as text.
+
+- **Long messages fold.** In the Conversation tab an inter-agent message over 12 lines or 900 characters is folded until **Show all**; a tool call group opens on a tap. Your messages and the agent's replies are cut at 24,000 characters, messages between agents at 4000; text cut by the server says "… (cut)". The Messages page folds a long row until **Show all**. The 600 messages the drawer keeps are counted, not measured: after many very long replies and many **Load earlier messages** the page can get slow.
+- **Markdown is a small subset** (bold, italic, strikethrough, inline code, fenced code, lists to three levels, quotes, headings, a rule, tables up to 12 columns and 200 rows). Images and HTML stay text; only `http` and `https` links are clickable, and a link shows its real address. Text with more than 1200 blocks, or nesting deeper than the limits, shows the rest as plain text. The "Show all" estimate was made for plain text; a long list can show a button a little early or late, and in the Reply dialog a short message can scroll by a few pixels.
+
+**Recent activity**
+
+- **Pi agents of host sessions only**, counted from each agent's own session file: a file that is not yours, is world-writable, or is claimed by two agents gives no numbers ("No activity data for this agent"). A Claude Code pane or a container session has none.
+- **Last 24 hours only**: the bars show the last two hours in ten-minute steps, the 24-hour numbers are totals; an older day is not shown. Times are drawn in the browser's time zone, counted by the server clock.
+- **Actions are tool calls and replies.** They say how busy an agent was, not whether it succeeded. The summary words come from the tool names only and count calls, not files ("Read once" / "Read N times", "Edited once" / "Edited N times", "Ran 1 command" / "Ran N commands", "Searched" / "Searched N times", anything else as "Used <tool>"); the most frequent kind in the last 30 minutes of the latest tool call wins.
+- **After a server restart** the first polls can show fewer actions until the files were read again (up to 64 MiB per file in total budget); the bars fill in over a few polls. At most 32 agents per session are read; up to 4000 recent actions per agent are kept. With more than 4000 actions in 24 h the numbers count from the oldest kept action and the card says so.
+- The numbers are the agent's own record: a process of your user can write the file and make an agent look busy.
+- The row is on the **Working now** cards only; a tile of the Team roster shows just when the agent was last active. The drawer has no separate recent-activity block; its **Activity** tab is the timeline. Cost: the open room asks every 5 seconds; the server answers from a 2-second cache and allows two reads at a time.
+
+**Not tried yet**
+
+- Against a long-running real team over days (the feed was checked with planted session files in the end-to-end tests and with the maintainer's own session file read-only).
+- The behaviour of the thread after a `/new` or a compaction in a real running pi.
+- The agent drawer on the Conversation tab with the on-screen keyboard on a real iPhone.
+- Screen readers on the thread and the messages list.
+
+## The last message in the Reply dialog
+
+- Only pi panes of host sessions have it. A Claude Code pane or a container session shows no block.
+- A turn with no text of its own shows nothing (if its last step was a tool call, the text written before it shows), and so does a turn whose only text was pushed out of the last 1 MiB of the session file by a very large tool result or a single line over 1 MiB.
+- It is read when the dialog opens and once more when the agent turns idle or done (and only if that happens at least 1.5 seconds after opening). It does not poll.
+- While a turn that a message woke up has not written its first message yet, the previous text still shows.
+- The age in the label ("3 min ago") is computed when the dialog draws and does not tick while it stays open.
+- If herdr restarts while the dialog is open the block can disappear, and it comes back when the dialog is reopened.
+- The collapsed block opens at the end of the text and scrolls inside its box; how that looks on a real iPhone is not tried.
+- Zero-width and invisible "tag" characters in the agent's text are not removed (the escape byte and bidirectional controls are).
+- The file-owner check, the `/proc` re-check and the closing of the file are not covered by a test of their own.
+- Not tried by the maintainer: the block on a real phone with the on-screen keyboard open.
+
 ## See also
 
 - [Troubleshooting](Troubleshooting.md)
 - [FAQ](FAQ.md)
 - [Security model](Security-model.md)
+- **Assignments are recorded, not detected.** A task title, summary and "assigned by" exist only when the lead (or a role, for itself) ran `herdr-queue assign` or `add --title`; work sent by a plain message has no title. The records share the queue log (1 MiB for adds, 2 MiB in total, never compacted), and an **old browser tab** refuses the queue answer with the new `assignments` field until it is reloaded.

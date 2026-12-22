@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ideasHref, parseRoute, queueHref, replyHref, sessionHref, tabHref, timelineHref } from "./route.ts";
+import { ideasHref, parseRoute, replyHref, roomHref, sessionHref, tabHref, terminalsHref, timelineHref, usageHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -110,13 +110,45 @@ test("replyHref round-trips through parseRoute", () => {
   assert.deepEqual(parseRoute(replyHref("webui-test-1", "wA:tB", "wA:pC")), { name: "tab", session: "webui-test-1", tab: "wA:tB", reply: "wA:pC" });
 });
 
-test("the queue route: #/s/x/queue parses; a bad session, a trailing slash or extra letters go home; queueHref round-trips", () => {
+test("the queue route: #/s/x/queue parses; a bad session, a trailing slash or extra letters go home", () => {
   assert.deepEqual(parseRoute("#/s/alpha/queue"), { name: "queue", session: "alpha" });
   assert.deepEqual(parseRoute("#/s/webui-test-1/queue"), { name: "queue", session: "webui-test-1" });
   for (const h of ["#/s/../queue", "#/s/%E0/queue", `#/s/${"a".repeat(65)}/queue`, "#/s/-x/queue", "#/s/a%2Fb/queue", "#/s/alpha/queue/", "#/s/alpha/queues", "#/s/alpha/queue?x=1", "#/s/alpha/queue/more", "#/s//queue"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
-  assert.equal(queueHref("alpha"), "#/s/alpha/queue");
-  assert.deepEqual(parseRoute(queueHref("alpha")), { name: "queue", session: "alpha" });
-  assert.deepEqual(parseRoute(queueHref("webui-test-1")), { name: "queue", session: "webui-test-1" });
   assert.deepEqual(parseRoute("#/s/x/ideas"), { name: "ideas", session: "x" });
   assert.deepEqual(parseRoute("#/s/x/t/w1:t1"), { name: "tab", session: "x", tab: "w1:t1" });
+});
+
+test("the room route: #/s/x/room parses; hostile shapes go home; roomHref round-trips", () => {
+  assert.deepEqual(parseRoute("#/s/a/room"), { name: "room", session: "a" });
+  assert.deepEqual(parseRoute("#/s/webui-test-1/room"), { name: "room", session: "webui-test-1" });
+  for (const h of ["#/s/a/room/", "#/s/a/Room", "#/s/../room", "#/s/a%2Fb/room", "#/s/a/room?x=1", "#/s//room", "#/s/a/rooms", "#/s/a/room/more", "#/s/%E0/room", "#/s/-x/room"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+  assert.equal(roomHref("alpha"), "#/s/alpha/room");
+  assert.deepEqual(parseRoute(roomHref("webui-test-1")), { name: "room", session: "webui-test-1" });
+  assert.equal(roomHref("a b"), "#/s/a%20b/room", "an encoded name (it is not a valid session name, so it parses home)");
+  assert.deepEqual(parseRoute(roomHref("a b")), { name: "home" });
+  assert.deepEqual(parseRoute("#/s/room"), { name: "session", session: "room" }, "a session called room is still a session");
+});
+
+test("the terminals route [lc63 T0c]: #/s/x/terminals parses and round-trips; a trailing slash, extra segments, a query, a bad session go home; the neighbouring routes are unchanged", () => {
+  assert.deepEqual(parseRoute("#/s/x/terminals"), { name: "terminals", session: "x" });
+  assert.deepEqual(parseRoute("#/s/webui-test-1/terminals"), { name: "terminals", session: "webui-test-1" });
+  assert.equal(terminalsHref("a"), "#/s/a/terminals");
+  assert.deepEqual(parseRoute(terminalsHref("default")), { name: "terminals", session: "default" });
+  for (const h of ["#/s/x/terminals/", "#/s/x/terminals/t", "#/s/x/terminals?x=1", "#/s/../terminals", "#/s/-x/terminals", "#/s/a%2Fb/terminals", "#/s/%E0%A4%A/terminals", "#/s/x/Terminals", "#/s/x/terminal"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+  assert.deepEqual(parseRoute("#/s/x"), { name: "session", session: "x" });
+  assert.deepEqual(parseRoute("#/s/x/room"), { name: "room", session: "x" });
+});
+
+test("queueHref is gone (no production caller; the queue route only parses as an old bookmark) [lc63 T8]", async () => {
+  assert.equal("queueHref" in (await import("./route.ts")), false);
+});
+
+test("the usage route [lc67 C2-T1a]: exactly #/usage parses; a trailing slash, a segment, a query, another case, a fragment go home; a session called `usage` is a session route", () => {
+  assert.deepEqual(parseRoute("#/usage"), { name: "usage" });
+  for (const h of ["#/usage/", "#/usage/x", "#/usage?a=1", "#/Usage", "#/USAGE", "#/usage#x", "#/usagex", "#/ usage", "#/usage?reply=w1%3Ap2"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+  assert.deepEqual(parseRoute("#/s/usage"), { name: "session", session: "usage" });
+  assert.deepEqual(parseRoute("#/s/usage/ideas"), { name: "ideas", session: "usage" });
+  assert.equal(usageHref(), "#/usage");
+  assert.deepEqual(parseRoute(usageHref()), { name: "usage" });
+  assert.deepEqual(parseRoute("#/timeline"), { name: "timeline" }, "the timeline is unchanged");
 });

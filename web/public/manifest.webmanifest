@@ -1,13 +1,13 @@
 {
-  "name": "herdr-webui",
+  "name": "herdr relay",
   "short_name": "herdr",
   "description": "Manage herdr sessions and terminals from the browser",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0f1218",
-  "theme_color": "#0f1218",
+  "background_color": "#fffcfa",
+  "theme_color": "#fffcfa",
   "icons": [
     { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "./icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" },

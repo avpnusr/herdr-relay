@@ -225,7 +225,7 @@ What the setup wizard does install for pi: the quota guard and usage exporter (`
 Two things to know:
 
 - **Workers are normal pi sessions.** The team script starts each one as `pi` with its persona and the team protocol appended to the system prompt (`--append-system-prompt`), so the add-ons installed in your pi apply to the workers too. The one limit is the role's `--tools` allowlist: it hides every extension tool it does not name (that is why `intercom` is in every list).
-- **Check the provider names.** The team presets name models such as `claude-bridge/claude-sonnet-5-5` and `ollama-cloud/glm-5.3-flash`. With a different set of providers, pi may not know such an id: a worker then fails to start (see [Known limits](Known-limits-and-untested-cases.md#teams)).
+- **Check the provider names.** The team presets name models such as `claude-bridge/claude-sonnet-5-6` and `ollama-cloud/glm-5.3-flash`. With a different set of providers, pi may not know such an id: a worker then fails to start (see [Known limits](Known-limits-and-untested-cases.md#teams)).
 
 ## Good to know
 

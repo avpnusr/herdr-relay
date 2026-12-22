@@ -27,6 +27,9 @@ const setLine = (key: string, line: AttachLine | undefined): void => {
   attachState.set(m);
 };
 
+/** A picture is on its way into a reply (its draft is written only when it is done) [lc77]. */
+export const attachBusy = (): boolean => [...attachState.get().values()].some((l) => l.kind === "preparing" || l.kind === "uploading" || l.kind === "waiting");
+
 export function attachView(line: AttachLine | undefined): { pickDisabled: boolean; status?: string; statusKind?: "busy" | "ok" | "error" } {
   if (line === undefined) return { pickDisabled: false };
   const busy = line.kind === "preparing" || line.kind === "uploading";

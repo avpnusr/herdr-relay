@@ -2,11 +2,12 @@
 // Memory only: no browser storage of any kind; everything is cleared in resetOnLogout. The prompt text lives here and goes out in exactly one message (`pane.prompt`);
 // it is never logged, never put in an error and never resent by itself: every doubt about delivery ends in `unconfirmed`, and only the next tap sends again.
 import type { AgentStatus } from "../../src/shared/protocol.ts";
-import { normalizePrompt, PROMPT_STATUSES, promptRef } from "../../src/shared/prompt.ts";
+import { normalizePrompt, promptAllowed, promptRef } from "../../src/shared/prompt.ts";
 import { paneKey } from "./panes.ts";
 import { settingsLoaded } from "./sessionorder.ts";
 import { renameField } from "./tabrename.ts";
 import { promptHooks, send, signal, trees, type Signal } from "./store.ts";
+import { noteSent, resetEchoes } from "./sentecho.ts";
 
 export type ComposerStatus = "idle" | "sending" | "sent" | "failed" | "unconfirmed";
 /** `key` = the paneKey of the prompt this state belongs to (the dialog of another pane must not show it). */
@@ -37,11 +38,11 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const stopTimer = (): void => { clearTimeout(timer); timer = undefined; };
 
 /** What the current tree says about a pane: its instance and generation, or undefined when it is not (or not yet verifiably) an agent pane. */
-function current(session: string, pane: string): { instance: string; gen: string; status: AgentStatus } | undefined {
+function current(session: string, pane: string): { instance: string; gen: string; status: AgentStatus; agent?: string } | undefined {
   const t = trees.get().get(session);
   const n = t?.panes[pane];
   if (t === undefined || t.instance === "" || n === undefined || n.status === undefined || n.gen === undefined) return undefined;
-  return { instance: t.instance, gen: n.gen, status: n.status };
+  return { instance: t.instance, gen: n.gen, status: n.status, ...(typeof n.agent === "string" ? { agent: n.agent } : {}) };
 }
 
 // A draft is unbound (sticky) when its pane's instance or gen changed, the pane is gone or it is no longer an agent. Status flips never unbind; text is never deleted.
@@ -84,6 +85,14 @@ export function draftOf(session: string, pane: string): { text: string; unbound:
   return d === undefined ? { text: "", unbound: false } : { text: d.text, unbound: d.unbound, ...(d.rebound ? { rebound: true as const } : {}) };
 }
 
+/** Whether any pane has unsent text, shown or not: drafts live in memory only, a reload would lose them [lc77]. */
+export const hasDraft = (): boolean => [...drafts].some(([key, d]) => {
+  if (d.text.trim() === "") return false;
+  const i = key.indexOf("/");
+  const t = trees.get().get(key.slice(0, i));
+  return t === undefined || t.instance === "" || t.panes[key.slice(i + 1)] !== undefined; // a pane that is gone has no reply box left to send or clear it
+});
+
 export function setDraft(session: string, pane: string, text: string): void {
   const key = paneKey(session, pane);
   const d = drafts.get(key);
@@ -93,9 +102,12 @@ export function setDraft(session: string, pane: string, text: string): void {
   bump();
 }
 
+/** A quick reply put into a draft [lc74 T9a]: on a new line after what is written, nothing is sent. */
+export const appendDraft = (draft: string, text: string): string => (draft === "" ? text : `${draft.replace(/\n+$/, "")}\n${text}`);
+
 /** Why Send is disabled for a pane's status (undefined = allowed). */
-export function promptBlock(status: AgentStatus | undefined): string | undefined {
-  if (status !== undefined && PROMPT_STATUSES.includes(status)) return undefined;
+export function promptBlock(status: AgentStatus | undefined, agent?: string): string | undefined {
+  if (promptAllowed(status, agent)) return undefined; // the ONE gate (shared with the server): idle/done, and a working pi agent; the terminals' Reply dialog passes no agent kind, so a working pane stays refused there
   switch (status) {
     case "blocked": return "Blocked: answer in the terminal (Take control).";
     case "working": return "The agent is working. Wait until it is waiting for you.";
@@ -130,7 +142,7 @@ export function sendPrompt(session: string, pane: string): void {
   if (d === undefined || d.unbound || d.bound === undefined) return;
   const now = current(session, pane);
   if (now === undefined || now.instance !== d.bound.instance || now.gen !== d.bound.gen) { d.unbound = true; delete d.rebound; bump(); return; } // the pane changed since the draft was bound
-  if (promptBlock(now.status) !== undefined || !normalizePrompt(d.text).ok) return;
+  if (promptBlock(now.status, now.agent) !== undefined || !normalizePrompt(d.text).ok) return;
   stopTimer();
   flight = { session, pane, text: d.text };
   composerState.set({ status: "sending", key });
@@ -155,7 +167,7 @@ export function sendQuick(session: string, pane: string, text: string): void {
   if (st.status === "unconfirmed" && st.key === paneKey(session, pane)) return;
   if (!settingsLoaded.get()) return; // the owner's list is unknown until the first `settings` push: the starters must never be tappable (a deleted reply could come back)
   const now = current(session, pane);
-  if (now === undefined || promptBlock(now.status) !== undefined || !normalizePrompt(text).ok) return;
+  if (now === undefined || promptBlock(now.status, now.agent) !== undefined || !normalizePrompt(text).ok) return;
   stopTimer();
   const key = paneKey(session, pane);
   flight = { session, pane, text, source: "chip" };
@@ -179,6 +191,7 @@ export function resetComposer(): void {
   flight = undefined;
   composerSlot.set(undefined);
   composerState.set({ status: "idle" });
+  resetEchoes();
   bump();
 }
 
@@ -188,6 +201,7 @@ function delivered(): void {
   if (f === undefined) return;
   stopTimer();
   const key = paneKey(f.session, f.pane);
+  noteSent(f.session, f.pane, f.text, current(f.session, f.pane)?.status === "working");
   if (f.source === "chip") { composerState.set({ status: "sent", key, ...chipOf(f) }); return; } // a chip never touches the draft: not compared, not cleared
   const d = drafts.get(key);
   if (d === undefined || d.text === f.text) {

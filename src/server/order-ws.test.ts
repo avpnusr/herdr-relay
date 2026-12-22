@@ -112,8 +112,8 @@ test("order sends and settings.set share nothing: two orders then five sets in o
   const c = await wsOpen(f);
   c.send(orderMsg(["s1"]));
   c.send(orderMsg(["s2"]));
-  for (const p of ["graphite", "contrast", "teal", "graphite", "teal"]) c.send({ t: "settings.set", key: "palette", value: p });
-  await until(() => f.settings.get().sessionOrder.join(",") === "s2" && f.settings.get().palette === "teal", "everything applied");
+  for (const p of ["auto", "light", "contrast", "auto", "light"]) c.send({ t: "settings.set", key: "palette", value: p });
+  await until(() => f.settings.get().sessionOrder.join(",") === "s2" && f.settings.get().palette === "light", "everything applied");
   assert.equal(c.frames.filter((x: Frame) => isSettingsErr(x)).length, 0, "no limit error: separate budgets");
 });
 

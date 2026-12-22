@@ -20,10 +20,3 @@ export function ageOf(p: PaneNode, now: number): number | undefined {
   if (typeof s !== "number" || !Number.isFinite(s) || s < 0 || s > now + CLOCK_SLACK_MS) return undefined;
   return Math.max(0, now - s);
 }
-
-/** The text of the age label of an agent row: only for a pane that waits for you or works, and only with a valid `since`. */
-export function rowAge(p: PaneNode, now: number): string | undefined {
-  if (p.status !== "blocked" && p.status !== "done" && p.status !== "working") return undefined;
-  const age = ageOf(p, now);
-  return age === undefined ? undefined : ageText(age);
-}

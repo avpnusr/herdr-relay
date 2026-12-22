@@ -1,6 +1,6 @@
 // Budget guard: a pi extension that waits at the start of a turn while herdr-webui has this session's
 // monthly spend limit PAUSED, and lets the turn run when the owner lifts the pause (Continue this month
-// in Settings > Quota) or the month rolls over. It appends the herdr-session marker on every session_start
+// on the Usage & budget page) or the month rolls over. It appends the herdr-session marker on every session_start
 // (that marker is how the server attributes the spend), reads ONE fixed file (baked at install time: never
 // HOME, XDG_*, PI_* or the cwd), sleeps in slices, sets a status line and notifies at most once per 10
 // minutes. The state file must be EXACTLY owner-only (mask 0o077): anything else fails open. No network,
@@ -35,7 +35,7 @@ const NOTIFY_SPACING_MS = 10 * 60_000;
 const STATUS_KEY = "budget-guard";
 const FUTURE_SLACK_MS = 60_000; // a state file from up to a minute into the future is still trusted
 const MODE_MASK = 0o077; // the state file must be exactly owner-only: group/world ANY bit fails the read
-const TEXT = "budget: paused (herdr-webui) - open Settings > Quota to continue";
+const TEXT = "budget: paused (herdr-webui) - open Usage & budget to continue";
 
 /** setTimeout that an abort of `wake` ends at once (the listener is removed by node on both paths). */
 export async function defaultSleep(ms: number, wake: AbortSignal): Promise<void> {

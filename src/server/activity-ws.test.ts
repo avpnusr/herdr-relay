@@ -185,7 +185,7 @@ test("the cookie session expiring removes the head listener (the stillValid kill
   const c = await wsOpen(f, { cookie });
   c.send({ t: "activity.sub" });
   await c.waitFor(isHead, "the head after activity.sub");
-  f.clock.t += 25 * 3600_000; // past the 24 h session TTL (the fixture clock drives the session store)
+  f.clock.t += 31 * 24 * 3600_000; // past the 30 day session TTL (the fixture clock drives the session store)
   await until(() => removed === 1, "the expiry kill removed the listener");
   assert.equal(live.size, 0);
   assert.equal(await c.closed, 1008);

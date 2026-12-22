@@ -54,18 +54,25 @@ test("install: wrapper, program, skill and data dir are created with the right m
     assert.equal(w[1], "# herdr-webui queue wrapper");
     assert.equal(w[2], `exec '${NODE}' '${prog}/deploy/queue/herdr-queue.ts' "$@"`, "the absolute node (the one on PATH) and the absolute installed program");
     // the program: copies, marker, baked dir.ts, package.json
-    for (const f of ["src/server/queuefile.ts", "src/shared/queue.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
       assert.ok(existsSync(join(prog, f)), `${f} exists`);
       assert.equal(ls(join(prog, f)).isSymbolicLink(), false, `${f} is a copy, not a symlink`);
     }
-    for (const f of ["src/server/queuefile.ts", "src/shared/queue.ts", "deploy/queue/herdr-queue.ts"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "deploy/queue/herdr-queue.ts"]) {
       assert.equal(readFileSync(join(prog, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy of the source`);
     }
     assert.match(readFileSync(join(prog, "deploy", "queue", "dir.ts"), "utf8"), new RegExp(`QUEUE_DIR: string \\| undefined = "${data.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}";`));
     assert.deepEqual(JSON.parse(readFileSync(join(prog, "package.json"), "utf8")), { type: "module" });
     // the skill
     assert.ok(existsSync(join(skill, "SKILL.md")) && existsSync(join(skill, ".herdr-webui-installed")));
-    assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), readFileSync(join(REPO, "deploy", "queue", "SKILL.md"), "utf8"));
+    const skillText = readFileSync(join(skill, "SKILL.md"), "utf8");
+    assert.equal(skillText, readFileSync(join(REPO, "deploy", "queue", "SKILL.md"), "utf8"));
+    // [lc67 P5 T8] the installed skill teaches the lead how to ask the owner
+    assert.ok(skillText.includes("herdr-queue ask"), "the installed skill teaches `herdr-queue ask`");
+    assert.ok(skillText.includes("herdr-queue ask --clear"), "the installed skill teaches `herdr-queue ask --clear`");
+    // [lc67 P5 T8b] the skill says what the lead receives and what a tap does to several open asks
+    assert.ok(skillText.includes("Answer to <id or task>: <your option>"), "the skill says what the lead receives");
+    assert.ok(skillText.includes("one tap of the owner clears them all"), "the skill says what a tap does to several asks");
     // the data dir
     assert.equal(statSync(data).mode & 0o777, 0o700);
     assert.equal(ls(data).isDirectory(), true);
@@ -80,7 +87,7 @@ test("install: every import specifier of the installed program is node:* or a re
     assert.equal(s.run().status, 0);
     const prog = join(s.home, ".local", "share", "herdr-webui", "queue-cli");
     let checked = 0;
-    for (const f of ["src/server/queuefile.ts", "src/shared/queue.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
       const text = readFileSync(join(prog, f), "utf8");
       for (const m of text.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bimport\s+["']([^"']+)["']/g)) {
         const spec = m[1] ?? m[2] ?? m[3];
@@ -222,8 +229,8 @@ test("install: END-TO-END add and done through the installed wrapper against a f
     writeFileSync(join(data, "s1.jsonl"), sent);
     const d = spawnSync(wrapper, ["done", "a"], { env: { ...env, HERDR_PANE_ID: "w1:p3" }, cwd: proj, encoding: "utf8" });
     assert.equal(d.status, 1);
-    // since the caller-pane preference (lc56-q3g S P2-3) a pane with no own sent entry of the task gets "not found"
-    assert.match(d.stderr, /not found/);
+    // lc67 b3b2: a pane that is not part of the team gets the not-allowed message
+    assert.match(d.stderr, /not allowed: this pane is not part of the team of this session/);
     // and from the WORKER pane it succeeds
     const d2 = spawnSync(wrapper, ["done", "a"], { env: { ...env, HERDR_PANE_ID: "w1:p5" }, cwd: proj, encoding: "utf8" });
     assert.equal(d2.status, 0, d2.stderr);
@@ -322,4 +329,21 @@ test("install: a failing skill move (read-only skills dir) restores the OLD prog
     assert.deepEqual(after, before, "the old installation is back byte for byte");
     assert.deepEqual(readdirSync(join(s.home, ".local", "share", "herdr-webui")).filter((n) => n.includes(".old.") || n.includes(".queue-backup.")), [], "no aside or backup dir remains");
   } finally { s.cleanup(); }
+});
+
+// ---- [lc62 W1.5] the skill teaches waiting-for / resume ------------------------------------
+
+test("install: the SKILL.md front matter is quoted and the text teaches waiting-for / resume", () => {
+  const text = readFileSync(join(REPO, "deploy", "queue", "SKILL.md"), "utf8");
+  assert.ok(text.startsWith("---\n"), "front matter starts with ---");
+  const end = text.indexOf("\n---\n", 4);
+  assert.ok(end > 0, "front matter closes with ---");
+  const fm = text.slice(4, end);
+  const m = /^description: (.*)$/m.exec(fm);
+  assert.ok(m, "a description line in the front matter");
+  assert.ok(m[1]!.startsWith('"') && m[1]!.endsWith('"'), "the description value is double-quoted");
+  const count = (needle: string): number => text.split(needle).length - 1;
+  assert.ok(count("herdr-queue waiting-for") >= 2, "waiting-for is taught at least twice");
+  assert.ok(count("herdr-queue resume") >= 2, "resume is taught at least twice");
+  assert.ok(text.includes("--for"), "the lead's --for form is documented");
 });

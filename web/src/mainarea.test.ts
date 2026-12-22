@@ -8,6 +8,7 @@ import {
 } from "./mainstate.ts";
 import { paneKey } from "./panes.ts";
 import type { TabLayout, TabNode } from "../../src/shared/protocol.ts";
+import { cssSource } from "./csssource.ts";
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `w1:p${i + 1}`);
 const quad: TabLayout = { width: 100, height: 40, focusedPane: "w1:p2", panes: [
@@ -245,7 +246,7 @@ test("source: the r handler runs in the CAPTURE phase, preventDefault + stopProp
   assert.ok(tail.indexOf("e.preventDefault()") < tail.indexOf("e.stopPropagation()") && tail.indexOf("e.stopPropagation()") < tail.indexOf("openComposer("));
   assert.match(tail, /composerSlot\.get\(\) !== undefined/);
   assert.doesNotMatch(tail, /panelOpen: /, "no dead panelOpen argument: the open settings panel returned earlier");
-  assert.match(tail, /if \(panelOpen\.get\(\)\) return;/);
+  assert.match(tail, /if \(panelOpen\.get\(\) \|\| cmdOpen\.get\(\)\) return;/);
   assert.ok(tail.indexOf("if (e.isComposing) return;") > 0 && tail.indexOf("if (e.isComposing) return;") < tail.indexOf("replyKeyAllowed("), "an IME composition is checked first");
   assert.match(tail, /document\.querySelector\("\.backdrop, \.scroll-overlay"\) !== null/, "an open dialog or the History overlay suppresses r");
   assert.match(tail, /openComposer\(z\.session, target\)/);
@@ -306,14 +307,8 @@ test("source: the main area carries has-switcher when the pane switcher shows; t
   assert.doesNotMatch(keys, /disabled=\{!enabled\}/, "no disabled keys are left: the bar is not there while read-only");
 });
 
-test("source: the status bar keeps the connection text for assistive tech and shows a dot on a phone", () => {
-  const bar = readFileSync(new URL("StatusBar.tsx", import.meta.url), "utf8");
-  assert.match(bar, /<span role="status" class="sb-conn" data-conn=\{conn\}><span class="sb-dot" aria-hidden="true" \/><span class="sb-conn-text">\{conn === "up" \? "connected" : "disconnected"\}<\/span><\/span>/);
-  const css = readFileSync(new URL("app.css", import.meta.url), "utf8");
-  assert.match(css, /\.sb-dot\s*{[^}]*display:\s*none/, "desktop: text only");
+test("source: on a phone the switcher chip of a single pane names the pane, its own dot, title and badge hide [lc67 T5: the connection dot of the old status bar is the sidebar foot's indicator now]", () => {
+  const css = cssSource();
   const phone = css.slice(css.indexOf("@media (max-width: 719px) {\n  .shell"));
-  assert.match(phone, /\.sb-dot\s*{[^}]*display:\s*inline-block/);
-  assert.match(phone, /\.sb-conn-text\s*{[^}]*clip-path:\s*inset\(50%\)/, "the text stays for screen readers");
   assert.match(phone, /\.has-switcher \.cell-head-single \.dot, \.has-switcher \.cell-head-single \.cell-title, \.has-switcher \.cell-head-single \.pill:not\(\.pill-control\)\s*{\s*display:\s*none/);
-  assert.doesNotMatch(css.match(/\.sb-dot[^{]*{[^}]*}/g)?.join("") ?? "", /#[0-9a-fA-F]{3,8}\b|rgb\(/);
 });

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import type { BudgetAnswer } from "../../src/shared/budgets.ts";
 import { DEFAULT_QUIET } from "../../src/shared/quiet.ts";
-import { guardStreams, openPage, openSettingsTab, rawClient, sleep, startHarness, waitUntil, type Harness, type RawClient } from "./harness.ts";
+import { guardStreams, openPage, rawClient, sleep, startHarness, waitUntil, type Harness, type RawClient } from "./harness.ts";
 
 const ZERO_POINT = Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString("base64url"); // 87 chars, not a curve point
 const AUTH = Buffer.alloc(16, 3).toString("base64url"); // 22 chars
@@ -139,24 +139,17 @@ async function openPageFor(phone: boolean): Promise<Pg> {
   return { page, context, problems };
 }
 
-/** Opens the Settings panel at the Quota tab (on a phone: through the drawer). */
-async function openQuotaTab(page: Page, phone = false): Promise<void> {
-  if (phone) {
-    await page.getByTestId("drawer-toggle").waitFor({ timeout: 20_000 });
-    await page.getByTestId("drawer-toggle").click();
-  }
-  await page.getByTestId("settings-open").waitFor({ timeout: 20_000 });
-  await page.getByTestId("settings-open").click();
-  await page.getByTestId("settings-panel").waitFor({ state: "visible" });
-  await openSettingsTab(page, "quota");
-  await page.getByTestId("budget-limits").waitFor({ state: "visible" });
+/** The Usage & budget page (#/usage): the monthly limits live here now [lc67 C2-T1b], not in the Settings panel. */
+async function openUsagePage(page: Page): Promise<void> {
+  await page.getByTestId("usage-page").waitFor({ state: "visible", timeout: 20_000 });
+  await page.getByTestId("budget-limits").waitFor({ state: "visible", timeout: 20_000 });
 }
 
-/** The Quota tab, fresh: the block asks at once, so a reload is the fast way to see a new answer. */
+/** The Usage & budget page, fresh: the block asks at once, so a reload is the fast way to see a new answer. */
 async function openQuota(phone = false): Promise<Pg> {
   const p = await openPageFor(phone);
-  await p.page.goto(`${h.url}/#/`);
-  await openQuotaTab(p.page, phone);
+  await p.page.goto(`${h.url}/#/usage`);
+  await openUsagePage(p.page);
   return p;
 }
 
@@ -180,7 +173,7 @@ test("budget (a): a limit of 10 with 8.50 spent: the row says 80 % used and the 
   await row.getByTestId("budget-input").press("Enter");
   await waitUntil("the limit to be stored", () => stored().budgets?.sessions?.[name]?.limit === 10, 10_000);
   await page.reload();
-  await openQuotaTab(page);
+  await openUsagePage(page); // [lc67 C2-T1b] the limits live on the Usage & budget page now
   await waitUntil("the warn state", async () => (await stateOf(page, name)).includes("80 %"), 30_000);
   assert.equal((await rowOf(page, name).locator(".budget-spent").innerText()).trim(), "$8.50", "the row shows the planted spend");
   await waitUntil("the budget push", () => budgetPushes() > pushes, 30_000);
@@ -216,7 +209,7 @@ test("budget (c): 'Continue this month' lifts the pause and the setting carries 
   assert.equal(stored().budgets!.sessions![name]!.until, currentMonth(), "the until is the answer's month");
   await waitUntil("the pause to be lifted in the state file", () => !(stateJson()?.paused ?? []).includes(name), 30_000);
   await page.reload();
-  await openQuotaTab(page);
+  await openUsagePage(page); // [lc67 C2-T1b] the limits live on the Usage & budget page now
   await waitUntil("the continued state", async () => (await stateOf(page, name)).includes("continued"), 30_000);
   assert.deepEqual(problems.pageErrors, []);
 });
@@ -234,7 +227,7 @@ test("budget (d): clearing the limit (empty + Enter) makes the row say 'no limit
   await row.getByTestId("budget-input").press("Enter");
   await waitUntil("the entry to leave the setting", () => stored().budgets?.sessions?.[name] === undefined, 15_000);
   await page.reload();
-  await openQuotaTab(page);
+  await openUsagePage(page); // [lc67 C2-T1b] the limits live on the Usage & budget page now
   await waitUntil("the no limit state", async () => (await stateOf(page, name)) === "no limit", 30_000);
   assert.deepEqual(problems.pageErrors, []);
 });
@@ -249,7 +242,7 @@ test("budget (e): a limit lowered below the spend pauses the session again", asy
   await waitUntil("the ok state", async () => (await stateOf(page, name)) === "ok", 30_000);
   await putLimits({ [name]: { limit: 2 } }); // below the 5.00 spent
   await page.reload();
-  await openQuotaTab(page);
+  await openUsagePage(page); // [lc67 C2-T1b] the limits live on the Usage & budget page now
   await waitUntil("the paused state", async () => (await stateOf(page, name)) === "PAUSED", 30_000);
   await waitUntil("the state file to list the paused name", () => (stateJson()?.paused ?? []).includes(name), 30_000);
   assert.deepEqual(problems.pageErrors, []);
@@ -271,7 +264,7 @@ test("budget (f): quiet hours on: the pause is written but no alert fires; quiet
   assert.equal(budgetPushes() - pushes, 1, "exactly one budget alert");
 });
 
-test("budget (g): a 390 px phone: the Quota tab does not overflow horizontally", async () => {
+test("budget (g): a 390 px phone: the usage page does not overflow horizontally", async () => {
   const name = caseName("g");
   plant(name, 8.5);
   await sleep(6500);
@@ -281,18 +274,15 @@ test("budget (g): a 390 px phone: the Quota tab does not overflow horizontally",
   await page.getByTestId("budget-row").first().waitFor({ timeout: 30_000 });
   const m = await page.evaluate(() => {
     const el = (s: string): HTMLElement => document.querySelector<HTMLElement>(s)!;
-    const panel = el('[data-testid="settings-panel"]');
     const block = el('[data-testid="budget-limits"]');
     const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="budget-row"]')];
     return {
-      panel: { sw: panel.scrollWidth, cw: panel.clientWidth },
       block: { sw: block.scrollWidth, cw: block.clientWidth },
       rows: rows.map((r) => ({ sw: r.scrollWidth, cw: r.clientWidth, right: Math.round(r.getBoundingClientRect().right) })),
       doc: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth },
       vw: window.innerWidth,
     };
   });
-  assert.ok(m.panel.sw <= m.panel.cw, `the panel overflows: ${JSON.stringify(m)}`);
   assert.ok(m.block.sw <= m.block.cw, `the block overflows: ${JSON.stringify(m)}`);
   assert.ok(m.doc.sw <= m.doc.cw, `the page overflows: ${JSON.stringify(m)}`);
   for (const r of m.rows) {
@@ -312,7 +302,7 @@ test("budget (h): the page shows no path, no file name and no prompt text", asyn
   await putLimits({ [name]: { limit: 10 } });
   const { page, problems } = await openQuota();
   await page.getByTestId("budget-row").first().waitFor({ timeout: 30_000 });
-  const text = await page.getByTestId("settings-panel").innerText();
+  const text = await page.getByTestId("usage-page").innerText();
   assert.ok(!text.includes("/home"), `no home path in the page: ${text}`);
   assert.ok(!text.includes(".jsonl"), `no file name in the page: ${text}`);
   assert.ok(!text.includes(".pi/"), `no sessions path in the page: ${text}`);

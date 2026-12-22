@@ -1,0 +1,157 @@
+/* The layered, animated avatar [lc69-T3]: stacked WebP layers moved by CSS only (opacity, transform, translate, scale: compositor work, no repaint).
+   Classes come from avatarart.ts: root `r-av r-avl r-avl-<file> r-avs-<n> is-<state> l-<look> t-<tier>`, one `r-avl-rig` with the layers inside.
+   Every animation sits behind `.t-live` (the frame tier is a still face) and the idle ones also behind `:not(.is-paused,.is-unknown)` (a paused agent must not look alive).
+   Specificity: where crew and Milo set the same property the Milo rule comes later with the same weight. No colour literal: the lights are --av-lt-* tokens. */
+
+/* the old loops and the halo filter of room.css (0,2,0) are off for the layered root (a filter above animating children repaints every frame) */
+.r-avl.r-av:is(.is-working,.is-waiting,.is-input,.is-idle,.is-done,.is-blocked) { animation: none; filter: none; }
+
+.r-avl { position: relative; display: block; flex: none; aspect-ratio: 1; user-select: none; }
+.r-avl-rig { position: absolute; inset: 0; transform-origin: 50% 88%; }
+.r-avl-milo .r-avl-rig { inset: 0 -12.5%; transform-origin: 50% 90%; } /* his layers are 640x512 and the character fills the canvas height: a rig as tall as the square root and 125% wide (the overflow is transparent) */
+.r-avl-rig > * { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.r-avl.t-live .r-avl-rig { will-change: transform; }
+
+/* the closed set of box sizes (AVATAR_SIZES); every `.r-card .r-av { width }` override of the room stylesheets is heavier and still wins */
+.r-avs-56 { width: 56px; height: 56px; }
+.r-avs-64 { width: 64px; height: 64px; }
+.r-avs-88 { width: 88px; height: 88px; }
+.r-avs-96 { width: 96px; height: 96px; }
+.r-avs-104 { width: 104px; height: 104px; }
+.r-avs-112 { width: 112px; height: 112px; }
+.r-avs-220 { width: 220px; height: 220px; }
+
+/* ---- crew (14 people, 512x512 full-frame layers) ---- */
+.r-avl-blink { opacity: 0; }
+.r-avl-eyes { transform-origin: var(--mx) 65%; }
+.r-avl-dot { opacity: .35; }
+.r-avl-da { translate: -3% 0; }
+.r-avl-dc { translate: 3% 0; }
+.r-avl-ind { -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; opacity: .65; }
+.r-avl.l-working .r-avl-ind { background: var(--av-lt-work); }
+.r-avl.l-waiting .r-avl-ind { background: var(--av-lt-attn); }
+.r-avl.l-done .r-avl-ind { background: var(--av-lt-done); }
+.r-avl.l-working .r-avl-eyes { scale: 1 .8; }
+.r-avl.l-waiting .r-avl-rig { transform: rotate(-10deg); }
+.r-avl.t-frame .r-avl-dot, .r-avl.t-frame .r-avl-d { opacity: 1; }
+.r-avl.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-rig { animation: r-avl-c-breathe 5.6s ease-in-out infinite; }
+.r-avl.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-orig { animation: r-avl-c-open 8.7s steps(1, end) infinite; }
+.r-avl.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-blink { animation: r-avl-c-closed 8.7s steps(1, end) infinite; }
+.r-avl.t-live.l-working .r-avl-rig { animation: r-avl-c-bob 3s ease-in-out infinite; }
+.r-avl.t-live.l-working .r-avl-eyes { animation: r-avl-c-scan 6.5s ease-in-out infinite, r-avl-c-open 8.7s steps(1, end) infinite; }
+.r-avl.t-live.l-working .r-avl-blink { animation: r-avl-c-closed 8.7s steps(1, end) infinite; }
+.r-avl.t-live.l-working .r-avl-dot { animation: r-avl-c-dot 1.4s ease-in-out infinite; }
+.r-avl.t-live.l-working .r-avl-db { animation-delay: .46s; }
+.r-avl.t-live.l-working .r-avl-dc { animation-delay: .93s; }
+.r-avl.t-live.l-working .r-avl-ind { animation: r-avl-c-light 2s ease-in-out infinite; }
+.r-avl.t-live.l-waiting .r-avl-rig { animation: r-avl-c-tilt 6s ease-in-out infinite; }
+.r-avl.t-live.l-waiting .r-avl-eyes { animation: r-avl-c-look 9s ease-in-out infinite, r-avl-c-open-w 7.3s steps(1, end) infinite; }
+.r-avl.t-live.l-waiting .r-avl-blink { animation: r-avl-c-closed-w 7.3s steps(1, end) infinite; }
+.r-avl.t-live.l-waiting .r-avl-ind { animation: r-avl-c-light 3.2s ease-in-out infinite; }
+.r-avl.t-live.l-done.is-just-done .r-avl-rig { animation: r-avl-c-bounce 1.4s ease-out 1 both; } /* Milo too: the same bounce; only for a change the page saw [lc76] */
+.r-avl.t-live.is-nod { animation: r-avl-c-nod .4s ease-in-out 1; } /* a new assignment */
+
+/* ---- Milo (640x512 layers, his own set; after the crew rules so equal weight resolves to him) ---- */
+.r-avl-eo, .r-avl-ec { transform-origin: var(--mx) 65%; }
+.r-avl-m { transform-origin: var(--mx) 71%; }
+.r-avl-ec { opacity: 0; }
+.r-avl-d { opacity: .35; }
+.r-avl-d1 { translate: -6% 5.5%; }
+.r-avl-d2 { translate: 0 5.5%; }
+.r-avl-d3 { translate: 6% 5.5%; }
+.r-avl-fd { transform-origin: var(--mx) 64%; }
+.r-avl-eyes-done { clip-path: inset(0 0 39% 0); scale: .94; }
+.r-avl-mouth-done { clip-path: inset(61% 0 0 0); scale: .8; }
+.r-avl-milo.l-idle .r-avl-eo { scale: 1 .92; }
+.r-avl-milo.l-working .r-avl-eo, .r-avl-milo.l-working .r-avl-ec { transform-origin: var(--mx) 56%; }
+.r-avl-milo.l-working .r-avl-eo { scale: 1.06 .68; }
+.r-avl-milo.l-waiting .r-avl-rig { transform: rotate(-11deg); }
+.r-avl-milo.l-waiting .r-avl-el { transform-origin: 31.9% 65%; scale: 1.05 1.12; translate: 0 -1.2%; }
+.r-avl-milo.l-waiting .r-avl-er { transform-origin: 51.4% 65%; scale: .94 .84; translate: 0 1.4%; }
+.r-avl-milo.l-waiting .r-avl-m { scale: .7; translate: 0 5%; }
+.r-avl-milo.l-working .r-avl-ant { filter: drop-shadow(0 0 6px var(--av-lt-work)); }
+.r-avl-milo.l-waiting .r-avl-ant { filter: drop-shadow(0 0 6px var(--av-lt-attn)); }
+.r-avl-milo.l-done .r-avl-ant { filter: drop-shadow(0 0 6px var(--av-lt-done)); }
+.r-avl-milo.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-rig { animation: r-avl-m-breathe 5.6s ease-in-out infinite; }
+.r-avl-milo.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-eo { animation: r-avl-m-blink-i 11.3s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-idle:not(.is-paused,.is-unknown) .r-avl-ec { animation: r-avl-m-blinkc-i 11.3s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-working .r-avl-rig { animation: r-avl-m-focus 3.4s ease-in-out infinite; }
+.r-avl-milo.t-live.l-working .r-avl-eo { animation: r-avl-m-scan 6.5s ease-in-out infinite, r-avl-m-blink-w 8.7s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-working .r-avl-ec { animation: r-avl-m-blinkc-w 8.7s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-working .r-avl-d { animation: r-avl-c-dot 1.4s ease-in-out infinite; }
+.r-avl-milo.t-live.l-working .r-avl-d2 { animation-delay: .46s; }
+.r-avl-milo.t-live.l-working .r-avl-d3 { animation-delay: .93s; }
+.r-avl-milo.t-live.l-working .r-avl-ant { animation: r-avl-m-glow 2s ease-in-out infinite; }
+.r-avl-milo.t-live.l-waiting .r-avl-rig { animation: r-avl-m-tilt 6s ease-in-out infinite; }
+.r-avl-milo.t-live.l-waiting .r-avl-el, .r-avl-milo.t-live.l-waiting .r-avl-er { animation: r-avl-m-glance 9s ease-in-out infinite, r-avl-m-dblink 7.3s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-waiting .r-avl-ec { animation: r-avl-m-dblinkc 7.3s steps(1, end) infinite; }
+.r-avl-milo.t-live.l-waiting .r-avl-ant { animation: r-avl-m-glow 3.2s ease-in-out infinite; }
+.r-avl-milo.t-live.is-ping .r-avl-ant { animation: r-avl-m-ping .4s ease-out 1; } /* a new message to him [lc76] */
+
+/* ---- keyframes: opacity, transform, translate, scale only ---- */
+@keyframes r-avl-c-breathe { 50% { transform: scale(1.015) translateY(-.7%); } }
+@keyframes r-avl-c-bob { 50% { transform: translateY(-1%); } }
+@keyframes r-avl-c-tilt { 0%, 100% { transform: rotate(-10deg); } 50% { transform: rotate(-11deg); } }
+@keyframes r-avl-c-bounce { 0% { transform: translateY(0); } 16% { transform: translateY(-3%); } 30% { transform: translateY(0); } 40% { transform: translateY(-1.5%); } 55%, 100% { transform: translateY(0); } }
+@keyframes r-avl-c-open { 0%, 18%, 21%, 56%, 59%, 91%, 95%, 100% { opacity: 1; } 19%, 57%, 92%, 94% { opacity: 0; } }
+@keyframes r-avl-c-closed { 0%, 18%, 21%, 56%, 59%, 91%, 95%, 100% { opacity: 0; } 19%, 57%, 92%, 94% { opacity: 1; } }
+@keyframes r-avl-c-open-w { 0%, 58%, 61%, 65%, 69%, 100% { opacity: 1; } 59%, 66% { opacity: 0; } }
+@keyframes r-avl-c-closed-w { 0%, 58%, 61%, 65%, 69%, 100% { opacity: 0; } 59%, 66% { opacity: 1; } }
+@keyframes r-avl-c-look { 0%, 50%, 82%, 100% { translate: 0 0; } 58%, 74% { translate: -.6% 0; } }
+@keyframes r-avl-c-scan { 0%, 18%, 80%, 100% { translate: 0 0; } 28%, 40% { translate: -.5% 0; } 55%, 66% { translate: .5% 0; } }
+@keyframes r-avl-c-dot { 0%, 100% { opacity: .35; } 22%, 46% { opacity: 1; } }
+@keyframes r-avl-c-light { 0%, 100% { opacity: .32; } 50% { opacity: .78; } }
+@keyframes r-avl-m-breathe { 0%, 100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.014) translateY(-.7%); } }
+@keyframes r-avl-m-focus { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(.5deg) translateY(-.4%); } }
+@keyframes r-avl-m-tilt { 0%, 100% { transform: rotate(-11deg); } 50% { transform: rotate(-12deg) translateY(-.6%); } }
+@keyframes r-avl-m-blink-i { 0%, 13%, 16.5%, 17.6%, 57%, 59.2%, 89.5%, 92%, 100% { opacity: 1; } 14.2%, 15.4%, 58%, 90.6% { opacity: 0; } }
+@keyframes r-avl-m-blinkc-i { 0%, 13%, 16.5%, 17.6%, 57%, 59.2%, 89.5%, 92%, 100% { opacity: 0; } 14.2%, 15.4%, 58%, 90.6% { opacity: 1; } }
+@keyframes r-avl-m-blink-w { 0%, 31%, 34%, 71%, 73.5%, 100% { opacity: 1; } 32.2%, 32.8%, 72.2% { opacity: 0; } }
+@keyframes r-avl-m-blinkc-w { 0%, 31%, 34%, 71%, 73.5%, 100% { opacity: 0; } 32.2%, 32.8%, 72.2% { opacity: 1; } }
+@keyframes r-avl-m-dblink { 0%, 58%, 61%, 65%, 69%, 100% { opacity: 1; } 59.4%, 60%, 66.4%, 67.6% { opacity: 0; } }
+@keyframes r-avl-m-dblinkc { 0%, 58%, 61%, 65%, 69%, 100% { opacity: 0; } 59.4%, 60%, 66.4%, 67.6% { opacity: 1; } }
+@keyframes r-avl-m-scan { 0%, 16% { translate: 0 0; } 24%, 38% { translate: -1.3% 0; } 48%, 52% { translate: 1.2% .4%; } 62%, 100% { translate: 0 0; } }
+@keyframes r-avl-m-glance { 0%, 50%, 82%, 100% { translate: 0 0; } 58%, 74% { translate: -1% 0; } }
+@keyframes r-avl-m-glow { 0%, 100% { opacity: .72; } 50% { opacity: 1; } }
+@keyframes r-avl-c-nod { 40% { translate: 0 5%; } 70% { translate: 0 -1%; } }
+@keyframes r-avl-m-ping { 40% { transform: scale(1.08); opacity: 1; } }
+
+/* ---- per person: --mx = the mouth's x in % (the eyes' transform origin), and the lamp's mask (crew only) ---- */
+.r-avl-milo { --mx: 41.6%; }
+.r-avl-ada { --mx: 61.7%; }
+.r-avl-ada .r-avl-ind { -webkit-mask-image: url(/avatars/ada/indicator.webp); mask-image: url(/avatars/ada/indicator.webp); }
+.r-avl-coral { --mx: 58.6%; }
+.r-avl-coral .r-avl-ind { -webkit-mask-image: url(/avatars/coral/indicator.webp); mask-image: url(/avatars/coral/indicator.webp); }
+.r-avl-indigo { --mx: 57.8%; }
+.r-avl-indigo .r-avl-ind { -webkit-mask-image: url(/avatars/indigo/indicator.webp); mask-image: url(/avatars/indigo/indicator.webp); }
+.r-avl-kit { --mx: 56.6%; }
+.r-avl-kit .r-avl-ind { -webkit-mask-image: url(/avatars/kit/indicator.webp); mask-image: url(/avatars/kit/indicator.webp); }
+.r-avl-lime { --mx: 59.6%; }
+.r-avl-lime .r-avl-ind { -webkit-mask-image: url(/avatars/lime/indicator.webp); mask-image: url(/avatars/lime/indicator.webp); }
+.r-avl-peach { --mx: 62.1%; }
+.r-avl-peach .r-avl-ind { -webkit-mask-image: url(/avatars/peach/indicator.webp); mask-image: url(/avatars/peach/indicator.webp); }
+.r-avl-pearl { --mx: 58.8%; }
+.r-avl-pearl .r-avl-ind { -webkit-mask-image: url(/avatars/pearl/indicator.webp); mask-image: url(/avatars/pearl/indicator.webp); }
+.r-avl-pip { --mx: 60.2%; }
+.r-avl-pip .r-avl-ind { -webkit-mask-image: url(/avatars/pip/indicator.webp); mask-image: url(/avatars/pip/indicator.webp); }
+.r-avl-rose { --mx: 58.4%; }
+.r-avl-rose .r-avl-ind { -webkit-mask-image: url(/avatars/rose/indicator.webp); mask-image: url(/avatars/rose/indicator.webp); }
+.r-avl-ruby { --mx: 58.6%; }
+.r-avl-ruby .r-avl-ind { -webkit-mask-image: url(/avatars/ruby/indicator.webp); mask-image: url(/avatars/ruby/indicator.webp); }
+.r-avl-sky { --mx: 56.8%; }
+.r-avl-sky .r-avl-ind { -webkit-mask-image: url(/avatars/sky/indicator.webp); mask-image: url(/avatars/sky/indicator.webp); }
+.r-avl-slate { --mx: 61.3%; }
+.r-avl-slate .r-avl-ind { -webkit-mask-image: url(/avatars/slate/indicator.webp); mask-image: url(/avatars/slate/indicator.webp); }
+.r-avl-sunny { --mx: 41.2%; }
+.r-avl-sunny .r-avl-ind { -webkit-mask-image: url(/avatars/sunny/indicator.webp); mask-image: url(/avatars/sunny/indicator.webp); }
+.r-avl-teal { --mx: 57.4%; }
+.r-avl-teal .r-avl-ind { -webkit-mask-image: url(/avatars/teal/indicator.webp); mask-image: url(/avatars/teal/indicator.webp); }
+
+/* ---- reduced motion, after everything: no animation at all, the faces and lights stay ---- */
+@media (prefers-reduced-motion: reduce) {
+  .r-avl, .r-avl * { animation: none !important; }
+  .r-avl.l-working .r-avl-dot, .r-avl.l-working .r-avl-d { opacity: 1; }
+  .r-avl.l-waiting .r-avl-rig { transform: rotate(-10deg); }
+  .r-avl.l-waiting.r-avl-milo .r-avl-rig { transform: rotate(-11deg); }
+  .r-avl .r-avl-blink, .r-avl .r-avl-ec { opacity: 0; }
+}

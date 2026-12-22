@@ -112,9 +112,10 @@ The container's file system, in plain words:
 | the signing agent's socket directory | read-only |
 | the proxy's socket directory | read-only |
 | a small `/tmp` | memory-backed |
-| everything else | **not there**: no `~/.ssh`, no `~/.config`, no `~/.claude`, no other projects, no uploads, no web UI data |
+| everything else | **not there**: no `~/.ssh`, no `~/.config`, no `~/.claude`, no pi auth file, no other projects, no uploads, no web UI data |
 
 - **The Claude credentials file never enters a container.** With `claudeCredentialsFile` set (the host reads it for the usage poll), the file and its directory are never mounted: a project that contains the file, or that is its directory, is refused, and a read-only mount source that overlaps the file's directory refuses the mounts. Keep the file in its own directory - a file placed directly in the home directory protects the whole home directory, and then the default mounts (the pi install and the node directory, both under the home) are refused: every container session refuses to start.
+- **The OpenAI auth file never enters a container.** With `openaiAuthFile` set (the host reads it for the usage poll), the file is never mounted: a project that is the file, or that contains it, is refused, and a read-only mount source that is the file or that contains it refuses the mounts. Its **directory** is not protected: the pi install lives inside `~/.pi/agent` and can still be mounted.
 
 Everything else about the container: a **read-only root file system**, **all capabilities dropped**, `no-new-privileges`, the host's `catatonit` as
 init, memory, CPU and process limits from `containers.limits` (a fork storm only starves that container), and the cap `containers.maxSessions`.

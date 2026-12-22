@@ -1,10 +1,11 @@
-// Sidebar width math. The CSS clamp (--sidebar-w in app.css) is what really bounds the column; these helpers keep the handle, the
+// Sidebar width math. The CSS clamp (--sidebar-w in chrome.css) is what really bounds the column; these helpers keep the handle, the
 // ARIA values and the stored number in the same bounds. The only thing stored client-side: one number under WIDTH_KEY.
+import { PHONE_MAX } from "./breakpoint.ts";
 export const WIDTH_KEY = "hw.sidebar";
 export const MIN_WIDTH = 180;
 export const MAX_WIDTH = 520;
 export const KEY_STEP = 16;
-const PHONE_MAX = 719; // the drawer breakpoint in app.css
+// PHONE_MAX: the drawer breakpoint (breakpoint.ts, chrome.css)
 
 type Reader = Pick<Storage, "getItem">;
 type Writer = Pick<Storage, "setItem" | "removeItem">;
@@ -34,7 +35,7 @@ export function commitWidth(store: Writer, n: number, viewport: number): number 
   } catch { return undefined; } // storage blocked or full: the width still applies for this page
 }
 
-/** Reset: no stored value, the CSS fallback (26ch) applies again. */
+/** Reset: no stored value, the CSS fallback (16.75rem) applies again. */
 export const clearWidth = (store: Writer): void => { try { store.removeItem(WIDTH_KEY); } catch { /* blocked storage: nothing to clear */ } };
 
 /** The width a key press asks for, or undefined when the key is not ours. */

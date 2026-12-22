@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright-core";
-import { APP_UNIT, cleanEnv, configRoot, openPage, pgrep, PREFIX, rawClient, sleep, startHarness, throwawayName, waitUntil, type Harness, type RawClient } from "./harness.ts";
+import { APP_UNIT, cleanEnv, configRoot, openPage, pgrep, PREFIX, rawClient, sleep, startHarness, throwawayName, unfoldStopped, waitUntil, type Harness, type RawClient } from "./harness.ts";
 
 
 let h: Harness;
@@ -81,7 +81,7 @@ test("new session through the browser under NoNewPrivileges: the ownership proof
   await gap();
   await dlg.getByTestId("new-session-submit").click();
   try {
-    await waitUntil("the new session's route", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${name}/t/`), 90_000);
+    await waitUntil("the new session's route", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 90_000); // the new session opens in its room [lc63 T6]
   } catch (err) {
     throw new Error(`${(err as Error).message}; dialog: ${(await dlg.innerText().catch(() => "gone")).replace(/\s+/g, " ").slice(0, 200)}\n${auditTail()}`);
   }
@@ -128,6 +128,7 @@ test("stop, start and delete through the browser against the unit-mode app", asy
   await page.getByTestId("session-stop").click();
   await page.getByRole("dialog").getByLabel("Session name").fill(first);
   await page.getByRole("dialog").getByRole("button", { name: "Stop session" }).click();
+  await unfoldStopped(page); // [lc76-2b]
   await row(page, first, "stopped").waitFor({ timeout: 30_000 });
   await waitUntil("the unit to be gone", () => unitsOf(first).length === 0, 20_000);
 
@@ -180,6 +181,7 @@ test("a restart of the app unit does NOT kill a session it started", async () =>
   await page.getByTestId("session-stop").click();
   await page.getByRole("dialog").getByLabel("Session name").fill(name);
   await page.getByRole("dialog").getByRole("button", { name: "Stop session" }).click();
+  await unfoldStopped(page); // [lc76-2b]
   await row(page, name, "stopped").waitFor({ timeout: 30_000 });
 });
 
@@ -240,6 +242,7 @@ test("a crash (SIGKILL) during an in-flight create leaves a half session that th
   await page.getByTestId("session-stop").click();
   await page.getByRole("dialog").getByLabel("Session name").fill(name);
   await page.getByRole("dialog").getByRole("button", { name: "Stop session" }).click();
+  await unfoldStopped(page); // [lc76-2b]
   await row(page, name, "stopped").waitFor({ timeout: 30_000 });
   await waitUntil("its unit to be gone", () => unitsOf(name).length === 0, 20_000);
   await gap();

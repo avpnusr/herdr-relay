@@ -21,7 +21,7 @@ const contexts: BrowserContext[] = [];
 
 before(async () => {
   // "Right away" (alertDelay 0): the default 2 min delay would outlast the test. Without a pushSubject the notifier does not exist at all.
-  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "teal", alertDelay: "0" }) });
+  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "dark", alertDelay: "0" }) });
 });
 after(async () => { await h?.stop(); await hNoPush?.stop(); });
 afterEach(async () => { while (contexts.length) await contexts.pop()!.close().catch(() => {}); });
@@ -198,7 +198,9 @@ test("badge (f): the cursors are stored per device and the logout wipes them", a
   assert.ok(before.badgeSeq !== undefined && before.feedSeq !== undefined, "the cursors are not stored");
 
   // the logout wipes both cursors (hygiene)
-  await p.page.getByRole("button", { name: /^log out$/i }).click();
+  // [lc67] the logout button lives in the sidebar's account menu now
+  await p.page.getByTestId("side-account").click();
+  await p.page.getByTestId("side-logout").click();
   await p.page.getByLabel("Token").waitFor({ timeout: 20_000 }); // back at the login form
   h.invalidateState(); // the cached login of the harness is dead now
   await waitUntil("the cursors to be gone", async () => {
@@ -273,7 +275,7 @@ test("badge (h): without push there is no crash and no count", async () => {
     await page.getByTestId("settings-panel").waitFor({ state: "detached" });
     // the sidebar row carries no count (the feed and its count are gone)
     const text = (await page.getByTestId("timeline-open").innerText()).trim();
-    assert.equal(text, "Timeline", `the sidebar row shows "${text}"`);
+    assert.equal(text, "Activity", `the sidebar row shows "${text}"`); // [lc67 C2-T0] the row is "Activity" now
     assert.deepEqual(errors, [], "the page raised an error");
   } finally {
     await hNoPush.stop();

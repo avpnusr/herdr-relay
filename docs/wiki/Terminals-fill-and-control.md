@@ -6,13 +6,15 @@
 
 Every [pane](Home.md#pane) opens **read-only**: you watch, nothing you type reaches the pane. To type you press **Take control**. The server enforces this with a **control lease** per pane: only one browser can hold it at a time.
 
+The terminals are on their own page: tap **Terminals** at the foot of the sidebar (in the drawer on a phone) or **Open live terminal** in the drawer of an agent of the [Team room](Team-room.md). Whatever the [color palette](Settings-palettes-and-backgrounds.md#how-to-use-it), the terminals stay dark, because the colors programs print are made for a dark ground.
+
 On a desktop the panes also **fill** their view: the real pane is resized to exactly the size of the cell, so the terminal in the cell *is* the cell. You do not need to do anything for that.
 
 ## How to use it
 
 **Take control and give it back**
 
-1. In the header of a pane press **Take control**. The status bar changes from `read-only` to `controlling`, and the pane header shows a **Controlling** badge.
+1. In the header of a pane press **Take control**. The pane header then shows a **Controlling** badge.
 2. Type as in any terminal. On a touch device the extra key row (**Esc**, **Tab**, **Ctrl**, arrows) appears under the terminal while you control the pane; read-only it is not shown at all.
 3. **Paste** sends your clipboard text to the pane. **Copy** appears when you have selected text.
 4. While you control the pane, **Fit pane to this screen** resizes the real pane to what this screen shows.
@@ -55,7 +57,7 @@ With `?fill=off`, on a touch device or on a narrow screen, every grid cell fits 
 ## Good to know
 
 - **Read-only is not a suggestion.** The server refuses input to a pane you do not control, whatever the page does.
-- **Why Screen can be short.** herdr keeps no scrollback for some agent panes (the `pi` agents among them), so Screen shows only the visible lines, or up to 1000 lines of plain text (without colors, with a note) when herdr has no coloured history. For a `pi` agent use Conversation. Other agents (Claude, Codex) and agents in containers have no Conversation view yet.
+- **Why Screen can be short.** herdr keeps no scrollback for some agent panes (the `pi` agents among them), so Screen shows only the visible lines, or up to 1000 lines of plain text (without colors, with a note) when herdr has no coloured history. For a `pi` agent use Conversation. Other agents and agents in containers have no Conversation view yet.
 - **What Conversation shows.** At most the newest 768 KiB of the last 8 MiB of the session record. Long tool results are shortened (40 lines or 2 KiB each, with a note) and the agent's private reasoning is left out. If the record is too large or not readable, the view says so and Screen stays available.
 - **What search covers.** Only what the view holds: up to 15000 terminal rows (a narrow screen wraps more, so it holds less text) and at most 768 KiB. Older text is not searched. Search is case-insensitive plain text and the word you type never leaves your browser.
 - **What History shows.** Only color and text attributes survive. Links, clipboard writes, cursor moves, mode changes and control characters are dropped, and at most 768 KiB (the newest part) is kept. History takes no lease and never resizes the pane. Scrolling the live terminal itself does nothing; History is the way in.

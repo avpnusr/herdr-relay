@@ -32,7 +32,7 @@ the pay-as-you-go overflow off, the loss is bounded by the plan you paid for.
 
 ## 1. The key file
 
-The server reads **one file that holds only the key**. It never reads `~/.pi/agent/auth.json` (that file holds the keys of other providers too).
+The server reads **one file that holds only the key**. It never reads the Radius key from `~/.pi/agent/auth.json` (that file holds the keys of other providers too).
 
 ```bash
 mkdir -p ~/.config/herdr-webui

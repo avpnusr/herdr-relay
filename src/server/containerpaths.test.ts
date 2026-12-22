@@ -455,6 +455,35 @@ test("[lc38] the credentials directory is protected even inside an exempt produc
   assert.ok((await containerMounts(input({ radiusKeyFile: join(pd, ".config/herdr-webui/radius.key") }), fs)).ok, "[lc42] an unrelated radius key dir still mounts");
 });
 
+test("[lc68] openaiAuthFile: the FILE is protected (BE or CONTAIN), its DIRECTORY is not (~/.pi/agent/install still mounts)", async () => {
+  const h = mkHome();
+  const proj = join(h, "proj");
+  mkdirSync(proj, { recursive: true });
+  const piAgent = join(h, "piagent");
+  const install = join(piAgent, "install");
+  const authFile = join(piAgent, "auth.json");
+  mkdirSync(install, { recursive: true });
+  writeFileSync(authFile, "{}", { mode: 0o600 });
+  const secrets = join(h, "secrets");
+  const otherAuth = join(secrets, "auth.json");
+  mkdirSync(secrets, { recursive: true });
+  writeFileSync(otherAuth, "{}", { mode: 0o600 });
+  const fs = realFs();
+  const base: MountInput = {
+    name: "sess-a", dir: proj, dataDir: join(h, "appdata"), agentHome: join(h, "agent"), herdrBin: "/usr/local/bin/herdr",
+    piInstallDir: install, nodeDir: "/opt/node", bridgeDir: join(h, "bridge"), usageCacheDir: join(h, "cache"), signingAgentDir: "/sig", proxyDir: "/net",
+    home: h, keyDir: join(h, "cfg", "keys"), claudeTokenFile: join(h, "cfg", "tok"), piAgentFrom: piAgent, openaiAuthFile: authFile,
+  };
+  const control = await containerMounts(base, fs);
+  assert.ok(control.ok, "control: the install dir under the auth file's parent STILL mounts");
+  if (control.ok) assert.ok(control.mounts.some((m) => m.src === install), "the install source is mounted");
+  assert.ok(!(await containerMounts({ ...base, nodeDir: authFile }, fs)).ok, "a source that IS the auth file refuses");
+  const other = { ...base, piAgentFrom: join(h, "otherpi"), openaiAuthFile: otherAuth };
+  assert.ok((await containerMounts(other, fs)).ok, "control: the other fixture without overlap mounts");
+  assert.ok(!(await containerMounts({ ...other, nodeDir: secrets }, fs)).ok, "a source that CONTAINS the auth file refuses");
+  assert.ok((await containerMounts({ ...base, nodeDir: join(h, "other-node") }, fs)).ok, "an unrelated source still mounts");
+});
+
 // --- the T3-fix rows: the git-parse scanner (real git), the m5 overlaps, M2/M3 ---
 
 test("lc37: the GIT_BIN env knob is IGNORED (an undocumented env var on a security check is gone): the runner uses the absolute /usr/bin/git", { skip: !gitOk && "no git" }, async () => {

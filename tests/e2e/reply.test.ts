@@ -23,11 +23,15 @@ import {
 
 let h: Harness;
 let PI = ""; // <dir>/pi, a symlink to cat
+let CLAUDE = ""; // <dir>/claude, a symlink to cat: an agent of ANOTHER kind (a working claude is refused)
 before(async () => {
   h = await startHarness();
   const dir = h.mkdir("reply-bin");
+  const cat = spawnSync("which", ["cat"], { encoding: "utf8" }).stdout.trim();
   PI = join(dir, "pi");
-  symlinkSync(spawnSync("which", ["cat"], { encoding: "utf8" }).stdout.trim(), PI);
+  CLAUDE = join(dir, "claude");
+  symlinkSync(cat, PI);
+  symlinkSync(cat, CLAUDE);
 });
 after(async () => { await h?.stop(); });
 const contexts: BrowserContext[] = [];
@@ -54,26 +58,28 @@ async function pace(): Promise<void> {
 // ---- fixtures ---------------------------------------------------------------------------------------------------------------
 
 type State = "idle" | "working" | "blocked";
-const mark = (t: Throwaway, pane: string, state: State): string =>
-  t.herdr("pane", "report-agent", pane, "--source", "e2e-reply", "--agent", "pi", "--state", state);
+/** The agent KIND of the pane: a working pane is promptable only for `pi` (src/shared/prompt.ts: promptAllowed). */
+type Kind = "pi" | "claude";
+const mark = (t: Throwaway, pane: string, state: State, kind: Kind = "pi"): string =>
+  t.herdr("pane", "report-agent", pane, "--source", "e2e-reply", "--agent", kind, "--state", state);
 
-/** herdr's own test (spike D1): is a process named `pi` in the pane's foreground? Read from /proc, not from the app. */
-function foregroundIsPi(t: Throwaway, pane: string): boolean {
+/** herdr's own test (spike D1): is a process named `kind` in the pane's foreground? Read from /proc, not from the app. */
+function foregroundIs(t: Throwaway, pane: string, kind: string): boolean {
   try {
     const info = JSON.parse(t.herdr("pane", "process-info", "--pane", pane)) as { result: { process_info: { foreground_processes?: { pid?: number }[] } } };
-    return (info.result.process_info.foreground_processes ?? []).some((p) => typeof p.pid === "number" && readFileSync(`/proc/${p.pid}/comm`, "utf8").trim() === "pi");
+    return (info.result.process_info.foreground_processes ?? []).some((p) => typeof p.pid === "number" && readFileSync(`/proc/${p.pid}/comm`, "utf8").trim() === kind);
   } catch { return false; }
 }
 
 interface Fx { pane: string; tab: string }
 /** A new tab with one pane running `<dir>/pi -v`, marked with `state`; the hub knows the tab and the agent status when this returns. */
-async function agentPane(label: string, state: State): Promise<Fx> {
+async function agentPane(label: string, state: State, kind: Kind = "pi"): Promise<Fx> {
   const t = h.session;
   const created = JSON.parse(t.herdr("tab", "create", "--workspace", t.workspace, "--cwd", t.cwd, "--label", label)) as { result: { root_pane: { pane_id: string }; tab: { tab_id: string } } };
   const fx = { pane: created.result.root_pane.pane_id, tab: created.result.tab.tab_id };
-  t.run(`${PI} -v`, fx.pane);
-  await waitUntil(`a process named pi in the foreground of ${fx.pane}`, () => foregroundIsPi(t, fx.pane), 15_000);
-  mark(t, fx.pane, state);
+  t.run(`${kind === "pi" ? PI : CLAUDE} -v`, fx.pane);
+  await waitUntil(`a process named ${kind} in the foreground of ${fx.pane}`, () => foregroundIs(t, fx.pane, kind), 15_000);
+  mark(t, fx.pane, state, kind);
   await waitTabKnown(h, t.name, fx.tab);
   await treeOf(fx.pane, state);
   return fx;
@@ -216,9 +222,9 @@ test("reply (c): the textarea has the focus, typing sends no terminal input, Esc
 
 // ---- d: blocked, working, plain shell ----------------------------------------------------------------------------------------
 
-test("reply (d): blocked and working panes refuse, a plain shell has no Reply button", async () => {
+test("reply (d): blocked and working panes of another kind refuse, a plain shell has no Reply button", async () => {
   const blocked = await agentPane("reply-d-blocked", "blocked");
-  const working = await agentPane("reply-d-working", "working");
+  const working = await agentPane("reply-d-working", "working", "claude");
   const bi = await treeOf(blocked.pane, "blocked");
   const wi = await treeOf(working.pane, "working");
 
@@ -241,7 +247,7 @@ test("reply (d): blocked and working panes refuse, a plain shell has no Reply bu
   await sleep(1000);
   assert.equal(paneText(blocked.pane), before, "nothing was typed into the blocked pane");
 
-  // working: refused by PROMPT_STATUSES (bad_request), nothing typed
+  // working (a claude): refused by promptAllowed (bad_request), nothing typed
   const wBefore = paneText(working.pane);
   await pace();
   rawPrompt(c, working.pane, wi, "REPLY-E2E-D2");
@@ -263,6 +269,23 @@ test("reply (d): blocked and working panes refuse, a plain shell has no Reply bu
   assert.equal(errorFor(c, shell)!.code, "not_found");
   await sleep(1000);
   assert.ok(!paneText(shell).includes("REPLY-E2E-D3") && paneText(shell) === shBefore, "nothing was typed into the shell");
+});
+
+// ---- d2: a working PI pane accepts the prompt ----------------------------------------------------------------------------------
+
+test("reply (d2): a WORKING pi pane accepts the prompt: the text is typed into the pane", async () => {
+  const working = await agentPane("reply-d2-working", "working");
+  const wi = await treeOf(working.pane, "working");
+  const c = await rawClient(h);
+  raws.push(c);
+  const before = paneText(working.pane);
+  await pace();
+  rawPrompt(c, working.pane, wi, "REPLY-E2E-D2-PI");
+  await waitUntil("the prompt result", () => c.msgs.some((m) => m.t === "prompt.result"), 15_000);
+  const res = c.msgs.find((m) => m.t === "prompt.result") as { pane?: string } | undefined;
+  assert.equal(res?.pane, working.pane, "the prompt result names the pane");
+  await waitUntil("the text in the pane", () => paneText(working.pane).includes("REPLY-E2E-D2-PI"), 20_000);
+  assert.ok(paneText(working.pane) !== before, "the pane got the text");
 });
 
 // ---- e: wrong gen / instance ---------------------------------------------------------------------------------------------------
@@ -396,7 +419,7 @@ async function siblingAgentPane(fx: Fx, label: string, state: State): Promise<Fx
   const created = JSON.parse(t.herdr("pane", "split", fx.pane, "--direction", "right", "--no-focus")) as { result: { pane: { pane_id: string } } };
   const out = { pane: created.result.pane.pane_id, tab: fx.tab };
   t.run(`${PI} -v`, out.pane);
-  await waitUntil(`a process named pi in the foreground of ${out.pane}`, () => foregroundIsPi(t, out.pane), 15_000);
+  await waitUntil(`a process named pi in the foreground of ${out.pane}`, () => foregroundIs(t, out.pane, "pi"), 15_000);
   mark(t, out.pane, state);
   await treeOf(out.pane, state);
   return out;

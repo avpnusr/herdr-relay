@@ -4,11 +4,11 @@
 
 ## What it is
 
-Every agent [pane](Home.md#pane) has a **Reply** button. It opens a small dialog with a text field, **Send** and **Cancel**. You write your answer and the agent receives it as if you had typed it at its prompt.
+Every agent [pane](Home.md#pane) on the terminals page has a **Reply** button. (The [Team room](Team-room.md), the home of a session, has its own way to answer, described [below](#in-the-team-room).) It opens a small dialog with a text field, **Send** and **Cancel**. You write your answer and the agent receives it as if you had typed it at its prompt.
 
 This is the natural next step after a "Finished, waiting for you" push alert: no terminal, no typing on a phone's terminal keyboard.
 
-![The reply dialog on a phone with the quick reply chips above the text field](../screenshots/phone-quick-replies.png)
+![The reply dialog "Reply to docs" on a phone over the pane header: the quick reply chips continue, yes, no and run the tests, the text field, the Attach picture button, the counter 0 / 4000 and the Cancel and Send buttons](../screenshots/phone-quick-replies.png)
 
 ## How to use it
 
@@ -21,8 +21,8 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 
 **Open the box from a push**
 
-1. Tap a push alert of the lead agent. The app opens on that agent's pane: the pane is zoomed and the **Reply** box is open (see [Notifications and activity](Notifications-and-activity.md)).
-2. A **blocked** agent gets the zoom only. The box would answer a permission prompt blind, so there it stays closed; use **Take control** there.
+1. Tap a push alert of the lead agent. The app opens the [Team room](Team-room.md) of that session with the reply field focused (on a phone: the full-screen agent drawer on its Conversation tab, with the message field focused), see [Notifications and activity](Notifications-and-activity.md).
+2. A **blocked** agent gets its drawer only, with no message field. A reply would answer a permission prompt blind; use **Open live terminal** and **Take control** there.
 3. The tap sends nothing. Only the ids of the session, the tab and the pane travel with it.
 
 **Use the keyboard shortcut**
@@ -42,13 +42,32 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 2. The app shrinks it in your browser, uploads it, and appends `picture: <path>` to your draft.
 3. Nothing is sent by itself. Edit the text if you like and tap **Send**. The agent reads the file at that path like any other file.
 
+## In the Team room
+
+The [Team room](Team-room.md) has its own way to reply. It does not use the Reply dialog, but it sends through the same checks and limits (see "Limits" below).
+
+- **Desktop:** the card at the top shows the agent's question with the quick-reply chips and a reply field. On this card a quick-reply chip sends at once. Send a typed message with the button or **Ctrl/Cmd+Enter**. A toast says "Sent to <name>". Only the lead gets this card, when it finished or when its last message ends with a question; a blocked agent shows its approval request and **Open live terminal**.
+- **A question the lead asked on purpose** (`herdr-queue ask`, see [Worker queue](Worker-queue.md#ask-the-owner)): the card says **Needs your answer** and shows a button for each answer the lead offered, next to the reply field. A tap sends `Answer to <task>: <option>` through the same checks as a typed reply. The saved quick replies are not shown for an ask.
+- **Phone:** **Reply to <name>** opens the agent's drawer full screen on the **Conversation** tab with the message field focused. In the drawer, **Quick replies** only fills the message field; tap **Send** to send. The **←** button or the Back button closes the drawer; it stays open after a message is sent.
+- **Message any agent:** every card has a **Message** button (the chat icon), so you can write to an agent at any time, not only to answer a request. It opens the same drawer on the Conversation tab with the message field focused. The same rules as above apply: an idle or finished agent and a working pi agent accept it, a working agent of another kind and a blocked agent do not (and show no button).
+- **See the conversation:** the drawer's **Conversation** tab shows the thread above the message field: your earlier prompts, its replies, folded tool calls and the messages it exchanged with other agents. **Load earlier messages** loads an older page. An incoming agent message the relay cannot check carries the tag **not checked**; one that is not confirmed carries **unconfirmed**. It is read-only and for pi agents of host sessions; other agents show "No conversation available for this agent". A prompt you typed in the terminal and one sent from the room look the same.
+- **Push tap:** a tap on the lead's alert opens the room of that session with the reply field focused (on a phone: the full-screen drawer on Conversation, with the message field focused). For a blocked or other agent the tap opens its drawer without focusing the message field. The tap sends nothing.
+- The agent's last message appears in the card and in the drawer, read by the same rules as in the dialog (see "The agent's last message" below).
+
 ## Good to know
 
 **Who can be answered**
 
 - **No Take control needed.** A reply does not take the control lease. It works from the read-only view and also while another browser or the herdr screen holds the pane. The page stays read-only.
-- **Only a waiting agent accepts a reply**: one that is `idle` or `done`. A `working` agent is refused (the text would be typed into the live turn). A `blocked` agent is refused (it waits for an approval in the terminal). A plain shell has nobody to reply to. The dialog says why and **Send** stays disabled.
+- **Who accepts a reply**: `idle` and `done` agents accept one. A **working pi agent** also accepts the message: pi queues it as its own steering message and reads it after its current step. A working agent of any other kind is refused (it could take the text as an answer to a prompt or dialog). A `blocked` agent is refused (it waits for an approval in the terminal). A plain shell has nobody to reply to. The dialog says why and **Send** stays disabled.
 - **herdr's own gate.** herdr accepts a prompt only when the agent is the foreground program of the pane. A program in front of the agent (vim, less, a password prompt), an agent that already exited and a plain shell are refused, and nothing is typed.
+
+**The agent's last message**
+
+- For a pi agent in a host session, the dialog shows the end of the agent's last spoken message above the quick replies, so you can see the question you are answering without leaving the dialog. It shows the last five lines (at most about 400 characters) with a label such as "Last message, 3 min ago". **Show all** opens the whole text (up to 4000 characters, the end of a longer message) in a box of its own; **Show less** closes it again.
+- The block appears only when there is something to show. It never delays the dialog: the text box and Send work at once, and when the message cannot be read (a Claude Code pane, a container session, no session file) nothing is shown and nothing says why.
+- It is read once when the dialog opens and **once more** when the agent turns idle or done while the dialog is open. It does not update while you type.
+- It shows the agent's last spoken message of the **current turn**. A turn with no text of its own shows nothing; if its last step was a tool call, the text written before it still shows. A note from another agent that arrives while the agent is idle does not hide the last message; a message that starts a new turn does.
 
 **The text**
 
@@ -60,7 +79,7 @@ This is the natural next step after a "Finished, waiting for you" push alert: no
 
 - 6 replies per minute per login, at least 1.5 seconds between two of them, 30 per minute over the whole server, and one at a time per browser connection.
 - **"Not confirmed"** means the request was written but no answer came back: the reply may have been delivered. It is never sent again by itself. The button reads **Send again**. Check the pane before you do.
-- Quick-reply chips are disabled while the agent takes no prompt (working or blocked), while a prompt is in flight and while an earlier reply is unconfirmed.
+- Quick-reply chips are disabled while the agent takes no prompt (blocked, or a working non-pi agent), while a prompt is in flight and while an earlier reply is unconfirmed.
 
 **The shortcut `r` in detail**
 

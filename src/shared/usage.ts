@@ -40,6 +40,17 @@ export type ClaudePollState = "ok" | "no_credentials" | "token_expired" | "unaut
 /** The shape of a Radius reading as the usage payload carries it (no tierModels: the payload is for display, the guard reads the file). */
 export type RadiusUsage = { state: "unconfigured" } | { state: "ok" | "stale"; checkedAt: number; periodEnd: number; allowance: number; used: number; overflow: boolean; available: number };
 
+/** [lc68] one subscription window; seconds = its length (identifies it, never the slot), epoch MILLISECONDS for resetsAt */
+export type OpenAiWindow = { seconds: number; usedPercent: number /* 0..100, clamped */; resetsAt: number /* epoch ms */ };
+/** [lc68] the reading as the usage payload carries it; `limitReached` only when the API said limit_reached or allowed:false */
+export type OpenAiUsage =
+  | { state: "unconfigured" }
+  | { state: "ok" | "stale"; checkedAt: number /* epoch ms */; windows: readonly OpenAiWindow[]; limitReached?: true; plan?: string };
+/** [lc68] the non-secret state of the OpenAI poller (the ClaudePollState words) */
+export type OpenAiPollState = "ok" | "no_credentials" | "token_expired" | "unauthorized" | "rate_limited" | "unavailable";
+/** [lc68] a reading is "stale" when older than this; ONE named constant for server and client */
+export const OPENAI_STALE_MS = 15 * 60_000; // three poll periods
+
 export interface Usage {
   ollama: OllamaUsage;
   claude: ClaudeUsage;
@@ -52,6 +63,10 @@ export interface Usage {
   claudePoll?: { state: ClaudePollState; checkedAt: number };
   /** [lc42] present when the Radius poll is on; `checkedAt` is epoch MILLISECONDS */
   radiusPoll?: { state: RadiusPollState; checkedAt: number };
+  /** [lc68] ABSENT while openaiAuthFile is unset; { state:"unconfigured" } until the first reading */
+  openai?: OpenAiUsage;
+  /** [lc68] like radiusPoll: present once the poller reported; `checkedAt` is epoch MILLISECONDS */
+  openaiPoll?: { state: OpenAiPollState; checkedAt: number };
 }
 
 // --- strict parsing helpers ---------------------------------------------------------------------
@@ -289,7 +304,7 @@ const RADIUS_MODEL_ID_RE = /^[!-~]+$/;
 const RADIUS_FILE_MAX_BYTES = 8 * 1024;
 
 /** an object from JSON: never an array, never an own `__proto__` key (JSON.parse makes those own keys) */
-const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+export const isPlainObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v) && !Object.hasOwn(v, "__proto__");
 
 /**

@@ -178,7 +178,7 @@ export async function makeCheckout(opts: CheckoutOpts = {}): Promise<Checkout> {
     },
     async startDaemon() {
       if (!useGit || !gitDaemonAvailable()) return false;
-      daemon = spawn("git", ["daemon", "--export-all", `--base-path=${root}`, "--listen=127.0.0.1", `--port=${port}`, "--reuseaddr", root], { stdio: "ignore", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, ...GIT_ENV } });
+      daemon = spawn("git", ["daemon", "--export-all", `--base-path=${root}`, "--listen=127.0.0.1", `--port=${port}`, "--reuseaddr", root], { stdio: "ignore", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, ...GIT_ENV }, detached: true }); // own process group: `git daemon` runs git-daemon as a child, cleanup() kills the group
       for (let i = 0; i < 100; i++) { if (await portOpen(port)) return true; await new Promise((r) => setTimeout(r, 50)); }
       return false;
     },
@@ -219,7 +219,7 @@ export async function makeCheckout(opts: CheckoutOpts = {}): Promise<Checkout> {
       });
     },
     cleanup() {
-      daemon?.kill("SIGKILL");
+      if (daemon?.pid !== undefined) { try { process.kill(-daemon.pid, "SIGKILL"); } catch { /* already gone */ } }
       for (const s of servers) s.close();
       rmSync(root, { recursive: true, force: true });
     },

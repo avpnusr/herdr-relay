@@ -23,7 +23,7 @@ const sessionsRoot = (): string => join(h.home, ".pi", "agent", "sessions");
 before(async () => {
   // a pushSubject: without it the notifier does not exist at all and no alert row (no marker) could ever be recorded.
   // "Right away" (alertDelay 0): the default 2 min delay would outlast the test.
-  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "teal", alertDelay: "0" }) });
+  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "dark", alertDelay: "0" }) });
   mkdirSync(OUT, { recursive: true });
   mkdirSync(sessionsRoot(), { recursive: true }); // an empty root: the walk is clean, the answer is not "incomplete"
 });
@@ -159,7 +159,7 @@ test("timeline (a): an empty root: the empty notice, a sidebar row without a cou
   await page.getByTestId("timeline-empty").waitFor({ state: "visible", timeout: 30_000 });
   assert.equal(await page.getByTestId("timeline-bar").count(), 0, "no bars without work");
   const row = (await page.getByTestId("timeline-open").innerText()).trim();
-  assert.equal(row, "Timeline", `the sidebar row shows "${row}"`);
+  assert.equal(row, "Activity", `the sidebar row shows "${row}"`); // [lc67 C2-T0] the row is "Activity" now
   assert.ok(!/\d/.test(row), "the sidebar row carries a count");
   assert.equal(await page.getByTestId("drawer-dot").count(), 0, "the drawer dot is gone");
   assert.equal(await page.getByTestId("activity-open").count(), 0, "the old activity row is gone");
@@ -182,11 +182,21 @@ test("timeline (b): the planted lanes, the bars, the handoff, the cancelled bar 
   const { page, problems } = await open();
   await openTimeline(page);
   await page.getByTestId("timeline-bar").first().waitFor({ timeout: 30_000 });
-  assert.deepEqual(await laneLabels(page), ["lead", "backend", "pi"], "the lane labels: the team group first, the plain lane last");
+  assert.equal(await page.locator('[data-testid="timeline-view"] h2').innerText(), "Activity", "the page title is the sidebar's word");
+  assert.deepEqual(await laneLabels(page), ["Milo Lead", "Kit Backend developer", "pi"], "the lane labels: persona name and role, the team group first, the plain lane last");
   assert.equal(await page.getByTestId("timeline-bar").count(), 3, "one bar per lane");
   assert.equal(await page.getByTestId("timeline-link").count(), 1, "the handoff has a connector");
   assert.equal(await page.locator('[data-testid="timeline-bar"].tl-bar-cancelled').count(), 1, "the aborted bar");
   assert.equal(await page.locator('[data-testid="timeline-bar"].tl-bar-delegated').count(), 1, "the delegated bar");
+
+  // [lc60] the first picture is fitted to the data and opens at now: the Now line and every bar lie inside the scroll area
+  assert.equal(await page.getByTestId("timeline-view").getAttribute("data-zoom"), "3", "minutes of data open at the 3 h floor, not at the 24 h default");
+  const box = (await page.getByTestId("timeline-scroll").boundingBox())!;
+  const inside = (b: { x: number; width: number } | null): boolean => b !== null && b.x >= box.x - 1 && b.x + b.width <= box.x + box.width + 1;
+  const nowBox = await page.getByTestId("timeline-now-line").boundingBox();
+  // the line is 2 px wide and sits at the very end of a "last 24 h" range: judge its centre, not a sub-pixel edge
+  assert.ok(nowBox !== null && inside({ x: nowBox.x + nowBox.width / 2, width: 0 }), `the Now line is not inside the visible chart (line ${JSON.stringify(nowBox)}, scroll ${JSON.stringify(box)})`);
+  for (const bar of await page.getByTestId("timeline-bar").all()) assert.ok(inside(await bar.boundingBox()), "a bar is outside the visible chart on open");
 
   // a tap on a bar opens the card (the lead's bar: two replies, 0.20 USD)
   await page.locator('[data-testid="timeline-bar"]').first().click();
@@ -233,8 +243,8 @@ test("timeline (c): the range chips switch, and only the wider range shows the o
   assert.ok(week.lanes.some((l) => l.group === "old"), "7 days must show the three-day-old work");
 
   const { page, problems } = await open();
-  await openTimeline(page);
-  await page.getByTestId("timeline-bar").first().waitFor({ timeout: 30_000 });
+  await page.goto(`${h.url}/#/timeline`); // not openTimeline(): right after midnight it picks 7 days, and this is about the default
+  await page.getByTestId("timeline-view").waitFor({ timeout: 20_000 });
   assert.equal(await page.getByTestId("timeline-range-today").getAttribute("aria-pressed"), "true", "today is the first range");
   assert.equal(await page.getByTestId("timeline-range-7d").getAttribute("aria-pressed"), "false", "the 7 days chip is not pressed");
 

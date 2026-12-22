@@ -2,7 +2,9 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when an agent needs you.
 
-![The pane grid: four panes of one tab, each with its agent state](../screenshots/grid-desktop.png)
+![The Team room, the home of a session: the request that needs you with its quick replies, the Team summary, and a card per agent with its face and state, between the sidebar and the Live collaboration panel](../screenshots/team-room-desktop.png)
+
+The app has one design, in light, dark and high contrast.
 
 > **Naming:** the project is called **herdr-relay**; the app, its systemd unit, its directories (`~/.config/herdr-webui`, `~/.local/share/herdr-webui`) and its
 > browser storage keys still carry the historical name **herdr-webui**. They are not renamed so existing installs keep working.
@@ -11,7 +13,9 @@
 
 herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user. It is built for working from machines that have no terminal, above all a phone.
 
-You see every session, every tab and every pane with the state of the agent in it (`working`, `blocked`, `done` or `idle`). You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
+A session opens on its [Team room](Team-room.md): a summary of how the team is doing, the request that needs you at the top, and a card per agent with its face, the logo of its model provider and its state (`working`, `blocked`, `done` or `idle`). Under **Terminals** you see every tab and every pane. You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
+
+The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, settings and ideas) and the usage rings. The sidebar lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
 
 ## The three promises
 
@@ -40,24 +44,25 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 
 **Everyday use**
 
-- [Sessions and the pane grid](Sessions-and-the-pane-grid.md): the session list, status dots, the grid, tabs, your own order, renaming a tab.
+- [Team room](Team-room.md): the home of a session: the team summary, the requests that need you (also the lead's questions with answer buttons), a card per agent with its face and state, live collaboration between the agents, and their conversations.
+- [Sessions and the pane grid](Sessions-and-the-pane-grid.md): the session list, status dots, the terminals page with its grid and tabs, your own order, renaming a tab.
 - [Terminals: reading, control and history](Terminals-fill-and-control.md): reading versus typing, Take control, fill mode, the History view.
-- [Replying to agents](Replying-to-agents.md): the Reply box, the `r` shortcut, quick replies, attaching a picture.
+- [Replying to agents](Replying-to-agents.md): the Reply box, the agent's last message, the `r` shortcut, quick replies, attaching a picture.
 - [New sessions and teams](New-sessions-and-teams.md): start, stop and delete a session, start a team.
-- [Ideas](Ideas.md): a shared list of ideas and tasks for each session.
-- [Worker queue](Worker-queue.md): the lead queues several briefs per worker; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck; a read-only queue page shows it in the browser.
+- [Ideas](Ideas.md): a shared list of ideas and tasks for each session, written in the browser or by the agents.
+- [Worker queue](Worker-queue.md): the `herdr-queue` command: the lead queues several briefs per worker and the server feeds the next one when the worker has acknowledged the last; assignments with titles, waits between agents and questions to you (`ask`) show up in the Team room; a read-only queue screen shows the queue in the browser.
 
 **Stay informed**
 
-- [Usage and quota](Usage-and-quota.md): the Claude and Ollama meters, the quota guard, usage alerts.
+- [Usage and quota](Usage-and-quota.md): the Claude, Ollama, Radius and OpenAI meters, the **Usage & budget** page, the quota guard, usage alerts.
 - [Diagnostics](Diagnostics.md): the Diagnostics tab - one verdict with reasons, the real machine numbers, and the four versions.
 - [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the activity log and the icon badge.
-- [Work timeline](Work-timeline.md): who of your agents worked when, the handoffs between them and the alerts, on one chart.
+- [Activity (work timeline)](Work-timeline.md): who of your agents worked when, the handoffs between them and the alerts, on one chart.
 - [Spend limits](Spend-limits.md): a monthly budget per herdr session; at the limit its agents pause and you get a push alert, until you continue.
 
 **Personalize**
 
-- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): colors, text size, pictures behind the terminals.
+- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): light, dark or high contrast (or the device's choice), text size, pictures behind the terminals.
 
 **Container sessions**
 
@@ -81,6 +86,10 @@ A group of tabs inside a session. herdr calls it a **workspace**: the sidebar sa
 ### Tab
 
 A page of a space. A tab shows one or more panes.
+
+### Team room
+
+The page a session opens on: the team summary, the request that needs you and a card per agent. The terminals are one tap away under **Terminals**.
 
 ### Pane
 

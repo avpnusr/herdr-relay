@@ -217,16 +217,17 @@ test("an error with ref timeline.get never reaches lastError or an open lifecycl
   dispose();
 });
 
-test("dispose stops everything; a second start replaces the first; logout clears snapshot, state and range", () => {
+test("dispose stops everything; [x2fix] starts are reference counted (a disposer twice counts once); logout clears snapshot, state and range", () => {
   const first = startTimeline();
   const second = startTimeline();
   first();
+  first();
   reply();
   mock.timers.tick(TIMELINE_POLL_MS);
-  assert.equal(asks(), 3, "the surviving loop still ticks");
+  assert.equal(asks(), 2, "the surviving user's loop still ticks");
   second();
   mock.timers.tick(TIMELINE_POLL_MS * 4);
-  assert.equal(asks(), 3);
+  assert.equal(asks(), 2);
   assert.equal(visListeners.size, 0);
   const d = startTimeline();
   setTimelineRange("30d");

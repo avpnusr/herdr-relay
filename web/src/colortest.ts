@@ -38,7 +38,7 @@ const NAMED = "white|black|red|green|blue|yellow|orange|purple|pink|brown|gray|g
 export function colorLiterals(text: string): string[] {
   const out: string[] = text.match(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/g) ?? [];
   for (const m of text.matchAll(/(?:^|[;{\s])(?:--[\w-]+|[a-z-]+)\s*:\s*([^;{}]*)/g)) {
-    const named = m[1].replace(/var\([^)]*\)/g, "").match(new RegExp(`\\b(?:${NAMED})\\b`, "gi"));
+    const named = m[1].replace(/(?:var|url)\([^)]*\)/g, "").match(new RegExp(`\\b(?:${NAMED})\\b`, "gi"));
     if (named) out.push(...named);
   }
   return out;

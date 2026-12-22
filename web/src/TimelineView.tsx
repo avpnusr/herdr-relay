@@ -1,5 +1,6 @@
 // The Work timeline page (#/timeline) [lc54]: one row per pi lane under its group, a bar per stretch of agent work, handoff links and alert marks, on a local-time axis.
 // All geometry comes from timelinelayout.ts and goes into SVG attributes (a style attribute would break the CSP); colours are css classes. Every name and model is a text node.
+import { PHONE_QUERY } from "./breakpoint.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { timelineRange, timelineSnapshot, timelineState, setTimelineRange, startTimeline } from "./timeline.ts";
 import { nowMs } from "./clock.ts";
@@ -7,24 +8,27 @@ import { trees } from "./store.ts";
 import {
   AXIS_H, barLabel, barRect, buildRows, chartWidth, fmtClock, GROUP_H, groupChoices, legendItems, linkPath, markX, nowX, pxPerMs, ROW_H, ticks, type Row,
 } from "./timelinelayout.ts";
-import { cardOf, defaultZoom, groupOptions, linkTouches, noticesOf, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom, type Notice } from "./timelineview.ts";
+import { cardOf, defaultZoom, fitZoom, groupOptions, linkTouches, noticesOf, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom, type Notice } from "./timelineview.ts";
+import { useMedia } from "./usemedia.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
+import { Avatar } from "./room/Avatar.tsx";
+import { personaFor } from "./room/personas.ts";
+import { roleLine } from "./room/rolelabel.ts";
+import type { Card } from "./room/roomview.ts";
 
-const NARROW = "(max-width: 719px)"; // the same breakpoint as the drawer in app.css
+const NARROW = PHONE_QUERY; // the drawer breakpoint (chrome.css)
 const FALLBACK_VIEWPORT = 800;
 
-function usePhone(): boolean {
-  const [on, setOn] = useState(() => typeof matchMedia === "function" && matchMedia(NARROW).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== "function") return;
-    const m = matchMedia(NARROW);
-    const h = () => setOn(m.matches);
-    h();
-    m.addEventListener("change", h);
-    return () => m.removeEventListener("change", h);
-  }, []);
-  return on;
+function laneCard(role: string): Card {
+  const persona = personaFor(role);
+  return { paneId: "", session: "", persona, role, label: persona.name, state: "idle", cs: { variant: "idle", line: "available", bucket: "idle" } };
+}
+
+function laneLabel(role: string): { card: Card; name: string; role?: string } {
+  const card = laneCard(role);
+  const line = roleLine(card.label, role);
+  return line === undefined ? { card, name: card.label } : { card, name: card.label, role: line };
 }
 
 const NOTICE_TEXT: Record<Notice, { id: string; text: string }> = {
@@ -41,13 +45,14 @@ export function TimelineView() {
   const state = useSignal(timelineState);
   const range = useSignal(timelineRange);
   const treeMap = useSignal(trees);
-  const phone = usePhone();
+  const phone = useMedia(NARROW);
   const [now] = useNow(30_000); // the Now marker moves with the clock, not with the polling
   const [zoom, setZoom] = useState(() => defaultZoom(timelineRange.get()));
   const [groupVal, setGroupVal] = useState("all");
   const [sel, setSel] = useState<{ lane: number; s: number } | undefined>();
   const [vw, setVw] = useState(FALLBACK_VIEWPORT);
   const scroller = useRef<HTMLDivElement>(null);
+  const refit = useRef(false);
 
   useEffect(() => startTimeline(), []); // asks at once, loops while visible, the disposer stops it
 
@@ -82,10 +87,15 @@ export function TimelineView() {
   };
   const rangeKey = snap?.range;
   useEffect(() => { // a new range (or the first picture) opens at "now"
-    setZoom(defaultZoom(timelineRange.get()));
+    const z = fitZoom(timelineRange.get(), timelineSnapshot.get()?.answer, nowMs());
+    refit.current = z !== zoom;
+    setZoom(z);
     setSel(undefined);
   }, [rangeKey]);
   useEffect(() => { jumpToNow(); }, [rangeKey, answer !== undefined]);
+  useEffect(() => { // the fitted zoom changes the chart width, so "now" is only reachable after that render
+    if (refit.current) { refit.current = false; jumpToNow(); }
+  }, [zoom]);
 
   const selLane = sel === undefined || answer === undefined ? undefined : answer.lanes[sel.lane];
   const selBar = selLane?.bars.find((b) => b.s === sel?.s);
@@ -95,9 +105,9 @@ export function TimelineView() {
   const notices = noticesOf(answer, state);
 
   return (
-    <div class="main-area timeline-view" data-testid="timeline-view">
+    <div class="main-area timeline-view" data-testid="timeline-view" data-zoom={zoom}>
       <div class="tl-head">
-        <h2>Timeline</h2>
+        <h2>Activity</h2>
         <div class="tl-ranges" role="group" aria-label="Range">
           {rangeChips.map((c) => (
             <button key={c.range} type="button" data-testid={`timeline-range-${c.range}`} aria-pressed={range === c.range} onClick={() => setTimelineRange(c.range)}>{c.text}</button>
@@ -123,9 +133,11 @@ export function TimelineView() {
         <div class="tl-body">
           <div class="tl-labels" data-testid="timeline-labels">
             <div class="tl-label-axis" />
-            {rows.map((r) => r.kind === "group"
-              ? <div key={`g${r.y}`} class="tl-label tl-label-group">{r.group}{r.plain ? " (plain)" : ""}</div>
-              : <div key={`l${r.lane}`} class="tl-label tl-label-lane" data-testid="timeline-lane">{answer.lanes[r.lane]?.role}</div>)}
+            {rows.map((r) => {
+              if (r.kind === "group") return <div key={`g${r.y}`} class="tl-label tl-label-group">{r.group}{r.plain ? " (plain)" : ""}</div>;
+              const l = laneLabel(answer.lanes[r.lane]?.role ?? "");
+              return <div key={`l${r.lane}`} class="tl-label tl-label-lane" data-testid="timeline-lane"><span class="tl-lane-av" aria-hidden="true"><Avatar card={l.card} size={24} /></span><span class="tl-lane-name"><span class="tl-lane-person">{l.name}</span>{l.role !== undefined && <> <span class="tl-lane-role">{l.role}</span></>}</span></div>;
+            })}
           </div>
           <div class="tl-scroll" ref={scroller} data-testid="timeline-scroll">
             <svg class="tl-svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label="Agent work timeline">

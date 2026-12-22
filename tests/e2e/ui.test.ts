@@ -1,6 +1,7 @@
 // E2E for the workspace UI.
 // DRAFTS: red until the UI of Tasks 5-8 lands. They use the data-testids of the plan: session-row (data-session, data-state), space-row,
-// agent-row (data-pane), tab (data-tab, aria-selected), status-bar, drawer-toggle, and data-pane on `.cell`. Everything else is
+// tab (data-tab, aria-selected), top-bar, drawer-toggle, and data-pane on `.cell`. [lc67] the sidebar has no agent rows any more: the zoom is in the pane's menu
+// and the phone's pane switcher has the chips. Everything else is
 // matched by accessible names (zoom, "Take control", "Go live", "back to tab layout") or the classes of the plan (.grid, .cell, .cell-head, .pane-switcher).
 // Only throwaway herdr sessions are used; openPage() drops any term.open for another session (the app also lists the user's real ones).
 import { test, before, after, afterEach } from "node:test";
@@ -48,7 +49,7 @@ const fixtureTab = async (page: Page, t: Throwaway, f: Fixture, expectCells = f.
     await waitUntil(`${expectCells} cells`, async () => (await cells(page).count()) === expectCells, 15_000);
   } catch (err) {
     // diagnosis for a flaky "tab not there yet" (the tree may not know the new tab for a moment): what did the page resolve to?
-    const info = { hash: decodeURIComponent(await hashOf(page)), cells: await cells(page).count(), tabs: await page.getByTestId("tab").allInnerTexts(), status: await page.getByTestId("status-bar").innerText().catch(() => "") };
+    const info = { hash: decodeURIComponent(await hashOf(page)), cells: await cells(page).count(), tabs: await page.getByTestId("tab").allInnerTexts(), top: await page.getByTestId("top-bar").innerText().catch(() => "") };
     throw new Error(`${(err as Error).message}: ${JSON.stringify(info)} (expected tab ${f.tab} of ${t.name})`);
   }
 };
@@ -87,18 +88,20 @@ test("single-pane tab shows one full-size framed cell with ONE title bar (size c
   assert.ok(cell.w / area.w > 0.9 && cell.h / area.h > 0.8, `the cell is ${(100 * cell.w / area.w).toFixed(0)}% x ${(100 * cell.h / area.h).toFixed(0)}% of the main area`);
 });
 
-test("clicking an agent row zooms that exact pane and back restores the grid", async () => {
+test("the pane menu's zoom shows that exact pane and back restores the grid", async () => {
   const f = await h.session.splitFixture();
   reportAgent(h.session, f.panes[1], "claude", "working");
   reportAgent(h.session, f.panes[2], "pi", "blocked");
   const { page } = await open();
   await fixtureTab(page, h.session, f);
-  const row = page.locator(`[data-testid="agent-row"][data-pane="${f.panes[2]}"]`);
-  await row.waitFor();
-  await row.click();
-  await waitUntil("the zoom route", async () => decodeURIComponent(await hashOf(page)).endsWith(`/t/${f.tab}/p/${f.panes[2]}`), 10_000);
+  // [lc67] the sidebar has no agent rows any more: the zoom is in the pane's own menu
+  const target = f.panes[2];
+  const cell = paneEl(page, target);
+  await openPaneMenu(cell);
+  await cell.getByRole("button", { name: /zoom/i }).click();
+  await waitUntil("the zoom route", async () => decodeURIComponent(await hashOf(page)).endsWith(`/t/${f.tab}/p/${target}`), 10_000);
   await waitUntil("only the zoomed pane", async () => (await main(page).locator("[data-pane]").count()) === 1, 10_000);
-  assert.equal(await main(page).locator(`[data-pane="${f.panes[2]}"]`).count(), 1, "the zoomed pane is exactly the clicked agent's pane");
+  assert.equal(await main(page).locator(`[data-pane="${target}"]`).count(), 1, "the zoomed pane is exactly the zoomed agent's pane");
   await openPaneMenu(main(page).locator("[data-pane]").first());
   await page.getByRole("button", { name: /back to tab layout/i }).click();
   await waitUntil("the grid again", async () => (await cells(page).count()) === 4, 10_000);
@@ -137,7 +140,7 @@ test("a 5-pane tab shows 4 live cells and a placeholder; Go live works and never
   try {
   await fixtureTab(page, h.session, f, 5);
   await waitUntil("four live streams", () => new Set(openPaneIds(log)).size === 4, 15_000);
-  await page.getByTestId("status-bar").getByText("4/4").waitFor();
+  // [lc67] DELETED: the status bar's "streams 4/4" counter. The bottom status bar is gone and the top bar has no stream count; the wait above (the ws log) proves the same thing.
   const goLive = main(page).getByRole("button", { name: "Go live" });
   await waitUntil("exactly one placeholder with a Go live button", async () => (await goLive.count()) === 1, 10_000);
 
@@ -168,7 +171,7 @@ test("a 5-pane tab shows 4 live cells and a placeholder; Go live works and never
     console.log("DIAG", JSON.stringify({
       message: (err as Error).message.split("\n")[0],
       cells: await cells(page).count().catch(() => -1), placeholders: await main(page).getByRole("button", { name: "Go live" }).count().catch(() => -1),
-      status: await page.getByTestId("status-bar").innerText().catch(() => ""), controlledCells: ctl,
+      top: await page.getByTestId("top-bar").innerText().catch(() => ""), controlledCells: ctl,
       sent: log.sent.filter((m) => String(m.t).startsWith("term.")).map((m) => `${m.t}:${m.sid}${m.pane ? `:${m.pane}` : ""}`),
       errors: log.received.filter((m) => m.t === "error"), children: termChildren(h.session.name).length,
       problems,
@@ -244,7 +247,8 @@ test("phone width (390x800) shows one pane and a pane switcher", async () => {
   await waitUntil("one pane", async () => (await main(page).locator("[data-pane]:visible").count()) === 1, 15_000);
   const switcher = page.locator(".pane-switcher");
   await switcher.waitFor();
-  assert.ok((await switcher.getByRole("button").count()) + (await switcher.getByRole("link").count()) >= 4, "a chip per pane");
+  // the chips arrive with the tree: wait for them instead of counting them once
+  await waitUntil("a chip per pane", async () => (await switcher.getByRole("button").count()) + (await switcher.getByRole("link").count()) >= 4, 15_000);
   assert.equal(await page.getByTestId("session-row").first().isVisible(), false, "the sidebar is a closed drawer on a phone");
   const shown = await main(page).locator("[data-pane]:visible").first().getAttribute("data-pane");
   await switcher.getByText(/.+/).nth(1).click();
@@ -255,21 +259,21 @@ test("phone width (390x800) shows one pane and a pane switcher", async () => {
   await page.getByTestId("session-row").first().waitFor({ state: "visible" });
 });
 
-test("#/ redirects once to the focused tab", async () => {
+test("#/s/<s>/terminals redirects once to the focused tab", async () => {
   const t = await h.newSession();
   const { page } = await open();
   await page.goto("about:blank");
-  await page.goto(`${h.url}/#/s/${encodeURIComponent(t.name)}`);
+  await page.goto(`${h.url}/#/s/${encodeURIComponent(t.name)}/terminals`);
   await waitUntil("the tab route", async () => decodeURIComponent(await hashOf(page)) === `#/s/${t.name}/t/${t.tab}`, 15_000);
   assert.equal(await page.evaluate(() => history.length), 2, "location.replace: the redirect added no history entry");
   await sleep(6000); // a later tree push (5 s re-read) must not redirect again
   assert.equal(decodeURIComponent(await hashOf(page)), `#/s/${t.name}/t/${t.tab}`);
   assert.equal(await page.evaluate(() => history.length), 2);
 
-  // the root route resolves to some running session's focused tab (the first one, which may be the user's: openPage blocks streams on it)
+  // the root route resolves to the room of the first running session (maybe the user's: openPage blocks streams on it)
   const other = await open();
   await other.page.goto(`${h.url}/#/`);
-  await waitUntil("a tab route", async () => /^#\/s\/[^/]+\/t\/w[0-9A-Z]+(:|%3A)t[0-9A-Z]+$/.test(await hashOf(other.page)), 15_000);
+  await waitUntil("a room route", async () => /^#\/s\/[^/]+\/room$/.test(await hashOf(other.page)), 15_000);
   assert.deepEqual(other.blocked.filter((s) => s.startsWith(PREFIX)), [], "no throwaway stream was blocked");
 });
 
@@ -358,7 +362,7 @@ test("desktop: herdr moving its pane focus does not change the focused cell or t
   assert.equal(await cells(page).count(), 4);
 });
 
-test("phone: clicking an agent row of another pane in the current tab shows that pane", async () => {
+test("phone: the pane switcher shows another pane of the current tab", async () => {
   const t = await h.newSession();
   const f = await t.splitFixture();
   t.herdr("tab", "focus", f.tab);
@@ -367,14 +371,14 @@ test("phone: clicking an agent row of another pane in the current tab shows that
   const { page, log } = await open(PHONE);
   await waitTabKnown(h, t.name, f.tab);
   await page.goto(tabUrl(h, t, f.tab));
-  await page.getByTestId("drawer-toggle").waitFor();
   const visible = main(page).locator("[data-pane]:visible");
   await waitUntil("one pane", async () => (await visible.count()) === 1, 15_000);
   const first = (await visible.first().getAttribute("data-pane"))!;
   const wanted = f.panes[2];
   assert.notEqual(first, wanted, "the test needs another pane than the one shown first");
-  await page.getByTestId("drawer-toggle").click();
-  await page.locator(`[data-testid="agent-row"][data-pane="${wanted}"]`).click();
+  // [lc67] the sidebar has no agent rows any more: the phone's switcher has the chips
+  await page.locator(`[data-testid="pane-chip"][data-pane="${wanted}"]`).waitFor({ timeout: 20_000 });
+  await page.locator(`[data-testid="pane-chip"][data-pane="${wanted}"]`).click();
   await waitUntil(`the shown pane to become ${wanted}`, async () => (await visible.count()) === 1 && (await visible.first().getAttribute("data-pane")) === wanted, 10_000);
   await waitUntil("its stream", () => opened(log).some((o) => o.pane === wanted), 10_000);
   assert.equal(await page.locator(`[data-testid="pane-chip"][data-pane="${wanted}"]`).getAttribute("aria-pressed"), "true", "its chip is the active one");

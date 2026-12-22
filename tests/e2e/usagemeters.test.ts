@@ -1,4 +1,4 @@
-// E2E for the status-bar usage chips (lc52 Task 6): the order (worst level first), the CSS-only overflow and the `+N` chip.
+// E2E for the usage rings of the top bar (lc76-1c; they replace the lc52 chips): meter order, popover, the phone and the way to the Usage & budget page.
 // The readings are faked in the browser: the server's `usage` frames are rewritten on their way to the page (the mechanism of scripts/shoot-docs.mts), so no real usage file is read or written.
 // A page route replaces the harness's context route, so the guard rule (a term.open for a session that is not this run's throwaway is dropped) is repeated here.
 import { test, before, after, afterEach } from "node:test";
@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
-import { PREFIX, cspViolations, noFill, openPage, rawClient, sleep, startHarness, tabUrl, waitUntil, type E2EPage, type Harness, type RawClient } from "./harness.ts";
+import { PREFIX, cspViolations, noFill, openPage, openSettingsTab, rawClient, sleep, startHarness, tabUrl, waitUntil, type E2EPage, type Harness, type RawClient } from "./harness.ts";
 
 const THROWAWAY = new RegExp(`^${PREFIX}[A-Za-z0-9]+$`); // the harness's guard rule: only this run's throwaway sessions may be opened
 const IDS = ["usage-claude", "usage-ollama", "usage-radius"] as const;
@@ -68,14 +68,14 @@ const open = async (size: { width: number; height: number }): Promise<E2EPage> =
   p.page.setDefaultTimeout(15_000);
   await fakeUsage(p.page);
   await p.page.goto(noFill(tabUrl(h, h.session, h.session.tab)));
-  await p.page.getByTestId("status-bar").waitFor({ timeout: 20_000 });
+  await p.page.getByTestId("top-bar").waitFor({ timeout: 20_000 }); // [lc67] the status bar is gone: the usage rings live in the top bar
   await p.page.getByTestId("usage-radius").waitFor({ state: "attached", timeout: 20_000 }); // the faked readings arrived
   return p;
 };
 
-/** The meter chips that are on screen (the CSS hides the rest), in DOM order. */
-const visibleChips = (page: Page): Promise<string[]> =>
-  page.evaluate(() => Array.from(document.querySelectorAll(".meter-chips > .usage-chip")).filter((el) => el.getBoundingClientRect().width > 0).map((el) => el.getAttribute("data-testid") ?? ""));
+/** The usage rings that are on screen (a narrow phone may hide them for one ring), in DOM order. */
+const visibleRings = (page: Page): Promise<string[]> =>
+  page.evaluate(() => Array.from(document.querySelectorAll(".rings > .ring-w")).filter((el) => el.getBoundingClientRect().width > 0).map((el) => el.getAttribute("data-testid") ?? ""));
 
 const stamps: number[] = [];
 async function putPace(): Promise<void> { // one put per 700 ms (the server's budget)
@@ -89,51 +89,59 @@ async function putPace(): Promise<void> { // one put per 700 ms (the server's bu
 }
 const put = async (key: string, value: unknown): Promise<void> => { await putPace(); ctl.send({ t: "settings.put", key, value }); };
 
-/** The settings panel, opened at the Quota tab (the meter chips ask for it). */
-const quotaPanel = async (page: Page) => {
-  const panel = page.getByTestId("settings-panel");
-  await panel.waitFor({ state: "visible", timeout: 20_000 });
-  await waitUntil("the Quota tab", async () => (await page.getByTestId("settings-tab-quota").getAttribute("aria-selected")) === "true", 10_000);
-  return panel;
+/** The Usage & budget page (#/usage): the meters live here now [lc67 C2-T1b], not in the Settings panel. */
+const usagePage = async (page: Page) => {
+  const p = page.getByTestId("usage-page");
+  await p.waitFor({ state: "visible", timeout: 20_000 });
+  return p;
 };
 
-// ---- a: a wide status bar ---------------------------------------------------------------------------------------------------------------
+/** The route of the usage page (the entry points are anchors to it). */
+const onUsageRoute = (page: Page): Promise<boolean> => page.evaluate(() => location.hash === "#/usage");
 
-test("usage meters (a): a wide status bar shows the three chips, the worst level first, and no +N chip", async () => {
+// ---- a: a wide top bar ---------------------------------------------------------------------------------------------------------------
+
+test("usage meters (a): the top bar shows the three rings; a ring's popover has every window and why it is near the limit, and Escape closes it", async () => {
   const { page, problems } = await open({ width: 1280, height: 800 });
-  for (const id of IDS) assert.equal(await page.getByTestId(id).isVisible(), true, `${id} is on screen`);
-  assert.equal(await page.getByTestId("usage-more-phone").isVisible(), false, "the phone +N chip is hidden on a wide screen");
-  assert.equal(await page.getByTestId("usage-more-wide").count(), 0, "three meters fit: no wide +N chip");
-  const order = await page.evaluate(() => Array.from(document.querySelectorAll(".meter-chips > .usage-chip")).map((el) => el.getAttribute("data-testid")));
-  assert.deepEqual(order, ["usage-ollama", "usage-claude", "usage-radius"], "the crit meter (97 % used) comes first");
+  assert.deepEqual(await visibleRings(page), [...IDS], "three rings in meter order");
+  const ollama = page.getByTestId("usage-ollama");
+  assert.equal(await ollama.getAttribute("data-level"), "crit", "97 % of the session is used");
+  assert.match(await ollama.locator(".ui-pop-btn").innerText(), /97%\s*5h/, "the ring shows the percent and the window");
+  const hash = await page.evaluate(() => location.hash);
+  await ollama.locator(".ui-pop-btn").click();
+  const pop = ollama.getByTestId("usage-pop");
+  await pop.waitFor({ state: "visible" });
+  const text = await pop.innerText();
+  assert.match(text, /almost used up/, "the near-limit explanation");
+  assert.match(text, /Session/);
+  assert.match(text, /Week/);
+  await page.keyboard.press("Escape");
+  await pop.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => location.hash), hash, "Escape closed the popover only");
   assert.deepEqual(await cspViolations(page), [], "no CSP violation");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
 });
 
 // ---- b: a phone -------------------------------------------------------------------------------------------------------------------------
 
-test("usage meters (b): a phone shows two chips and a +1 chip, the third meter is hidden", async () => {
+test("usage meters (b): a phone shows the three rings without texts, and the navigation stays", async () => {
   const { page, problems } = await open({ width: 390, height: 844 });
-  assert.deepEqual(await visibleChips(page), ["usage-ollama", "usage-claude"], "the two worst chips fit");
-  assert.equal(await page.getByTestId("usage-radius").count(), 1, "the third chip is in the DOM");
-  assert.equal(await page.getByTestId("usage-radius").isVisible(), false, "the third chip is hidden");
-  const more = page.getByTestId("usage-more-phone");
-  assert.equal(await more.isVisible(), true, "the +N chip shows");
-  assert.equal(await more.innerText(), "+1", "one meter does not fit");
-  assert.equal(await page.getByTestId("usage-more-wide").isVisible(), false, "the wide +N chip is hidden on a phone");
+  assert.deepEqual(await visibleRings(page), [...IDS], "three rings fit at 390 px");
+  assert.equal(await page.locator(".top-usage .ring-txt:visible").count(), 0, "no text beside the rings");
+  assert.equal(await page.locator(".top-usage .ring-one").isVisible(), false, "no single ring while all fit");
+  for (const id of ["top-session", "palette-open"]) assert.equal(await page.getByTestId(id).isVisible(), true, `${id} is on screen`);
   assert.deepEqual(await cspViolations(page), [], "no CSP violation");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
 });
 
-// ---- c: the alert chip takes no meter slot -----------------------------------------------------------------------------------------------
+// ---- c: the alert chip takes no ring -----------------------------------------------------------------------------------------------
 
-test("usage meters (c): with the alert chip a phone still shows two meter chips", async () => {
+test("usage meters (c): with the alert chip all three rings are still there", async () => {
   await put("snooze", { until: Date.now() + 3600_000 });
   try {
-    const { page, problems } = await open({ width: 390, height: 844 });
+    const { page, problems } = await open({ width: 1280, height: 800 });
     await page.getByTestId("alert-chip").waitFor({ state: "visible", timeout: 20_000 });
-    assert.deepEqual(await visibleChips(page), ["usage-ollama", "usage-claude"], "the alert chip takes no meter slot");
-    assert.equal(await page.getByTestId("usage-more-phone").innerText(), "+1", "one meter does not fit");
+    assert.deepEqual(await visibleRings(page), [...IDS], "the alert chip takes no ring's place");
     assert.deepEqual(await cspViolations(page), [], "no CSP violation");
     assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
   } finally {
@@ -141,27 +149,59 @@ test("usage meters (c): with the alert chip a phone still shows two meter chips"
   }
 });
 
-// ---- d: the +N chip opens the Quota tab ---------------------------------------------------------------------------------------------------
+// ---- d: the drawer's entry point opens the Usage & budget page -----------------------------------------------------------------------
 
-test("usage meters (d): a tap on the +N chip opens the Settings panel at the Quota tab", async () => {
+test("usage meters (d): the drawer's 'Usage & budget' opens the Usage & budget page", async () => {
   const { page, problems } = await open({ width: 390, height: 844 });
-  await page.getByTestId("usage-more-phone").click();
-  const panel = await quotaPanel(page);
-  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) await panel.getByTestId(id).waitFor({ state: "visible", timeout: 20_000 });
+  // [lc67 C2-T1c] the readouts left the Settings panel: the drawer's "Usage & budget" is an anchor to the page #/usage
+  await page.getByTestId("drawer-toggle").click();
+  await page.getByTestId("sidebar").waitFor({ state: "visible" });
+  await page.getByTestId("side-usage").click();
+  await waitUntil("the usage route", () => onUsageRoute(page), 15_000);
+  const p = await usagePage(page);
+  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) await p.getByTestId(id).waitFor({ state: "visible", timeout: 20_000 });
   assert.deepEqual(await cspViolations(page), [], "no CSP violation");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
 });
 
 // ---- e: the pace footnote ------------------------------------------------------------------------------
 
-test("usage meters (e): the pace footnote is in the Claude, Ollama and Radius panels (each has a window length and a future reset)", async () => {
+test("usage meters (e): the pace footnote is on the Usage & budget page (each has a window length and a future reset)", async () => {
   const { page, problems } = await open({ width: 1280, height: 800 });
-  await page.getByTestId("usage-claude").click();
-  const panel = await quotaPanel(page);
-  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) await panel.getByTestId(id).waitFor({ state: "visible", timeout: 20_000 });
-  assert.match(await panel.getByTestId("usage-panel-claude").innerText(), new RegExp(NOTE), "Claude has a window length and a future reset");
-  assert.match(await panel.getByTestId("usage-panel-ollama").innerText(), new RegExp(NOTE), "Ollama has a window length and a future reset");
-  assert.match(await panel.getByTestId("usage-panel-radius").innerText(), new RegExp(NOTE), "Radius: a fixed 31-day period, the reset is 10 days ahead");
+  // [lc76-1c] a ring opens a popover; its link leads to the page and closes it
+  await page.getByTestId("usage-claude").locator(".ui-pop-btn").click();
+  const pop = page.getByTestId("usage-claude").getByTestId("usage-pop");
+  await pop.getByRole("link", { name: /View usage/ }).click();
+  await pop.waitFor({ state: "hidden" });
+  await waitUntil("the usage route", () => onUsageRoute(page), 15_000);
+  const p = await usagePage(page);
+  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) await p.getByTestId(id).waitFor({ state: "visible", timeout: 20_000 });
+  assert.match(await p.getByTestId("usage-panel-claude").innerText(), new RegExp(NOTE), "Claude has a window length and a future reset");
+  assert.match(await p.getByTestId("usage-panel-ollama").innerText(), new RegExp(NOTE), "Ollama has a window length and a future reset");
+  assert.match(await p.getByTestId("usage-panel-radius").innerText(), new RegExp(NOTE), "Radius: a fixed 31-day period, the reset is 10 days ahead");
+  assert.deepEqual(await cspViolations(page), [], "no CSP violation");
+  assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
+});
+
+// ---- f: the Settings link closes the panel and lands on the page ----------------------------------------------------------------------
+
+test("usage meters (f): the Settings link closes the panel and lands on #/usage; Back from there finds no empty panel", async () => {
+  const { page, problems } = await open({ width: 1280, height: 800 });
+  await page.getByTestId("settings-open").click();
+  await page.getByTestId("settings-panel").waitFor({ state: "visible" });
+  await openSettingsTab(page, "quota");
+  const link = page.getByTestId("settings-usage-link");
+  await link.waitFor({ state: "visible", timeout: 20_000 });
+  await link.click();
+  await waitUntil("the usage route", () => onUsageRoute(page), 15_000);
+  await usagePage(page);
+  assert.equal(await page.getByTestId("settings-panel").count(), 0, "the panel is closed");
+  // Back: the link popped the panel's marker entry first, so Back lands on the page before the panel and not on an empty marker
+  await page.goBack();
+  await waitUntil("the page before the usage page", async () => !(await onUsageRoute(page)), 15_000);
+  assert.equal(await page.getByTestId("settings-panel").count(), 0, "no empty panel after Back");
+  const st = await page.evaluate(() => history.state as { hwSettings?: unknown } | null);
+  assert.ok(st?.hwSettings !== true, "no panel marker left in the history");
   assert.deepEqual(await cspViolations(page), [], "no CSP violation");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
 });

@@ -410,7 +410,7 @@ test("[review 2] a STARTED core install verifies: the served assets match -> exi
   const fetchFn: typeof fetch = async (u: string | URL | Request): Promise<Response> => {
     const name = String((u instanceof Request ? u.url : String(u)).split("/").pop() ?? "");
     if (name.endsWith(".js")) return new Response("JS-BYTES", { status: 200 });
-    return new Response('<html data-palette="teal"><script type="module" src="/assets/index-hwrun.js"></script></html>', { status: 200 });
+    return new Response('<html data-palette="dark"><script type="module" src="/assets/index-hwrun.js"></script></html>', { status: 200 });
   };
   const code = await main(["install", "--yes", "--features", "core"], realDeps({ home, configDir, dataDir, repo, fetch: fetchFn }, io));
   assert.equal(code, 0, `install + verify ok (got ${code}; out tail: ${io.out.join(" | ").slice(-400)}; err: ${io.err.join(" | ").slice(0, 200)})`);

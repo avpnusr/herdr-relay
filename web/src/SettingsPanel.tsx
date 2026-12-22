@@ -1,17 +1,13 @@
 // The settings panel: a fixed overlay over the current view (a side panel on a desktop, a full-screen sheet on a phone), rendered OUTSIDE .shell, which is
 // inert while the panel is open. It is not a route; terminals, streams and control leases underneath stay as they are. A list of settings, so a later
 // setting is one more row. A palette choice applies at once (optimistic) and is saved on the server; the status line says "Saved" or why not.
-import { Fragment } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ALERT_DELAY_IDS, PALETTE_IDS, PALETTES, type AlertDelayId, type PaletteId } from "../../src/shared/settings.ts";
-import { closePanel, handlePanelKey, takePanelSection } from "./panelstate.ts";
+import { usageHref } from "./route.ts";
+import { closePanel, closePanelThen, handlePanelKey, takePanelSection } from "./panelstate.ts";
 import { alertDelay, palette, setAlertDelay, setPalette, settingsStatus } from "./settingsstore.ts";
 import { push } from "./pushstore.ts";
 import { delayLabel, pushRowView } from "./pushview.ts";
-import { usage } from "./store.ts";
-import { localTime, type Row } from "./usageformat.ts";
-import { metersOf } from "./meteradapters.ts";
-import { meterRows } from "./meters.ts";
 import { setTermText, setUiText, TERM_TEXT_IDS, termText, UI_TEXT_IDS, uiText } from "./textsize.ts";
 import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
@@ -20,12 +16,9 @@ import { DiagnosticsTab } from "./DiagnosticsTab.tsx";
 import { QuickRepliesEditor } from "./QuickRepliesEditor.tsx";
 import { flushQuick } from "./quickreplies.ts";
 import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
-import { QuotaGuardControl, QuotaSummaryLine } from "./QuotaGuardControl.tsx";
+import { QuotaGuardControl } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
-import { TodayUsageControl } from "./TodayUsage.tsx";
-import { BudgetLimitsControl } from "./BudgetLimits.tsx";
 import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
-import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
 const STEP: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
@@ -68,49 +61,13 @@ function PaletteControl() {
   );
 }
 
-/** SPIKE (throwaway): one usage bar, a <progress> coloured by its level class (no style attribute), with the reset time and, for Claude, the raw reading. */
-function UsageBar({ row }: { row: Row }) {
+/** The Quota tab's one-line link to the page that now holds the readouts. The panel is a history marker, not a route: close it (history pop) FIRST, then set the hash, or Back would land on an empty marker. */
+function UsagePageLink() {
   return (
-    <div class="usage-row">
-      <div class="usage-row-head"><span>{row.label}</span><span class={`usage-text level-${row.level}`}>{row.text}</span></div>
-      <div class="usage-bar">
-        <progress class={`usage-progress level-${row.level}`} max={100} value={row.percent} aria-label={`${row.label}: ${row.text}`} />
-        {row.tick !== undefined && <progress class="usage-tick" max={1} value={row.tick} aria-hidden="true" />}
-      </div>
-      {row.pace && <p class="usage-small">{row.pace}</p>}
-      {(row.reset || row.raw !== undefined) && (
-        <p class="usage-small">{row.reset}{row.resetAtMs !== undefined ? ` (${localTime(row.resetAtMs)})` : ""}{row.raw !== undefined ? ` · raw ${row.raw}` : ""}</p>
-      )}
-    </div>
-  );
-}
-
-/** The meters with a quota-failover summary line (the guard knows these three sources only); a generated meter has none. */
-const LEGACY = ["claude", "ollama", "radius"] as const;
-const isLegacy = (id: string): id is typeof LEGACY[number] => (LEGACY as readonly string[]).includes(id);
-
-/** The Usage readouts, one block per meter from metersOf(): rows, tick footnote, the adapter's lines, the guard summary, the status note. */
-function MetersControl() {
-  const u = useSignal(usage);
-  const [now] = useNow(30_000); // the same clock as the status bar chips: a countdown, an "as of" and a reset flip while the panel stays open
-  return (
-    <>
-      {metersOf(u, now).map((m) => {
-        const rows = meterRows(m, now);
-        return (
-          <Fragment key={m.id}>
-            <h5 class="usage-meter-title">{m.title}</h5>
-            <div class="usage-block" data-testid={`usage-panel-${m.id}`}>
-              {rows.map((r) => <UsageBar key={r.label} row={r} />)}
-              {rows.some((r) => r.tick !== undefined) && <p class="usage-small">tick = time elapsed in the window</p>}
-              {m.lines?.map((l) => <p key={l} class="usage-small">{l}</p>)}
-              {isLegacy(m.id) && <QuotaSummaryLine source={m.id} />}
-              {m.note && <p class="usage-note">{m.note}</p>}
-            </div>
-          </Fragment>
-        );
-      })}
-    </>
+    <p class="usage-link-row">
+      <a class="usage-page-link" data-testid="settings-usage-link" href={usageHref()} onClick={(e) => { e.preventDefault(); closePanelThen(() => { location.hash = usageHref(); }); }}>Usage &amp; budget</a>
+      <span class="usage-small"> shows the quotas, today's spend and the monthly limits.</span>
+    </p>
   );
 }
 
@@ -188,7 +145,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
-  { id: "usage", title: "Usage", rows: [{ id: "meters", title: "Quotas", Control: MetersControl }, { id: "today", title: "Today by session", Control: TodayUsageControl }, { id: "budgets", title: "Monthly limits", Control: BudgetLimitsControl }] },
+  { id: "usage", title: "Usage", rows: [{ id: "page", title: "Quotas, today and limits", Control: UsagePageLink }] }, // the guard and the alert rows join this tab through ROW_TAB (settingstabs.ts)
   { id: "diagnostics", title: "Diagnostics", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 

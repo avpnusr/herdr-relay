@@ -21,7 +21,7 @@ import type { BrowserContext, Page } from "playwright-core";
 import type { Backgrounds } from "../../src/shared/background.ts";
 import { jpeg } from "../../src/server/jpegfixture.ts";
 import {
-  cspViolations, guardStreams, noFill, openPage, ptySize, rawClient, sleep, startHarness, tabUrl, trackWs, waitTabKnown, waitUntil,
+  anonymousState, cspViolations, guardStreams, noFill, openPage, ptySize, rawClient, sleep, startHarness, tabUrl, trackWs, waitTabKnown, waitUntil,
   type E2EPage, type Harness, type Problems, type WsLog,
 } from "./harness.ts";
 
@@ -44,11 +44,13 @@ async function open(size = DESKTOP): Promise<E2EPage & { log: WsLog }> {
 
 /** A login of its own: the upload budget is per login, so a test that uploads needs one. */
 async function ownState(): Promise<State> {
-  const ctx = await h.browser.newContext();
+  const ctx = await h.browser.newContext({ storageState: anonymousState(h.url) });
   try {
     const res = await ctx.request.post(`${h.url}/api/login`, { data: { token: h.token }, headers: { Origin: h.url, "Content-Type": "application/json" } });
     if (!res.ok()) throw new Error(`api login failed: ${res.status()}`);
-    return await ctx.storageState();
+    const state = await ctx.storageState();
+    // the login context never visited the origin: the origin's localStorage is added by hand (it is empty now, there is no UI preference any more)
+    return { ...state, origins: [...state.origins.filter((o) => o.origin !== h.url), ...anonymousState(h.url).origins] };
   } finally {
     await ctx.close();
   }
@@ -659,6 +661,7 @@ test("backgrounds (l): a placeholder cell keeps its own background while the pic
   await closeSettings(p.page);
 
   const ph = await p.page.locator('[data-testid="pane-placeholder"]').evaluate((el) => getComputedStyle(el).backgroundColor);
-  const surface = await p.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--surface").trim());
-  assert.equal(rgbOf(ph), rgbOf(surface), `the placeholder cell is ${ph}, not the --surface of the palette (${surface})`);
+  // the placeholder keeps its OWN background (the terminal's, opaque over the picture) [lc63 T4]: the page's surface would let the picture through
+  const termBg = await p.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--term-bg").trim());
+  assert.equal(rgbOf(ph), rgbOf(termBg), `the placeholder cell is ${ph}, not the --term-bg of the terminal (${termBg})`);
 });

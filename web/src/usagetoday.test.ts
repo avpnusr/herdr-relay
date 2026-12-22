@@ -261,14 +261,18 @@ test("dispose stops everything: no ask, no timer fires a state change", () => {
   assert.equal(visListeners.size, 0, "the visibility listener is gone");
 });
 
-test("a second startDay replaces the first (its disposer no longer stops the new loop)", () => {
+test("[x2fix] startDay is reference counted: two starts, one disposer still active; both stopped; a disposer called twice counts once", () => {
   const first = startDay();
   const second = startDay();
   first();
+  first();
   reply();
   mock.timers.tick(DAY_POLL_MS);
-  assert.equal(asks(), 3, "two starts asked at once each, and the surviving loop still ticks");
+  assert.equal(asks(), 2, "the surviving user's loop still ticks");
   second();
+  mock.timers.tick(DAY_POLL_MS * 4);
+  assert.equal(asks(), 2, "both gone: stopped");
+  assert.equal(visListeners.size, 0);
 });
 
 test("logout clears the snapshot and the state", () => {

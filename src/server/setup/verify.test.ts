@@ -54,7 +54,7 @@ const mkVerifyCtx = (o: {
 
 test("succeeds as soon as the served asset refs match (a REWRITTEN page passes)", async () => {
   // [B4] the app rewrites the page on serve: extra attrs + a merged meta are FINE
-  const rewritten = INDEX.replace("<html lang=\"en\">", '<html lang="en" data-palette="teal">').replace("</html>", '<meta name="theme-color" content="#0f172a"></html>');
+  const rewritten = INDEX.replace("<html lang=\"en\">", '<html lang="en" data-palette="dark">').replace("</html>", '<meta name="theme-color" content="#0f172a"></html>');
   const { ctx } = mkVerifyCtx({ served: rewritten, tokenHash: "hash-bytes", storedFp: tokenFingerprintOf(Buffer.from("hash-bytes")) });
   const checks = await verifyService(ctx, { minPollMs: 20_000 });
   assert.deepEqual(checks.filter((c) => !c.ok), [], "all green with the rewritten page");

@@ -27,6 +27,18 @@ test("list.sub receives the list on every hub change", async () => {
   assert.equal(fr.sessions[1].name, "webui-test-2");
 });
 
+test("hideSessions leaves matching names out of the first list and the pushed ones; others stay", async () => {
+  const f = await start({ hideSessions: ["webui-test-"] });
+  const c = await wsOpen(f);
+  const first = await c.waitFor((x) => x.t === "list", "initial list");
+  assert.deepEqual(first.sessions, [], "the only fixture session is a webui-test-* one");
+  c.send({ t: "list.sub" });
+  f.hubF.summaries = [...f.hubF.summaries, { name: "shop", state: "running", directory: "/d3", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 } }];
+  f.hubF.fireList();
+  const fr = await c.waitFor((x) => x.t === "list" && x.sessions.length > 0, "pushed list");
+  assert.deepEqual(fr.sessions.map((s: { name: string }) => s.name), ["shop"]);
+});
+
 test("tree.sub answers with the tree, never with silence (stopped session gets an explicit empty tree)", async () => {
   const f = await start();
   const c = await wsOpen(f);
@@ -126,7 +138,7 @@ test("a connection whose session expires has its stream children killed within s
   const c = await wsOpen(f, { cookie });
   c.send({ t: "term.open", sid: 1, session: "webui-test-1", pane: "w1:p1", instance: "inst-1" });
   await until(() => f.streamsF.conns[0]?.calls.some((x) => x[0] === "open"), "stream opened");
-  f.clock.t += 25 * 3600_000; // past the 24 h session TTL (injected now)
+  f.clock.t += 31 * 24 * 3600_000; // past the 30 day session TTL (injected now)
   await until(() => f.streamsF.conns[0].disposed, "stream children disposed");
   assert.equal(await c.closed, 1008);
   assert.equal((await req(f, "GET", "/api/me", { cookie })).status, 401);
@@ -519,25 +531,25 @@ test("settings.sub answers with the current settings; a set pushes to subscribed
   const before = a.frames.length;
   a.send({ t: "settings.sub" });
   const fr = await a.waitFor((x) => x.t === "settings", "settings after sub");
-  assert.deepEqual(fr.settings, { ...DEFAULT_SETTINGS, palette: "teal" });
-  b.send({ t: "settings.set", key: "palette", value: "graphite" }); // b never subscribed
+  assert.deepEqual(fr.settings, { ...DEFAULT_SETTINGS, palette: "auto" });
+  b.send({ t: "settings.set", key: "palette", value: "light" }); // b never subscribed
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(b.frames.filter((x) => x.t === "settings").length, 0, "an unsubscribed connection gets nothing");
-  const push = await a.waitFor((x) => x.t === "settings" && x.settings?.palette === "graphite", "push to a");
-  assert.deepEqual(push.settings, { ...DEFAULT_SETTINGS, palette: "graphite" });
+  const push = await a.waitFor((x) => x.t === "settings" && x.settings?.palette === "light", "push to a");
+  assert.deepEqual(push.settings, { ...DEFAULT_SETTINGS, palette: "light" });
   assert.equal(a.frames.length - before >= 2, true, "the sub answer and the push are separate frames");
-  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "graphite" }, "the store holds the new value");
+  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "light" }, "the store holds the new value");
 });
 
 test("settings.set with a bad key or value answers bad_request with ref settings and never echoes the value", async () => {
   const f = await start();
   const c = await wsOpen(f);
   c.send({ t: "settings.set", key: "palette", value: "pink-evil<script>" });
-  c.send({ t: "settings.set", key: "theme", value: "teal" });
+  c.send({ t: "settings.set", key: "theme", value: "dark" });
   await c.waitFor((x) => x.t === "error" && x.code === "bad_request" && x.ref === "settings", "first bad_request");
   await until(() => c.frames.filter((x) => x.t === "error" && x.code === "bad_request" && x.ref === "settings").length === 2, "second bad_request");
   assert.ok(!JSON.stringify(c.frames).includes("pink-evil"), "the value is never echoed");
-  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "teal" }, "the store is unchanged");
+  assert.deepEqual(f.settings.get(), DEFAULT_SETTINGS, "the store is unchanged");
   assert.equal(f.auditLines.filter((l) => l.includes("settings_change")).length, 0, "a refused set is not audited");
 });
 
@@ -547,7 +559,7 @@ test("an unchanged set is a no-op: no push, no error, no audit line", async () =
   c.send({ t: "settings.sub" });
   await c.waitFor((x) => x.t === "settings", "sub answer");
   const n = c.frames.filter((x) => x.t === "settings").length;
-  c.send({ t: "settings.set", key: "palette", value: "teal" }); // unchanged
+  c.send({ t: "settings.set", key: "palette", value: "auto" }); // unchanged
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(c.frames.filter((x) => x.t === "settings").length, n, "no push for an unchanged value");
   assert.equal(c.frames.filter((x) => x.t === "error").length, 0);
@@ -569,7 +581,7 @@ test("settings.sub twice registers one subscription (one push per change)", asyn
 test("the settings subscription ends when the connection closes", async () => {
   const subs: Set<(s: { palette: string }) => void> = new Set();
   const fakeSettings = {
-    get: () => ({ ...DEFAULT_SETTINGS, palette: "teal" }),
+    get: () => ({ ...DEFAULT_SETTINGS, palette: "auto" }),
     set: () => "bad" as const,
     setOrder: () => "unchanged" as const, // session order spec: inert (these tests never order)
     put: () => "unchanged" as const, // settings put groundwork: inert (these tests never put)
@@ -597,14 +609,36 @@ test("the msgPerSec cap applies to settings messages too", async () => {
 test("a successful set audits settings_change with only key, value and browser", async () => {
   const f = await start();
   const c = await wsOpen(f);
-  c.send({ t: "settings.set", key: "palette", value: "graphite" });
+  c.send({ t: "settings.set", key: "palette", value: "light" });
   await until(() => f.auditLines.some((l) => l.includes("settings_change")), "audit line");
   const line = JSON.parse(f.auditLines.find((l) => l.includes("settings_change"))!);
   assert.equal(line.event, "settings_change");
   assert.deepEqual(Object.keys(line).sort(), ["browser", "event", "key", "value"]);
   assert.equal(line.key, "palette");
-  assert.equal(line.value, "graphite"); // a fixed enum, never free-form input
+  assert.equal(line.value, "light"); // a fixed enum, never free-form input
   assert.match(line.browser, /^[0-9a-f]{8}$/);
+});
+
+test("[lc63] settings.set legacy palette teal/graphite maps to dark: store, push echo and audit say dark", async () => {
+  const f = await start();
+  const a = await wsOpen(f);
+  a.send({ t: "settings.sub" });
+  await a.waitFor((x) => x.t === "settings", "sub answer");
+  a.send({ t: "settings.set", key: "palette", value: "light" });
+  await a.waitFor((x) => x.t === "settings" && x.settings?.palette === "light", "light push");
+  const before = a.frames.filter((x) => x.t === "settings").length;
+  a.send({ t: "settings.set", key: "palette", value: "teal" });
+  await until(() => a.frames.filter((x) => x.t === "settings").length === before + 1, "dark push echo");
+  const echo = a.frames.filter((x) => x.t === "settings").at(-1)!;
+  assert.deepEqual(echo.settings, { ...DEFAULT_SETTINGS, palette: "dark" }, "the echo says dark, never teal");
+  assert.equal(JSON.stringify(echo).includes("teal"), false);
+  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "dark" }, "the store holds dark");
+  // graphite maps the same way (from light again so it is a real change)
+  a.send({ t: "settings.set", key: "palette", value: "light" });
+  await a.waitFor((x) => x.t === "settings" && x.settings?.palette === "light" && a.frames.filter((y) => y.t === "settings").length >= before + 2, "light again");
+  a.send({ t: "settings.set", key: "palette", value: "graphite" });
+  await until(() => f.settings.get().palette === "dark", "graphite stored as dark");
+  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "dark" });
 });
 
 test("a settings.* message that fails the parse gets bad_request with ref settings (values never echoed)", async () => {
@@ -628,14 +662,14 @@ test("settings.set has a per-connection budget of 5 per second: the excess is dr
   }
   const pushes0 = other.frames.filter((x) => x.t === "settings").length;
   // six real changes inside one (frozen) second
-  for (const id of ["graphite", "teal", "contrast", "teal", "graphite", "contrast"]) {
+  for (const id of ["light", "dark", "contrast", "auto", "light", "dark"]) {
     c.send({ t: "settings.set", key: "palette", value: id });
   }
   await until(() => other.frames.filter((x) => x.t === "settings").length === pushes0 + 5, "five pushes");
   await c.waitFor((x) => x.t === "error" && x.code === "limit" && x.ref === "settings", "the limit error");
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(other.frames.filter((x) => x.t === "error").length, 0, "only the setter is told");
-  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "graphite" }, "the 5th value stands, the 6th set was dropped");
+  assert.deepEqual(f.settings.get(), { ...DEFAULT_SETTINGS, palette: "light" }, "the 5th value stands, the 6th set was dropped");
   assert.equal(f.auditLines.filter((l) => l.includes("settings_change")).length, 5, "the dropped set is not audited");
   assert.equal(c.frames.filter((x) => x.t === "error" && x.code === "limit").length, 1, "one limit error, not six");
   // the budget refills after a second (the fixture clock)
@@ -644,8 +678,8 @@ test("settings.set has a per-connection budget of 5 per second: the excess is dr
   await until(() => other.frames.filter((x) => x.t === "settings").length === pushes0 + 6, "refilled");
   // a second connection has its own budget
   const c2 = await wsOpen(f);
-  c2.send({ t: "settings.set", key: "palette", value: "teal" });
-  await until(() => (f.settings.get() as { palette: string }).palette === "teal", "c2 applied at once");
+  c2.send({ t: "settings.set", key: "palette", value: "auto" });
+  await until(() => (f.settings.get() as { palette: string }).palette === "auto", "c2 applied at once");
   assert.equal(c2.frames.filter((x) => x.t === "error").length, 0, "c2 has its own budget");
   // settings.sub is not budgeted
   c.send({ t: "settings.sub" });

@@ -9,10 +9,14 @@ import { isPaneId, isSessionName } from "./ids.ts";
 import { newId } from "../shared/ideas.ts";
 import {
   BRIEF_MAX_BYTES, BRIEF_NAME_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
-  QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, ROLE_RE, TASK_RE, encodeQueueEvent,
+  QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, ROLE_RE, TASK_RE, TIME_MAX, encodeQueueEvent,
   foldQueue, openEntries, type QueueBy, type QueueEvent, type QueueState,
 } from "../shared/queue.ts";
 import { appendIdeaLine, ensureIdeasDir, readLogText } from "./ideasfile.ts";
+import { isDepends, isKind, isSummary, isTitle } from "../shared/queueassign.ts";
+import { TEAM_MODEL_RE } from "../shared/team.ts";
+
+const isTask = (s: unknown): s is string => typeof s === "string" && TASK_RE.test(s);
 
 /** The one derivation of the queue dir: <canonical home>/.local/share/herdr-webui/queue.
  *  The home is canonicalised exactly like ideasDir (resolve + realpath when it exists). */
@@ -63,9 +67,6 @@ export const listQueueSessions = (dir: string): string[] => {
 export type BriefOk = { ok: true; dir: string; name: string; task: string };
 export type Refused = { ok: false; why: string };
 
-// the brief must be exactly <dir>/.herdr-team/briefs/<name>; dir = everything before it
-const BRIEF_FORM_RE = /^(.+)\/\.herdr-team\/briefs\/([^/]+)$/;
-
 // the brief chain closes a rewrite by ANOTHER uid (never by the same uid); a primary group
 // with other members is a documented residual - group-write is allowed ONLY for the own
 // primary gid (host umask 0002: real briefs are 0664)
@@ -76,61 +77,78 @@ const ownedWhy = (st: { uid: number; gid: number; mode: number }, uid: number, g
   return undefined;
 };
 
-// the team and briefs folders must be REAL directories on the same ownership rules
-const dirChainWhy = (dir: string, uid: number, gid: number): string | undefined => {
+// the team and briefs/reports folders must be REAL directories on the same ownership rules
+const dirChainWhy = (dir: string, sub: "briefs" | "reports", uid: number, gid: number): string | undefined => {
   try {
     const team = lstatSync(`${dir}/.herdr-team`);
     if (!team.isDirectory()) return "team folder is not a directory";
     const teamWhy = ownedWhy(team, uid, gid, "team folder");
     if (teamWhy !== undefined) return teamWhy;
-    const briefs = lstatSync(`${dir}/.herdr-team/briefs`);
-    if (!briefs.isDirectory()) return "briefs folder is not a directory";
-    return ownedWhy(briefs, uid, gid, "briefs folder");
+    const folder = lstatSync(`${dir}/.herdr-team/${sub}`);
+    if (!folder.isDirectory()) return `${sub} folder is not a directory`;
+    return ownedWhy(folder, uid, gid, `${sub} folder`);
   } catch {
-    return "briefs folder unreadable";
+    return `${sub} folder unreadable`;
   }
 };
 
 /**
- * The brief-path check (run at add AND at delivery by the caller). lstat (never stat: a
- * leaf symlink must fail HERE), the ownership chain (the file AND .herdr-team AND briefs:
- * own uid, never world-writable, group-write only for the own primary gid, nlink 1 - the
- * check closes a rewrite by another uid, not by the same uid), realpath equality (a
- * symlinked parent or a .. segment is refused), the size cap, the name regex, the
- * <dir>/.herdr-team/briefs/<name> form with <dir> on the project path regex, and the task
- * id. Never throws; a fixed `why`, never the path.
+ * The brief/report path check (briefs run at add AND at delivery by the caller). lstat
+ * (never stat: a leaf symlink must fail HERE), the ownership chain (the file AND
+ * .herdr-team AND briefs/reports: own uid, never world-writable, group-write only for the
+ * own primary gid, nlink 1 - the check closes a rewrite by another uid, not by the same
+ * uid), realpath equality (a symlinked parent or a .. segment is refused), the size cap,
+ * the name regex, the <dir>/.herdr-team/<sub>/<name> form with <dir> on the project path
+ * regex, and the task id. Never throws; a fixed `why`, never the path.
  */
-export function checkBrief(path: string, o?: { uid?: number; gid?: number }): BriefOk | Refused {
+export function checkDoc(path: string, sub: "briefs" | "reports", o?: { uid?: number; gid?: number }): BriefOk | Refused {
   const uid = o?.uid ?? process.getuid?.() ?? 0;
   const gid = o?.gid ?? process.getgid?.() ?? 0;
+  const noun = sub === "briefs" ? "brief" : "report";
   try {
     if (typeof path !== "string" || !path.startsWith("/") || path.length > 1024 || path.includes("\0")) {
-      return { ok: false, why: "bad brief path" };
+      return { ok: false, why: `bad ${noun} path` };
     }
     const st = lstatSync(path);
-    if (!st.isFile()) return { ok: false, why: "brief is not a regular file" }; // a symlink, a FIFO, a directory
-    const fileWhy = ownedWhy(st, uid, gid, "brief");
+    if (!st.isFile()) return { ok: false, why: `${noun} is not a regular file` }; // a symlink, a FIFO, a directory
+    const fileWhy = ownedWhy(st, uid, gid, noun);
     if (fileWhy !== undefined) return { ok: false, why: fileWhy };
-    if (st.nlink !== 1) return { ok: false, why: "brief has several links" }; // a hardlink is a second writable path
-    if (st.size > BRIEF_MAX_BYTES) return { ok: false, why: "brief is too large" };
+    if (st.nlink !== 1) return { ok: false, why: `${noun} has several links` }; // a hardlink is a second writable path
+    if (st.size > BRIEF_MAX_BYTES) return { ok: false, why: `${noun} is too large` };
     const name = basename(path);
-    if (!BRIEF_NAME_RE.test(name)) return { ok: false, why: "bad brief name" };
-    const m = BRIEF_FORM_RE.exec(path);
-    if (m === null) return { ok: false, why: "brief is not in .herdr-team/briefs" };
+    if (!BRIEF_NAME_RE.test(name)) return { ok: false, why: `bad ${noun} name` };
+    const form = new RegExp("^(.+)/\\.herdr-team/" + sub + "/([^/]+)$");
+    const m = form.exec(path);
+    if (m === null) return { ok: false, why: `${noun} is not in .herdr-team/${sub}` };
     const dir = m[1]!;
     if (dir === "" || !PROJECT_DIR_RE.test(dir)) return { ok: false, why: "bad project dir" };
-    const chainWhy = dirChainWhy(dir, uid, gid);
+    const chainWhy = dirChainWhy(dir, sub, uid, gid);
     if (chainWhy !== undefined) return { ok: false, why: chainWhy };
-    if (realpathSync(path) !== path) return { ok: false, why: "brief path is not canonical" }; // a symlinked parent, a .. segment
+    if (realpathSync(path) !== path) return { ok: false, why: `${noun} path is not canonical` }; // a symlinked parent, a .. segment
     const task = name.slice(0, -".md".length);
     if (!TASK_RE.test(task)) return { ok: false, why: "bad task id" };
     return { ok: true, dir, name, task };
   } catch {
-    return { ok: false, why: "brief unreadable" };
+    return { ok: false, why: `${noun} unreadable` };
   }
 }
 
-export interface Team { leadPane: string; leadTerminal: string; prefix: string; roles: Record<string, { pane: string; terminal: string; started?: number }> }
+export function checkBrief(path: string, o?: { uid?: number; gid?: number }): BriefOk | Refused {
+  return checkDoc(path, "briefs", o);
+}
+
+export interface Team { leadPane: string; leadTerminal: string; prefix: string; roles: Record<string, { pane: string; terminal: string; started?: number; model?: string }> }
+
+/** [lc62 W1.4] Who is this pane in the team? Pure: the lead wins, else the FIRST own role key
+ *  whose pane matches. Non-string / empty panes and strangers give undefined. */
+export function callerOf(team: Team, pane: string): { who: "lead" } | { who: "role"; role: string } | undefined {
+  if (typeof pane !== "string" || pane === "") return undefined;
+  if (pane === team.leadPane) return { who: "lead" };
+  for (const r of Object.keys(team.roles)) {
+    if (team.roles[r]?.pane === pane) return { who: "role", role: r };
+  }
+  return undefined;
+}
 
 const TERM_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // terminals look like term_662c576d4c65d1: shell-safe chars only, so a GO/notice text can never carry a space;
@@ -195,7 +213,12 @@ export function readTeam(dir: string, session: string, o?: { uid?: number }): ({
         return { ok: false, why: "bad role entry in state.json" };
       }
       const started = rv.started;
-      roles[k] = { pane: rv.pane, terminal: rv.terminal, ...(typeof started === "number" && Number.isSafeInteger(started) && started >= 0 ? { started } : {}) };
+      const model = typeof rv.model === "string" && TEAM_MODEL_RE.test(rv.model) ? rv.model : undefined;
+      roles[k] = {
+        pane: rv.pane, terminal: rv.terminal,
+        ...(typeof started === "number" && Number.isSafeInteger(started) && started >= 0 && started <= TIME_MAX ? { started } : {}),
+        ...(model !== undefined ? { model } : {}), // a bad model drops the field only, never the read
+      };
     }
     return { ok: true, leadPane: s.lead_pane, leadTerminal: s.lead_terminal, prefix: s.prefix, roles };
   } catch {
@@ -218,6 +241,10 @@ export interface AddEntryArgs {
   uid?: number;
   gid?: number;
   perSession?: number;
+  title?: string;
+  summary?: string;
+  kind?: "task" | "review";
+  dependsOn?: string[];
 }
 
 /**
@@ -231,8 +258,17 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
   if (a.worker === "lead") return { ok: false, why: "lead cannot be queued", code: "refused" };
   if ((QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) return { ok: false, why: "read-only roles cannot run herdr-queue done", code: "refused" };
   if (!(QUEUE_WORKERS as readonly string[]).includes(a.worker)) return { ok: false, why: "unknown role", code: "refused" };
+  const hasExtras = a.title !== undefined || a.summary !== undefined || a.kind !== undefined || a.dependsOn !== undefined;
+  if (hasExtras) {
+    if (a.title === undefined) return { ok: false, why: "a title is required", code: "refused" };
+    if (!isTitle(a.title)) return { ok: false, why: "bad title", code: "refused" };
+    if (a.summary !== undefined && !isSummary(a.summary)) return { ok: false, why: "bad summary", code: "refused" };
+    if (a.kind !== undefined && !isKind(a.kind)) return { ok: false, why: "bad kind", code: "refused" };
+    if (a.dependsOn !== undefined && !isDepends(a.dependsOn, isTask)) return { ok: false, why: "bad dependencies", code: "refused" };
+  }
   const b = checkBrief(a.briefPath, { uid: a.uid, gid: a.gid });
   if (!b.ok) return { ok: false, why: b.why, code: "refused" };
+  if (a.dependsOn !== undefined && a.dependsOn.includes(b.task)) return { ok: false, why: "a task cannot depend on itself", code: "refused" };
   const team = readTeam(b.dir, a.session, { uid: a.uid });
   if (!team.ok) return { ok: false, why: team.why, code: "refused" };
   if (a.pane !== team.leadPane) return { ok: false, why: "only the lead pane may queue briefs", code: "refused" };
@@ -245,8 +281,15 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
   if (openEntries(r.q, a.worker).length >= QUEUE_PER_WORKER) return { ok: false, why: "the worker's queue is full", code: "full" };
   const openSession = r.q.entries.filter((e) => e.sentAt === undefined && !e.dropped).length;
   if (openSession >= (a.perSession ?? QUEUE_PER_SESSION)) return { ok: false, why: "the session's queue is full", code: "full" };
-  const id = newId(r.q.entries.map((e) => e.id), a.rand);
-  const w = appendQueue(a.dir, a.session, { t: "add", id, worker: a.worker, brief: a.briefPath, task: b.task, dir: b.dir, by: a.by, ts: a.now });
+  const id = newId([...r.q.entries.map((e) => e.id), ...r.q.assigns.map((x) => x.id)], a.rand);
+  const ev: Extract<QueueEvent, { t: "add" }> = {
+    t: "add", id, worker: a.worker, brief: a.briefPath, task: b.task, dir: b.dir, by: a.by, ts: a.now,
+    ...(a.title !== undefined ? { title: a.title } : {}),
+    ...(a.summary !== undefined ? { summary: a.summary } : {}),
+    ...(a.kind !== undefined ? { kind: a.kind } : {}),
+    ...(a.dependsOn !== undefined ? { dependsOn: [...a.dependsOn] } : {}),
+  };
+  const w = appendQueue(a.dir, a.session, ev);
   if (w === "full") return { ok: false, why: "queue log is full", code: "full" };
   if (w === "failed") return { ok: false, why: "queue write failed", code: "failed" };
   return { ok: true, id };

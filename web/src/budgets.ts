@@ -96,9 +96,15 @@ function schedule(): void {
   unref(tickTimer);
 }
 
-/** Starts the loop (asks at once); returns the disposer. A second call replaces the first. */
+/** Starts the loop (asks at once) for the first user; later users only count [x2fix]: the room and the Settings panel may both need it. The disposer is idempotent; the last one stops the loop. */
+let users = 0;
+let generation = 0; // the logout reset invalidates the disposers of the old users
 export function startBudgets(): () => void {
-  stopBudgets();
+  users++;
+  const gen = generation;
+  let released = false;
+  const release = (): (() => void) => () => { if (released || gen !== generation) return; released = true; if (--users === 0) stopBudgets(); };
+  if (active) return release();
   active = true;
   const begin = (): void => { if (diagEnv.visible()) ask(); schedule(); };
   offs = [
@@ -110,8 +116,7 @@ export function startBudgets(): () => void {
   ];
   stopped = false;
   begin();
-  const mine = offs;
-  return () => { if (offs === mine) stopBudgets(); };
+  return release();
 }
 
 function stopBudgets(): void {
@@ -130,4 +135,4 @@ budgetHooks.snapshot = (a) => {
 };
 budgetHooks.error = (_code, bare) => { if (bare) giveUp(); else settle(); }; // a refusal with the ref: keep the last answer, the next tick asks again; a BARE bad_request is an old server
 budgetHooks.inFlight = () => inFlight;
-budgetHooks.reset = () => { stopBudgets(); stopped = false; budgetAnswer.set(undefined); budgetState.set("idle"); };
+budgetHooks.reset = () => { users = 0; generation++; stopBudgets(); stopped = false; budgetAnswer.set(undefined); budgetState.set("idle"); };

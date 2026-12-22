@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { MARKER, handlePanelKey, initPanel, openPanel, closePanel, panelOpen, takePanelSection, type WinLike } from "./panelstate.ts";
+import { MARKER, handlePanelKey, initPanel, openPanel, closePanel, closePanelThen, panelOpen, takePanelSection, type WinLike } from "./panelstate.ts";
 
 // A window whose history can be driven by hand: entries, the current index, and the events a browser would fire.
 function fakeWin(initialState: unknown = null) {
@@ -166,4 +166,32 @@ test("SPIKE: openPanel(section) remembers the section to scroll to once; opening
   closePanel();
   openPanel();
   assert.equal(takePanelSection(), undefined);
+});
+
+test("closePanelThen [lc67 C2-T1c]: with the marker it goes back first and runs the navigation only after the popstate (Back must not land on an empty marker)", async () => {
+  const f = fakeWin();
+  off = initPanel(f.w);
+  openPanel();
+  closePanelThen(() => f.calls.push(`hash(open=${panelOpen.get()})`));
+  assert.deepEqual(f.calls, ["push", "back"], "the navigation has not run yet: back() is asynchronous");
+  assert.equal(panelOpen.get(), false);
+  await tick();
+  assert.deepEqual(f.calls, ["push", "back", "hash(open=false)"]);
+  assert.equal(f.listeners(), 2, "its own popstate listener is gone (initPanel's two stay)");
+  f.fire("popstate");
+  assert.equal(f.calls.length, 3, "the navigation runs once");
+});
+
+test("closePanelThen: without an open panel, or without the marker, it just runs the navigation (and goes back never)", () => {
+  const f = fakeWin();
+  off = initPanel(f.w);
+  closePanelThen(() => f.calls.push("hash"));
+  assert.deepEqual(f.calls, ["hash"], "nothing open");
+  f.calls.length = 0;
+  openPanel();
+  f.entries[1]!.state = null; // a redirect replaced the marker entry
+  f.calls.length = 0;
+  closePanelThen(() => f.calls.push("hash"));
+  assert.deepEqual(f.calls, ["hash"], "no marker: no back()");
+  assert.equal(panelOpen.get(), false);
 });

@@ -1,0 +1,65 @@
+// [lc76 1b] MODEL RULES and secrules 16/19: the logo comes from the confirmed access provider only; nothing is guessed from a model name.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+
+const used = (provider: string, model: string) => ({ pane: "p1", used: { provider, model } });
+
+test("confirmed: the mark is the ACCESS provider's (DeepSeek through Ollama is Ollama), the id is complete", () => {
+  const f = modelFacts(used("ollama-cloud", "deepseek-v4.1-flash:1214"), undefined);
+  assert.equal(f.mark, "ollama");
+  assert.equal(f.providerName, "Ollama");
+  assert.equal(f.model?.id, "deepseek-v4.1-flash:1214");
+  assert.deepEqual(f.line, { text: "deepseek-v4.1-flash:1214", confirmed: true });
+  const c = modelFacts(used("claude-bridge", "claude-sonnet-5-5"), undefined);
+  assert.equal(c.mark, "claude");
+  assert.equal(c.providerName, "Anthropic");
+  assert.equal(c.line.text, "Sonnet 5.5");
+  assert.equal(modelFacts(used("openai-codex", "gpt-6"), undefined).providerName, "OpenAI");
+  assert.equal(modelFacts(used("radius", "claude-opus-5-5"), undefined).mark, "radius", "never guessed from the claude model name");
+});
+
+test("unknown or hostile provider ids get the letter mark and their own text as the name", () => {
+  for (const p of ["constructor", "__proto__", "gemini"]) {
+    const f = modelFacts(used(p, "claude-sonnet-5-5"), undefined);
+    assert.equal(f.mark, "letter", p);
+    assert.equal(f.providerName, p, p);
+  }
+});
+
+test("nothing confirmed: no provider, never a logo from the configured or the last used model", () => {
+  const f = modelFacts(undefined, "claude-bridge/claude-opus-5-5", "claude-haiku-4-5");
+  assert.equal(f.mark, "letter");
+  assert.equal(f.provider, "");
+  assert.equal(f.model, undefined);
+  assert.equal(f.configured, "claude-bridge/claude-opus-5-5");
+  assert.equal(f.lastUsed, "claude-haiku-4-5");
+  assert.deepEqual(f.line, { text: "Configured: Opus 5.5", confirmed: false });
+  assert.deepEqual(modelFacts({ pane: "p1" }, undefined).line, { text: "Not confirmed", confirmed: false });
+  assert.equal(modelFacts(used("radius", "x"), undefined, "claude-haiku-4-5").lastUsed, undefined, "a confirmed model needs no 'last used'");
+});
+
+test("fallback: only when `home` differs from `used`; then no 'Configured' line", () => {
+  const home = { provider: "claude-bridge", model: "claude-sonnet-5-5", at: 1 };
+  const f = modelFacts({ ...used("radius", "claude-sonnet-5-5"), home }, "claude-bridge/claude-sonnet-5-5");
+  assert.equal(f.fallback, "Fallback, normally Sonnet 5.5 (Anthropic)");
+  assert.equal(f.configured, undefined);
+  assert.equal(modelFacts({ ...used("claude-bridge", "claude-sonnet-5-5"), home }, undefined).fallback, undefined, "home equal to used is no fallback");
+  assert.equal(modelFacts({ pane: "p1", home }, undefined).fallback, undefined, "without a confirmed model there is nothing to compare");
+});
+
+test("configured differs from used: shown only on a real (normalised) mismatch", () => {
+  const u = used("ollama-cloud", "deepseek-v4.1-flash:1214");
+  for (const same of ["ollama-cloud/deepseek-v4.1-flash:1214", "deepseek-v4.1-flash:1214", "Ollama-Cloud/DeepSeek-V4.1-Flash:1214"]) assert.equal(modelFacts(u, same).configured, undefined, same);
+  assert.equal(modelFacts(u, "claude-bridge/claude-sonnet-5-6").configured, "claude-bridge/claude-sonnet-5-6");
+  assert.equal(modelFacts(used("radius", "m"), "claude-bridge/m").configured, "claude-bridge/m", "another access provider is a mismatch");
+});
+
+test("configuredModelOf: the queue role of the card's role, case-insensitive; nothing without an ok answer", () => {
+  const q = { state: "ok" as const, holdAll: false, skipped: 0, workers: [], roles: [{ role: "backend", model: "a/b" }, { role: "tests" }] };
+  assert.equal(configuredModelOf(q, "Backend "), "a/b");
+  assert.equal(configuredModelOf(q, "tests"), undefined);
+  assert.equal(configuredModelOf(q, "lead"), undefined);
+  assert.equal(configuredModelOf(undefined, "backend"), undefined);
+  assert.equal(configuredModelOf({ ...q, state: "none" }, "backend"), undefined);
+});

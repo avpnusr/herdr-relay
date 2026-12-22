@@ -1,7 +1,7 @@
 // lc52 T1: the generic meter model -> chip / rows. Hand-built meters (no adapters); strings that exist in the legacy code are compared with its output.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KEEP_PHONE, KEEP_WIDE, meterChip, meterRows, orderedChips, overflowOf, type Meter, type MeterChip, type MeterWindow } from "./meters.ts";
+import { meterChip, meterRows, type Meter, type MeterWindow } from "./meters.ts";
 import { paceSentenceOf, RESET_NOTE } from "./usageformat.ts";
 
 const NOW = 1_800_000_000_000; // ms
@@ -151,41 +151,4 @@ test("paceSentenceOf: the shared pace text", () => {
   assert.equal(paceSentenceOf(1, NOW / 1000 + 7200, 18_000, NOW), "Limit reached, resets in 2h 0m.");
   assert.equal(paceSentenceOf(0.1, NOW / 1000 + 17_900, 18_000, NOW), "Too early to judge the pace.");
   assert.equal(paceSentenceOf(0.1, undefined, 18_000, NOW), undefined);
-});
-
-// --- ordering and overflow (T3) ---
-const lv = (id: string, used: number, o: Partial<Meter> = {}): Meter => meter([win({ usedPercent: used })], { id, title: id, ...o });
-const ids = (cs: MeterChip[]) => cs.map((c) => c.id);
-
-test("orderedChips: the keeps; a meter without a chip is dropped; crit, warn, ok; stable within a level", () => {
-  assert.deepEqual([KEEP_PHONE, KEEP_WIDE], [2, 4]);
-  const ms = [lv("a", 10), lv("b", 96), lv("c", 85), lv("d", 20), lv("e", 0, { state: "unconfigured" }), lv("f", 5, { windows: [] })];
-  assert.deepEqual(ids(orderedChips(ms, NOW)), ["b", "c", "a", "d"]);
-  assert.deepEqual(ids(orderedChips([lv("x", 90), lv("y", 85), lv("z", 99), lv("w", 97)], NOW)), ["z", "w", "x", "y"], "stable inside crit and inside warn");
-  assert.deepEqual(orderedChips([], NOW), []);
-  assert.deepEqual(orderedChips([lv("a", 10)], NOW)[0]!.chip, meterChip(lv("a", 10), NOW));
-});
-
-test("orderedChips: a text chip counts with its level (unauthorized is crit and sorts first; busy is warn)", () => {
-  const ms = [lv("a", 10), lv("b", 85), lv("c", 10, { state: "unauthorized", title: "Radius" }), lv("d", 10, { state: "rate_limited" })];
-  assert.deepEqual(ids(orderedChips(ms, NOW)), ["c", "b", "d", "a"]);
-});
-
-test("overflowOf: undefined up to keep chips, else the count and the worst level of the hidden ones", () => {
-  const mk = (levels: ("ok" | "warn" | "crit")[]): MeterChip[] => levels.map((l, i) => ({ id: String(i), chip: { label: "x", value: "", level: l, dim: false, aria: "" } }));
-  const sixteen = mk(Array.from({ length: 16 }, (_, i) => (i === 15 ? "crit" : "ok")));
-  for (const keep of [2, 4]) {
-    assert.equal(overflowOf(mk([]), keep), undefined, `0 chips keep ${keep}`);
-    assert.equal(overflowOf(mk(["crit", "crit"]), keep), undefined, "2 chips");
-    assert.equal(overflowOf(mk(["ok", "ok", "ok"]), keep)?.n, keep === 2 ? 1 : undefined, "3 chips");
-    assert.equal(overflowOf(mk(["ok", "ok", "ok", "ok"]), keep)?.n, keep === 2 ? 2 : undefined, "4 chips");
-    assert.equal(overflowOf(mk(["ok", "ok", "ok", "ok", "ok"]), keep)?.n, keep === 2 ? 3 : 1, "5 chips");
-    assert.deepEqual(overflowOf(sixteen, keep), { n: 16 - keep, level: "crit" }, `16 chips keep ${keep}`);
-  }
-  assert.deepEqual(overflowOf(mk(["crit", "ok", "ok"]), 2), { n: 1, level: "ok" }, "the shown crit does not colour the +1");
-  assert.deepEqual(overflowOf(mk(["crit", "ok", "warn", "ok"]), 2), { n: 2, level: "warn" });
-  assert.deepEqual(overflowOf(mk(["ok", "ok", "ok", "ok", "warn"]), 4), { n: 1, level: "warn" });
-  assert.deepEqual(overflowOf(mk(["ok", "ok", "ok", "ok", "ok"]), 2), { n: 3, level: "ok" });
-  assert.deepEqual(overflowOf(mk(["ok", "ok", "ok"]), 2), { n: 1, level: "ok" });
-  assert.equal(overflowOf(mk(["ok", "ok", "ok", "ok"]), 2)?.n, 2);
 });

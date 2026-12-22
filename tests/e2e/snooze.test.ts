@@ -22,7 +22,7 @@ const H = 3600_000;
 let h: Harness;
 let ctl: RawClient; // the file's own raw connection: puts and the device
 before(async () => {
-  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "teal", alertDelay: "0" }) });
+  h = await startHarness({ config: { pushSubject: "mailto:e2e@example.invalid" }, settingsFile: JSON.stringify({ palette: "dark", alertDelay: "0" }) });
   ctl = await rawClient(h);
   ctl.send({ t: "settings.sub" });
   await waitUntil("the first settings push", () => ctl.msgs.some((m) => m.t === "settings"), 10_000);
@@ -95,7 +95,7 @@ async function open(url = tabUrl(h, h.session, h.session.tab)) {
   p.page.setDefaultTimeout(15_000);
   const log = trackWs(p.page);
   await p.page.goto(url);
-  await p.page.getByTestId("status-bar").waitFor({ timeout: 20_000 });
+  await p.page.getByTestId("top-bar").waitFor({ timeout: 20_000 }); // [lc67] the status bar is gone: the top bar holds the snooze chip now
   return { ...p, log };
 }
 const chip = (page: Page) => page.getByTestId("alert-chip");
@@ -244,7 +244,9 @@ test("snooze (e): log out all browsers clears the snooze and keeps the quiet hou
   await put("snooze", { until: Date.now() + H });
   const { page } = await open();
   await waitUntil("the snooze chip", async () => SNOOZED.test(await chipText(page)), 10_000);
-  await page.getByRole("button", { name: /^log out all browsers/i }).click();
+  // [lc67] the logout buttons live in the sidebar's account menu now
+  await page.getByTestId("side-account").click();
+  await page.getByTestId("side-logout-all").click();
   await page.getByLabel("Token").waitFor({ timeout: 15_000 });
   h.invalidateState();
   await login(h, page);

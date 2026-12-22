@@ -66,8 +66,9 @@ async function open(name: string, size = { width: 1100, height: 900 }) {
   return { ...p, log, consoleText };
 }
 const rows = (page: Page) => page.getByTestId("idea-row");
-const chip = (page: Page) => page.getByTestId("ideas-chip");
-const chipText = async (page: Page) => (await chip(page).innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+const chip = (page: Page) => page.getByTestId("nav-ideas");
+/** The count badge of the sidebar entry (the old chip text was "Ideas · 1"; the badge carries the number alone, "" when there is none). */
+const chipText = async (page: Page) => (await page.getByTestId("nav-ideas-count").innerText().catch(() => "")).trim();
 const rowWith = (page: Page, text: string): Locator => rows(page).filter({ hasText: text });
 const groupRow = (page: Page, title: string): Locator => page.locator("section.ideas-group").filter({ has: page.locator("h3", { hasText: title }) }).getByTestId("idea-row");
 const waitRow = (page: Page, text: string, timeout = 10_000) => waitUntil(`a row with "${text}"`, async () => (await rowWith(page, text).count()) > 0, timeout);
@@ -102,17 +103,17 @@ const audit = (event: string): Record<string, unknown>[] =>
 
 // ---- a: the view and the Add dialog -------------------------------------------------------------------------------------------
 
-test("ideas (a): the ideas route highlights the chip and no tab; Add makes a row with `you` and the chip counts it", async () => {
+test("ideas (a): the ideas route highlights the sidebar entry and no tab; Add makes a row with `you` and the entry counts it", async () => {
   const t = await session();
   const { page } = await open(t.name);
-  assert.equal(await chip(page).getAttribute("aria-current"), "page", "the chip is highlighted");
+  assert.equal(await chip(page).getAttribute("aria-current"), "page", "the sidebar entry is highlighted");
   assert.equal(await page.locator('[data-testid="tab"][aria-current="page"], [data-testid="tab"].active').count(), 0, "no tab is highlighted");
   const text = "um so we should maybe add a dark mode toggle to the settings page you know";
   await add(page, "task", text);
   await waitRow(page, text);
   const row = rowWith(page, text);
   assert.match(await row.locator(".idea-meta").innerText(), /task · you/);
-  await waitUntil("the chip count", async () => (await chipText(page)) === "Ideas · 1", 10_000);
+  await waitUntil("the chip count", async () => (await chipText(page)) === "1", 10_000);
   assert.match(await page.getByTestId("ideas-status").innerText(), /^$/, "no status text after the write");
 });
 
@@ -121,15 +122,15 @@ test("ideas (a): the ideas route highlights the chip and no tab; Add makes a row
 test("ideas (b): a command add appears LIVE with `agent`, the chip count follows", async () => {
   const t = await session();
   const { page } = await open(t.name);
-  assert.match(await page.locator(".empty").innerText(), /No ideas yet/);
+  await waitUntil("the empty list", async () => /No ideas yet/.test(await page.locator(".empty").innerText()), 10_000); // "Loading ideas…" comes first
   const text = marker("cmd");
   const r = cmd(t.name, "add", "feature", text);
   assert.equal(r.status, 0, r.stderr);
   await waitRow(page, text, 6000);
   assert.match(await rowWith(page, text).locator(".idea-meta").innerText(), /feature · agent/);
-  await waitUntil("the chip count", async () => (await chipText(page)) === "Ideas · 1", 6000);
+  await waitUntil("the chip count", async () => (await chipText(page)) === "1", 6000);
   assert.equal(cmd(t.name, "add", "second one").status, 0);
-  await waitUntil("the chip follows", async () => (await chipText(page)) === "Ideas · 2", 6000);
+  await waitUntil("the chip follows", async () => (await chipText(page)) === "2", 6000);
 });
 
 // ---- c: status both ways -------------------------------------------------------------------------------------------------------
@@ -143,14 +144,14 @@ test("ideas (c): open -> doing -> done -> open from the UI; a command status wit
   await openRow(page, text);
   await page.getByTestId("idea-status-doing").click();
   await waitUntil("the row under Doing", async () => (await groupRow(page, "Doing").filter({ hasText: text }).count()) === 1, 10_000);
-  await waitUntil("the chip shows ▶1", async () => (await chipText(page)) === "Ideas · 1 ▶1", 10_000);
+  await waitUntil("the chip shows ▶1", async () => (await chipText(page)) === "1 ▶1", 10_000);
   // done leaves the main list and shows under the collapsed Done with its count
   await sleep(1100); // the write budget is 2/s
   await openRow(page, text);
   await page.getByTestId("idea-status-done").click();
   await waitUntil("Done (1)", async () => /Done \(1\)/.test(await page.getByTestId("ideas-done").innerText().catch(() => "")), 10_000);
   assert.equal(await rowWith(page, text).count(), 0, "a done item is not in the main list (Done is collapsed)");
-  await waitUntil("the chip count drops", async () => (await chipText(page)) === "Ideas", 6000);
+  await waitUntil("the chip count drops", async () => (await chipText(page)) === "", 6000);
   await page.getByTestId("ideas-done").click();
   await waitRow(page, text);
   // reopening works
@@ -279,7 +280,7 @@ test("ideas (g): a hostile file shows the sane items without an escape byte; a 2
   await pb.page.getByTestId("ideas-add").click(); // the page keeps working
   await pb.page.getByTestId("idea-dialog").waitFor();
   await pb.page.getByTestId("idea-cancel").click();
-  assert.equal(await chip(pb.page).count(), 1, "the chip is still there");
+  assert.equal(await chip(pb.page).count(), 1, "the sidebar entry is still there");
   const r = cmd(b.name, "compact", "--session", b.name);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "compacted: 1 live, 0 done kept\n");

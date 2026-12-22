@@ -1,5 +1,6 @@
 // Read-only access to the Radius API key file, for the usage poller (lc42 T3). The file
-// holds ONLY the key (never auth.json, which also carries other providers' keys). The key
+// holds ONLY the key and never auth.json: the only reader of auth.json is openaicreds.ts,
+// and only its openai-codex entry. The key
 // goes to that one request's Authorization header and nowhere else: this module never
 // logs, never writes, never caches beyond the call, and every failure result is a fixed
 // word that never carries content. The file is read through readPrivateFile

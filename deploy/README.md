@@ -103,11 +103,19 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
 - `radiusKeyFile` (default unset = **no Radius meter, no network call to Radius and no provider failover, ever**): absolute path of a file that holds
   **only** your Radius API key (up to 4 KiB, printable characters, no whitespace inside; a trailing newline is fine). It must be a regular file
   (not a symlink or FIFO) of your own user, mode **exactly `0600`**. The service only **reads** it, on every attempt, so a rotated key works
-  without a restart. It never reads `~/.pi/agent/auth.json` (that file holds other providers' keys too): copy the key into this file yourself.
+  without a restart. It never reads the Radius key from `~/.pi/agent/auth.json` (that file holds other providers' keys too): copy the key into this file yourself.
   The key goes only to `https://radius.pi.dev`, with **GET** requests only (redirects refused, a 10 s timeout, and nothing at all if
   `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment). The service only reads the plan credit; it never changes anything in your Radius
   account. The journal gets `radius_poll_state` with the state (`ok`, `no_key`, `unauthorized`, `rate_limited`, `unavailable`), `radius_poll_failed`
   and `radius_key_unusable` with fixed reasons only - never the key.
+- `openaiAuthFile` (default unset = **no OpenAI meter and no network call to the provider, ever**): absolute path of the file with pi's OpenAI
+  (ChatGPT) login, normally `~/.pi/agent/auth.json`. The service reads **only** the `openai-codex` entry of it: the file must be a regular file
+  (**not** a symlink or FIFO) of your own user, mode **exactly `0600`**, at most 256 KiB. The token goes only to `https://chatgpt.com`, with **GET**
+  requests only (redirects refused, a 10 s timeout, and nothing at all if `NODE_TLS_REJECT_UNAUTHORIZED=0` is set in its environment). The service
+  **never** refreshes the token (pi renews the login when you use it), never writes to the file and never logs the token; every other entry of the
+  file and the refresh value are never read. The reading stays in memory (no file is written). The journal gets `openai_poll_state` with the state
+  (`ok`, `no_credentials`, `token_expired`, `unauthorized`, `rate_limited`, `unavailable`), `openai_poll_failed` and `openai_auth_unusable` with
+  fixed reasons only - never the token. The file is never mounted into a container session and never copied into a backup.
 - `claudeUsageFile` (default `~/.cache/herdr-webui/claude-usage.json`): absolute path of the Claude usage cache the pi extension
   `deploy/pi-extension/usage-export.ts` writes. The extension takes the path from its own installation (baked by
   `deploy/quota-guard/install.sh`); the `HERDR_WEBUI_CLAUDE_USAGE_FILE` override is **gone**. The exporter is installed as a **copy**
@@ -121,6 +129,9 @@ paths and the origin to your machine, otherwise e.g. `https://hw.example.org` en
   rows (the web UI's throwaway `webui-test-*` sessions must not buzz the phone during test runs). Each entry must match
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$` (like `sessionNamePrefix`), at most 20 entries; `[]` watches every session. No restart-sensitive
   interplay: the list is read once at startup like every other config key.
+- `hideSessions` (default `["webui-test-"]`): session-name **prefixes** left out of the session list the browser shows, so the e2e
+  throwaway sessions do not crowd the sidebar. Same entry form and limits as `alertIgnoreSessions`; `[]` lists every session. A link to a
+  hidden session by name still opens it. Read once at startup.
 - `teamSetupDir` (default unset): absolute, normalised path of a read-only copy of the bundled `team-setup/` directory (make it with `scripts/deploy-team-setup.sh`; the group-writable dev checkout itself is refused by the checks below). Without it the **Start a team** feature is off
   (the dialog shows no Team choice and a team start is refused with `bad_request`). With it, the service runs
   `<dir>/herdr-team-full.sh roles --json` for the role catalogue and `<dir>/herdr-team-full.sh up --session <name> --dir <dir> --roles <list>`
@@ -502,7 +513,7 @@ before.
   (0600/0700), belongs to someone else, is a symlink or is corrupt.
 - `rotate` creates a new token; it takes effect after a restart of the service (`systemctl --user restart herdr-webui`).
   Until then the old token still works and the existing cookie sessions stay valid.
-- Cookie sessions live 24 h. **"Log out all browsers"** clears the session store and closes all open WebSockets at once;
+- Cookie sessions live 30 days, in memory: a server restart ends them all. **"Log out all browsers"** clears the session store and closes all open WebSockets at once;
   every browser has to log in again.
 
 ## Push notifications (optional)

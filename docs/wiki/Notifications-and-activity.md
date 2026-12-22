@@ -8,9 +8,11 @@ The server can push an alert to your phone when the **lead agent** of a [session
 
 Only the [lead agent](Home.md#agent-lead-and-worker) alerts. A lead [pane](Home.md#pane) is an agent pane whose herdr agent name is empty or exactly `lead`. A team has many workers and they finish all the time, so alerts for all of them would be spam.
 
-There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). Every alert, and every one that was held back, is written to a small **activity log**. The log is not a screen of its own any more: its alerts show as markers on the lead's row of the [Work timeline](Work-timeline.md).
+There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). Every alert, and every one that was held back, is written to a small **activity log**. The log is not a screen of its own any more: its alerts show as markers on the lead's row of the [Activity](Work-timeline.md) page (the work timeline).
 
-![The settings panel on a phone with the four tabs Look, Alerts, Quota and Replies: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
+The alerts themselves are switched on in the settings panel: on a phone it is a sheet with the five tabs **Look**, **Alerts**, **Quota**, **Replies** and **Diagnostics**, and the **Alerts** tab holds the switch for the lead agent.
+
+![The settings panel on a phone with the five tabs Look, Alerts, Quota, Replies and Diagnostics: the Alerts tab is open, with the row Alerts for the lead agent, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
 
 ## How to use it
 
@@ -19,12 +21,12 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 1. Open the app on the phone. On an iPhone it must be the Home Screen app (see [First login and the phone app](First-login-and-phone.md)).
 2. Open **Settings > Alerts**, row **Alerts for the lead agent**, and tap **Alerts**. Allow the permission prompt.
 3. The row now says "On" and shows **Send test notification**. Tap it: a real push goes to this device.
-4. Tapping an alert opens the app at that session and [tab](Home.md#tab). See **Tap a push** below.
+4. Tapping an alert opens the app at that session's [Team room](Team-room.md). See **Tap a push** below.
 
 **Tap a push**
 
-1. Tap the alert. The app opens on the pane of that agent: the pane is zoomed, and its **Reply** box is open right away.
-2. A **blocked** agent gets the zoom only: the Reply box does not answer a permission prompt. Use **Take control** there.
+1. Tap the alert. The app opens the [Team room](Team-room.md) of that session with the agent's reply field focused (on a phone: the full-screen agent drawer on its Conversation tab, with the message field focused).
+2. A **blocked** agent gets its drawer only, with no message field: a reply would answer a permission prompt blind. Use **Open live terminal** and **Take control** there.
 3. The tap sends nothing. Only the ids of the session, the tab and the pane travel with it.
 4. If the pane is gone or is a plain shell, nothing opens. If the session does not show up within 20 seconds, the tap is forgotten.
 
@@ -36,16 +38,16 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 **Snooze alerts**
 
 1. Row **Snooze alerts**, right under the alerts switch (the one you want quickly): tap **1 h** or **Until 07:00** (the next 07:00 in your own local time). **Cancel** ends it.
-2. The status bar of **every** device shows "Alerts snoozed until 14:32".
+2. The top bar of **every** device shows "Alerts snoozed until 14:32".
 
 **Set quiet hours**
 
 1. On the same tab, row **Quiet hours**: turn the switch on and set **From** and **To**. The window can be at most **16 hours** long. The default is 22:00 to 07:00, off.
-2. While it applies the status bar shows "Quiet hours now". A tap on either indicator opens **Settings > Alerts**.
+2. While it applies the top bar shows "Quiet hours now". A tap on either indicator opens **Settings > Alerts**.
 
 **Look back at what you missed**
 
-1. Open the [Work timeline](Work-timeline.md) (sidebar **Timeline**). A diamond on the lead's row marks each alert: orange for **Needs your input**, green for **Finished, waiting for you**.
+1. Open the [Activity](Work-timeline.md) page (sidebar **Activity**). A diamond on the lead's row marks each alert: orange for **Needs your input**, green for **Finished, waiting for you**.
 2. The markers cover the last **500** alerts. The older feed screen with its **clear all** chip is gone; the log itself is still kept and still backed up.
 
 ## Good to know
@@ -68,7 +70,7 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 **Privacy**
 
 - The text is fixed ("Needs your input", "Finished, waiting for you"), the title is the session name, and nothing else is sent: no terminal text, no prompt, no pane title, no directory. Push keys and endpoints never reach the [journal](Home.md#journal).
-- **A tap carries only ids.** The link of a tapped alert holds the ids of the session, the tab and the pane, nothing else. The tap itself sends nothing: it only opens the pane.
+- **A tap carries only ids.** The link of a tapped alert holds the ids of the session, the tab and the pane, nothing else. The tap itself sends nothing: it only opens the room.
 - **Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never alert (default `["webui-test-"]`; `[]` watches everything; at most 20 entries). An ignored session gets no push, no cooldown and no log row. Usage alerts are not affected.
 - **Logs.** `journalctl --user -u herdr-webui` shows the journal (the service log); see [Troubleshooting](Troubleshooting.md) if alerts do not arrive.
 - **Revoking.** "Log out all browsers" deletes every stored push subscription. `rotate` plus a restart empties the store as well. A device whose endpoint died is removed on the next send that answers 404 or 410.
@@ -84,7 +86,7 @@ There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting f
 ## The activity log
 
 - **What it lists.** The decisions of the alert paths: a lead that **needs input**, one that **finished**, and **usage alerts**. A row is either **pushed** (handed to the push service; it does not prove a device got it) or **held back: snooze** / **held back: quiet hours**.
-- **Where you see it.** Only the **blocked** and **finished** rows of the last 500 events, as markers on the [Work timeline](Work-timeline.md). The Activity screen, its unread count, its **clear all** chip and the dot on the phone's menu button were removed. Usage rows are not shown anywhere in the app now; they stay in the file. The container `.git` warnings are on the [Diagnostics](Diagnostics.md) tab.
+- **Where you see it.** Only the **blocked** and **finished** rows of the last 500 events, as markers on the [Activity](Work-timeline.md) page. The Activity screen, its unread count, its **clear all** chip and the dot on the phone's menu button were removed. Usage rows are not shown anywhere in the app now; they stay in the file. The container `.git` warnings are on the [Diagnostics](Diagnostics.md) tab.
 - **No log without push.** The alert paths exist only when push is configured; without it there are no markers.
 - **A bridge for later.** The server still answers `activity.list` and `activity.clear` over the websocket, but no screen in the app sends them. To empty the log, stop the service and remove the file (see the operator notes below).
 - A marker of a session you deleted simply stays on its row until it leaves the window.

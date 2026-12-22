@@ -20,11 +20,12 @@ test("config: defaults", () => {
   assert.deepEqual(validateConfig({}, "/home/u"), {
     port: 8787, host: "127.0.0.1", allowExternalBind: false, allowedOrigins: [], allowedHosts: [],
     herdrBin: "/home/u/.local/bin/herdr", cookieSecure: true,
-    sessionNamePrefix: "", alertIgnoreSessions: ["webui-test-"], sessionPath: pathDefault(),
+    sessionNamePrefix: "", alertIgnoreSessions: ["webui-test-"], hideSessions: ["webui-test-"], sessionPath: pathDefault(),
     systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     ollamaKeyFile: undefined, claudeUsageFile: "/home/u/.cache/herdr-webui/claude-usage.json",
     claudeCredentialsFile: undefined,
     radiusKeyFile: undefined,
+    openaiAuthFile: undefined,
     pushSubject: undefined,
     teamSetupDir: undefined, teamAgentCap: 30,
   });
@@ -32,8 +33,8 @@ test("config: defaults", () => {
 
 test("config: every field", () => {
   const raw = { port: 9000, host: "::1", allowedOrigins: ["https://hw.example.org"], allowedHosts: ["hw.example.org", "[::1]:9000"], herdrBin: "/opt/herdr", cookieSecure: false, allowExternalBind: false,
-    sessionNamePrefix: "webui-test-", alertIgnoreSessions: ["demo-"], sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
-    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", claudeCredentialsFile: "/home/u/.claude/.credentials.json", radiusKeyFile: "/home/u/radius.key", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
+    sessionNamePrefix: "webui-test-", alertIgnoreSessions: ["demo-"], hideSessions: ["webui-test-"], sessionPath: "/usr/bin:/bin", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
+    ollamaKeyFile: "/home/u/ollama.key", claudeUsageFile: "/home/u/claude.json", claudeCredentialsFile: "/home/u/.claude/.credentials.json", radiusKeyFile: "/home/u/radius.key", openaiAuthFile: "/home/u/.pi/agent/auth.json", pushSubject: "mailto:me@example.org", teamSetupDir: "/opt/team", teamAgentCap: 12 };
   assert.deepEqual(validateConfig(raw, "/home/u"), raw);
 });
 
@@ -260,6 +261,35 @@ test("config: usage keys must be absolute strings", () => {
   assert.throws(() => validateConfig({ claudeUsageFile: true }, "/home/u"), /claudeUsageFile must be an absolute path/);
 });
 
+test("config: openaiAuthFile is optional, absolute only; openaiUrl is not a key", () => {
+  assert.equal(validateConfig({ openaiAuthFile: "/home/u/.pi/agent/auth.json" }, "/home/u").openaiAuthFile, "/home/u/.pi/agent/auth.json", "set: returned verbatim");
+  assert.equal(validateConfig({}, "/home/u").openaiAuthFile, undefined, "unset: the OpenAI poll is off");
+  bad({ openaiAuthFile: "rel/auth.json" }, /openaiAuthFile must be an absolute path/);
+  bad({ openaiAuthFile: 5 }, /openaiAuthFile must be an absolute path/);
+  bad({ openaiAuthFile: null }, /openaiAuthFile must be an absolute path/);
+  bad({ openaiAuthFile: "" }, /openaiAuthFile must be an absolute path/);
+  bad({ openaiUrl: "https://example.invalid/usage" }, /unknown.*openaiUrl/i);
+});
+
+test("[lc68 F1] openaiAuthFile must not equal ollamaKeyFile, radiusKeyFile or claudeCredentialsFile", () => {
+  const auth = "/home/u/.pi/agent/auth.json";
+  for (const key of ["ollamaKeyFile", "radiusKeyFile", "claudeCredentialsFile"] as const) {
+    for (const raw of [{ openaiAuthFile: auth, [key]: auth }, { [key]: auth, openaiAuthFile: auth }]) {
+      bad(raw, /openaiAuthFile names the OpenAI auth file/);
+    }
+    const ok = validateConfig({ openaiAuthFile: auth, [key]: "/home/u/other/file" }, "/home/u");
+    assert.equal(ok.openaiAuthFile, auth, `${key}: a different path still passes`);
+  }
+  assert.equal(validateConfig({ openaiAuthFile: auth }, "/home/u").openaiAuthFile, auth, "no other key set: passes");
+});
+
+test("[lc68 F4] openaiAuthFile must be a normalised absolute path", () => {
+  assert.equal(validateConfig({ openaiAuthFile: "/home/u/.pi/agent/auth.json" }, "/home/u").openaiAuthFile, "/home/u/.pi/agent/auth.json");
+  for (const p of ["/a/../b/auth.json", "/a/./auth.json", "/a//auth.json", "/a/auth.json/"]) {
+    assert.throws(() => validateConfig({ openaiAuthFile: p }, "/home/u"), /openaiAuthFile must be a normalised path/, p);
+  }
+});
+
 // --- team start config (start team spec, B3) ------------------------------------------------------
 
 test("teamSetupDir: absolute and normalised, or absent; teamAgentCap 0..200 (default 30)", () => {
@@ -298,6 +328,15 @@ test("alertIgnoreSessions: defaults to webui-test-, [] watches everything, prefi
     Array.from({ length: 21 }, (_, i) => `p${i}-`), // 21 entries
   ]) {
     assert.throws(() => validateConfig({ alertIgnoreSessions: bad }, "/home/u"), /alertIgnoreSessions/, JSON.stringify(bad).slice(0, 60));
+  }
+});
+
+test("hideSessions: defaults to webui-test-, [] lists everything, prefixes are validated", () => {
+  assert.deepEqual(validateConfig({}, "/home/u").hideSessions, ["webui-test-"]);
+  assert.deepEqual(validateConfig({ hideSessions: [] }, "/home/u").hideSessions, []);
+  assert.deepEqual(validateConfig({ hideSessions: ["a-", "b."] }, "/home/u").hideSessions, ["a-", "b."]);
+  for (const bad of ["x", [""], ["../x"], [1], Array.from({ length: 21 }, (_, i) => `p${i}-`)]) {
+    assert.throws(() => validateConfig({ hideSessions: bad }, "/home/u"), /hideSessions/, JSON.stringify(bad).slice(0, 60));
   }
 });
 

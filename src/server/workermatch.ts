@@ -5,6 +5,7 @@ import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 import { paneGen } from "./hub.ts";
 
 export interface WorkerMatch { p: PaneNode | undefined; matches: boolean; panes: number }
+export interface LeadMatch { p: PaneNode | undefined; matches: boolean }
 
 export function matchWorker(tree: SessionTree, rec: { pane: string; terminal: string }, w: string): WorkerMatch {
   // Object.hasOwn: a "__proto__"/"constructor" pane key is never found
@@ -13,4 +14,13 @@ export function matchWorker(tree: SessionTree, rec: { pane: string; terminal: st
   // count pi panes carrying this worker's name only when the recorded pane matched, else 0
   const panes = matches ? Object.values(tree.panes).filter((x) => x.agent === "pi" && x.agentName === w).length : 0;
   return { p, matches, panes };
+}
+
+/** fx13: the recorded LEAD pane identity for asks: the pane exists (own key), is a pi agent and its
+ *  gen matches the recorded lead terminal. NO agent-name requirement and NO name-uniqueness count:
+ *  the real lead is unnamed, and another pane named "lead" is irrelevant. */
+export function matchLead(tree: SessionTree, rec: { pane: string; terminal: string }): LeadMatch {
+  const p: PaneNode | undefined = Object.hasOwn(tree.panes, rec.pane) ? tree.panes[rec.pane] : undefined;
+  const matches = p !== undefined && p.agent === "pi" && p.gen === paneGen(rec.terminal);
+  return { p, matches };
 }

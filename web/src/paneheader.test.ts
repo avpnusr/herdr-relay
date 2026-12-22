@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
 import { escapeClosesMenu, menuHasContent, replyIsPrimary } from "./paneheader.ts";
+import { cssSource } from "./csssource.ts";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 
@@ -41,8 +42,8 @@ test("PaneHeader.tsx: Take control is quiet, Reply is primary by state, the menu
   assert.doesNotMatch(src, /\sstyle=/);
 });
 
-test("app.css: the pane menu is an absolute popover that is not clipped by the one-line cell header; the wrap rule counts a 5th child", () => {
-  const css = read("app.css");
+test("the app CSS: the pane menu is an absolute popover that is not clipped by the one-line cell header; the wrap rule counts a 5th child", () => {
+  const css = cssSource();
   assert.match(css, /\.pane-menu-wrap\s*{[^}]*position:\s*relative/);
   assert.match(css, /\.pane-menu-body\s*{[^}]*position:\s*absolute[^}]*right:\s*0[^}]*z-index:/);
   assert.match(css, /\.cell-head-cell:has\(\.pane-menu-body\)\s*{[^}]*overflow:\s*visible/);
@@ -64,8 +65,8 @@ test("PaneHeader.tsx [fix1]: while open, Escape is taken in the CAPTURE phase an
   assert.match(src, /const kb = e\.detail === 0; close\(\); p\.onZoom\(\); if \(kb\) menuBtn\.current\?\.focus\(\);/);
 });
 
-test("app.css [fix1]: an open pane menu is not clipped by the frame and its cell paints above the neighbours", () => {
-  const css = read("app.css");
+test("the app CSS [fix1]: an open pane menu is not clipped by the frame and its cell paints above the neighbours", () => {
+  const css = cssSource();
   assert.match(css, /\.term-frame:has\(\.pane-menu-body\)\s*{[^}]*overflow:\s*visible/);
   assert.match(css, /\.cell:has\(\.pane-menu-body\)\s*{[^}]*z-index:\s*5/);
 });

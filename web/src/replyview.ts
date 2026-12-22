@@ -15,8 +15,8 @@ export const SHELL_NOTE = "A message starting with ! would run a shell command. 
 
 const LINE_BREAK = /[\n\r\u2028\u2029]/;
 
-export function replyView(i: { status: ComposerStatus; text: string; unbound: boolean; rebound?: boolean; paneStatus: AgentStatus | undefined; source?: "chip"; chip?: string }): ReplyView {
-  const block = promptBlock(i.paneStatus);
+export function replyView(i: { status: ComposerStatus; text: string; unbound: boolean; rebound?: boolean; paneStatus: AgentStatus | undefined; paneAgent?: string; source?: "chip"; chip?: string }): ReplyView {
+  const block = promptBlock(i.paneStatus, i.paneAgent);
   const n = normalizePrompt(i.text);
   const note = i.unbound ? UNBOUND_NOTE : block ?? (!n.ok && n.why === "shell" ? SHELL_NOTE : undefined); // a leading ! runs a shell command in pi and claude: refused by the normaliser
   const chip = i.source === "chip" && i.chip !== undefined;

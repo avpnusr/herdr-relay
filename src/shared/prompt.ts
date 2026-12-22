@@ -10,9 +10,11 @@ export const PROMPT_RAW_MAX = 16000; // parser ceiling on the raw text (envelope
 // Spike Decision D3 (docs/spike-reply-trace.md): herdr delivers raw pty keystrokes,
 // no bracketed paste, and a raw LF submits early in a shell -> TAB and each run of LF become one space.
 export const PROMPT_PASTE: boolean = false;
-// Spike Decision D4: herdr neither queues nor refuses on a working agent (the text goes
-// into the live turn), so "working" stays refused; only idle and done may be prompted.
-export const PROMPT_STATUSES: readonly AgentStatus[] = ["idle", "done"];
+
+/** idle and done always; working only for a pi agent (pi queues the text as steering, spike D4); everything else refused. */
+export function promptAllowed(status: AgentStatus | undefined, agent: string | undefined): boolean {
+  return status === "idle" || status === "done" || (status === "working" && agent === "pi");
+}
 
 export type PromptText = { ok: true; text: string } | { ok: false; why: "empty" | "ill_formed" | "too_long" | "shell" };
 

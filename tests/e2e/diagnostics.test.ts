@@ -138,7 +138,7 @@ test("c: desktop: the five tabs stay ONE row, nothing overflows on any tab; scre
 });
 
 for (const xlarge of [false, true]) {
-  test(`d: phone 390 px${xlarge ? " at the largest text size" : ""}: the tabs wrap to rows, every label whole, no horizontal overflow on any tab; screenshot`, async () => {
+  test(`d: phone 390 px${xlarge ? " at the largest text size" : ""}: every settings tab is whole and a finger-sized target, no horizontal overflow on any tab; screenshot`, async () => {
     const { page } = await open({ phone: true, xlarge });
     await openDiagnostics(page, true);
     if (xlarge) assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-ui-text")), "xlarge");
@@ -146,7 +146,9 @@ for (const xlarge of [false, true]) {
       await openSettingsTab(page, id);
       const m = await measure(page);
       assertNoOverflow(m, `phone${xlarge ? " xlarge" : ""} ${id}`);
-      assert.ok(rows(m) >= 2, `phone${xlarge ? " xlarge" : ""} ${id}: five tabs wrap to at least two rows ${JSON.stringify(m.tabs)}`);
+      // the five tabs fit on one row in the new look (they wrapped before): what matters is that no label is cut and every tab is a finger-sized target
+      assert.ok(rows(m) >= 1, `phone${xlarge ? " xlarge" : ""} ${id}: the tabs are on a row ${JSON.stringify(m.tabs)}`);
+      for (const t of m.tabs) assert.ok(t.cw >= 44, `phone${xlarge ? " xlarge" : ""} ${id}: the tab ${t.id} is a 44 px target (${t.cw})`);
     }
     await openSettingsTab(page, "diagnostics");
     await page.screenshot({ path: `${OUT}/diag-phone${xlarge ? "-xlarge" : ""}.png`, fullPage: false });

@@ -1,10 +1,18 @@
-// [lc59 F3] The queue page as sentences: pure (no DOM, no signals, no clock of its own). Every string that comes from the answer is a task id
-// (regex-checked by the shared parser) and is returned untouched; the component renders each one as a text node.
-import type { EntryView, QueueAnswer, QueueWorkerView } from "../../src/shared/queueview.ts";
+// [lc59 F3 -> lc76 3c] The queue page as sentences: pure (no DOM, no signals, no clock of its own). Task titles come from the assignment view when they exist;
+// a task id is only the fallback, and every string is rendered as a text node.
+import type { AssignmentView } from "../../src/shared/assignview.ts";
+import type { EntryView, QueueAnswer, QueueWaitView, QueueWorkerView } from "../../src/shared/queueview.ts";
 import { ageText } from "./age.ts";
+import { roleLabel } from "./room/rolelabel.ts";
 
 export interface EntryLine { id: string; task: string; text: string }
-export interface WorkerBlock { worker: string; held: boolean; pane: string; status?: string; running?: { task: string; text: string }; warnings: string[]; queued: EntryLine[]; more?: string; done?: string }
+export interface FinishedLine { title: string; summary?: string; text?: string }
+export interface WorkerBlock {
+  worker: string; held: boolean; pane: string; status?: string;
+  running?: { task: string; text: string };
+  warnings: string[]; queued: EntryLine[]; more?: string;
+  waiting?: string[]; done?: string; recent?: FinishedLine[];
+}
 export interface PageView { notes: string[]; blocks: WorkerBlock[]; message?: string }
 
 /** "5 min ago", and "just now" where the formatter says "now" (under a minute). */
@@ -19,24 +27,61 @@ const MESSAGE = {
   ok: "No queue yet.", // only when there are no workers
 } as const;
 
-function block(w: QueueWorkerView, now: number): WorkerBlock {
+const keyOf = (r: string): string => r.trim().toLowerCase();
+
+function waitingFor(worker: string, waits: readonly QueueWaitView[], assigns: readonly AssignmentView[]): string[] {
+  const key = keyOf(worker);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (t: string): void => { if (!seen.has(t)) { seen.add(t); out.push(t); } };
+  for (const w of waits) if (keyOf(w.worker) === key) add(`waiting for ${roleLabel(w.on)}: ${w.text}`);
+  for (const a of assigns) {
+    if (keyOf(a.worker) !== key || a.state === "done" || a.state === "queued") continue;
+    for (const dep of a.dependsOn) {
+      const d = assigns.find((x) => x.task === dep && x.state !== "done" && x.worker !== worker);
+      if (d !== undefined) add(`waiting for ${roleLabel(d.worker)}: ${d.title}`);
+    }
+  }
+  return out;
+}
+
+function summaryOf(a: AssignmentView | undefined): string | undefined {
+  if (a === undefined) return undefined;
+  const s = a.doneSummary ?? a.summary;
+  return s === undefined || s === "" ? undefined : s;
+}
+
+function block(w: QueueWorkerView, now: number, assigns: readonly AssignmentView[], waits: readonly QueueWaitView[]): WorkerBlock {
+  const key = keyOf(w.worker);
+  const title = (task: string): string => assigns.find((a) => keyOf(a.worker) === key && a.task === task)?.title ?? task;
   const warnings: string[] = [];
   let running: WorkerBlock["running"];
   if (w.running !== undefined) {
     const r: EntryView = w.running;
-    running = { task: r.task, text: r.dropped === true ? "dropped; the worker may still have it" : `sent ${ago(now - (r.sentAt ?? now))}, waiting for done` };
+    running = { task: title(r.task), text: r.dropped === true ? "dropped; the worker may still have it" : `sent ${ago(now - (r.sentAt ?? now))}` };
     if (w.pane === "absent") warnings.push("worker not running; this brief may be lost");
   }
   if (w.relaunched) warnings.push("This worker was restarted after this brief was sent; it may not have it.");
-  const newest = w.done[0];
+  const waiting = waitingFor(w.worker, waits, assigns);
+  const recent: FinishedLine[] = w.done.map((e) => {
+    const a = assigns.find((x) => keyOf(x.worker) === key && x.task === e.task && x.state === "done" && x.doneAt === e.doneAt);
+    const summary = summaryOf(a);
+    return {
+      title: a?.title ?? e.task,
+      ...(summary !== undefined ? { summary } : {}),
+      ...(e.doneAt !== undefined ? { text: ago(now - e.doneAt) } : {}),
+    };
+  });
   return {
     worker: w.worker, held: w.held, pane: PANE[w.pane],
     ...(w.pane === "ok" && w.status !== undefined ? { status: w.status } : {}),
     ...(running !== undefined ? { running } : {}),
     warnings,
-    queued: w.queued.map((e) => ({ id: e.id, task: e.task, text: `added ${ago(now - e.addedAt)}` })),
+    queued: w.queued.map((e) => ({ id: e.id, task: title(e.task), text: `added ${ago(now - e.addedAt)}` })),
     ...(w.queuedCount > w.queued.length ? { more: `and ${w.queuedCount - w.queued.length} more` } : {}),
-    ...(w.doneCount > 0 ? { done: `finished ${w.doneCount}${newest !== undefined && newest.doneAt !== undefined ? `, latest: ${newest.task}, ${ago(now - newest.doneAt)}` : ""}` } : {}),
+    ...(waiting.length > 0 ? { waiting } : {}),
+    ...(w.doneCount > 0 ? { done: `finished ${w.doneCount}` } : {}),
+    ...(recent.length > 0 ? { recent } : {}),
   };
 }
 
@@ -48,6 +93,21 @@ export function pageView(a: QueueAnswer | undefined, state: "idle" | "waiting" |
     if (a.skipped > 0) notes.push(`${a.skipped} unreadable line(s) in the queue log were skipped.`);
     if (a.holdAll) notes.push("All workers are held.");
   }
-  const blocks = a.state === "ok" ? a.workers.map((w) => block(w, now)) : [];
+  const waits = a.waits ?? [];
+  const assigns = a.assignments ?? [];
+  const blocks = a.state === "ok" ? a.workers.map((w) => block(w, now, assigns, waits)) : [];
+  if (a.state === "ok") {
+    const listed = new Set(a.workers.map((w) => keyOf(w.worker)));
+    const seen = new Set<string>();
+    const addWaiting = (worker: string): void => {
+      const key = keyOf(worker);
+      if (listed.has(key) || seen.has(key)) return;
+      seen.add(key);
+      const waiting = waitingFor(worker, waits, assigns);
+      if (waiting.length > 0) blocks.push({ worker, held: false, pane: PANE.unknown, warnings: [], queued: [], waiting });
+    };
+    for (const w of waits) addWaiting(w.worker);
+    for (const as of assigns) if (as.state !== "done") addWaiting(as.worker);
+  }
   return { notes, blocks, ...(blocks.length === 0 ? { message: MESSAGE[a.state] } : {}) };
 }

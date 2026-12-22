@@ -7,6 +7,13 @@ import assert from "node:assert/strict";
 import { start, until, wsOpen, type Client, type Frame } from "./http-fixture.ts";
 import { parseQueueAnswer, type QueueAnswer } from "../shared/queueview.ts";
 import type { BudgetAnswer } from "../shared/budgets.ts";
+import { tmpDir } from "./testtmp.ts";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createQueueView } from "./queueview.ts";
+import { encodeQueueEvent } from "../shared/queue.ts";
+import { paneGen } from "./hub.ts";
+import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 
 const fakeAnswer = (): QueueAnswer => ({
   state: "ok", holdAll: false, skipped: 0,
@@ -155,4 +162,84 @@ test("the answer goes through send: a connection closed before the answer is a n
   const b2 = c2.frames.length;
   c2.send({ t: "queue.get", session: "alpha" });
   await until(() => c2.frames.slice(b2).filter(isQueue).length >= 1, "a fresh connection answers");
+});
+
+test("[lc67] queue.get with the real queue view carries assignments, parses, and leaks no dir/home path", async () => {
+  const root = realpathSync(tmpDir("qw-assign-"));
+  const qdir = join(root, "queue");
+  mkdirSync(qdir, { mode: 0o700 });
+  const session = "webui-test-1";
+  const fixtureDir = "/home/example/proj";
+  const log = encodeQueueEvent({ t: "assign", id: "0a000001", task: "t1", worker: "backend", from: "lead", by: "lead",
+    kind: "task", title: "Task", dir: fixtureDir, ts: 1000 });
+  writeFileSync(join(qdir, `${session}.jsonl`), log, { mode: 0o600 });
+  try {
+    const view = createQueueView({
+      dir: qdir, isContainer: () => false, uid: process.getuid?.() ?? 0,
+      hub: { sessions: () => [{ name: session, state: "running" }], tree: (n) => (n === session ? { name: session, instance: "I1", workspaces: [], panes: {} } : undefined) },
+    });
+    const f = await start({ queue: view });
+    const c = await wsOpen(f);
+    c.send({ t: "queue.get", session });
+    await until(() => queueFrames(c).length >= 1, "the queue frame with assignments");
+    const frame = queueFrames(c)[0]!;
+    assert.equal(frame.t, "queue");
+    assert.equal(frame.session, session);
+    const { t: _t, session: _s, ...answer } = frame;
+    assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(answer))), answer);
+    assert.equal((answer as { assignments?: unknown[] }).assignments?.length, 1);
+    const text = JSON.stringify(frame);
+    assert.equal(text.includes('"dir"'), false);
+    assert.equal(text.includes(fixtureDir), false);
+    assert.equal(text.includes("/home"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("[lc67 p5] queue.get with a real ask log carries asks, parses, and leaks no path/pane/terminal", async () => {
+  const root = realpathSync(tmpDir("qw-ask-"));
+  const qdir = join(root, "queue");
+  mkdirSync(qdir, { mode: 0o700 });
+  const session = "webui-test-1";
+  const proj = join(root, "proj");
+  mkdirSync(join(proj, ".herdr-team"), { recursive: true, mode: 0o700 });
+  const dir = realpathSync(proj);
+  const NOW = 1_766_000_000_000;
+  writeFileSync(join(dir, ".herdr-team", "state.json"), JSON.stringify({
+    session, dir, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: {},
+  }), { mode: 0o600 });
+  const log = encodeQueueEvent({
+    t: "ask", id: "0a000002", text: "Decisions needed?", options: ["Take A", "Take B"], task: "t1", dir, ts: NOW - 1000,
+  });
+  writeFileSync(join(qdir, `${session}.jsonl`), log, { mode: 0o600 });
+  const pane: PaneNode = {
+    paneId: "w1:p1", tabId: "t", workspaceId: "ws", agent: "pi", status: "idle",
+    gen: paneGen("term_lead"), since: NOW - 120_000, cwd: "/x", title: "w1:p1",
+  };
+  const tree: SessionTree = { name: session, instance: "I1", workspaces: [], panes: { "w1:p1": pane } };
+  try {
+    const view = createQueueView({
+      dir: qdir, isContainer: () => false, uid: process.getuid?.() ?? 0, now: () => NOW,
+      hub: { sessions: () => [{ name: session, state: "running" }], tree: (n) => (n === session ? tree : undefined) },
+    });
+    const f = await start({ queue: view });
+    const c = await wsOpen(f);
+    c.send({ t: "queue.get", session });
+    await until(() => queueFrames(c).length >= 1, "the queue frame with asks");
+    const frame = queueFrames(c)[0]!;
+    assert.equal(frame.t, "queue");
+    assert.equal(frame.session, session);
+    const { t: _t, session: _s, ...answer } = frame;
+    assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(answer))), answer);
+    assert.deepEqual((answer as { asks?: unknown[] }).asks, [{
+      id: "0a000002", text: "Decisions needed?", options: ["Take A", "Take B"], task: "t1", since: NOW - 1000,
+    }]);
+    const text = JSON.stringify(frame);
+    assert.equal(text.includes('"dir"'), false);
+    assert.equal(text.includes(dir), false);
+    assert.equal(text.includes("w1:p"), false);
+    assert.equal(text.includes("term_"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

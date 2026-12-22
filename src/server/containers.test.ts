@@ -56,7 +56,7 @@ test("T17 GUARD: containersFor returns undefined for an absent or disabled confi
 });
 
 // the smoke fixture: the REAL containersFor over a temp HOME up to the passed pre-flight (shared by the smoke row and the [lc38] forbidden-list rows)
-async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string; radiusKeyFile?: (proj: string, home: string) => string; usageFile?: (proj: string, home: string) => string } = {}) {
+async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string; radiusKeyFile?: (proj: string, home: string) => string; openaiAuthFile?: (proj: string, home: string) => string; usageFile?: (proj: string, home: string) => string } = {}) {
   // [the 5-times-bitten class: cgroup path, inspect .Id, host.rootless, newuidmap, the
   // usage-cache tree] ONE row that uses the REAL containersFor-derived DEFAULTS for
   // every path (the config's own credential defaults, the dataDir-derived usage cache,
@@ -125,7 +125,7 @@ async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) =>
   assert.ok(containers !== undefined, "the config validates");
   // [lc38] an optional claudeCredentialsFile (a function of the project dir) for the forbidden-list rows; [lc42] the same for radiusKeyFile;
   // [lc42 fix] the usage file defaults to the real derived path (a "/c" fixture would put "/" into the forbidden list)
-  const cfg = { ...baseCfg(containers), claudeUsageFile: o.usageFile !== undefined ? o.usageFile(proj, home) : join(home, ".cache/herdr-webui/claude-usage.json"), ...(o.credentialsFile !== undefined ? { claudeCredentialsFile: o.credentialsFile(proj, home) } : {}), ...(o.radiusKeyFile !== undefined ? { radiusKeyFile: o.radiusKeyFile(proj, home) } : {}) } as Config;
+  const cfg = { ...baseCfg(containers), claudeUsageFile: o.usageFile !== undefined ? o.usageFile(proj, home) : join(home, ".cache/herdr-webui/claude-usage.json"), ...(o.credentialsFile !== undefined ? { claudeCredentialsFile: o.credentialsFile(proj, home) } : {}), ...(o.radiusKeyFile !== undefined ? { radiusKeyFile: o.radiusKeyFile(proj, home) } : {}), ...(o.openaiAuthFile !== undefined ? { openaiAuthFile: o.openaiAuthFile(proj, home) } : {}) } as Config;
   const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
   const c = containersFor({
     cfg, home, hub, audit, env,
@@ -397,6 +397,35 @@ test("[lc38] containersFor: the configured claudeCredentialsFile is forbidden as
     assert.ok(b2.spec.argv.length > 0, "the control resolves");
   } finally {
     for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 }); // the helper only registers its own cleanup in the smoke row
+  }
+});
+
+test("[lc68] containersFor: the configured openaiAuthFile is forbidden as a project, in both directions, and as a read-only source", { timeout: 20000 }, async () => {
+  const begin = (c: Awaited<ReturnType<typeof smokeSetup>>["c"], cwd: string) => c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd, fp: "fp-1" });
+  const isRoot = (e: unknown): boolean => (e as { why?: string }).why === "root";
+  const fs: Array<Awaited<ReturnType<typeof smokeSetup>>> = [];
+  try {
+    const p1 = await smokeSetup({ openaiAuthFile: (proj) => join(proj, "oai", "auth.json") });
+    fs.push(p1);
+    mkdirSync(join(p1.proj, "oai"), { recursive: true });
+    writeFileSync(join(p1.proj, "oai", "auth.json"), "{}", { mode: 0o600 });
+    await assert.rejects(begin(p1.c, p1.proj), isRoot, "the project CONTAINS the OpenAI auth file");
+    const p2 = await smokeSetup({ openaiAuthFile: (proj) => join(proj, "oai", "auth.json") });
+    fs.push(p2);
+    mkdirSync(join(p2.proj, "oai"), { recursive: true });
+    writeFileSync(join(p2.proj, "oai", "auth.json"), "{}", { mode: 0o600 });
+    await assert.rejects(begin(p2.c, join(p2.proj, "oai")), isRoot, "the project is the auth file's parent dir");
+    await assert.rejects(begin(p2.c, join(p2.proj, "oai", "auth.json", "sub")), isRoot, "the project lies inside the file");
+    const ro = await smokeSetup({ openaiAuthFile: (_proj, home) => join(home, ".local/share/herdr-webui/container-assets/usage-cache/auth.json") });
+    fs.push(ro);
+    writeFileSync(join(ro.home, ".local/share/herdr-webui/container-assets/usage-cache/auth.json"), "{}", { mode: 0o600 });
+    await assert.rejects(begin(ro.c, ro.proj), isRoot, "the auth file inside a read-only mount source refuses the begin");
+    const off = await smokeSetup({});
+    fs.push(off);
+    const b = await begin(off.c, off.proj);
+    assert.ok(b.spec.argv.length > 0, "the control resolves");
+  } finally {
+    for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

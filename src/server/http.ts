@@ -1,6 +1,6 @@
 // The only network surface of the app: login, cookie sessions, the WebSocket
 // upgrade and the static client. Adapted from pi-command-center's http.ts with
-// the design's changes: cookie __Host-hw_session (24 h TTL), CSP with
+// the design's changes: cookie __Host-hw_session (30 day TTL), CSP with
 // style-src 'unsafe-inline' ONLY (xterm injects styles; script-src stays 'self'),
 // Origin required for every method except GET/HEAD, /api/me returns the browser
 // count (no roots), POST /api/logout-all, all login/logout/refusal events go
@@ -59,7 +59,7 @@ export interface ServerDeps {
    *  T18 USES it (the containers.* ws surface); here it is only carried. */
   containers?: import("./containers.ts").Containers;
   /** [lc44 P2d] the Conversation view: OPTIONAL; passed to every ws connection. */
-  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string };
+  conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
   /** [lc49 T4] the diagnostics collector: OPTIONAL; absent = every diag.get answers nothing. */
   diag?: () => Diag;
   /** [lc50 T4] today's usage collector: OPTIONAL; absent = every usage.today answers nothing. */
@@ -70,6 +70,8 @@ export interface ServerDeps {
   budget?: () => Promise<BudgetAnswer>;
   /** [lc59] the queue page view: OPTIONAL; absent = every queue.get answers nothing. */
   queue?: (session: string) => QueueAnswer;
+  /** Session-name prefixes the browser's session list leaves out (cfg.hideSessions). */
+  hideSessions?: readonly string[];
   /** [lc58 N1] the owner's input log: OPTIONAL; passed to every ws connection. */
   inputLog?: { touch(session: string, pane: string): void };
   authDir: string;
@@ -483,6 +485,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.usageToday !== undefined ? { usageToday: deps.usageToday } : {}), // [lc50] the usage.today surface
         ...(deps.timeline !== undefined ? { timeline: deps.timeline } : {}), // [lc54] the timeline.get surface
         ...(deps.budget !== undefined ? { budget: deps.budget } : {}), // [lc55] the budget.get surface
+        ...(deps.hideSessions !== undefined ? { hideSessions: deps.hideSessions } : {}),
         ...(deps.queue !== undefined ? { queue: deps.queue } : {}), // [lc59] the queue.get surface
         ...(deps.inputLog !== undefined ? { inputLog: deps.inputLog } : {}), // [lc58 N1] the input log
         prompts,

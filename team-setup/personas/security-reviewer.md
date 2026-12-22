@@ -1,10 +1,10 @@
 ---
 name: security-reviewer
-description: Security reviewer for diffs, changed files, PRs - trust boundaries, injection, authz, secrets, unsafe deserialization, data exposure. Critical tier - runs on opus-5-5, fans out to focused security passes
+description: Security reviewer for diffs, changed files, PRs - trust boundaries, injection, authz, secrets, unsafe deserialization, data exposure. Critical tier - runs on opus-5-6, fans out to focused security passes
 tools: read, grep, find, ls, subagent
 allowedAgents: security-reviewer
 maxSubagentDepth: 2
-model: claude-bridge/claude-opus-5-5
+model: claude-bridge/claude-opus-5-6
 thinking: high
 systemPromptMode: replace
 ---

@@ -152,14 +152,15 @@ test("SessionStore: destroyAll invalidates every id", () => {
   for (const id of ids) assert.equal(s.valid(id), false);
 });
 
-test("SessionStore: the default ttl is 24h", () => {
+test("SessionStore: the cap evicts the least recently used login, and a use does not extend it [lc78]", () => {
   let t = 0;
-  const s = new SessionStore({ now: () => t });
-  const id = s.create();
-  t = 24 * 3600_000 - 60_000; // 23h59
-  assert.equal(s.valid(id), true);
-  t = 24 * 3600_000 + 60_000; // 24h01
-  assert.equal(s.valid(id), false);
+  const s = new SessionStore({ ttlMs: 1000, max: 3, now: () => t });
+  const [a, b, c] = [s.create(), s.create(), s.create()];
+  assert.equal(s.valid(a), true); // the dashboard: old, but in use
+  const d = s.create();
+  assert.deepEqual([a, b, c, d].map((x) => s.valid(x)), [true, false, true, true]);
+  t = 1001;
+  assert.equal(s.valid(a), false, "using it did not move the expiry");
 });
 
 test("SessionStore: the cap drops expired sessions first, then the oldest", () => {

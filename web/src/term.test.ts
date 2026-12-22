@@ -461,10 +461,10 @@ test("termTheme maps the tokens to xterm's NAMED theme keys (all 16 colours), va
   assert.equal(t.extendedAnsi, undefined, "named keys, not the ansi array");
 });
 
-test("termTheme falls back to the teal background and foreground when a token is missing and leaves the other keys out", () => {
+test("termTheme falls back to the fixed dark background and foreground when a token is missing and leaves the other keys out", () => {
   const t = termTheme(() => "");
-  assert.equal(t.background, "#0a1418");
-  assert.equal(t.foreground, "#d3e3e7");
+  assert.equal(t.background, "#101319");
+  assert.equal(t.foreground, "#e3e6ea");
   assert.equal(t.cursor, undefined);
   assert.equal(t.red, undefined);
 });

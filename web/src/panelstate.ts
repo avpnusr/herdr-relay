@@ -35,6 +35,16 @@ export function closePanel(): void {
   if (m) win!.history.back();
 }
 
+/** Closes the panel, THEN runs `fn` (a navigation): history.back() is asynchronous, so `fn` waits for the popstate of the marker entry, else Back would land on an empty marker.
+ *  shortcut: no timeout if the popstate never comes (it always does for a marked entry); add one if a browser is seen to drop it. */
+export function closePanelThen(fn: () => void): void {
+  const w = win;
+  if (!panelOpen.get() || w === undefined || !marked(w)) { closePanel(); fn(); return; }
+  const done = () => { w.removeEventListener("popstate", done); fn(); };
+  w.addEventListener("popstate", done); // after initPanel's own listener: the panel state is already updated when `fn` runs
+  closePanel();
+}
+
 /** Registers the history listeners; returns the disposer (which also closes the panel). */
 export function initPanel(w: WinLike): () => void {
   win = w;

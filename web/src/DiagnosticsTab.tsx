@@ -4,9 +4,14 @@ import { useEffect } from "preact/hooks";
 import { nowMs } from "./clock.ts";
 import { ageText, diagSnapshot, diagState, refreshDiag, startDiag } from "./diag.ts";
 import { agentTotals, diskLine, gb, gitLines, quotaReadings, uptimeText, verdict, versionSummary, type Level, type VersionSummary } from "./diagverdict.ts";
-import { connection, sessions, usage } from "./store.ts";
+import { closePanelThen } from "./panelstate.ts";
+import { connection, sessions, trees, usage } from "./store.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
+import { roleLabel } from "./room/rolelabel.ts";
+import { goToAgent } from "./room/openagent.ts";
+import { roomHref, terminalsHref } from "./route.ts";
+import { sanitizeLabel } from "../../src/shared/text.ts";
 
 const LEVEL_TEXT: Record<Level, string> = { ready: "Ready", busy: "Busy", notready: "Not ready", unknown: "Unknown" };
 const SUMMARY_TEXT: Record<VersionSummary, string> = {
@@ -32,11 +37,21 @@ function Row({ label, value, testId }: { label: string; value: string; testId?: 
   );
 }
 
+function DiagLink({ href, go, children }: { href: string; go?: () => void; children: string }) {
+  return (
+    <a class="link diag-link" href={href} onClick={(e) => { e.preventDefault(); closePanelThen(() => { if (go !== undefined) go(); else location.hash = href; }); }}>{children}</a>
+  );
+}
+
+interface RouteLink { id: string; text: string; href: string; label: string; pane?: { session: string; pane: string } }
+const paneRole = (p: { agentName?: string }): string => roleLabel(p.agentName !== undefined && p.agentName !== "" ? p.agentName : "lead");
+
 export function DiagnosticsTab() {
   const snap = useSignal(diagSnapshot);
   const state = useSignal(diagState);
   const conn = useSignal(connection);
   const sess = useSignal(sessions);
+  const treeMap = useSignal(trees);
   const u = useSignal(usage);
   useNow(5_000); // re-render every 5 s so a snapshot that went old flips the verdict to Unknown
   const now = nowMs();
@@ -52,6 +67,19 @@ export function DiagnosticsTab() {
   const herdr = sess.length === 0 ? NA : [["running", count("running")], ["stopped", count("stopped")], ["lost", count("disconnected") + count("incompatible")]].filter(([, n]) => n !== 0).map(([w, n]) => `${n} ${w}`).join(", ");
   const versions = { ...d?.versions, browser: browserCommit() };
   const status = state === "noanswer" ? "No answer: the server is probably older than this app, restart it" : snap === undefined ? (state === "waiting" ? "Loading" : "No reading yet") : `Updated ${ageText(now, snap.at)}`;
+  const routes: RouteLink[] = [];
+  for (const s of sess) {
+    if (s.state === "disconnected" || s.state === "incompatible") {
+      routes.push({ id: `lost-${s.name}`, text: `Session ${sanitizeLabel(s.name)} is lost`, href: terminalsHref(s.name), label: "Open terminals" });
+    }
+    if (s.state !== "running") continue;
+    const tree = treeMap.get(s.name);
+    if (tree === undefined) continue;
+    for (const p of Object.values(tree.panes)) {
+      if (p.status !== "blocked") continue;
+      routes.push({ id: `blocked-${s.name}-${p.paneId}`, text: `${sanitizeLabel(s.name)}: ${paneRole(p)} needs attention`, href: roomHref(s.name), label: "Open agent", pane: { session: s.name, pane: p.paneId } });
+    }
+  }
 
   return (
     <div class="diag">
@@ -59,10 +87,24 @@ export function DiagnosticsTab() {
         <p class="diag-verdict-line"><span class="diag-dot" aria-hidden="true" /><strong>{LEVEL_TEXT[v.level]}</strong></p>
         {v.reasons.length > 0 && <ul class="diag-reasons">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
       </div>
+      {routes.length > 0 && (
+        <ul class="diag-routes" data-testid="diag-routes">
+          {routes.map((r) => {
+            const pane = r.pane;
+            const go = pane === undefined ? undefined : () => goToAgent(pane.session, pane.pane, false);
+            return (
+              <li key={r.id} data-testid="diag-route">
+                <span>{r.text}</span>{" "}
+                <DiagLink href={r.href} go={go}>{r.label}</DiagLink>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {git.length > 0 && (
         <div class="diag-git" data-testid="diag-git">
           <h3>Container projects to review</h3>
-          <ul>{git.map((g) => <li key={g.name} data-testid="diag-git-row"><strong>{g.name}</strong> {g.text}</li>)}</ul>
+          <ul>{git.map((g) => <li key={g.name} data-testid="diag-git-row"><strong>{g.name}</strong> {g.text} {sess.some((s) => s.name === g.name && s.state === "running") && <DiagLink href={terminalsHref(g.name)}>Open terminals</DiagLink>}</li>)}</ul>
         </div>
       )}
       <dl class="diag-list">

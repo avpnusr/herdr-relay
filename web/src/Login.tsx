@@ -30,7 +30,7 @@ export function Login({ onLogin }: { onLogin(): void }) {
 
   return (
     <main class="login">
-      <h1>herdr-webui</h1>
+      <h1>herdr relay</h1>
       <form onSubmit={submit}>
         <label for="token">Token</label>
         <input

@@ -1,4 +1,4 @@
-// The workspace screen: sidebar | tab strip over the main area, status bar below. It owns the connection of one login, applies the resolved
+// The workspace screen: sidebar | page slot (the Team room, or the tab strip over the main area, Ideas, ...), top bar above the page. It owns the connection of one login, applies the resolved
 // route (entry points redirect once with location.replace) and wires stop. Selection is the URL; herdr's own focus never moves the view.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { stillAuthed } from "./auth.ts";
@@ -7,30 +7,42 @@ import { chipCounts, followIdeas, ideaLists } from "./ideas.ts";
 import { chipCount } from "./ideasview.ts";
 import { containerFlag, containersStatus, requestContainersStatus } from "./containers.ts";
 import { IdeasView } from "./IdeasView.tsx";
+import { UsagePage } from "./UsagePage.tsx";
 import { TimelineView } from "./TimelineView.tsx";
-import { MainArea } from "./MainArea.tsx";
-import { resolveRoute } from "./nav.ts";
+import { EmptyPage } from "./EmptyPage.tsx";
+import { TerminalsPage } from "./TerminalsPage.tsx";
+import { pushTapPending, resolveRoute } from "./nav.ts";
+import { roomFocus } from "./room/roomfocus.ts";
+import { AskTitle } from "./AskTitle.tsx";
+import { PhoneNav } from "./room/PhoneNav.tsx";
+import { phoneCurrentOf } from "./room/phonenav.ts";
+import { RoomPage } from "./room/RoomPage.tsx";
 import { closeRenameUnlessRoute } from "./tabrename.ts";
 import { sessionOrder, settingsLoaded, syncDraft } from "./sessionorder.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { decideReply, pendingReply, replyTimeLeft } from "./pendingreply.ts";
-import { parseRoute, tabHref } from "./route.ts";
+import { parseRoute, roomHref, tabHref } from "./route.ts";
 import { Sidebar } from "./Sidebar.tsx";
+import { PHONE_QUERY } from "./breakpoint.ts";
+import { CommandPalette } from "./CommandPalette.tsx";
+import { useCommandMenu } from "./useCommandMenu.ts";
+import { goToAgent } from "./room/openagent.ts";
+import { onRoomHome } from "./sidebarview.ts";
 import { browserStore, clearWidth, commitWidth, readWidth, showHandle } from "./sidebarwidth.ts";
-import { blockedBadge, emptyMessage, RedirectGate, selectionOf, statusBarText, tabRows } from "./shellstate.ts";
-import { StatusBar } from "./StatusBar.tsx";
+import { commitRail, readRail } from "./sidebarrail.ts";
+import { RedirectGate, navSession, selectionOf, showable } from "./shellstate.ts";
+import { TopBar } from "./TopBar.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import { initPanel, openPanel, panelOpen } from "./panelstate.ts";
+import { assignHash, type RunDeps } from "./commandrun.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NewSessionDialog } from "./NewSessionDialog.tsx";
 import { codeText, requestErrorText, suggestDirs } from "./lifecycle.ts";
-import { canStart, failedProgress } from "./sessions.ts";
+import { failedProgress } from "./sessions.ts";
 import { startBadgeSync, realBadgeEnv } from "./badge.ts";
 import { applyServerMsg, connection, dismissProgress, lastError, progress, send, sendDeleteSession, sendNewSession, sendStartSession, sessions, sessionsLoaded, setConnection, setTransport, trees, wantedSubs } from "./store.ts";
-import { QueuePage } from "./QueuePage.tsx";
-import { TabStrip } from "./TabStrip.tsx";
+import { startQueue } from "./queueview.ts";
 import { connect, type Connection } from "./ws.ts";
-import { StatusPill } from "./StatusPill.tsx";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { useAttention } from "./useAttention.ts";
 import { useNow } from "./useNow.ts";
@@ -56,10 +68,11 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const all = useSignal(trees);
   const err = useSignal(lastError);
   const [now] = useNow(30_000); // the one server-clock tick: the age of an agent in its state and the done window
-  const items = useAttention(now); // follows the trees of every running session
+  useAttention(now); // follows the trees of every running session in the background (the session rows read them); the list it returns is no longer shown
   const wsRef = useRef<Connection | null>(null);
   const gate = useRef(new RedirectGate());
   const lastSpace = useRef(new Map<string, string>());
+  const lastShown = useRef<string | undefined>(undefined);
   useEffect(() => {
     const clear = () => gate.current.onHashChange(); // every hashchange re-arms the redirect gate
     addEventListener("hashchange", clear);
@@ -75,7 +88,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     if (open) { wasOpen.current = true; return; }
     if (!wasOpen.current) return;
     wasOpen.current = false;
-    const sel = matchMedia("(max-width: 719px)").matches ? '[data-testid="drawer-toggle"]' : '[data-testid="settings-open"]';
+    const sel = matchMedia(PHONE_QUERY).matches ? '[data-testid="drawer-toggle"]' : '[data-testid="settings-open"]'; // every phone route has exactly one drawer toggle (the bar's Menu, or the tab strip's)
     document.querySelector<HTMLElement>(sel)?.focus();
   }, [open]);
   useEffect(() => { // Escape closes the phone drawer and gives focus back to its toggle (an outside press is the scrim)
@@ -88,8 +101,9 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     document.addEventListener("keydown", on);
     return () => document.removeEventListener("keydown", on);
   }, [drawer]);
-  // sidebar width: undefined = the CSS default (26ch); a stored number is applied as --sidebar-user on <html>, where --sidebar-w is defined.
+  // sidebar width: undefined = the CSS default (16.75rem); a stored number is applied as --sidebar-user on <html>, where --sidebar-w is defined.
   // `sbw` is the REAL rendered width (CSS clamps included), measured after every change, so the handle's ARIA values are never a guess.
+  const [rail, setRail] = useState(() => readRail(browserStore())); // the collapsed rail (desktop only: CSS), stored like the width
   const [userWidth, setUserWidth] = useState(() => readWidth(browserStore()));
   const [vw, setVw] = useState(innerWidth);
   const [sbw, setSbw] = useState(0);
@@ -138,7 +152,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   useEffect(() => {
     if (route.name !== "tab" || !hash.includes("?")) return; // any query on a tab route is dropped from the address bar; only a valid marker is kept, in memory
     if (route.reply !== undefined) pendingReply.set({ session: route.session, pane: route.reply, at: Date.now(), open: false });
-    location.replace(tabHref(route.session, route.tab, route.pane));
+    location.replace(route.reply !== undefined ? roomHref(route.session) : tabHref(route.session, route.tab, route.pane)); // a push tap lands on the room directly: no terminal tab (no streams, no history entry)
   }, [hash]);
   useEffect(() => {
     if (route.name === "tab" && hash.includes("?")) return; // the effect above replaces this hash; the redirect decides on the plain one
@@ -146,17 +160,17 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     if (target !== undefined) location.replace(target);
   }, [to, hash]);
 
-  // The marker waits for its pane, then zooms it like an agent-row click; a blocked pane stays zoom only, any other opens the Reply box (MainArea). It expires, so nothing pops open later.
+  // The marker waits for its pane, then the room takes the tap (RoomPage: the hero or the card, its composer open for a pane that is not blocked). It expires, so nothing pops open later.
   const pending = useSignal(pendingReply);
   useEffect(() => {
-    if (pending === undefined || pending.navigated === true) return;
+    if (pending === undefined) return;
     const tree = all.get(pending.session);
     const real = list.some((s) => s.name === pending.session && s.state === "running") && tree !== undefined && tree.instance !== "";
     const d = decideReply(pending, tree, real, Date.now());
     if (d.kind === "drop") { pendingReply.set(undefined); return; }
     if (d.kind === "wait") return;
-    location.hash = tabHref(pending.session, d.tab, pending.pane);
-    pendingReply.set(d.open ? { ...pending, navigated: true, open: true } : undefined);
+    roomFocus.set({ session: pending.session, pane: pending.pane, at: pending.at, compose: d.open });
+    pendingReply.set(undefined);
   }, [pending, all, list]);
   useEffect(() => {
     if (pending === undefined) return;
@@ -165,13 +179,18 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   }, [pending?.at, pending?.pane, pending?.session]);
 
   const sel = selectionOf(route, resolved, all, lastSpace.current);
-  if (!sel.ideas && !sel.queue && sel.session !== undefined && sel.workspaceId !== undefined) lastSpace.current.set(sel.session, sel.workspaceId); // the Ideas view opens on the space you came from
-  const ideaItems = useSignal(ideaLists).get(sel.session ?? "")?.items;
-  const ideaSession = list.some((s) => s.name === sel.session && (s.state === "running" || s.state === "disconnected")) ? sel.session : undefined; // the server answers a stopped session with an error
-  useEffect(() => followIdeas(ideaSession), [ideaSession]); // follows the list of the selected session while the page is visible (the Ideas chip counts, the view)
+  if (!sel.ideas && sel.session !== undefined && sel.workspaceId !== undefined) lastSpace.current.set(sel.session, sel.workspaceId); // the Ideas view opens on the space you came from
+  const navName = navSession(sel.session, lastShown.current, list, orderKnown ? order : undefined); // Activity and Usage keep the navigation of the session you came from [lc76-p3]
+  if (showable(list, navName)) lastShown.current = navName;
+  const ideaItems = useSignal(ideaLists).get(navName ?? "")?.items;
+  const ideaSession = showable(list, navName) ? navName : undefined; // the server answers a stopped session with an error
+  useEffect(() => (ideaSession === undefined ? undefined : startQueue(ideaSession)), [ideaSession]); // the ONE queue loop of the app (a singleton): the room, the queue page and the sidebar badge only read its answer
+  useEffect(() => followIdeas(ideaSession), [ideaSession]); // follows the list of the selected session while the page is visible (the sidebar's Ideas count, the view)
   useEffect(() => closeRenameUnlessRoute(sel.session, sel.tab), [sel.session, sel.tab]); // the rename field goes with its tab
-  const tree = sel.session !== undefined ? all.get(sel.session) : undefined;
-  const view = resolved.kind === "view" ? resolved : undefined;
+  const tree = navName !== undefined ? all.get(navName) : undefined;
+  const view = resolved.kind === "view" && !pushTapPending(route) ? resolved : undefined;
+  const phoneNav = resolved.kind !== "view"; // the tab routes keep the tab strip's ☰ (one drawer toggle per route); every other route gets the bottom bar on a phone
+  const phoneCurrent = phoneCurrentOf(sel);
 
   const confirmed = (typedName: string) => {
     if (confirm === undefined) return;
@@ -188,15 +207,31 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   };
   const ask = (kind: "stop" | "delete", name: string) => { setNotSent(false); setConfirm({ kind, name }); };
 
+  const cmd = useCommandMenu(open || newOpen || confirm !== undefined); // the command menu (Ctrl/Cmd+K, the top bar's Search): an overlay outside .shell; its close gives focus back unless an action opened another overlay
+  const deps: RunDeps = { // what a chosen item does; every command closes the phone drawer
+    setHash: (h) => { setDrawer(false); assignHash(h); },
+    newSession: () => { setDrawer(false); setNewOpen(true); },
+    settings: () => { setDrawer(false); openPanel(); },
+    panel: (section) => { setDrawer(false); openPanel(section); },
+    signOut: () => onLogout(false),
+    agent: (s, p) => goToAgent(s, p, onRoomHome(sel)),
+  };
+
+  const newDialog = newOpen && ( // the dialog opens over the room as well as over the terminals
+    <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m)} onCancel={() => setNewOpen(false)} />
+  );
+
   return (
     <>
-    <div class="shell" data-testid="shell" inert={open ? true : undefined}>
+    <div class={`shell${rail ? " is-rail" : ""}`} data-testid="shell" inert={open || cmd ? true : undefined}>
       <Sidebar
-        sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} items={items} now={now} open={drawer} browsers={browsers}
+        sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} navSession={navName} now={now} open={drawer} browsers={browsers}
+        ideasCount={chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined)}
         progress={prog} onNavigate={() => setDrawer(false)} onStop={(n) => ask("stop", n)} onDelete={(n) => ask("delete", n)}
         onStart={start} onNew={() => setNewOpen(true)} onLogout={onLogout} onSettings={() => { setDrawer(false); openPanel(); }}
+        rail={rail} onRail={() => { commitRail(browserStore(), !rail); setRail(!rail); }}
       />
-      {showHandle(vw) && (
+      {showHandle(vw) && !rail && (
         <ResizeHandle
           width={sbw}
           onWidth={setUserWidth}
@@ -207,6 +242,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
       )}
       {drawer && <div class="drawer-scrim open" onClick={() => setDrawer(false)} aria-hidden="true" />}
       <div class="work">
+        <TopBar sessions={list} order={order} selected={sel.session} />
         {conn === "down" && (
           <div class="banner" role="status">
             <span>Disconnected, reconnecting…</span>
@@ -228,31 +264,16 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
             <span>{sanitizeLabel(name)}: {codeText(p.code)}</span> <button type="button" onClick={() => dismissProgress(name)}>Dismiss</button>
           </p>
         ))}
-        <TabStrip session={sel.session} tabs={tabRows(tree, sel)} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} ideas={sel.session !== undefined ? { session: sel.session, count: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), active: sel.ideas === true } : undefined} queue={sel.session !== undefined && list.some((s) => s.name === sel.session && s.state === "running") ? { session: sel.session, active: sel.queue === true } : undefined} />
-        {view ? <MainArea session={view.session} tab={view.tab} pane={view.pane} />
+        {resolved.kind === "room" ? <RoomPage session={resolved.session} view={resolved.view} onNewSession={() => setNewOpen(true)} dialogOpen={newOpen} />
+          : view ? <TerminalsPage session={view.session} tab={view.tab} pane={view.pane} tree={tree} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} />
           : resolved.kind === "ideas" ? <IdeasView session={resolved.session} />
-          : resolved.kind === "queue" ? <QueuePage session={resolved.session} />
           : resolved.kind === "timeline" ? <TimelineView />
-          : resolved.kind === "empty" ? (
-            <div class="main-area" data-testid="empty-state">
-              <div class="empty">
-                <p data-testid="empty-message">{emptyMessage(route, list)}</p>
-                {list.length > 0 && (
-                  <ul class="empty-list">
-                    {list.map((s) => (
-                      <li key={s.name}>
-                        <span class="mono">{sanitizeLabel(s.name)}</span> <StatusPill state={s.state} /> {s.state === "running" && blockedBadge(s) > 0 ? `${blockedBadge(s)} blocked` : ""}
-                        {canStart(s) && prog.get(s.name) === undefined && <button type="button" data-testid="empty-start" onClick={() => start(s.name)}>Start</button>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          )
+          : resolved.kind === "usage" ? <UsagePage />
+          : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}
       </div>
-      <StatusBar where={statusBarText(tree, sel)} />
+      <AskTitle session={ideaSession} />
+      {phoneNav && <PhoneNav session={ideaSession} current={phoneCurrent} drawerOpen={drawer} onMenu={() => setDrawer(!drawer)} />}
       {confirm !== undefined && (
         <ConfirmDialog
           title={confirm.kind === "stop" ? "Stop session?" : "Delete session?"}
@@ -264,11 +285,10 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
           notice={notSent ? `Not connected: the ${confirm.kind} request was not sent.` : undefined}
         />
       )}
-      {newOpen && (
-        <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m)} onCancel={() => setNewOpen(false)} />
-      )}
+      {newDialog}
     </div>
     {open && <SettingsPanel />}
+    {cmd && <CommandPalette sources={{ sessions: list, order, sel, ideasCount: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), tree, ideas: ideaItems ?? [], now }} deps={deps} />}
     </>
   );
 }

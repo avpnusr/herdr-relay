@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { SessionTree } from "../../src/shared/protocol.ts";
 import type { TimelineAnswer, TimelineBar, TimelineLane } from "../../src/shared/timeline.ts";
-import { cardOf, defaultZoom, groupOptions, noticesOf, linkTouches, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom } from "./timelineview.ts";
+import { cardOf, defaultZoom, fitZoom, groupOptions, noticesOf, linkTouches, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom } from "./timelineview.ts";
 import { ZOOM_HOURS, groupChoices } from "./timelinelayout.ts";
 
 const bar = (s: number, e: number, o: Partial<TimelineBar> = {}): TimelineBar => ({ s, e, n: 3, usd: 1.234, ...o });
@@ -20,6 +21,21 @@ test("defaultZoom per range and stepZoom walks ZOOM_HOURS, clamped at both ends,
   assert.equal(stepZoom(10, 1), 12);
   assert.equal(stepZoom(10, -1), 6);
   for (const z of ZOOM_HOURS) assert.ok(ZOOM_HOURS.includes(stepZoom(z, 1) as never));
+});
+
+test("fitZoom: smallest step covering the earliest bar until now, floor 3 h, ceiling the range default, no bars = default", () => {
+  const bar = (s: number) => ({ s, e: s + MIN, n: 1, usd: 0 });
+  const lane = (...s: number[]): TimelineLane => ({ group: "g", role: "r", bars: s.map(bar), marks: [] });
+  const now = at(12);
+  assert.equal(fitZoom("today", ans([lane(at(11))]), now), 3, "1 h of data still opens at 3 h");
+  assert.equal(fitZoom("today", ans([lane(at(9))]), now), 3, "exactly 3 h");
+  assert.equal(fitZoom("today", ans([lane(at(9) - MIN)]), now), 6);
+  assert.equal(fitZoom("today", ans([lane(at(10), at(1))]), now), 12, "the earliest bar of any lane counts");
+  assert.equal(fitZoom("today", ans([lane(at(0, 1) - 24 * 3_600_000)]), now), 24, "never above the range default");
+  assert.equal(fitZoom("7d", ans([lane(now - 30 * 3_600_000)]), now), 72);
+  assert.equal(fitZoom("today", ans([lane()]), now), 24, "no bars");
+  assert.equal(fitZoom("30d", undefined, now), 744);
+  assert.equal(fitZoom("today", ans([lane(now + 5 * MIN)]), now), 3, "a bar in the future does not break it");
 });
 
 test("rangeChips: the three ranges with their labels", () => {
@@ -99,4 +115,20 @@ test("linkTouches: a send or a receive end inside the bar of its own lane (edges
   assert.equal(linkTouches({ a: 0, as: 200, b: 1, bs: 900 }, 0, b), true, "edge");
   assert.equal(linkTouches({ a: 0, as: 201, b: 1, bs: 99 }, 0, b), false);
   assert.equal(linkTouches({ a: 0, as: 150, b: 1, bs: 150 }, 2, b), false, "other lane");
+});
+
+test("[lc76 3c/p2] timeline rows use the roster portrait, the persona name and the role beside each lane, and readable tick labels", () => {
+  const view = readFileSync(new URL("TimelineView.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("pages.css", import.meta.url), "utf8");
+  assert.match(view, /import \{ Avatar \} from "\.\/room\/Avatar\.tsx"/);
+  assert.match(view, /import \{ roleLine \} from "\.\/room\/rolelabel\.ts"/);
+  assert.match(view, /const l = laneLabel\(answer\.lanes\[r\.lane\]\?\.role \?\? ""\);/);
+  assert.match(view, /<span class="tl-lane-av" aria-hidden="true"><Avatar card=\{l\.card\} size=\{24\} \/><\/span>/);
+  assert.match(view, /<span class="tl-lane-name"><span class="tl-lane-person">\{l\.name\}<\/span>\{l\.role !== undefined && <> <span class="tl-lane-role">\{l\.role\}<\/span><\/>\}<\/span>/);
+  assert.match(css, /\.tl-lane-person\s*{[^}]*font-weight:/);
+  assert.match(css, /\.tl-lane-role\s*{[^}]*color:\s*var\(--muted\)/);
+  assert.match(css, /\.tl-label-lane\s*{[^}]*display:\s*flex/);
+  assert.match(css, /\.tl-lane-name\s*{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.tl-tick-label\s*{[^}]*font-size:\s*13px/);
+  assert.match(css, /\.tl-tick-label\s*{[^}]*font-weight:\s*600/);
 });

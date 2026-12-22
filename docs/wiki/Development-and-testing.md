@@ -115,7 +115,9 @@ checkout** that you built there (see the container tests above), then copy the n
 (cd "$D" && timeout 600 node scripts/shoot-docs.mts)       # D is the build copy; the pictures land in $D/docs/screenshots
 ```
 
-For the background pictures set `DOCS_BG_PICTURE=<path to a JPEG>`; the file is only read. Without it those shots are skipped and the rest still run.
+For the background pictures set `DOCS_BG_PICTURE=<path to a JPEG>`; the file is only read. Without it those shots are skipped and the rest still run. `node scripts/make-docs-bg.mts /tmp/docs-bg.jpg` draws a neutral picture for that. The Team room pictures (`team-room-*.png`, `command-menu.png`, `room-queue.png`) come from
+`scripts/shoot-docs-room.mts`: it starts fake `pi` agents (a `sleep` named `pi`) in the demo herdr, plants their session files and a worker queue, and shoots the room;
+`DOCS_ONLY_ROOM=1` runs only those shots. A full run takes about three minutes.
 
 ### Where things are
 

@@ -4,13 +4,14 @@ import { readFileSync } from "node:fs";
 import type { ClientMsg } from "../../src/shared/protocol.ts";
 import { colorLiterals, stripComments } from "./colortest.ts";
 import { resetOnLogout, sendNewSession, setTransport } from "./store.ts";
+import { cssSource } from "./csssource.ts";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 const dialog = read("NewSessionDialog.tsx");
 const shell = read("Shell.tsx");
-const sidebar = read("Sidebar.tsx");
+const sidebar = read("SessionList.tsx"); // the session rows (moved out of Sidebar.tsx, lc63 T1a-1)
 const reply = read("ReplyDialog.tsx");
-const rawCss = read("app.css");
+const rawCss = cssSource();
 
 let sent: ClientMsg[];
 beforeEach(() => { resetOnLogout(); sent = []; setTransport({ send: (m) => { sent.push(m); return true; } }); });
@@ -45,6 +46,10 @@ test("dialog source: the checkbox is INSIDE a label (tap-size class), a text nod
   assert.match(dialog, /\{choice\.show && \(/);
   assert.match(dialog, /\{choice\.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">\{choice\.text\}<\/p>\}/, "the hint is a text node from the fixed table");
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
+});
+
+test("dialog source [lc76 p2]: the form submit is the dialog's primary action", () => {
+  assert.match(dialog, /<button type="submit" class="primary" data-testid="new-session-submit" disabled=\{!up\}>\{team \? "Review team" : "Create session"\}<\/button>/);
 });
 
 test("dialog source: the status is requested on mount; the submit passes the literal true ONLY when ticked, offered and enabled; without the tick onSubmit is called exactly as before", () => {

@@ -2,11 +2,14 @@
 // the tab strip, the roll-up dots and the status bar text. The components only render it.
 import type { AgentStatus, SessionSummary, SessionTree, TabNode, WorkspaceNode } from "../../src/shared/protocol.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
+import type { QueueAnswer } from "../../src/shared/queueview.ts";
 import { rollup, type Resolved } from "./nav.ts";
+import { sortSessions } from "./sessions.ts";
+import { asksOf } from "./room/askview.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; queue?: true; timeline?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; timeline?: true; usage?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -22,20 +25,29 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     const ws = spaces.find((w) => w.workspaceId === kept) ?? spaces[0];
     return { session: resolved.session, ideas: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
   }
-  if (resolved.kind === "queue") { // like ideas: no tab; the space is the last one of this session, else the first
-    const tree = trees.get(resolved.session);
-    const spaces = real(tree) ? tree.workspaces : [];
-    const kept = lastSpace.get(resolved.session);
-    const ws = spaces.find((w) => w.workspaceId === kept) ?? spaces[0];
-    return { session: resolved.session, queue: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
-  }
+  if (resolved.kind === "room") return { session: resolved.session, room: true, ...(resolved.view === "queue" ? { roomQueue: true as const } : {}), ...(resolved.view === "messages" ? { roomMessages: true as const } : {}) }; // the room has no tab and no space
   if (resolved.kind === "view") {
     const tree = trees.get(resolved.session);
     const ws = real(tree) ? tree.workspaces.find((w) => w.tabs.some((t) => t.tabId === resolved.tab)) : undefined;
     return { session: resolved.session, ...(ws ? { workspaceId: ws.workspaceId } : {}), tab: resolved.tab, ...(resolved.pane !== undefined ? { pane: resolved.pane } : {}) };
   }
+  if (route.name === "usage") return { usage: true }; // like the timeline: no session is highlighted
   if (route.name === "timeline") return { timeline: true }; // no session is highlighted; the sidebar's timeline row is the current page
   return route.name === "home" ? {} : { session: route.session };
+}
+
+/** A session the navigation and the server's lists can show: running or disconnected. */
+export const showable = (sessions: readonly SessionSummary[], name: string | undefined): boolean =>
+  sessions.some((s) => s.name === name && (s.state === "running" || s.state === "disconnected"));
+
+/**
+ * The session the navigation points at [lc76-p3]: the selected one; on a page without one (Activity, Usage) the last one shown while it is still showable,
+ * else the first running one (the home route's rule, so it waits for the owner's order). `Selection` is untouched: nothing gets marked current.
+ */
+export function navSession(selected: string | undefined, last: string | undefined, sessions: readonly SessionSummary[], order: readonly string[] | undefined): string | undefined {
+  if (selected !== undefined) return selected;
+  if (showable(sessions, last)) return last;
+  return order === undefined ? undefined : sortSessions([...sessions], order).find((s) => s.state === "running")?.name;
 }
 
 const text = (s: string, fallback: string): string => sanitizeLabel(s) || fallback;
@@ -72,14 +84,9 @@ export const sessionDot = (s: SessionSummary): string => s.state !== "running" ?
 /** Blocked agents of a session, from the server's summary (not recounted on the client). */
 export const blockedBadge = (s: SessionSummary): number => s.counts.blocked;
 
-/** "session · space · tab" (or "· Ideas"); parts that are not known yet are left out. */
-export function statusBarText(tree: SessionTree | undefined, sel: Selection): string {
-  const ws = real(tree) ? tree.workspaces.find((w) => w.workspaceId === sel.workspaceId) : undefined;
-  const tab = ws?.tabs.find((t) => t.tabId === sel.tab);
-  const session = sel.session === undefined ? "" : sanitizeLabel(sel.session);
-  const space = ws ? text(ws.label, ws.workspaceId) : "";
-  return [session, space === session ? "" : space, tab ? text(tab.label, tab.tabId) : "", sel.ideas ? "Ideas" : "", sel.queue ? "Queue" : ""].filter(Boolean).join(" · "); // a space named like its session adds nothing
-}
+/** The owner's open asks of `session`, from the queue answer of THAT session (another session's answer, none, or a state that is not ok count 0); `hidden` = asks already answered here. */
+export const askBadge = (qa: { a: QueueAnswer; session: string } | undefined, session: string | undefined, hidden?: ReadonlySet<string>): number =>
+  session === undefined ? 0 : asksOf(qa, session, hidden).length;
 
 /** The hash to `location.replace` to, or undefined: a redirect is applied once per hash and never to itself. */
 export function shouldApplyRedirect(applied: string | undefined, hash: string, r: Resolved): string | undefined {
@@ -103,11 +110,11 @@ export class RedirectGate {
 
 /** What the main area says when there is nothing to show, per case (a stopped session in the URL while others run is not "no session is running"). */
 export function emptyMessage(route: Route, sessions: Summary[]): string {
-  if (route.name === "session" || route.name === "tab" || route.name === "legacy" || route.name === "ideas" || route.name === "queue") {
+  if (route.name === "session" || route.name === "terminals" || route.name === "tab" || route.name === "legacy" || route.name === "ideas" || route.name === "queue" || route.name === "room") {
     const name = sanitizeLabel(route.session);
     const s = sessions.find((x) => x.name === route.session);
     if (s === undefined) return `Session ${name} was not found.`;
-    if (s.state === "stopped") return `Session ${name} is stopped. Start it from the sessions list.`;
+    if (s.state === "stopped") return `Session ${name} is stopped. Start it below or from the sidebar.`;
     if (s.state === "incompatible") return `Session ${name} runs an incompatible herdr version.`;
     return `Session ${name} has no tabs to show.`;
   }

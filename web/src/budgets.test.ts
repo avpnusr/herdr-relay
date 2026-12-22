@@ -9,6 +9,7 @@ import { diagEnv } from "./diag.ts";
 import { BUDGET_ANSWER_MS, BUDGET_POLL_MS, budgetAnswer, budgetPending, budgetState, continueThisMonth, putLimit, rowView, startBudgets } from "./budgets.ts";
 import { applyServerMsg, lastError, progress, resetOnLogout, setConnection, setTransport } from "./store.ts";
 import { isReplayable } from "./ws.ts";
+import { cssSource } from "./csssource.ts";
 
 const MONTH = "2026-12";
 const GOOD: BudgetAnswer = { month: MONTH, reading: false, partial: false, rows: [{ session: "a", spent: 12.5, limit: 150, state: "ok" }] };
@@ -118,14 +119,32 @@ test("a good answer sets the snapshot and settles; a second start asks once; not
   reply();
   assert.deepEqual(budgetAnswer.get()?.a, GOOD);
   assert.equal(budgetState.get(), "idle");
-  const second = startBudgets();
-  assert.equal(asks(), 2);
-  reply();
-  dispose(); // the first disposer must not stop the second loop
+  const second = startBudgets(); // [x2fix] reference counted: the loop is already running, a second user only counts
+  assert.equal(asks(), 1);
+  dispose(); // the first disposer must not stop the second user's loop
   mock.timers.tick(BUDGET_POLL_MS);
-  assert.equal(asks(), 3, "the surviving loop still ticks");
+  assert.equal(asks(), 2, "the surviving loop still ticks");
   second();
   assert.equal(isReplayable({ t: "budget.get" }), false);
+});
+
+test("[x2fix] two starts, one disposer: still active; both: stopped; a disposer called twice counts once", () => {
+  const a = startBudgets();
+  const b = startBudgets();
+  assert.equal(asks(), 1, "the second user does not restart the loop");
+  reply();
+  a();
+  a(); // idempotent: the second call must not take b's place
+  mock.timers.tick(BUDGET_POLL_MS);
+  assert.equal(asks(), 2, "b keeps the loop alive");
+  reply();
+  b();
+  mock.timers.tick(BUDGET_POLL_MS * 4);
+  assert.equal(asks(), 2, "both gone: stopped");
+  assert.equal(visListeners.size, 0);
+  const c = startBudgets();
+  assert.equal(asks(), 3, "a new first user starts again");
+  c();
 });
 
 test("asks at once, then every 30 s while visible once the answer is in", () => {
@@ -249,7 +268,7 @@ test("budgetPending saves the whole value as one settings.put and equals by cano
 // ---- source pins (the repo has no preact render helper) ----
 const comp = readFileSync(new URL("BudgetLimits.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
-const rawCss = readFileSync(new URL("app.css", import.meta.url), "utf8");
+const rawCss = cssSource();
 
 test("BudgetLimits.tsx: no style attribute, no raw HTML, session names are text nodes, the loop starts on mount, the test ids and sentences exist", () => {
   assert.doesNotMatch(comp, /\sstyle=|innerHTML|dangerouslySetInnerHTML|confirm\(/);
@@ -274,10 +293,9 @@ test("BudgetLimits.tsx: save on blur and on Enter through putLimit and budgetPen
   assert.match(comp, /row\.state === "paused"/);
 });
 
-test("SettingsPanel: the Monthly limits row sits in the usage section right after Today by session", () => {
-  assert.match(panel, /import \{ BudgetLimitsControl \} from "\.\/BudgetLimits\.tsx"/);
-  assert.match(panel, /\{ id: "today", title: "Today by session", Control: TodayUsageControl \}, \{ id: "budgets", title: "Monthly limits", Control: BudgetLimitsControl \}\] \}/);
-  assert.equal((panel.match(/id: "budgets"/g) ?? []).length, 1);
+test("the Monthly limits control lives on the Usage page [lc67 C2-T1c], no longer in the Settings panel", () => {
+  assert.doesNotMatch(panel, /BudgetLimits|id: "budgets"/);
+  assert.match(readFileSync(new URL("UsagePage.tsx", import.meta.url), "utf8"), /import \{ BudgetLimitsControl \} from "\.\/BudgetLimits\.tsx"/);
 });
 
 const cs = rawCss.indexOf("/* budget limits");

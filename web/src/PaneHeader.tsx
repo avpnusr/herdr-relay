@@ -5,6 +5,7 @@ import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
 import type { PaneVariant } from "./term.ts";
 import { Dot } from "./Dot.tsx";
+import { avatarUrl, type Persona } from "./room/personas.ts";
 import { cursorMarker, sizeChip } from "./tailview.ts";
 import { StatusPill } from "./StatusPill.tsx";
 import { useDismiss } from "./useDismiss.ts";
@@ -14,6 +15,8 @@ export interface PaneHeaderProps {
   variant: PaneVariant;
   label: string;
   title: string;
+  /** The person of an agent pane (room/roomview.ts personasOf: the same one the room card shows); its avatar shows before the title. A plain shell has none. */
+  persona?: Persona;
   status?: AgentStatus;
   controlling: boolean;
   canControl: boolean;
@@ -74,6 +77,7 @@ export function PaneHeader(p: PaneHeaderProps) {
   return (
     <div class={`cell-head cell-head-${p.variant}`} onDblClick={dbl}>
       <Dot state={p.status ?? "unknown"} />
+      {p.persona !== undefined && <img class="pane-av" src={avatarUrl(p.persona)} alt="" width={20} height={20} draggable={false} />}
       <span class="cell-title" title={p.title}>{p.label}</span>
       {p.status !== undefined && <StatusPill state={p.status} />}
       {marker !== undefined && <span class="chip chip-cursor" data-testid="cursor-hidden">{marker}</span>}

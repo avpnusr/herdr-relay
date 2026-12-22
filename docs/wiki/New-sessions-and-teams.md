@@ -32,9 +32,11 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 5. The dialog shows the steps, now with **starting the team**. When it finishes a result panel says what happened. **Open session** takes you there.
 6. Ask the lead to read `.herdr-team/lead-guidelines.md`; the result panel says so. Nothing is typed into the lead for you. The workers get their task from the team script.
 
-![The new session dialog with the Team choice: the three presets, the status line and one row per role with its model menu](../screenshots/team-dialog.png)
+The two pictures show the dialog with the **Team** choice and the confirm screen that follows it.
 
-![The confirm screen: the number of agents, the model tally, the role list and the Back and Start buttons](../screenshots/team-confirm.png)
+![The new session dialog with the Team choice: the three presets (Full picked here), the status line Full: 9 workers. and one row per role with a checkbox, a short description and its model menu](../screenshots/team-dialog.png)
+
+![The confirm screen: Start 10 agents (the lead + 9 workers)? with the model tally, the list of every role and its model, and the Back and Start 10 agents buttons](../screenshots/team-confirm.png)
 
 ## Good to know
 

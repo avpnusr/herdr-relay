@@ -4,7 +4,7 @@ import {
   PROMPT_MAX_CHARS,
   PROMPT_RAW_MAX,
   PROMPT_PASTE,
-  PROMPT_STATUSES,
+  promptAllowed,
   normalizePrompt,
   promptChars,
   promptRef,
@@ -16,8 +16,6 @@ test("constants: the spike Decision fixes them", () => {
   assert.equal(PROMPT_RAW_MAX, 16000);
   // Decision D3: herdr delivers raw pty keystrokes, no bracketed paste, a raw LF submits early in a shell
   assert.equal(PROMPT_PASTE, false);
-  // Decision D4: herdr neither queues nor refuses on a working agent, so "working" stays refused
-  assert.deepEqual(PROMPT_STATUSES, ["idle", "done"]);
   assert.match("0a1b2c3d", GEN_RE);
   assert.doesNotMatch("0A1B2C3D", GEN_RE);
   assert.doesNotMatch("0a1b2c3", GEN_RE);
@@ -122,4 +120,21 @@ test("a leading ! is refused as a shell escape; / and inner ! are fine; the coun
   assert.deepEqual(normalizePrompt("a\n!b"), { ok: true, text: "a !b" }, "the LF run becomes a space: the ! is not leading");
   assert.equal(promptChars(" !cmd "), 4, "the counter reports the normalised length even when refused");
   assert.equal(promptChars("!x"), 2);
+});
+
+test("promptAllowed: idle/done any agent; working only exact pi; blocked/unknown/undefined and every other agent refused", () => {
+  for (const status of ["idle", "done"] as const) {
+    for (const agent of ["pi", "claude", undefined, "", "PI", "pi "]) {
+      assert.equal(promptAllowed(status, agent), true, `${status}/${String(agent)}`);
+    }
+  }
+  assert.equal(promptAllowed("working", "pi"), true, "working pi is allowed (pi steers after the current step)");
+  for (const agent of ["claude", undefined, "", "PI", "pi ", " pi"]) {
+    assert.equal(promptAllowed("working", agent), false, `working/${String(agent)}`);
+  }
+  for (const status of ["blocked", "unknown", undefined] as const) {
+    for (const agent of ["pi", "claude", undefined, "", "PI", "pi "]) {
+      assert.equal(promptAllowed(status, agent), false, `${String(status)}/${String(agent)}`);
+    }
+  }
 });

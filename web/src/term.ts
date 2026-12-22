@@ -10,6 +10,9 @@ import type { ITerminalOptions, ITheme } from "@xterm/xterm";
 import type { ErrorCode } from "../../src/shared/protocol.ts";
 import { clampSize } from "../../src/server/ids.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
+import { isSafeLink, safeLinkHref } from "./safelink.ts";
+
+export { isSafeLink, safeLinkHref };
 
 /** The part of xterm's Terminal API used here; `@xterm/xterm` and `@xterm/headless` (tests) both satisfy it. */
 export interface TermLike {
@@ -44,26 +47,7 @@ export interface TermOpts {
 
 export const SCROLLBACK = 5000;
 
-/** Only http(s) links open. Anything with control, bidi or zero-width characters, credentials in the URL, or an absurd length is refused. */
-export function isSafeLink(url: string): boolean {
-  return safeLinkHref(url) !== undefined;
-}
-
-/**
- * The normalised href of a safe link (`new URL(text).href`: IDN hosts come out as punycode, so look-alike domains are visible),
- * or undefined. The confirm dialog shows and window.open opens exactly this string.
- */
-export function safeLinkHref(url: string): string | undefined {
-  if (typeof url !== "string" || url.length === 0 || url.length > 2048) return undefined;
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u0020\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(url)) return undefined; // URL() would silently strip some of these
-  try {
-    const u = new URL(url);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.username === "" && u.password === "" ? u.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
+// The validator lives in safelink.ts so markdown and terminal share one rule; re-exported above for existing callers.
 
 /** Removes ESC, other C0 controls, DEL and C1 controls; keeps tab, LF and CR. */
 // eslint-disable-next-line no-control-regex
@@ -379,13 +363,13 @@ export function bufferCols(
 
 /**
  * xterm's colours come from the page's palette tokens (named theme keys, values trimmed), so a terminal and its cell share one background and a palette
- * change re-themes it live. `read` = getComputedStyle(...).getPropertyValue. A missing token leaves its key out (xterm's default), except the teal background/foreground.
+ * change re-themes it live. `read` = getComputedStyle(...).getPropertyValue. A missing token leaves its key out (xterm's default), except the background/foreground (the fixed dark terminal pair).
  */
 export function termTheme(read: (name: string) => string): ITheme {
   const v = (name: string) => read(name).trim() || undefined;
   const ansi = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
   const theme: ITheme = {
-    background: v("--term-bg") ?? "#0a1418", foreground: v("--term-fg") ?? "#d3e3e7",
+    background: v("--term-bg") ?? "#101319", foreground: v("--term-fg") ?? "#e3e6ea",
     cursor: v("--term-cursor"), cursorAccent: v("--term-cursor-accent"), selectionBackground: v("--term-sel"),
   };
   ansi.forEach((k, i) => { theme[k] = v(`--ansi-${i}`); });

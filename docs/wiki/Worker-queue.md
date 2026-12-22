@@ -6,7 +6,9 @@
 
 In a [team](New-sessions-and-teams.md) the **lead** hands each task to a **worker** as a *brief*, a file `.herdr-team/briefs/<name>.md`. A worker that finishes early then waits until the lead notices and sends the next one. With the **worker queue** the lead puts several briefs in a line for each worker (`herdr-queue add`). The web server types the next `GO <task>: ...` into the worker's pane by itself, as soon as the worker has **acknowledged** the previous brief and has been idle for a minute.
 
-The lead works the queue with the `herdr-queue` command; the browser has a read-only [queue page](#the-queue-page). A queue entry is only a pointer to a brief file; what the worker reads is the brief.
+The lead works the queue with the `herdr-queue` command; the browser has a read-only [queue screen](#the-queue-screen) in the [Team room](Team-room.md). A queue entry is only a pointer to a brief file; what the worker reads is the brief.
+
+The same command also carries three things the Team room shows: [assignments](#assignments) (who works on what, with a title), [waits](#what-an-agent-waits-for) (who waits for whom) and [asks](#ask-the-owner) (a question of the lead to you, with answer buttons).
 
 ## How it works
 
@@ -34,28 +36,89 @@ herdr-queue drop <id>                    # take back an entry that was not sent 
 herdr-queue hold [role]                  # stop the feed for one role, or for all
 herdr-queue release [role]               # start it again
 herdr-queue done <task>                  # you acknowledge for a worker that forgot to
+herdr-queue assign <worker> <task> --title "<what>"   # record an assignment (see Assignments)
+herdr-queue ask "<question>" [--option "<answer>"]... # ask the owner (see Ask the owner)
+herdr-queue waiting-for <role> "<what>"               # declare a wait; resume ends it
 ```
+
+Run `herdr-queue` with nothing after it for the full usage line. `list` also shows the assignment records.
 
 - **Use `hold` before you answer a worker's question or hand it something by hand**, so the queue does not feed it a new brief in between.
 - A brief that was **already sent** cannot be taken back: `drop` only hides the row.
 - Queue limits: 20 open entries for a worker, 200 for a session, a brief file of at most 256 KiB.
 - The skill `herdr-queue` is installed with the command and tells lead and workers these rules. **Restart the running pi sessions** to load it.
 
+## Assignments
+
+A queue entry only points to a brief file. To let the room say **what an agent is working on, who assigned it and when**, the lead records an *assignment*: a title (1 to 80 plain characters), an optional one-line summary, a kind (`task` or `review`), an optional brief name and optional dependencies on other tasks.
+
+```bash
+herdr-queue assign <worker> <task> --title "<what>" [--summary "..."] [--kind task|review] [--brief <name>.md] [--depends-on a,b]
+herdr-queue add <role> <path-to-brief> --title "<what>"      # the same record for a queued brief
+herdr-queue assign --for <role> <worker> <task> --title ...  # the lead records for a role that cannot run commands
+herdr-queue done <task> --summary "<result>" [--report <name>.md] [--verdict approved|changes]
+```
+
+`assign` prints `BRIEF <task>: <title>` and `ok assigned <id> <worker>`; the lead sends the brief by intercom with that `BRIEF` line first. A message is linked to an assignment **only** when it is a confirmed message from the lead to that worker whose first line is exactly that `BRIEF <task>: <title>` line, never by time or similar text. `done` with a summary closes the record and is what counts as a delivered result; a message "DONE <task>" alone is shown as reported, not recorded. A **review** (`--kind review`) is closed with a verdict, `approved` or `changes`, which the room shows as "Review approved" or "Changes requested". A report is a plain file in `.herdr-team/reports/` (same checks as a brief). A role can record only as itself, the lead is never an assignee, and a role that cannot run commands is recorded by the lead (`--for`). Records are kept in the same queue log, so its size limits apply; a record that is only an assignment is not a queue entry and never counts against the 20 open entries of a worker (a worker may hold at most 20 open assignments).
+
+The [Team room](Team-room.md) shows the records: the **task line** of an agent's card and drawer (title, "Assigned by <lead>" and when, the result of the last task), the **Live collaboration** panel (a brief handed over, a review requested, a result delivered), and the **Team summary** (the last result). Without a record the card shows no task title.
+
+For a long task with countable stages a worker can put a progress bar on its card: `herdr-queue progress <task> <done>/<total> "<stage, 1 to 60 plain characters>"`. It writes at most once per 30 seconds per assignment (the final `done == total` always passes) and the bar goes away with `done`. Report only counts that were really measured.
+
+## Ask the owner
+
+When the lead needs your decision or any input, it can ask you in the Team room instead of writing into its terminal:
+
+```bash
+herdr-queue ask "<question>" [--option "<answer 1>" --option "<answer 2>"] [--id <task>]
+herdr-queue ask --clear [--id <task>]      # the lead withdraws it after it has acted on the answer
+```
+
+- **Who.** Only the lead of the team (exit 1 for any other pane). A worker that needs you tells the lead.
+- **The question** is 1 to 200 plain characters; an answer option is 1 to 40 plain characters, up to 4, no duplicates, and may not start with `/` or `!`. Plain characters means no quotes, angle brackets, backticks, `$`, braces or line breaks.
+- **In the room** the request card says **Needs your answer**, shows the question with "Re: <task>" when there is an `--id`, and one button per option. A tap sends the option to the lead as `Answer to <id or task>: <option>`; the reply field stays for a free answer.
+- **How long it stays.** Until you answer it, until the lead works after it (a few seconds of grace), until the lead clears it, or for 24 hours. A new `ask` with the same `--id` replaces the old one; without an id there is one open ask. The room shows at most 4 asks at a time, newest first, and the log keeps the newest 8.
+- The number of open asks is on **Team** in the phone bottom bar, on the session in the sidebar and in the browser tab title.
+
 ## Set it up (once)
 
 The queue is installed by the **Ideas** step of the [Setup wizard](Setup-wizard.md), or by `bash deploy/ideas/install.sh` (it calls `deploy/queue/install.sh` last). Both **copy** the files into your home directory (never symlinks into the working copy), refuse to replace a command, program folder or skill folder they did not create, and create the queue folder with mode 0700. The server picks the queue up when it starts.
 
-## The queue page
+## What an agent waits for
 
-Open a running session and tap **Queue** in the tab strip (next to **Ideas**), or go to `#/s/<session>/queue`. The page is read-only: it shows what the server would deliver, for each worker that has an entry or a hold.
+An agent that cannot continue until another role has finished something can say so. The [Team room](Team-room.md) then shows the chip **Waiting for <name>** on its card and the text in its drawer. It is only information for you: nothing is blocked or sent because of it.
+
+```bash
+herdr-queue waiting-for <role> "<what>"               # a worker, for itself: <role> is the one it waits for (another role, or lead)
+herdr-queue waiting-for --for <role> <on> "<what>"    # the lead, for any role of the team (also one that cannot run a shell)
+herdr-queue resume                                    # a worker: I continue
+herdr-queue resume --for <role>                       # the lead, for a role
+```
+
+- **Who may declare.** A worker only for itself; the lead for any role of its team with `--for`. The waited-for role (`<on>`) must be a role of the team or `lead`, and not the role itself. Any other pane is refused (exit 1). It works for a worker that never got a queue entry, for example one that is briefed by message.
+- **The text** is 1 to 80 characters from letters, digits, spaces and `. , : ; ' ( ) / + _ -`. Anything else is refused.
+- **When a wait ends.** At `resume`, when the next brief is sent to that role, when `herdr-queue done` is run for it, when the agent starts working again after it declared (the room hides a wait while the agent works), and after **6 hours** at the latest. An agent that is woken and still waits declares again.
+- **Declaring the same thing again** within a minute changes nothing. A new declaration replaces the old one; there is one wait per role.
+- `herdr-queue list` shows the waits as quoted data, and the skill `herdr-queue` tells agents and the lead this rule. Roles that cannot run a shell (architect, planner, explorer, reviewer, secrev) are declared for by the lead.
+- It is not written to the audit log (it is data, not an action), like `hold`.
+
+## The queue screen
+
+Open a running session and tap **Worker queue** in the sidebar (on a phone: **More**, then **Worker queue**), or go to `#/s/<session>/room/queue`. An old bookmark `#/s/<session>/queue` redirects there. The screen is read-only: it shows what the server would deliver, for each worker that has an entry or a hold.
+
+![The Worker queue page of the session shop: one card each for Kit, Ada, Pip and docs with face and state; Kit and Ada show the brief that was sent and waits for done, Kit lists two added briefs, Pip lists one added brief and the one it finished with its result, and docs waits for the backend developer](../screenshots/room-queue.png)
+
+The screen has one card per worker, with its face and name.
 
 - **Running:** the brief that was sent and has not been acknowledged ("sent 5 min ago, waiting for done"), with whether the worker's agent is running (running, not running, two panes) and its status (idle, working, done, ...).
 - **Queued:** the next briefs in order ("added 2 min ago"), up to 20, then "and N more".
 - **Finished:** how many are done, and the latest one.
 - **Held:** a badge on a worker you held, and a note when all workers are held.
-- **A warning when a worker was restarted** after a brief was sent to it ("This worker was restarted after this brief was sent; it may not have it."). It needs a team that was started or relaunched with the current team script, which records when pi was started in each pane; a pi you restarted by hand is not detected. If the worker's pane is gone, the page says the brief may be lost.
+- **A warning when a worker was restarted** after a brief was sent to it ("This worker was restarted after this brief was sent; it may not have it."). It needs a team that was started or relaunched with the current team script, which records when pi was started in each pane; a pi you restarted by hand is not detected. If the worker's pane is gone, the screen says the brief may be lost.
 
-The page asks the server when it opens and every 5 seconds while it is visible, so it is the server's view at that moment, not a live stream. It does not change anything: to add, hold or acknowledge, use `herdr-queue`. It is not available for container sessions, and a session that is not running shows the usual "not running" view instead of the page.
+The room's cards carry the declared waits (at most 16 per session).
+
+The screen asks the server when it opens and every 5 seconds while it is visible, so it is the server's view at that moment, not a live stream. It does not change anything: to add, hold or acknowledge, use `herdr-queue`. It is not available for container sessions, and a session that is not running shows the usual "not running" view instead of the screen.
 
 ## Good to know
 
@@ -73,5 +136,6 @@ The page asks the server when it opens and every 5 seconds while it is visible, 
 
 - [New sessions and teams](New-sessions-and-teams.md)
 - [Ideas](Ideas.md)
+- [Team room](Team-room.md)
 - [Spend limits](Spend-limits.md)
 - [Security model](Security-model.md)

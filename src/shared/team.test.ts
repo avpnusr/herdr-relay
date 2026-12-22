@@ -33,7 +33,7 @@ test("constants", () => {
   assert.equal(TEAM_MAX_ROLES, 16, "[lc51] presets need up to 16 roles");
   assert.equal(TEAM_MODELS_MAX, 17, "[lc51] 16 roles + the lead");
   assert.deepEqual(TEAM_ALLOWED_MODELS, [
-    "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
+    "claude-bridge/claude-sonnet-5-6", "claude-bridge/claude-opus-5-6", "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
     "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
     "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214",
     "ollama-cloud/kimi-k3.1-pro",

@@ -33,6 +33,13 @@ test("keeps unmanaged keys and key order", () => {
   assert.deepEqual(MANAGED_KEYS, ["port", "herdrBin", "cookieSecure", "host", "allowExternalBind", "allowedOrigins", "pushSubject", "sessionPath", "ollamaKeyFile", "claudeCredentialsFile", "radiusKeyFile", "teamSetupDir", "containers.enabled", "containers.roots", "containers.image", "containers.credentials.claudeCli", "containers.allow"]);
 });
 
+test("[lc68] an openaiAuthFile survives mergeConfig verbatim and is not a managed key", () => {
+  const current: Record<string, unknown> = { port: 9000, openaiAuthFile: "/home/u/.pi/agent/auth.json" };
+  const merged = mergeConfig(current, [{ set: { cookieSecure: false } }]);
+  assert.equal(merged.openaiAuthFile, "/home/u/.pi/agent/auth.json", "unmanaged key survives verbatim");
+  assert.equal(MANAGED_KEYS.includes("openaiAuthFile"), false, "not a wizard-managed key (D2)");
+});
+
 test("append-unique: a second run adds nothing", () => {
   const current: Record<string, unknown> = { allowedOrigins: ["https://a.example.org"] };
   const m1 = mergeConfig(current, [{ append: { allowedOrigins: ["https://b.example.org", "https://a.example.org"] } }]);

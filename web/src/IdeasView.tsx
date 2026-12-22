@@ -38,7 +38,10 @@ export function IdeasView({ session }: { session: string }) {
   const row = (i: Idea) => (
     <li key={i.id} class="idea-row" data-testid="idea-row" data-id={i.id}>
       <button type="button" class="idea-head" aria-expanded={openId === i.id ? "true" : "false"} onClick={() => toggle(i.id)}>
-        <span class="idea-meta">{i.kind} · {provenance(i.by)}</span>
+        <span class="idea-row-top">
+          <span class="idea-state" data-status={i.status} data-testid={`idea-state-${i.status}`}><span class="idea-state-dot" aria-hidden="true" />{i.status}</span>
+          <span class="idea-meta">{i.kind} · {provenance(i.by)}</span>
+        </span>
         <span class="idea-text" dir="auto">{i.text}</span>
         {i.note !== undefined && i.note !== "" && <span class="idea-note" dir="auto">{i.note}</span>}
       </button>
@@ -46,7 +49,7 @@ export function IdeasView({ session }: { session: string }) {
         <div class="idea-detail">
           <div class="idea-statuses" role="group" aria-label="Status">
             {IDEA_STATUSES.map((s) => (
-              <button type="button" class="idea-status-chip" data-testid={`idea-status-${s}`} aria-pressed={i.status === s ? "true" : "false"} disabled={busy} onClick={() => { if (i.status !== s) setIdeaStatus(session, i.id, s); }}>{s}</button>
+              <button type="button" class="idea-status-chip" data-status={s} data-testid={`idea-status-${s}`} aria-pressed={i.status === s ? "true" : "false"} disabled={busy} onClick={() => { if (i.status !== s) setIdeaStatus(session, i.id, s); }}>{s}</button>
             ))}
           </div>
           {editing?.id === i.id ? (
@@ -86,13 +89,13 @@ export function IdeasView({ session }: { session: string }) {
   return (
     <div class="main-area ideas-view" data-testid="ideas-view">
       <div class="ideas-head">
-        <h2>Ideas · {session}</h2>
+        <h2>Ideas<span> · {session}</span></h2>
         <button type="button" class="primary" data-testid="ideas-add" onClick={() => setAdding(true)}>+ Add</button>
       </div>
       <p class="ideas-status" data-testid="ideas-status" role="status">{st?.kind === "saving" ? "Saving…" : st?.kind === "error" ? st.text : !up ? "Not connected." : ""}</p>
       {stateText !== undefined && <p class="banner" role="alert">{stateText}</p>}
       {list !== undefined && list.skipped > 0 && <p class="hint">{list.skipped} damaged {list.skipped === 1 ? "line was" : "lines were"} skipped.</p>}
-      {list === undefined ? <p class="empty" role="status">Loading ideas…</p> : list.items.length === 0 && stateText === undefined && <p class="empty">No ideas yet. Tap + Add.</p>}
+      {list === undefined ? <><p class="empty" role="status">Loading ideas…</p><div class="page-skel" aria-hidden="true" /><div class="page-skel" aria-hidden="true" /><div class="page-skel" aria-hidden="true" /></> : list.items.length === 0 && stateText === undefined && <p class="empty">No ideas yet. Tap + Add.</p>}
       {group("▶ Doing", groups.doing)}
       {group("Planned", groups.planned)}
       {group("Open", groups.open)}

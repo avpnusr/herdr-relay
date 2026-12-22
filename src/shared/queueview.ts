@@ -1,9 +1,18 @@
 // lc59 Q4a: the shared queue-page view types and the PURE builder buildWorkers.
 // Browser-safe and pure: imports ONLY ./queue.ts (no fs, no process, no timers).
-import { ENTRY_ID_RE, QUEUE_WORKERS, TASK_RE, isHeld, lastSent, openEntries, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
+import { ENTRY_ID_RE, QUEUE_WORKERS, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
+import { ROLE_RE, isAskOptions, isSummary } from "./queueassign.ts";
+import { parseAssignments, type AssignmentView } from "./assignview.ts";
+import { TEAM_MODEL_RE } from "./team.ts";
 
 export const QUEUE_QUEUED_SHOWN = 20;
 export const QUEUE_DONE_SHOWN = 3;
+export const WAITS_MAX = 16;
+export const WAIT_GRACE_MS = 30_000;
+export const WAIT_MAX_AGE_MS = 6 * 3_600_000; // [lc62 W1.R] the server-side 6 h bound
+export const ASKS_MAX = 4;
+export const ASK_GRACE_MS = 10_000;
+export const ASK_MAX_AGE_MS = 24 * 3_600_000;
 
 export type PaneView = "ok" | "absent" | "duplicate" | "unknown";
 export type WorkerStatus = "idle" | "done" | "working" | "blocked" | "unknown";
@@ -14,8 +23,11 @@ export interface QueueWorkerView {
   relaunched: boolean; queued: EntryView[]; queuedCount: number; doneCount: number; done: EntryView[];
 }
 export type QueueAnswerState = "ok" | "none" | "too_large" | "unknown" | "container";
-export interface QueueAnswer { state: QueueAnswerState; holdAll: boolean; skipped: number; workers: QueueWorkerView[] }
-export interface WorkerPaneFacts { pane: PaneView; status?: WorkerStatus; started?: number }
+export interface RoleFact { role: string; started?: number; workedAt?: number; model?: string }
+export interface AskView { id: string; text: string; options?: string[]; task?: string; since: number }
+export interface QueueAnswer { state: QueueAnswerState; holdAll: boolean; skipped: number; workers: QueueWorkerView[]; waits?: QueueWaitView[]; assignments?: AssignmentView[]; roles?: RoleFact[]; asks?: AskView[] }
+export interface WorkerPaneFacts { pane: PaneView; status?: WorkerStatus; started?: number; workedAt?: number; model?: string }
+export type QueueWaitView = { worker: string; on: string; text: string; by: QueueBy; since: number };
 
 export function emptyAnswer(state: QueueAnswerState): QueueAnswer {
   return { state, holdAll: false, skipped: 0, workers: [] };
@@ -63,6 +75,55 @@ export function buildWorkers(q: QueueState, facts: Readonly<Record<string, Worke
   return out;
 }
 
+/** [lc62 W1.2] the declared waits that are still live (pure): dropped when older than 6 h,
+ *  when the worker worked after declaring (+ grace) or was relaunched after declaring;
+ *  the age filter runs BEFORE the cap of 16; sorted by worker, capped. */
+export function liveWaits(
+  waits: QueueState["waits"],
+  facts: Readonly<Record<string, WorkerPaneFacts>>,
+  now: number,
+): QueueWaitView[] {
+  const out: QueueWaitView[] = [];
+  for (const [worker, w] of waits) {
+    const fact = Object.hasOwn(facts, worker) ? facts[worker] : undefined;
+    if (fact !== undefined) {
+      if (fact.workedAt !== undefined && fact.workedAt > w.ts + WAIT_GRACE_MS) continue;
+      if (fact.started !== undefined && fact.started > w.ts) continue;
+    }
+    if (now - w.ts > WAIT_MAX_AGE_MS) continue; // [lc62 W1.R] the 6 h server bound (future ts kept)
+    out.push({ worker, on: w.on, text: w.text, by: w.by, since: w.ts });
+  }
+  out.sort((a, b) => (a.worker < b.worker ? -1 : a.worker > b.worker ? 1 : 0));
+  return out.slice(0, WAITS_MAX);
+}
+
+/** [lc67 p5] Live asks (pure): cleared by the lead facts or age; newest first, capped 4.
+ *  S2: workedAt is only the durable fallback for asks older than trackedSince (strict a.ts < trackedSince). */
+export function liveAsks(
+  asks: ReadonlyMap<string, Ask>,
+  lead: { workedAt?: number; inputAt?: number; trackedSince?: number } | undefined,
+  now: number,
+): AskView[] {
+  if (lead === undefined) return [];
+  const out: AskView[] = [];
+  for (const [key, a] of asks) {
+    if (a.ts > now + 60_000) continue; // future ask (same 60 s slack)
+    if (lead.inputAt !== undefined && lead.inputAt > a.ts) continue; // owner input after ts
+    if (lead.workedAt !== undefined && lead.workedAt > a.ts + ASK_GRACE_MS
+      && (lead.trackedSince === undefined || a.ts < lead.trackedSince)) continue; // pre-start ask only
+    if (now - a.ts > ASK_MAX_AGE_MS) continue;
+    const task = a.task !== undefined ? a.task : key !== "" ? key : undefined;
+    out.push({
+      id: a.id, text: a.text,
+      ...(a.options !== undefined ? { options: [...a.options] } : {}),
+      ...(task !== undefined ? { task } : {}),
+      since: a.ts,
+    });
+  }
+  out.sort((a, b) => b.since - a.since);
+  return out.slice(0, ASKS_MAX);
+}
+
 // ---- lc59 Q4b: the strict parser of the queue answer BODY ({ state, holdAll, skipped, workers }) ----
 // Rebuilds the object field by field, never returns the input, refuses any unknown shape and never throws.
 type Rec = Record<string, unknown>;
@@ -77,9 +138,13 @@ const ANSWER_STATES: readonly unknown[] = ["ok", "none", "too_large", "unknown",
 const PANE_VIEWS: readonly unknown[] = ["ok", "absent", "duplicate", "unknown"];
 export const WORKER_STATUSES: readonly unknown[] = ["idle", "done", "working", "blocked", "unknown"];
 const COUNT_MAX = 1_000_000;
-const TIME_MAX = 8_640_000_000_000_000; // the JS Date max: larger times are unusable
+export { TIME_MAX }; // the JS Date max (defined in queue.ts: the installed queue CLI copies queue.ts, not this file)
 const ENTRY_KEYS = ["id", "task", "by", "addedAt", "sentAt", "doneAt", "dropped"] as const;
 const WORKER_KEYS = ["worker", "held", "pane", "status", "running", "relaunched", "queued", "queuedCount", "doneCount", "done"] as const;
+const WAIT_KEYS = ["worker", "on", "text", "by", "since"] as const;
+const ROLE_FACT_KEYS = ["role", "started", "workedAt", "model"] as const;
+const ASK_KEYS = ["id", "text", "options", "task", "since"] as const;
+const ROLES_MAX = 16;
 
 const parseEntry = (raw: unknown): EntryView | undefined => {
   if (!isRec(raw) || !onlyKeys(raw, ENTRY_KEYS)) return undefined;
@@ -137,9 +202,56 @@ const parseWorker = (raw: unknown, seen: Set<string>): QueueWorkerView | undefin
   };
 };
 
+const parseRoleFact = (raw: unknown): RoleFact | undefined => {
+  if (!isRec(raw) || !onlyKeys(raw, ROLE_FACT_KEYS)) return undefined;
+  const role = raw.role;
+  if (!own(raw, "role") || typeof role !== "string" || !ROLE_RE.test(role)) return undefined;
+  if (own(raw, "started") && !isSafeInt(raw.started, TIME_MAX)) return undefined;
+  if (own(raw, "workedAt") && !isSafeInt(raw.workedAt, TIME_MAX)) return undefined;
+  if (own(raw, "model") && (typeof raw.model !== "string" || !TEAM_MODEL_RE.test(raw.model))) return undefined;
+  return {
+    role,
+    ...(own(raw, "started") ? { started: raw.started as number } : {}),
+    ...(own(raw, "workedAt") ? { workedAt: raw.workedAt as number } : {}),
+    ...(own(raw, "model") ? { model: raw.model as string } : {}),
+  };
+};
+
+const parseWait = (raw: unknown): QueueWaitView | undefined => {
+  if (!isRec(raw) || !exactlyKeys(raw, WAIT_KEYS)) return undefined;
+  const { worker, on, text, by, since } = raw;
+  if (typeof worker !== "string" || !ROLE_RE.test(worker)) return undefined;
+  if (typeof on !== "string" || !ROLE_RE.test(on) || on === worker) return undefined;
+  if (typeof text !== "string" || !WAIT_TEXT_RE.test(text)) return undefined;
+  if (by !== "lead" && by !== "worker") return undefined;
+  if (!isSafeInt(since, TIME_MAX)) return undefined;
+  return { worker, on, text, by, since };
+};
+
+export const parseAsk = (raw: unknown): AskView | undefined => {
+  if (!isRec(raw) || !onlyKeys(raw, ASK_KEYS)) return undefined;
+  const { id, text, options, task, since } = raw;
+  if (!own(raw, "id") || typeof id !== "string" || !ENTRY_ID_RE.test(id)) return undefined;
+  if (!own(raw, "text") || !isSummary(text)) return undefined;
+  if (own(raw, "options") && !isAskOptions(options)) return undefined;
+  if (own(raw, "task") && (typeof task !== "string" || !TASK_RE.test(task))) return undefined;
+  if (!own(raw, "since") || !isSafeInt(since, TIME_MAX)) return undefined;
+  return {
+    id, text,
+    ...(own(raw, "options") ? { options: [...(options as string[])] } : {}),
+    ...(own(raw, "task") ? { task: task as string } : {}),
+    since,
+  };
+};
+
+/** Stated limit [lc62 W1.3, lc76]: an OLD client with the strict key set
+ *  (state, holdAll, skipped, workers) refuses an answer that carries `waits`, `assignments`
+ *  (including `progress`) or `roles` (including `model`) until it reloads. */
 export function parseQueueAnswer(v: unknown): QueueAnswer | undefined {
   try {
-    if (!isRec(v) || !exactlyKeys(v, ["state", "holdAll", "skipped", "workers"])) return undefined;
+    if (!isRec(v)) return undefined;
+    if (!own(v, "state") || !own(v, "holdAll") || !own(v, "skipped") || !own(v, "workers")) return undefined;
+    if (!onlyKeys(v, ["state", "holdAll", "skipped", "workers", "waits", "assignments", "roles", "asks"])) return undefined;
     const { state, holdAll, skipped, workers } = v;
     if (!ANSWER_STATES.includes(state) || typeof holdAll !== "boolean" || !isSafeInt(skipped, COUNT_MAX)) return undefined;
     if (!Array.isArray(workers) || workers.length > QUEUE_WORKERS.length) return undefined;
@@ -151,7 +263,64 @@ export function parseQueueAnswer(v: unknown): QueueAnswer | undefined {
       if (p === undefined) return undefined;
       ws.push(p);
     }
-    return { state: state as QueueAnswerState, holdAll, skipped, workers: ws };
+    let parsedWaits: QueueWaitView[] | undefined;
+    if (own(v, "waits")) {
+      if (state !== "ok") return undefined; // only an ok answer carries waits (like workers)
+      const rawWaits = v.waits;
+      if (!Array.isArray(rawWaits) || rawWaits.length < 1 || rawWaits.length > WAITS_MAX) return undefined;
+      const seenWorkers = new Set<string>();
+      parsedWaits = [];
+      for (const w of rawWaits) {
+        const p = parseWait(w);
+        if (p === undefined || seenWorkers.has(p.worker)) return undefined;
+        seenWorkers.add(p.worker);
+        parsedWaits.push(p);
+      }
+    }
+    let parsedAssignments: AssignmentView[] | undefined;
+    if (own(v, "assignments")) {
+      if (state !== "ok") return undefined; // only an ok answer carries assignments (like waits)
+      const rawAssignments = v.assignments;
+      if (!Array.isArray(rawAssignments) || rawAssignments.length < 1) return undefined;
+      const parsed = parseAssignments(rawAssignments);
+      if (parsed === undefined) return undefined;
+      parsedAssignments = parsed;
+    }
+    let parsedRoles: RoleFact[] | undefined;
+    if (own(v, "roles")) {
+      if (state !== "ok") return undefined; // only an ok answer carries roles (like waits)
+      const rawRoles = v.roles;
+      if (!Array.isArray(rawRoles) || rawRoles.length < 1 || rawRoles.length > ROLES_MAX) return undefined;
+      const seenRoles = new Set<string>();
+      parsedRoles = [];
+      for (const r of rawRoles) {
+        const p = parseRoleFact(r);
+        if (p === undefined || seenRoles.has(p.role)) return undefined;
+        seenRoles.add(p.role);
+        parsedRoles.push(p);
+      }
+    }
+    let parsedAsks: AskView[] | undefined;
+    if (own(v, "asks")) {
+      if (state !== "ok") return undefined;
+      const rawAsks = v.asks;
+      if (!Array.isArray(rawAsks) || rawAsks.length < 1 || rawAsks.length > ASKS_MAX) return undefined;
+      const seenIds = new Set<string>();
+      parsedAsks = [];
+      for (const a of rawAsks) {
+        const p = parseAsk(a);
+        if (p === undefined || seenIds.has(p.id)) return undefined;
+        seenIds.add(p.id);
+        parsedAsks.push(p);
+      }
+    }
+    return {
+      state: state as QueueAnswerState, holdAll, skipped, workers: ws,
+      ...(parsedWaits !== undefined ? { waits: parsedWaits } : {}),
+      ...(parsedAssignments !== undefined ? { assignments: parsedAssignments } : {}),
+      ...(parsedRoles !== undefined ? { roles: parsedRoles } : {}),
+      ...(parsedAsks !== undefined ? { asks: parsedAsks } : {}),
+    };
   } catch {
     return undefined;
   }

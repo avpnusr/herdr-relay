@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, tr
 import { join } from "node:path";
 import { paneGen } from "./hub.ts";
 import { createQueueView } from "./queueview.ts";
-import { emptyAnswer, parseQueueAnswer, type QueueAnswer } from "../shared/queueview.ts";
+import { WAIT_MAX_AGE_MS, emptyAnswer, parseQueueAnswer, type QueueAnswer } from "../shared/queueview.ts";
 import { IDEAS_READ_CAP } from "../shared/ideas.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 
@@ -67,7 +67,7 @@ const hubOf = (fx: Pick<Fx, "sessions" | "trees">) => ({
 });
 
 const viewOf = (fx: Fx) =>
-  createQueueView({ dir: fx.qdir, hub: hubOf(fx), isContainer: (s) => fx.containers.includes(s), uid: uid() });
+  createQueueView({ dir: fx.qdir, hub: hubOf(fx), isContainer: (s) => fx.containers.includes(s), now: () => NOW, uid: uid() });
 
 const line = (o: Record<string, unknown>): string => JSON.stringify(o) + "\n";
 const addLine = (id: string, worker: string, task: string, ts: number, dir: string, by = "lead"): string =>
@@ -290,17 +290,17 @@ test("a log with 3000 done entries plus 25 queued keeps the answer small", () =>
   assert.ok(size < 8 * 1024, `answer JSON is ${size} bytes (< 8 KiB)`);
 });
 
-test("the serialised answer carries no dir, brief, file name, pane id, terminal, gen or started", () => {
+test("the serialised answer carries no dir, brief, file name, pane id, terminal or gen", () => {
   const started = 1_766_000_999_123;
   const fx = mk({ started });
   const brief = `${fx.dir}/.herdr-team/briefs/secretname.md`;
   writeLog(fx, line({ t: "add", id: "aaaaaa01", worker: "backend", brief, task: "t0", dir: fx.dir, by: "lead", ts: 1000 }) + sentLine("aaaaaa01", 2000));
   const text = JSON.stringify(answerWith(fx));
-  for (const s of [fx.dir, brief, "secretname.md", "w1:p", "term_", paneGen("term_b")!, String(started)]) {
+  for (const s of [fx.dir, brief, "secretname.md", "w1:p", "term_", paneGen("term_b")!]) {
     assert.equal(text.includes(s), false, `answer leaks ${s}`);
   }
-  assert.equal(text.includes("\"started\""), false);
   assert.equal(text.includes("\"gen\""), false);
+  assert.equal(answerWith(fx).roles?.[0]?.started, started, "started is the additive RoleFact wire field now");
 });
 
 test("hostile task text cannot exist: the bad line is counted in skipped", () => {
@@ -373,4 +373,296 @@ test("queue dir check: a missing dir answers none and is not created", () => {
   rmSync(fx.qdir, { recursive: true });
   assert.deepEqual(viewOf(fx)("s1"), emptyAnswer("none"));
   assert.equal(existsSync(fx.qdir), false, "the view must not create the queue dir");
+});
+
+// --- lc62 W1.3b: waits in the server view -------------------------------------------------
+
+const waitLine = (worker: string, on: string, text: string, ts: number, dir: string, by = "worker"): string =>
+  line({ t: "wait", worker, on, text, dir, by, ts });
+
+const plantTeamAt = (baseRoot: string, fx: Fx, name: string, o: { started?: number; roles?: Record<string, Role> } = {}): string => {
+  const proj = join(baseRoot, name);
+  mkdirSync(join(proj, ".herdr-team", "briefs"), { recursive: true, mode: 0o700 });
+  const dir = realpathSync(proj);
+  const roles = o.roles ?? {
+    backend: { pane: "w1:p5", terminal: "term_b", ...(o.started !== undefined ? { started: o.started } : {}) },
+    frontend: { pane: "w1:p6", terminal: "term_f" },
+  };
+  const state = { session: fx.session, dir, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles };
+  writeFileSync(join(dir, ".herdr-team", "state.json"), JSON.stringify(state), { mode: 0o600 });
+  return dir;
+};
+
+const viewWithWorkedAt = (fx: Fx, workedAt: (name: string, pane: string) => number | undefined) =>
+  createQueueView({
+    dir: fx.qdir,
+    hub: { ...hubOf(fx), workedAt },
+    isContainer: (s) => fx.containers.includes(s),
+    now: () => NOW,
+    uid: uid(),
+  });
+
+const viewAt = (fx: Fx, now: number) =>
+  createQueueView({
+    dir: fx.qdir, hub: hubOf(fx), isContainer: (s) => fx.containers.includes(s), now: () => now, uid: uid(),
+  });
+
+test("[lc62] waits: a log with only a wait gives ok, empty workers and the wait", () => {
+  const fx = mk();
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, fx.dir));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.deepEqual(a.workers, [], "buildWorkers lists nobody without entries or holds");
+  assert.deepEqual(a.waits, [{ worker: "backend", on: "tests", text: "the API", by: "worker", since: NOW }]);
+});
+
+test("[lc62] waits: team dir comes from the wait when there are no entries", () => {
+  const fx = mk();
+  const dirA = plantTeamAt(fx.root, fx, "proj2", { started: NOW + 1 });
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, dirA));
+  // dirA's started > ts drops the backend wait: the team was read from the wait's dir
+  assert.deepEqual(viewOf(fx)("s1"), { state: "none", holdAll: false, skipped: 0, workers: [] });
+});
+
+test("[lc62] waits: team dir is the newer of add and wait; a tie goes to the add", () => {
+  {
+    const fx = mk();
+    const dirA = plantTeamAt(fx.root, fx, "proj2", { started: NOW + 1 });
+    writeLog(fx, addLine("aaaaaa01", "tests", "t0", NOW + 10, fx.dir) + waitLine("backend", "tests", "the API", NOW, dirA));
+    const a = viewOf(fx)("s1");
+    assert.equal(a.state, "ok");
+    assert.equal(a.waits?.length, 1, "the newer add dir wins (wait kept)");
+  }
+  {
+    const fx = mk();
+    const dirA = plantTeamAt(fx.root, fx, "proj2", { started: NOW + 11 });
+    writeLog(fx, addLine("aaaaaa01", "tests", "t0", NOW, fx.dir) + waitLine("backend", "tests", "the API", NOW + 10, dirA));
+    const a = viewOf(fx)("s1");
+    assert.equal(a.state, "ok");
+    assert.equal(Object.hasOwn(a, "waits"), false, "the newer wait dir wins (backend wait dropped)");
+  }
+  {
+    const fx = mk();
+    const dirA = plantTeamAt(fx.root, fx, "proj2", { started: NOW + 1 });
+    writeLog(fx, addLine("aaaaaa01", "tests", "t0", NOW, fx.dir) + waitLine("backend", "tests", "the API", NOW, dirA));
+    const a = viewOf(fx)("s1");
+    assert.equal(a.waits?.length, 1, "a tie goes to the add dir");
+  }
+});
+
+test("[lc62] waits: reviewer, lead and builder waits arrive (not only QUEUE_WORKERS)", () => {
+  const fx = mk();
+  writeLog(fx, [
+    waitLine("reviewer", "backend", "review me", NOW, fx.dir),
+    waitLine("lead", "tests", "waiting", NOW + 1, fx.dir),
+    waitLine("builder", "backend", "build it", NOW + 2, fx.dir),
+  ].join(""));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.deepEqual(a.waits?.map((w) => w.worker), ["builder", "lead", "reviewer"]);
+  assert.deepEqual(a.waits?.find((w) => w.worker === "reviewer"), { worker: "reviewer", on: "backend", text: "review me", by: "worker", since: NOW });
+});
+
+test("[lc62] waits: workedAt > ts + 30 s drops; <= 30 s and undefined keep (stub args pinned per role)", () => {
+  const fx = mk();
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, fx.dir) + waitLine("frontend", "tests", "the UI", NOW, fx.dir));
+  const calls: Array<[string, string]> = [];
+  const drop = viewWithWorkedAt(fx, (name, pane) => { calls.push([name, pane]); return NOW + 30_001; })("s1");
+  assert.deepEqual(drop, { state: "none", holdAll: false, skipped: 0, workers: [] });
+  assert.equal(Object.hasOwn(drop, "waits"), false);
+  assert.deepEqual(calls, [["s1", "w1:p5"], ["s1", "w1:p6"]], "workedAt is called with the session and each role's real pane id");
+  const keepEq = viewWithWorkedAt(fx, () => NOW + 30_000)("s1");
+  assert.equal(keepEq.waits?.length, 2);
+  const keepUndef = viewWithWorkedAt(fx, () => undefined)("s1");
+  assert.equal(keepUndef.waits?.length, 2);
+});
+
+test("[lc62] waits: team started > ts drops the wait (relaunched); started <= ts keeps", () => {
+  const fx = mk({ started: NOW + 1 });
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, fx.dir));
+  assert.deepEqual(viewOf(fx)("s1"), { state: "none", holdAll: false, skipped: 0, workers: [] });
+  const fx2 = mk({ started: NOW });
+  writeLog(fx2, waitLine("backend", "tests", "the API", NOW, fx2.dir));
+  assert.equal(viewOf(fx2)("s1").waits?.length, 1);
+  const fx3 = mk({ started: NOW - 1 });
+  writeLog(fx3, waitLine("backend", "tests", "the API", NOW, fx3.dir));
+  assert.equal(viewOf(fx3)("s1").waits?.length, 1);
+});
+
+test("[lc62] waits: an unreadable team still shows the wait and never throws", () => {
+  const fx = mk();
+  const noTeam = join(fx.root, "no-team");
+  mkdirSync(noTeam, { mode: 0o700 });
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, realpathSync(noTeam)));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.deepEqual(a.waits, [{ worker: "backend", on: "tests", text: "the API", by: "worker", since: NOW }]);
+});
+
+test("[lc62] waits: 17 waits in the log give at most 16, sorted by worker", () => {
+  const fx = mk();
+  const lines: string[] = [];
+  for (let i = 17; i >= 1; i--) {
+    lines.push(waitLine(`w${String(i).padStart(2, "0")}`, "lead", "waiting", NOW + i, fx.dir));
+  }
+  writeLog(fx, lines.join(""));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(a.waits?.length, 16);
+  assert.deepEqual(a.waits?.map((x) => x.worker), Array.from({ length: 16 }, (_, i) => `w${String(i + 1).padStart(2, "0")}`));
+});
+
+test("[lc62] waits: real frame round-trips through parseQueueAnswer and leaks no path/pane/terminal", () => {
+  const fx = mk();
+  writeLog(fx, addLine("aaaaaa01", "backend", "t0", NOW, fx.dir) + waitLine("backend", "tests", "the API", NOW + 1, fx.dir));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(a.waits?.length, 1);
+  const frame = JSON.parse(JSON.stringify({ t: "queue", session: "s1", ...a }));
+  const { t: _t, session, ...body } = frame;
+  assert.equal(_t, "queue");
+  assert.equal(session, "s1");
+  assert.deepEqual(parseQueueAnswer(body), a);
+  const text = JSON.stringify(a);
+  assert.equal(text.includes(fx.dir), false, "no dir path");
+  assert.equal(text.includes("w1:p"), false, "no pane id");
+  assert.equal(text.includes("term_"), false, "no terminal id");
+});
+
+test("[lc62] waits: an answer without waits has no waits key", () => {
+  const fx = mk();
+  writeLog(fx, addLine("aaaaaa01", "backend", "t0", NOW, fx.dir));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(Object.hasOwn(a, "waits"), false);
+});
+
+// --- lc62 W1.R: the server-side 6 h bound (liveWaits now) -----------------------------------
+
+test("[lc62] waits: 6 h bound — exactly 6 h kept, 6 h + 1 ms dropped, future ts kept", () => {
+  const fx = mk();
+  writeLog(fx, waitLine("backend", "tests", "the API", NOW, fx.dir));
+  assert.equal(viewAt(fx, NOW + WAIT_MAX_AGE_MS)("s1").waits?.length, 1, "exactly 6 h is kept");
+  assert.deepEqual(viewAt(fx, NOW + WAIT_MAX_AGE_MS + 1)("s1"), { state: "none", holdAll: false, skipped: 0, workers: [] }, "6 h + 1 ms drops the only wait");
+  assert.equal(viewAt(fx, NOW - 1_000)("s1").waits?.length, 1, "a future ts is kept");
+});
+
+test("[lc62] waits: a stale wait is dropped even with an unknown or absent fact (early none still none)", () => {
+  const fx = mk();
+  const noTeam = join(fx.root, "no-team");
+  mkdirSync(noTeam, { mode: 0o700 });
+  writeLog(fx, waitLine("backend", "tests", "old", NOW, realpathSync(noTeam)));
+  assert.deepEqual(viewAt(fx, NOW + WAIT_MAX_AGE_MS + 1)("s1"), { state: "none", holdAll: false, skipped: 0, workers: [] });
+  const fx2 = mk();
+  writeLog(fx2, waitLine("builder", "lead", "old", NOW, fx2.dir)); // absent from the team roles
+  assert.deepEqual(viewAt(fx2, NOW + WAIT_MAX_AGE_MS + 1)("s1"), { state: "none", holdAll: false, skipped: 0, workers: [] });
+});
+
+test("[lc62] waits: stale waits do not crowd out live ones (age filter before cap of 16)", () => {
+  const fx = mk();
+  const lines: string[] = [];
+  for (const w of ["aaa", "bbb", "ccc"]) lines.push(waitLine(w, "lead", "stale", NOW - WAIT_MAX_AGE_MS - 1, fx.dir));
+  for (let i = 1; i <= 16; i++) lines.push(waitLine(`live${String(i).padStart(2, "0")}`, "lead", "live", NOW, fx.dir));
+  writeLog(fx, lines.join(""));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(a.waits?.length, 16);
+  assert.deepEqual(a.waits?.map((x) => x.worker), Array.from({ length: 16 }, (_, i) => `live${String(i + 1).padStart(2, "0")}`));
+});
+
+// --- lc67 B2c: assignments in the server queue view ---------------------------------------------
+const assignLine = (id: string, task: string, over: Record<string, unknown> = {}): string =>
+  line({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "Title", dir: "/p", ts: 1000, ...over });
+const addWithTitle = (id: string, task: string, ts: number, dir: string, title: string): string =>
+  line({ t: "add", id, worker: "backend", brief: `${dir}/.herdr-team/briefs/${task}.md`, task, dir, by: "lead", ts, title });
+test("[lc67] assign-only log: state ok, empty workers, one assignment, round-trips parseQueueAnswer", () => {
+  const fx = mk();
+  writeLog(fx, assignLine(hex(1), "t1"));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.deepEqual(a.workers, []);
+  assert.equal(a.assignments?.length, 1);
+  assert.equal(a.assignments![0]!.task, "t1");
+  assert.equal(a.assignments![0]!.state, "open");
+  assert.equal(a.assignments![0]!.recordedFor, false);
+  assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(a))), a);
+  assert.equal(JSON.stringify(a).includes('"dir"'), false);
+});
+test("[lc67] lead own task: worker lead assignment appears in assignments (open then done), workers unchanged, round-trips", () => {
+  const fx = mk();
+  writeLog(fx, assignLine(hex(1), "lc76-lead", { worker: "lead", title: "Running the team" }) +
+    line({ t: "done", task: "lc76-lead", worker: "lead", by: "lead", ts: 2000, summary: "Wrapped up" }));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.deepEqual(a.workers, []);
+  assert.equal(a.assignments?.length, 1);
+  const v = a.assignments![0]!;
+  assert.equal(v.worker, "lead");
+  assert.equal(v.from, "lead");
+  assert.equal(v.by, "lead");
+  assert.equal(v.state, "done");
+  assert.equal(v.doneAt, 2000);
+  assert.equal(v.doneSummary, "Wrapped up");
+  assert.equal(v.recordedFor, false);
+  assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(a))), a);
+});
+test("[lc67] add+title: queued before sent, open with running worker and sentAt after sent", () => {
+  const fx1 = mk();
+  writeLog(fx1, addWithTitle(hex(1), "t1", 1000, fx1.dir, "Title"));
+  const a1 = viewOf(fx1)("s1");
+  assert.equal(a1.state, "ok");
+  assert.equal(a1.workers[0]!.queued.length, 1);
+  assert.equal(a1.assignments![0]!.state, "queued");
+  const fx2 = mk();
+  writeLog(fx2, addWithTitle(hex(1), "t1", 1000, fx2.dir, "Title") + sentLine(hex(1), 2000));
+  const a2 = viewOf(fx2)("s1");
+  assert.equal(a2.workers[0]!.running?.id, hex(1));
+  assert.equal(a2.assignments![0]!.state, "open");
+  assert.equal(a2.assignments![0]!.sentAt, 2000);
+});
+test("[lc67] done+summary: assignment is done with doneSummary/doneAt", () => {
+  const fx = mk();
+  writeLog(fx, assignLine(hex(1), "t1", { kind: "review" }) +
+    line({ t: "done", task: "t1", worker: "backend", by: "worker", ts: 2000, summary: "Looks good", verdict: "approved" }));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.assignments![0]!.state, "done");
+  assert.equal(a.assignments![0]!.doneSummary, "Looks good");
+  assert.equal(a.assignments![0]!.doneAt, 2000);
+  assert.equal(a.assignments![0]!.verdict, "approved");
+  assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(a))), a);
+});
+test("[lc67] a log without any assign is byte-identical to today (no assignments key)", () => {
+  const fx = mk();
+  writeLog(fx, addLine("aaaaaa01", "backend", "t0", 1000, fx.dir));
+  const a = viewOf(fx)("s1");
+  assert.equal(Object.hasOwn(a, "assignments"), false);
+  assert.equal(JSON.stringify(a),
+    '{"state":"ok","holdAll":false,"skipped":0,"workers":[{"worker":"backend","held":false,"pane":"ok","status":"idle","relaunched":false,"queued":[{"id":"aaaaaa01","task":"t0","by":"lead","addedAt":1000}],"queuedCount":1,"doneCount":0,"done":[]}]}');
+});
+test("[lc67] empty/none cases unchanged: empty log none, holds only ok, waits only ok (no assignments key)", () => {
+  const fx0 = mk();
+  writeLog(fx0, "");
+  const a0 = viewOf(fx0)("s1");
+  assert.deepEqual(a0, { state: "none", holdAll: false, skipped: 0, workers: [] });
+  const fx1 = mk();
+  writeLog(fx1, holdLine("backend"));
+  const a1 = viewOf(fx1)("s1");
+  assert.equal(a1.state, "ok");
+  assert.equal(a1.workers.find((w) => w.worker === "backend")!.held, true);
+  assert.equal(Object.hasOwn(a1, "assignments"), false);
+  const fx2 = mk();
+  writeLog(fx2, waitLine("backend", "tests", "the API", NOW, fx2.dir));
+  const a2 = viewOf(fx2)("s1");
+  assert.equal(a2.state, "ok");
+  assert.equal(a2.waits?.length, 1);
+  assert.equal(Object.hasOwn(a2, "assignments"), false);
+});
+test("[lc67] hostile: an invalid assign line is skipped/counted, the rest of the log still answers", () => {
+  const fx = mk();
+  writeLog(fx, assignLine(hex(1), "bad", { title: "bad\nline" }) + assignLine(hex(2), "good"));
+  const a = viewOf(fx)("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(a.skipped, 1);
+  assert.deepEqual(a.assignments?.map((x) => x.task), ["good"]);
+  assert.equal(a.assignments![0]!.state, "open");
 });

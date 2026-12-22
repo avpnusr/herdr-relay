@@ -1,12 +1,12 @@
 // End to end: the real app (src/server/main.ts), a real chromium and a THROWAWAY herdr session (webui-test-<run id>-<id>).
-// The app also lists the user's real sessions; nothing here opens, types into or stops them (the stop test even asserts they did not change).
+// The app lists only this run's sessions (its own herdr config dir, see the harness).
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { BrowserContext } from "playwright-core";
-import {
-  cleanEnv, cspViolations, login, openPage, openPane, pgrep, rawClient, screenText, sleep, startHarness, takeControl, termChildren, typeIn,
-  waitMode, waitScreen, waitUntil, type E2EPage, type Harness,
+import { PREFIX,
+  anonymousState, cleanEnv, cspViolations, login, openPage, openPane, pgrep, rawClient, screenText, sleep, startHarness, takeControl, termChildren, typeIn,
+  waitMode, waitScreen, waitUntil, type E2EPage, type Harness, unfoldStopped,
 } from "./harness.ts";
 
 let h: Harness;
@@ -17,14 +17,13 @@ afterEach(async () => { while (contexts.length) await contexts.pop()!.close().ca
 
 const open = async (loggedIn = true): Promise<E2EPage> => { const p = await openPage(h, loggedIn); contexts.push(p.context); return p; };
 
-/** name -> running for every session that is NOT a throwaway one (the user's real sessions): read only, to prove we did not touch them. */
-function realSessions(): Record<string, boolean> {
-  const r = spawnSync(h.bin, ["session", "list", "--json"], { env: cleanEnv(), encoding: "utf8", timeout: 10_000 });
-  const list = JSON.parse(r.stdout).sessions as { name: string; running: boolean }[];
-  return Object.fromEntries(list.filter((s) => !s.name.startsWith("webui-test-")).map((s) => [s.name, s.running]));
-}
+// parallel e2e files must share nothing: herdr's sessions live under XDG_CONFIG_HOME, and the app counts every session it can see (MAX_RUNNING, teamAgentCap)
+test("the harness sees no session but its own run's (parallel files share nothing)", () => {
+  const foreign = Object.entries(h.sessionList()).filter(([n, s]) => !n.startsWith(PREFIX) && s.running).map(([n]) => n);
+  assert.deepEqual(foreign, []);
+});
 
-test("login, see the throwaway session, open its tree", async () => {
+test("login, see the throwaway session, open its room and its tree", async () => {
   const { page } = await open(false);
   await login(h, page);
   // the workspace screen: the sidebar lists every session (the user's real ones too; the guard in openPage blocks streams on them)
@@ -32,16 +31,23 @@ test("login, see the throwaway session, open its tree", async () => {
   await row.waitFor({ timeout: 20_000 });
   assert.equal(await row.getAttribute("data-state"), "running");
   await row.click();
+  // the home of a session is its room [lc63 T6]: the row links to the session root, the router redirects it to the room
+  await waitUntil("the room route", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${h.session.name}/room`), 15_000);
+  await page.getByTestId("room-page").waitFor({ timeout: 20_000 });
+  // the terminals are one entry away
+  await page.getByTestId("nav-terminals").waitFor({ timeout: 20_000 });
+  await page.getByTestId("nav-terminals").click();
   await page.locator(`[data-testid="tab"][data-tab="${h.session.tab}"]`).waitFor();
   await page.locator(`.main [data-testid="cell"][data-pane="${h.session.pane}"]`).waitFor();
-  assert.ok(decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${h.session.name}/t/`), "selecting the session shows its tab");
+  assert.ok(decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${h.session.name}/t/`), "the terminals show its tab");
 });
 
 test("open a shell pane read-only and see its prompt", async () => {
   const { page, problems } = await open();
   await openPane(h, page);
   await waitMode(page, "observe");
-  await page.getByTestId("status-bar").getByText("read-only").waitFor();
+  // [lc67] the bottom status bar (with its "read-only" text) is gone: the pane's header shows the mode (a "Take control" button means: we watch, we do not type)
+  await page.locator(".main [data-pane]").first().getByRole("button", { name: "Take control" }).waitFor();
   await waitScreen(page, /\$/);
   assert.deepEqual(await cspViolations(page), [], "xterm must run under the app's CSP");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
@@ -104,9 +110,8 @@ test("a second browser gets busy and can take over, the first is demoted", async
 
 test("stop session requires the typed name and the session shows stopped", async () => {
   const victim = await h.newSession();
-  const realBefore = realSessions();
   const { page } = await open();
-  await h.openWorkspace(page); // the root route opens the first running session (maybe the user's: streams are blocked), the sidebar lists all
+  await h.openWorkspace(page); // the explicit terminals route of the harness's own session (the sidebar lists all)
   const row = page.locator(`[data-testid="session-row"][data-session="${victim.name}"]`);
   await page.locator(`[data-testid="session-row"][data-session="${victim.name}"][data-state="running"]`).waitFor({ timeout: 20_000 }); // the list polls every ~5 s
   await page.getByRole("button", { name: `Menu of ${victim.name}` }).click();
@@ -123,6 +128,7 @@ test("stop session requires the typed name and the session shows stopped", async
   assert.equal(await confirm.isDisabled(), false);
   await confirm.click();
 
+  await unfoldStopped(page); // [lc76-2b]
   await page.locator(`[data-testid="session-row"][data-session="${victim.name}"][data-state="stopped"]`).waitFor({ timeout: 20_000 });
   // a stopped row has a menu now: Start and Delete, never Stop
   await page.getByRole("button", { name: `Menu of ${victim.name}` }).click();
@@ -131,7 +137,6 @@ test("stop session requires the typed name and the session shows stopped", async
   assert.equal(await page.getByTestId("session-stop").count(), 0, "a stopped session offers no Stop");
   void row;
   await waitUntil("herdr to report the session stopped", () => !victim.running());
-  assert.deepEqual(realSessions(), realBefore, "the user's real sessions changed");
 });
 
 test("logout-all closes the terminal and no child herdr process remains", async () => {
@@ -141,7 +146,9 @@ test("logout-all closes the terminal and no child herdr process remains", async 
   await openPane(h, b.page);
   await waitUntil("two observe children of the app", () => termChildren(h.session.name).length >= 2);
 
-  await a.page.getByRole("button", { name: /^log out all browsers/i }).click();
+  // [lc67] the logout buttons live in the sidebar's account menu now
+  await a.page.getByTestId("side-account").click();
+  await a.page.getByTestId("side-logout-all").click();
 
   await a.page.getByLabel("Token").waitFor({ timeout: 15_000 }); // back at the login form
   await b.page.getByLabel("Token").waitFor({ timeout: 30_000 }); // the other browser lost its login too
@@ -243,7 +250,7 @@ test("behind a TLS reverse proxy on another host name: login, tree, read-only te
   const px = await h.startProxied();
   h.session.run("echo PROXY-$((6*7))");
   await waitUntil("the marker on the real pane", () => /^PROXY-42\s*$/m.test(h.session.read()));
-  const context = await px.newContext();
+  const context = await px.newContext({ storageState: anonymousState(px.url) }); // an anonymous state: the context logs in through the UI below
   contexts.push(context);
   const page = await context.newPage();
   const problems: string[] = [];
@@ -264,6 +271,10 @@ test("behind a TLS reverse proxy on another host name: login, tree, read-only te
   await row.waitFor({ timeout: 20_000 });
   assert.equal(await row.getAttribute("data-state"), "running");
   await row.click();
+  // the session's home is its room [lc63 T6]; the terminals are one click away
+  await waitUntil("the room route", async () => decodeURIComponent(await page.evaluate(() => location.hash)).startsWith(`#/s/${h.session.name}/room`), 15_000);
+  await page.getByTestId("room-page").waitFor({ timeout: 20_000 });
+  await page.getByTestId("nav-terminals").click();
   await page.locator(`[data-testid="tab"][data-tab="${h.session.tab}"]`).waitFor({ timeout: 20_000 });
 
   // read-only terminal shows the marker (fill off: with the fill mode on the single view takes the lease and resizes the real pane)
