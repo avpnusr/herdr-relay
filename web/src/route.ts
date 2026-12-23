@@ -9,7 +9,7 @@ export type Route =
   | { name: "legacy"; session: string; pane: string } // the first version's #/s/<s>/p/<pane>
   | { name: "ideas"; session: string } // #/s/<s>/ideas: the session's idea list, no terminal
   | { name: "queue"; session: string } // #/s/<s>/queue: only an old bookmark, nav.ts redirects it to the room queue
-  | { name: "room"; session: string; view?: "queue" | "messages" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
+  | { name: "room"; session: string; view?: "queue" | "messages" | "decisions" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
   | { name: "terminals"; session: string } // #/s/<s>/terminals [lc63 T0c]: the session's terminals: the lead's tab, or the empty state; `#/s/<s>` itself opens the room [lc63 T6]
   | { name: "usage" } // #/usage [lc67 C2]: Usage & budget, a global page like the timeline (no session)
   | { name: "timeline" }; // #/timeline: the work timeline of all sessions (not a session route, not redirected)
@@ -25,7 +25,7 @@ const LEGACY_RE = new RegExp(`^#/s/${SEG}/p/${SEG}$`);
 const IDEAS_RE = new RegExp(`^#/s/${SEG}/ideas$`);
 const QUEUE_RE = new RegExp(`^#/s/${SEG}/queue$`);
 const TERMINALS_RE = new RegExp(`^#/s/${SEG}/terminals$`);
-const ROOM_RE = new RegExp(`^#/s/${SEG}/room(?:/(queue|messages))?$`);
+const ROOM_RE = new RegExp(`^#/s/${SEG}/room(?:/(queue|messages|decisions))?$`);
 const USAGE_RE = /^#\/usage$/; // exactly, like the timeline: "#/usage/", "#/usage?x" and "#/Usage" are home
 const TIMELINE_RE = /^#\/(?:timeline|activity)$/; // exactly (the old feed bookmark `#/activity` opens the timeline): "#/timeline/", "#/timeline?x" and "#/Timeline" are home
 
@@ -78,7 +78,7 @@ export function parseRoute(hash: string): Route {
   m = ROOM_RE.exec(hash);
   if (m) {
     const session = dec(m[1]);
-    return isSessionName(session) ? { name: "room", session, ...(m[2] === "queue" || m[2] === "messages" ? { view: m[2] } : {}) } : HOME;
+    return isSessionName(session) ? { name: "room", session, ...(m[2] === "queue" || m[2] === "messages" || m[2] === "decisions" ? { view: m[2] } : {}) } : HOME;
   }
   return HOME; // "#/", "", "#/attention" (the page is gone) and everything else
 }
@@ -92,6 +92,7 @@ export const ideasHref = (session: string): string => `${sessionHref(session)}/i
 export const roomHref = (session: string): string => `${sessionHref(session)}/room`;
 export const roomQueueHref = (session: string): string => `${roomHref(session)}/queue`;
 export const roomMessagesHref = (session: string): string => `${roomHref(session)}/messages`;
+export const roomDecisionsHref = (session: string): string => `${roomHref(session)}/decisions`;
 export const terminalsHref = (session: string): string => `${sessionHref(session)}/terminals`;
 // The push tap: a tab address with the marker; the shell moves the marker out of the hash (one shot) and replaces the address by the room before anything else reads the route.
 export const replyHref = (session: string, tab: string, pane: string): string => tabHref(session, tab) + "?reply=" + encodeURIComponent(pane);

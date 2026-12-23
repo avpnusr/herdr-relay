@@ -95,12 +95,12 @@ host** the next time *you* run git there. The guard works like this:
 - At the first start it records a **hash of `.git/config`** and the **identity of the `.git` directory**. Later it compares them.
 
 **git tamper.** The hash or the identity changed (or the scan found something). The next start is refused with the sentence in the table above, the
-audit log gets a line and **Settings > Diagnostics** lists the session under *Container projects to review* with the sentence *"Container session flagged a .git change: review the project before the next start"* (and the verdict says Not ready). Before you
+audit log gets a line and **Settings > System health** lists the session under *Container projects to review* with the sentence *"Container session flagged a .git change: review the project before the next start"* (and the verdict says Not ready). Before you
 touch the project on the host: look at it. `ls .git/hooks` (anything that is not `*.sample`), `git config --local --list`, `ls -a` for a stray
 `.git.old`, then `git remote -v`. Remove the session and create a new one only when you are satisfied.
 
 **git unverified.** At stop the app waits up to 30 seconds for the container to be gone before it scans. If it is still alive then (a hostile process
-that ignores the stop), the scan could not run. The session is marked **unverified**, **Settings > Diagnostics** lists it with the sentence *"Container session stopped without the .git
+that ignores the stop), the scan could not run. The session is marked **unverified**, **Settings > System health** lists it with the sentence *"Container session stopped without the .git
 review completing: review the project before the next start"*, and the mark survives a restart of the service. The scan then runs **first** at the next
 start (with the container down): clean clears the mark, anything else becomes a tamper. Treat an unverified project like a tampered one until it
 clears: do not run host tools in it.

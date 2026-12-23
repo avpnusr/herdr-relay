@@ -5,7 +5,9 @@ import { toOllamaFile, type Usage } from "../../src/shared/usage.ts";
 import { createPending } from "./pendingsetting.ts";
 import type { PendingStatus } from "./pendingsetting.ts";
 import type { Signal } from "./store.ts";
-import { formatAsOf, radiusIsStale, usd2 } from "./usageformat.ts";
+import { FAILOVER_LABEL, formatAsOf, radiusIsStale, usd2 } from "./usageformat.ts";
+
+export { FAILOVER_LABEL }; // the settings chips; the usage popover says the same words
 
 const pending = createPending<QuotaGuard>({
   key: "quotaGuard", noun: "the quota guard", initial: DEFAULT_QUOTA_GUARD,
@@ -22,9 +24,6 @@ const failoverPending = createPending<Failover>({
   encode: (v) => ({ t: "settings.put", key: "quotaFailover", value: v }),
   equal: (a, b) => a === b,
 });
-
-/** The three failover modes in plain words (the settings panel's chips). */
-export const FAILOVER_LABEL: Readonly<Record<Failover, string>> = { off: "Do not switch", return: "Switch back when the quota resets", stay: "Stay on the other provider" };
 
 export const quotaFailover: Signal<Failover> = failoverPending.value;
 export const quotaFailoverStatus: Signal<PendingStatus> = failoverPending.status;

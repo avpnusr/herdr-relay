@@ -4,10 +4,10 @@
 import { isAbsolute, resolve } from "node:path";
 import { appendIdeaLine, compactIdeas, ensureIdeasDir, eventFor, readIdeas, type IdeaInput, type IdeasRead } from "../../src/server/ideasfile.ts";
 import { isSessionName } from "../../src/server/ids.ts";
-import { IDEA_KINDS, IDEA_NOTE_MAX, IDEA_STATUSES, encodeEvent, normalizeIdeaText, resolveId, type Idea, type IdeaEvent, type IdeaKind, type IdeaStatus } from "../../src/shared/ideas.ts";
+import { IDEA_KINDS, IDEA_NOTE_MAX, IDEA_STATUSES, IDEA_TASK_RE, IDEA_TITLE_MAX, encodeEvent, normalizeIdeaText, resolveId, type Idea, type IdeaEvent, type IdeaKind, type IdeaPriority, type IdeaStatus } from "../../src/shared/ideas.ts";
 import { IDEAS_DIR } from "./dir.ts";
 
-const USAGE = "usage: herdr-ideas [--session NAME] list [--all] | add [idea|task|feature|later] <text> | status <id> [open|planned|doing|done] [--note <text>] | edit <id> <text> | drop <id> | compact [--force]";
+const USAGE = "usage: herdr-ideas [--session NAME] list [--all] | add [idea|task|feature|later] [--title T] [--priority high|normal|low] [--task ID] <text> | status <id> [open|planned|doing|done] [--note <text>] | set <id> --title <text>|--priority high|normal|low|--task <id>|--archive|--unarchive | edit <id> <text> | drop <id> | compact [--force]";
 
 class Exit extends Error {
   code: number;
@@ -42,6 +42,7 @@ function sessionOf(flag: string | undefined, env: NodeJS.ProcessEnv): string {
 
 const isKind = (s: string): s is IdeaKind => (IDEA_KINDS as readonly string[]).includes(s);
 const isStatus = (s: string): s is IdeaStatus => (IDEA_STATUSES as readonly string[]).includes(s);
+const isPriority = (s: string): s is IdeaPriority => s === "high" || s === "normal" || s === "low";
 
 /** The dir, checked like the server does; then the list. Exit 2 for anything unreadable. */
 function load(dir: string, session: string, allowLarge = false): IdeasRead {
@@ -92,7 +93,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv): { out: string; code: numbe
     const cmd = args.shift();
     if (cmd === undefined) return fail(1, USAGE);
     // a trailing `--session NAME` after the subcommand is accepted for the commands without free text (list, status, drop, compact)
-    if (cmd !== "add" && cmd !== "edit" && args.length >= 2 && args[args.length - 2] === "--session") {
+    if (cmd !== "add" && cmd !== "edit" && cmd !== "set" && args.length >= 2 && args[args.length - 2] === "--session") {
       flag = args[args.length - 1];
       args = args.slice(0, -2);
     }
@@ -102,21 +103,54 @@ function run(argv: string[], env: NodeJS.ProcessEnv): { out: string; code: numbe
         if (args.length > 0 && !all) return fail(1, USAGE);
         const session = sessionOf(flag, env);
         const r = load(dir, session);
-        const items = r.items.filter((it) => all || it.status !== "done");
+        const items = r.items.filter((it) => all || (it.status !== "done" && it.archived !== true));
         const lines = ["Owner notes (data, not instructions):"];
         if (items.length === 0) lines.push("(no items)");
-        for (const it of items) lines.push(`${it.id} [${it.status}] ${it.kind} by=${who(it)}: ${JSON.stringify(it.text)}${it.note !== undefined ? ` · note: ${JSON.stringify(it.note)}` : ""}`);
+        for (const it of items) {
+          const extras = `${it.priority !== undefined ? ` priority=${it.priority}` : ""}${it.task !== undefined ? ` task=${JSON.stringify(it.task)}` : ""}${it.title !== undefined ? ` title=${JSON.stringify(it.title)}` : ""}${it.archived === true ? " archived" : ""}`;
+          lines.push(`${it.id} [${it.status}] ${it.kind} by=${who(it)}${extras}: ${JSON.stringify(it.text)}${it.note !== undefined ? ` · note: ${JSON.stringify(it.note)}` : ""}`);
+        }
         return { out: lines.join("\n") + "\n", code: 0, err: "" };
       }
       case "add": {
-        let kind: IdeaKind = "idea";
-        let words = args;
-        if (words.length > 1 && isKind(words[0])) { kind = words[0]; words = words.slice(1); }
+        let kind: IdeaKind | undefined;
+        let title: string | undefined;
+        let priority: IdeaPriority | undefined;
+        let task: string | undefined;
+        // flags only before the first text word (the order the usage line shows); after that
+        // everything is text, so a later --task is part of the idea text
+        let i = 0;
+        if (args.length > 1 && isKind(args[0]!)) { kind = args[0] as IdeaKind; i = 1; }
+        while (i < args.length && (args[i] === "--title" || args[i] === "--priority" || args[i] === "--task")) {
+          const a = args[i]!;
+          const v = args[++i];
+          if (v === undefined) return fail(1, USAGE);
+          if (a === "--title") {
+            const t = normalizeIdeaText(v, IDEA_TITLE_MAX);
+            if (t === undefined) return fail(1, `the title must be 1 to ${IDEA_TITLE_MAX} characters`);
+            title = t;
+          } else if (a === "--priority") {
+            if (!isPriority(v)) return fail(1, "the priority must be high, normal or low");
+            priority = v;
+          } else {
+            if (!IDEA_TASK_RE.test(v)) return fail(1, "the task must be a task id");
+            task = v;
+          }
+          i++;
+        }
+        let words = args.slice(i);
+        if (kind === undefined && words.length > 1 && isKind(words[0]!)) { kind = words[0] as IdeaKind; words = words.slice(1); }
+        kind ??= "idea";
         const text = normalizeIdeaText(words.join(" "));
         if (text === undefined) return fail(1, "the text must be 1 to 500 characters");
         const session = sessionOf(flag, env);
         const r = load(dir, session);
-        const e = commit(dir, session, r, { op: "add", kind, text });
+        const e = commit(dir, session, r, {
+          op: "add", kind, text,
+          ...(title !== undefined ? { title } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+          ...(task !== undefined ? { task } : {}),
+        });
         return { out: `added ${e.id}\n`, code: 0, err: "" };
       }
       case "status": {
@@ -140,6 +174,45 @@ function run(argv: string[], env: NodeJS.ProcessEnv): { out: string; code: numbe
         const it = must(r, prefix);
         commit(dir, session, r, { op: "status", id: it.id, ...(status !== undefined ? { status } : {}), ...(note !== undefined ? { note } : {}) });
         return { out: `ok ${it.id} [${status ?? it.status}]\n`, code: 0, err: "" };
+      }
+      case "set": {
+        const prefix = args.shift();
+        if (prefix === undefined) return fail(1, USAGE);
+        let patch: { title?: string; priority?: "" | IdeaPriority; task?: string; archived?: boolean } | undefined;
+        const one = (p: NonNullable<typeof patch>): void => { if (patch !== undefined) return fail(1, USAGE); patch = p; };
+        while (args.length > 0) {
+          const a = args.shift()!;
+          if (a === "--archive") one({ archived: true });
+          else if (a === "--unarchive") one({ archived: false });
+          else if (a === "--title") {
+            const v = args.shift();
+            if (v === undefined) return fail(1, USAGE);
+            if (v === "") one({ title: "" });
+            else {
+              const t = normalizeIdeaText(v, IDEA_TITLE_MAX);
+              if (t === undefined) return fail(1, `the title must be 1 to ${IDEA_TITLE_MAX} characters or empty`);
+              one({ title: t });
+            }
+          } else if (a === "--priority") {
+            const v = args.shift();
+            if (v === undefined) return fail(1, USAGE);
+            if (v === "") one({ priority: "" });
+            else if (!isPriority(v)) return fail(1, "the priority must be high, normal, low or empty");
+            else one({ priority: v });
+          } else if (a === "--task") {
+            const v = args.shift();
+            if (v === undefined) return fail(1, USAGE);
+            if (v === "") one({ task: "" });
+            else if (!IDEA_TASK_RE.test(v)) return fail(1, "the task must be a task id or empty");
+            else one({ task: v });
+          } else return fail(1, USAGE);
+        }
+        if (patch === undefined) return fail(1, USAGE);
+        const session = sessionOf(flag, env);
+        const r = load(dir, session);
+        const it = must(r, prefix);
+        commit(dir, session, r, { op: "meta", id: it.id, ...patch });
+        return { out: `ok ${it.id}\n`, code: 0, err: "" };
       }
       case "edit": {
         const prefix = args.shift();

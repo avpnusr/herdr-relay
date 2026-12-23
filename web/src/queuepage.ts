@@ -5,18 +5,19 @@ import type { EntryView, QueueAnswer, QueueWaitView, QueueWorkerView } from "../
 import { ageText } from "./age.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 
-export interface EntryLine { id: string; task: string; text: string }
-export interface FinishedLine { title: string; summary?: string; text?: string }
+/** `at` is the moment behind the age in `text` (absent when none was recorded). */
+export interface EntryLine { id: string; task: string; text: string; at?: number }
+export interface FinishedLine { title: string; summary?: string; text?: string; at?: number }
 export interface WorkerBlock {
   worker: string; held: boolean; pane: string; status?: string;
-  running?: { task: string; text: string };
+  running?: { task: string; text: string; at?: number };
   warnings: string[]; queued: EntryLine[]; more?: string;
   waiting?: string[]; done?: string; recent?: FinishedLine[];
 }
 export interface PageView { notes: string[]; blocks: WorkerBlock[]; message?: string }
 
 /** "5 min ago", and "just now" where the formatter says "now" (under a minute). */
-const ago = (ms: number): string => { const t = ageText(ms); return t === "now" ? "just now" : `${t} ago`; };
+export const ago = (ms: number): string => { const t = ageText(ms); return t === "now" ? "just now" : `${t} ago`; };
 
 const PANE = { ok: "agent running", absent: "agent not running", duplicate: "two agent panes", unknown: "agent unknown" } as const;
 const MESSAGE = {
@@ -58,7 +59,7 @@ function block(w: QueueWorkerView, now: number, assigns: readonly AssignmentView
   let running: WorkerBlock["running"];
   if (w.running !== undefined) {
     const r: EntryView = w.running;
-    running = { task: title(r.task), text: r.dropped === true ? "dropped; the worker may still have it" : `sent ${ago(now - (r.sentAt ?? now))}` };
+    running = { task: title(r.task), text: r.dropped === true ? "dropped; the worker may still have it" : `sent ${ago(now - (r.sentAt ?? now))}`, ...(r.dropped !== true && r.sentAt !== undefined ? { at: r.sentAt } : {}) };
     if (w.pane === "absent") warnings.push("worker not running; this brief may be lost");
   }
   if (w.relaunched) warnings.push("This worker was restarted after this brief was sent; it may not have it.");
@@ -69,7 +70,7 @@ function block(w: QueueWorkerView, now: number, assigns: readonly AssignmentView
     return {
       title: a?.title ?? e.task,
       ...(summary !== undefined ? { summary } : {}),
-      ...(e.doneAt !== undefined ? { text: ago(now - e.doneAt) } : {}),
+      ...(e.doneAt !== undefined ? { text: ago(now - e.doneAt), at: e.doneAt } : {}),
     };
   });
   return {
@@ -77,7 +78,7 @@ function block(w: QueueWorkerView, now: number, assigns: readonly AssignmentView
     ...(w.pane === "ok" && w.status !== undefined ? { status: w.status } : {}),
     ...(running !== undefined ? { running } : {}),
     warnings,
-    queued: w.queued.map((e) => ({ id: e.id, task: title(e.task), text: `added ${ago(now - e.addedAt)}` })),
+    queued: w.queued.map((e) => ({ id: e.id, task: title(e.task), text: `added ${ago(now - e.addedAt)}`, at: e.addedAt })),
     ...(w.queuedCount > w.queued.length ? { more: `and ${w.queuedCount - w.queued.length} more` } : {}),
     ...(waiting.length > 0 ? { waiting } : {}),
     ...(w.doneCount > 0 ? { done: `finished ${w.doneCount}` } : {}),

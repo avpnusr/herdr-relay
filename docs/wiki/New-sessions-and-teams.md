@@ -13,8 +13,9 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 1. In the sidebar, in the **sessions** header, tap **new**.
 2. **Start directory**: type an absolute path such as `/home/<user>/myproject`. The field suggests directories your running sessions already use.
 3. **Session name**: the app suggests one from the last part of the path (for example `myproject`, then `myproject-2` if taken). You can change it.
-4. Tap **Create session**. A list shows the steps: **starting server**, **opening workspace** (herdr's word for a space; with the resolved path) and **starting pi**.
-5. When it is done, the app opens the new session. You can also press **Close (keeps running)**: the server keeps going, and the sidebar shows the outcome.
+4. In a **Solo** start you can pick a model (**Choose a model**, below). Left alone, pi starts its default.
+5. Tap **Create session**. A list shows the steps: **starting server**, **opening workspace** (herdr's word for a space; with the resolved path) and **starting pi**.
+6. When it is done, the app opens the new session. You can also press **Close (keeps running)**: the server keeps going, and the sidebar shows the outcome.
 
 **Stop, start or delete a session**
 
@@ -26,17 +27,29 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 **Start a team**
 
 1. Open **new**. If the server has a team script set up, the dialog has a **Team** choice with **Solo** and **Team**.
-2. Choose **Team** and tap a preset: **Small**, **Medium** or **Full**. The preset ticks its roles and puts every role on its default model.
-3. Then change what you like. Every role is one row with a checkbox, a short description and its own **model menu**; the **Lead** has a model menu too. Roles and models are independent: untick a role, pick another model for a role, add a role the preset left out. The line under the presets says **Small: 4 workers.**, or **Custom: N workers.** once your choice matches no preset.
-4. Tap **Review team**. A confirm screen names the number of agents (the workers **plus the lead**) and lists every role with the model it will use. Tap **Start N agents** or **Back**.
-5. The dialog shows the steps, now with **starting the team**. When it finishes a result panel says what happened. **Open session** takes you there.
-6. Ask the lead to read `.herdr-team/lead-guidelines.md`; the result panel says so. Nothing is typed into the lead for you. The workers get their task from the team script.
+2. Choose **Team** and tap a preset card: **Small**, **Medium** or **Full**. Each card has a face, the number of members (the lead counts) and one line about what the size is for. The preset ticks its roles and puts every role on its default model.
+3. Then change what you like. Every role is one row with a checkbox, a short description and its own **model button**; the **Lead** has one too. Roles and models are independent: untick a role, pick another model (**Choose a model**, below) for a role, add a role the preset left out. The line under the presets says **Small: 4 workers.**, or **Custom: N workers.** once your choice matches no preset.
+4. Below the sizes sits **Saved presets**: your own teams. Tap one to fill the picker with its roles and models, then change it as you like. **Save as preset** stores the current choice under a name; **Manage** offers **Rename**, **Duplicate** and **Delete** (which asks first). Saving never starts a team: the picker is filled, **Create** is still your click.
+5. Tap **Review team**. A confirm screen names the number of agents (the workers **plus the lead**) and lists every role with the model it will use. Tap **Start N agents** or **Back**.
+6. The dialog shows the steps, now with **starting the team**. When it finishes a result panel says what happened. **Open session** takes you there.
+7. Ask the lead to read `.herdr-team/lead.md`; the result panel says so. Nothing is typed into the lead for you. The workers get their task from the team script.
 
 The two pictures show the dialog with the **Team** choice and the confirm screen that follows it.
 
-![The new session dialog with the Team choice: the three presets (Full picked here), the status line Full: 9 workers. and one row per role with a checkbox, a short description and its model menu](../screenshots/team-dialog.png)
+![The new session dialog with the Team choice: the three preset cards Small (5 members), Medium (7 members) and Full (10 members, picked here), the status line Full: 9 workers., the Saved presets section, the Use one model for all 10… button, and one row per role with a checkbox, a short description and its model button showing the provider, model id and default](../screenshots/team-dialog.png)
 
 ![The confirm screen: Start 10 agents (the lead + 9 workers)? with the model tally, the list of every role and its model, and the Back and Start 10 agents buttons](../screenshots/team-confirm.png)
+
+**Choose a model**
+
+1. Tap the model button: **Model** in a Solo start, or the button of a role or of the Lead in a team.
+2. Pick a provider, then a model; both lists have a search field. A row shows the model's name and id and, when pi reports them, its context size, **Reasoning** and **Images**. A provider whose usage limit is used up says **Quota used up**.
+3. In a team, **Use one model for all N…** sets the lead and every picked worker at once.
+4. **Use the default** goes back to the default.
+
+A Solo start you have not touched reads "pi's default (usually <model>)": that comes from pi's global settings, and a project may set its own. Picking a model, also that same one, starts pi with exactly that model.
+
+The list is what **your pi has set up**, so it depends on your pi sign-ins and keys. Relay does not test the providers. The server reuses a list for up to 10 minutes. When a list could not be read, is old because a new read failed, or is empty, the picker offers **Retry** or **Refresh**, which lets pi fetch its lists again.
 
 ## Good to know
 
@@ -49,23 +62,31 @@ The two pictures show the dialog with the **Team** choice and the confirm screen
 - **If pi does not start**, the new session is removed again.
 - **Not connected.** If the page is offline when you submit, the request is not sent and the dialog says so.
 
+**Saved presets**
+
+- A saved preset is your own team: a name, the ticked roles and (where the models are shown) the model per role. At most **12** presets; a name is 1 to 40 plain characters and must be unique.
+- The list lives on the **server**, so every device sees the same presets. Until the server has sent the list, nothing is written: a save cannot overwrite a list that was never read.
+- **Using** a preset only fills the picker. A role or a model this server does not offer is skipped and **named** in the line under the picker; the default model is used instead.
+- **Saving** under a name that exists replaces that preset (the button says **Replace preset**); a **rename** to a name that exists is refused. **Duplicate** copies a preset under a new name ("<name> (copy)").
+- A container team (no model choice) saves no models: the form says so, and a preset that already has models keeps them.
+
 **Teams**
 
 - **The presets** (the roles your team script offers today; the lead is always on):
 
-| Preset | Workers |
-|---|---|
-| **Small** | main developer (`backend`, DeepSeek V4.1 flash 1214), senior developer (Sonnet 5.5), tester (`tests`, minimax-m3.1-flash), reviewer (Opus 5.5) |
-| **Medium** | Small plus the frontend developer (Sonnet 5.5) and the security reviewer (`secrev`, Opus 5.5) |
-| **Full** | the nine roles: architect, planner, explorer, backend, frontend, tests, reviewer, secrev, debugger (no senior; you can still tick it) |
+| Preset | Card | Workers |
+|---|---|---|
+| **Small** | 5 members. "Build, test and review one change." | main developer (`backend`, DeepSeek V4.1 flash 1214), senior developer (Sonnet 5.5), tester (`tests`, minimax-m3.1-flash), reviewer (Opus 5.5) |
+| **Medium** | 7 members. "Adds frontend work and a security review." | Small plus the frontend developer (Sonnet 5.5) and the security reviewer (`secrev`, Opus 5.5) |
+| **Full** | 10 members. "Large jobs: design, planning, debugging." | the nine roles: architect, planner, explorer, backend, frontend, tests, reviewer, secrev, debugger (no senior; you can still tick it) |
 
   A role the server cannot offer is grayed out ("not available on this server"); a preset skips it and the status line says so.
-- **The senior developer** is a role of its own, in any team. The protocol tells the main developer and the frontend developer: after **two failed attempts at the same task** (tests still red, or the reviewer rejected it twice), hand the task to the senior over intercom with what was tried and the error, and tell the lead. The senior takes it over and does not escalate further. With no senior in the team they tell the lead. This is a rule in the team's protocol text, not something the server enforces.
-- **Models.** Each menu offers a fixed list of models: Claude Sonnet 5.5 and Opus 5.5, GLM 5.3 and GLM 5.3 flash, minimax-m3.1-flash, deepseek-v4.1-flash (and its 1214 release, the main developer's default) and kimi-k3.1-pro (also under the `radius/` provider where there is one). A role's default is always allowed. The server checks every choice against that list before anything starts; an unknown model refuses the whole start with "That model is not available". The browser sends only the choices that differ from the defaults.
-- **The lead's model.** Every team start now starts the lead on the catalogue's lead model (Sonnet 5.5), or on the one you pick. A Solo start is unchanged.
+- **The senior developer** is a role of its own, in any team. The team rules tell the main developer and the frontend developer: after **two failed attempts at the same task** (tests still red, or the reviewer rejected it twice), hand the task to the senior over intercom with what was tried and the error, and tell the lead. The senior takes it over and does not escalate further. With no senior in the team they tell the lead. This is a rule in the team's rule file, not something the server enforces.
+- **Models.** The server checks every chosen model against pi's list before anything starts; a role's own default always passes. A model that is not in the list refuses the whole start with "That model is not available. Pick another one." For a team the browser sends only the choices that differ from the defaults.
+- **The lead's model.** Every team start starts the lead on the catalogue's lead model (Sonnet 5.5), or on the one you pick. A Solo start uses pi's default unless you pick a model.
 - **Relaunch keeps your models.** The script records each role's model when the team starts, and `relaunch` reuses it unless you pass `--model`.
-- **Containers.** A team in a container uses the preset's default models; changing a model there is refused for now.
-- **An older server.** If the server app is older (no model list in its answer), the model menus are hidden and only roles are sent. An older team script only lacks the lead's row and the senior role (the senior is then grayed out). Update the server first, then run `scripts/deploy-team-setup.sh` (it also installs the senior persona into `~/.pi/agent/agents/` when it is not there yet; an existing file is never overwritten).
+- **Containers.** A session or team in a container uses the default models; you cannot choose one there, and the running agents cannot change it.
+- **An older team script** lacks the lead's row and the senior role (the senior is then grayed out). Run `scripts/deploy-team-setup.sh` after updating (it also installs the senior persona into `~/.pi/agent/agents/` when it is not there yet; an existing file is never overwritten).
 - **Limits.** At most **3 team starts per hour** for one login and **6 per hour** over the whole server. The agent cap counts the agents already running on the host plus the new team and its lead; the default cap is 30 (`teamAgentCap`, 0 turns the guard off).
 - **With a team** the session name can have at most 41 characters, and the path may only contain letters, digits and `. _ / @ + : = , -`.
 - **The lead** is started as `<session>.lead`.

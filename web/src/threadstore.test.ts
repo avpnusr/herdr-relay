@@ -411,7 +411,7 @@ test("[lc74] full answer validates and stores used/home; absent removes them; sa
 test("[lc74] client re-validates markers: hostile values are absent and remove the old ones", () => {
   holdThread(S, P);
   const invalid: Array<[string, Record<string, unknown>]> = [
-    ["provider uppercase", { used: { provider: "Radius", model: "glm-5.3" } }],
+    ["provider with space", { used: { provider: "Bad Provider", model: "glm-5.3" } }],
     ["provider too long", { used: { provider: "a".repeat(41), model: "glm-5.3" } }],
     ["model 500 chars", { used: { provider: "radius", model: "x".repeat(500) } }],
     ["model bad char", { used: { provider: "radius", model: "bad model" } }],
@@ -421,7 +421,7 @@ test("[lc74] client re-validates markers: hostile values are absent and remove t
     ["home missing at", { home: { provider: "radius", model: "glm-5.3" } }],
     ["home negative at", { home: { provider: "radius", model: "glm-5.3", at: -1 } }],
     ["home string at", { home: { provider: "radius", model: "glm-5.3", at: "5" } }],
-    ["home bad provider", { home: { provider: "RADIUS", model: "glm-5.3", at: 5 } }],
+    ["home bad provider", { home: { provider: "Bad Provider", model: "glm-5.3", at: 5 } }],
     ["home 500-char model", { home: { provider: "radius", model: "x".repeat(500), at: 5 } }],
     ["home null", { home: null }],
     ["home prototype only", { home: JSON.parse('{"__proto__":{"provider":"radius","model":"glm-5.3","at":5}}') }],

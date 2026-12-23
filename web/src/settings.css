@@ -41,7 +41,7 @@
 .settings-head { padding: var(--space-4) var(--space-5) var(--space-3); border-bottom: 0; }
 .settings-head h2 { font-size: var(--fs-xl); font-weight: 750; letter-spacing: -.02em; color: var(--fg); }
 .settings-tabs { flex-wrap: wrap; gap: var(--space-1); padding: 0 var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
-.settings-tabs button { min-width: min-content; white-space: nowrap; min-height: max(var(--tap), 2.25rem); padding: 0 var(--space-2); border-radius: var(--radius-pill); border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
+.settings-tabs button { flex: 1 1 30%; min-width: min-content; white-space: nowrap; min-height: max(var(--tap), 2.25rem); padding: 0 var(--space-2); border-radius: var(--radius-pill); border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
 .settings-tabs button[aria-selected="true"] { background: var(--sel); color: var(--on-sel); border-color: transparent; }
 .settings-body { padding: var(--space-4) var(--space-5); gap: var(--space-5); }
 .settings-section .section-head { margin: 0 0 var(--space-3); padding: 0 var(--space-1); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -60,6 +60,8 @@
 .settings-panel .usage-progress { height: 8px; }
 .settings-panel .diag-row { padding-bottom: var(--space-1); border-bottom: 1px solid var(--line); }
 .settings-panel .diag-git { border-radius: var(--radius-ctl); }
+.diag-head { margin: 0; font-size: var(--fs-md); }
+.settings-panel .diag-next { display: block; color: var(--fg); }
 @media (max-width: 719px) {
   .settings-panel { top: 0; right: 0; bottom: 0; left: 0; width: 100%; border: 0; border-radius: 0; }
   .settings-head { padding: var(--space-4) var(--space-4) var(--space-3); }
@@ -150,6 +152,9 @@
 .quick-row { display: flex; flex-wrap: wrap; gap: var(--space-2); max-height: 9em; overflow-y: auto; }
 .quick-chip { min-height: var(--tap); max-width: 100%; padding: var(--space-1) var(--space-3); white-space: normal; overflow-wrap: anywhere; text-align: left; unicode-bidi: isolate; /* a chip wraps and shows its whole text */ }
 .quick-editor { display: flex; flex-direction: column; gap: var(--space-2); }
+.quick-preview { display: flex; flex-direction: column; gap: var(--space-1); }
+.quick-preview .quick-chip { display: inline-flex; align-items: center; border: 1px solid var(--line); }
+.alert-preview { margin: 0; padding-left: var(--space-4); }
 .quick-edit-row { display: flex; flex-direction: column; gap: 2px; }
 .quick-edit-line { display: flex; align-items: center; gap: var(--space-1); }
 .quick-input { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--space-2); font: inherit; font-size: max(16px, 1em); /* 16px keeps iOS from zooming */ color: var(--fg); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
@@ -188,8 +193,14 @@
 .team-choice:has(input:checked) { background: var(--sel); color: var(--on-sel); border-color: var(--accent); }
 .team-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-picker { display: flex; flex-direction: column; gap: var(--space-2); }
-.team-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.team-preset { flex: 1 1 5rem; min-height: var(--tap); }
+.team-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); } /* [lc90] three equal cards; the row stretches them to one height */
+.team-preset { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--space-1); min-width: 0; min-height: var(--tap); margin: 0; padding: var(--space-2) var(--space-1); text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.team-preset .r-av { width: 3rem; height: 3rem; object-fit: contain; }
+.team-preset-name { font-weight: 700; }
+.team-preset-count { font-size: var(--fs-sm); }
+.team-preset-use { font-size: var(--fs-xs); font-weight: 400; }
+.team-preset-mark { position: absolute; top: var(--space-1); right: var(--space-2); font-weight: 700; visibility: hidden; }
+.team-preset[aria-pressed="true"] .team-preset-mark { visibility: visible; }
 .team-preset[aria-pressed="true"], .team-preset[aria-pressed="true"]:hover:not(:disabled) { background: var(--sel); color: var(--on-sel); border-color: var(--accent); font-weight: 600; filter: none; } /* the global pressed hover paints --accent under the --on-sel text */
 .team-status { margin: 0; color: var(--accent); font-weight: 600; }
 .team-roles { display: flex; flex-direction: column; gap: var(--space-1); } /* the dialog scrolls; no box inside it */
@@ -202,7 +213,5 @@
 .team-row-name { font-weight: 600; }
 .team-row-key, .team-row-lane, .team-row-note { font-size: var(--fs-xs); color: var(--muted); }
 .team-row-lane, .team-row-note { overflow-wrap: anywhere; }
-.team-model { flex: 0 1 18rem; max-width: 100%; min-height: var(--tap); min-width: 0; padding: 0 var(--space-2); font: inherit; font-size: max(16px, var(--fs-md)); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); } /* 16px keeps iOS from zooming */
-.team-model:disabled { opacity: 0.5; }
 .team-lines { margin: 0; padding-left: var(--space-4); overflow-wrap: anywhere; } /* the confirm screen: one line per agent */
 

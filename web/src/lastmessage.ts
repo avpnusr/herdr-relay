@@ -1,5 +1,6 @@
 // The "last message of the agent" [lc61, lc62 C1]: a bounded Map keyed by session+pane (the reply dialog and the room read it). The dialog asks when it opens and once more
 // when the pane turns idle/done; the text is the agent's private output: memory only, dropped on logout. Nothing here ever reaches the page banner.
+import { ageText } from "./age.ts";
 import type { AgentStatus, ErrorCode } from "../../src/shared/protocol.ts";
 import { containersStatus, isContainerSession } from "./containers.ts";
 import { fenceAtCut, fenceLine, openFenceAfter, type Fence } from "./md.ts";
@@ -101,14 +102,14 @@ export function viewOf(e: LastMessage): { text: string; fits: boolean; full: str
   return { text: p.cut || e.truncated ? `…\n\n${lead(p.fence)}${p.text.slice(1)}` : p.text, fits: p.fits, full };
 }
 
-/** "just now" / "N min ago" / "N h ago" from the entry's own time `at` (host clock) and `now` (nowMs()); undefined when `at` is missing or more than 60 s ahead. */
+/** "just now" / "N min ago" / "N h ago" / "N days ago" from the entry's own time `at` (host clock) and `now` (nowMs()); undefined when `at` is missing or more than 60 s ahead. */
 export function ageLabel(at: number | undefined, now: number): string | undefined {
   if (at === undefined || !Number.isFinite(at)) return undefined;
   const d = now - at;
   if (d < -60_000) return undefined;
   if (d < 60_000) return "just now";
   const min = Math.floor(d / 60_000);
-  return min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ago`;
+  return min < 60 ? `${min} min ago` : min < 1440 ? `${Math.floor(min / 60)} h ago` : `${ageText(d)} ago`;
 }
 
 const refKey = (ref: string): string | undefined => {

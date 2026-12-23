@@ -1,11 +1,16 @@
 // createTeamService with a fake fs, a fake spawn and a fake clock (start team spec, B4).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
-import { TEAM_ALLOWED_MODELS, TEAM_MODEL_RE } from "../shared/team.ts";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpDir } from "./testtmp.ts";
+import { TEAM_MODEL_RE } from "../shared/team.ts";
 import { createTeamService, parseRolesJson, teamEnv, TEAM_CATALOG_TTL_MS, TEAM_CATALOG_DEADLINE_MS, TEAM_STARTS_PER_HOUR } from "./team.ts";
 import { TEAM_SCRIPT } from "./teamtrust.ts";
 import type { TrustFs } from "./teamtrust.ts";
+import type { ModelProbeReply } from "./modelprobe.ts";
+import type { ModelList } from "../shared/models.ts";
 
 const UID = 1000;
 const OTHER = 1001;
@@ -25,7 +30,7 @@ const goodFs = (): TrustFs & { readdir(p: string): Promise<string[]> } => {
     [`${DIR}/lib`]: stat(UID, 0o755, "dir"),
     [`${DIR}/lib/herdr-team-lib.sh`]: stat(UID, 0o644),
     [`${DIR}/templates`]: stat(UID, 0o755, "dir"),
-    [`${DIR}/templates/protocol.md`]: stat(UID, 0o600),
+    [`${DIR}/templates/team.md`]: stat(UID, 0o600),
   };
   // the persona chain under /home/u is healthy for ANY path a persona file asks about
   const readdir = async (p: string): Promise<string[]> => {
@@ -76,9 +81,22 @@ const fakeSpawn = (outcome: (call: SpawnCall) => FakeRun) => {
 };
 
 const REAL_PATH = process.env.PATH ?? "/usr/bin:/bin"; // contains pi and jq on this host
-const make = (o: { spawn?: typeof import("node:child_process").spawn; fs?: TrustFs; env?: NodeJS.ProcessEnv } = {}) => {
+const modelRows = (refs: string[]): ModelList => {
+  const seen = new Map<string, number>();
+  const models = refs.map((ref) => {
+    const i = ref.indexOf("/");
+    const p = ref.slice(0, i), id = ref.slice(i + 1);
+    seen.set(p, (seen.get(p) ?? 0) + 1);
+    return { p, id, name: id };
+  });
+  return { providers: [...seen].map(([p, n]) => ({ p, name: p, n })), models };
+};
+const DEFAULT_REFS = ["ollama-cloud/glm-5.3", "radius/glm-5.3", "claude-bridge/claude-opus-5-5", "claude-bridge/claude-sonnet-5-5"];
+type ProbeLike = { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> };
+const make = (o: { spawn?: typeof import("node:child_process").spawn; fs?: TrustFs; env?: NodeJS.ProcessEnv; models?: ProbeLike } = {}) => {
   let t = 1_000_000;
   const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+  const probe = o.models ?? { get: async () => ({ state: "ok" as const, at: t, list: modelRows(DEFAULT_REFS) }) };
   const svc = createTeamService({
     cfg: { teamSetupDir: DIR, sessionPath: REAL_PATH, herdrBin: "/usr/local/bin/herdr" },
     env: o.env ?? { HOME: "/home/u" },
@@ -87,6 +105,7 @@ const make = (o: { spawn?: typeof import("node:child_process").spawn; fs?: Trust
     uid: UID,
     fs: o.fs ?? goodFs(),
     spawn: o.spawn,
+    models: probe,
   });
   return { svc, audits, tick: (ms: number) => { t += ms; }, now: () => t };
 };
@@ -125,6 +144,86 @@ test("teamEnv: the childEnv allowlist plus PATH and HERDR_BIN; HERDR_* and HERDR
   assert.deepEqual( Object.keys(env).sort(), ["HERDR_BIN", "HOME", "LANG", "PATH"]);
   assert.equal(env.PATH, "/usr/bin:/bin");
   assert.equal(env.HERDR_BIN, "/usr/local/bin/herdr");
+});
+
+test("[lc90-t13] teamEnv: only the up child gets exactly HERDR_SESSION and HERDR_PANE_ID; catalogue runs get no HERDR_*", () => {
+  const base = { HOME: "/home/u", PATH: "/should-not-leak", HERDR_SESSION: "evil", HERDR_PANE_ID: "evil", HERDR_TAB_ID: "evil", HERDR_SOCKET_PATH: "/evil.sock", HERDR_ENV: "1", HERDR_TEAM_MODEL_BACKEND: "evil-model", LANG: "C.UTF-8" } as NodeJS.ProcessEnv;
+  const cfg = { sessionPath: "/usr/bin:/bin", herdrBin: "/usr/local/bin/herdr" };
+  const up = teamEnv(base, cfg, { session: "webui-test-1", pane: "w1:p7" });
+  assert.deepEqual(Object.keys(up).sort(), ["HERDR_BIN", "HERDR_PANE_ID", "HERDR_SESSION", "HOME", "LANG", "PATH"]);
+  assert.equal(up.HERDR_SESSION, "webui-test-1");
+  assert.equal(up.HERDR_PANE_ID, "w1:p7");
+  assert.equal(up.HERDR_TAB_ID, undefined);
+  // no up options (the roles --json catalogue): no HERDR_* from the parent and none added
+  const catalogue = teamEnv(base, cfg);
+  assert.deepEqual(Object.keys(catalogue).sort(), ["HERDR_BIN", "HOME", "LANG", "PATH"]);
+  // invalid values are dropped, never passed through
+  const bad = teamEnv(base, cfg, { session: "bad name", pane: "w1:p7" });
+  assert.equal(bad.HERDR_SESSION, undefined);
+  const badPane = teamEnv(base, cfg, { session: "webui-test-1", pane: "../p1" });
+  assert.equal(badPane.HERDR_PANE_ID, undefined);
+});
+
+test("[lc90-t13] real script with fakebin: HERDR_SESSION/HERDR_PANE_ID make state.json record lead_pane and lead_terminal", () => {
+  const root = tmpDir("hw-t13-");
+  const repo = new URL("../..", import.meta.url).pathname;
+  const fakebin = join(repo, "team-setup", "tests", "fakebin");
+  const script = join(repo, "team-setup", "herdr-team-small.sh");
+  const proj = join(root, "proj"), agents = join(root, "agents"), home = join(root, "home"), fd = join(root, "fx"), log = join(root, "herdr.log");
+  for (const d of [proj, agents, home, join(fd, "pane"), join(fd, "agent")]) mkdirSync(d, { recursive: true });
+  for (const p of ["explorer", "backend-developer", "test-engineer", "code-reviewer", "security-reviewer", "architect", "planner", "frontend-developer", "debugger", "senior-developer"]) writeFileSync(join(agents, `${p}.md`), `# ${p}\n`);
+  writeFileSync(join(fd, "pane", "w1_p1"), JSON.stringify({ pane_id: "w1:p1", tab_id: "w1:t1", terminal_id: "term_L1", workspace_id: "w1", cwd: proj, agent_status: "unknown" }));
+  writeFileSync(join(fd, "agent", "lead"), JSON.stringify({ name: "lead", pane_id: "w1:p1", agent_status: "idle" }));
+  writeFileSync(join(fd, "seq"), "9\n");
+  const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(realGit !== "", "git is available for the real script");
+  assert.equal(spawnSync(realGit, ["init", "-q", proj], { encoding: "utf8" }).status, 0);
+  const env = {
+    HOME: home,
+    PATH: `${fakebin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    LANG: "C.UTF-8",
+    HERDR_TEAM_AGENTS_DIR: agents,
+    FAKE_HERDR_LOG: log,
+    FAKE_CWD: proj,
+    FAKE_DIR: fd,
+    REAL_GIT: realGit,
+    HERDR_SESSION: "T",
+    HERDR_PANE_ID: "w1:p1",
+  };
+  const out = spawnSync("bash", [script, "up", "--session", "T", "--dir", proj], { env, encoding: "utf8", timeout: 30_000 });
+  assert.equal(out.status, 0, out.stderr || out.stdout);
+  const st = JSON.parse(readFileSync(join(proj, ".herdr-team", "state.json"), "utf8")) as { lead_pane: string; lead_terminal: string };
+  assert.equal(st.lead_pane, "w1:p1", "the lead's root pane is recorded");
+  assert.equal(st.lead_terminal, "term_L1", "the lead's terminal comes from that pane");
+});
+
+test("[lc90-t13] start: the host up child gets HERDR_SESSION/HERDR_PANE_ID, the catalogue gets none, the runner is unchanged", async () => {
+  const { spawn, calls } = fakeSpawn((call) => (call.argv[1] === "roles" ? { code: 0, stdout: catalogueJson(), truncated: false } : { code: 0, stdout: "", truncated: false }));
+  const m = make({
+    spawn: spawn as never,
+    env: { HOME: "/home/u", HERDR_SESSION: "evil", HERDR_PANE_ID: "evil", HERDR_TAB_ID: "evil", HERDR_TEAM_MODEL_BACKEND: "x" } as NodeJS.ProcessEnv,
+  });
+  await m.svc.catalog();
+  const run = await m.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["explorer"], endsAt: 1_000_000 + 123_456, leadPane: "w1:p7" });
+  assert.ok(run);
+  const cat = calls.find((c) => c.argv[1] === "roles")!;
+  assert.equal(cat.env.HERDR_SESSION, undefined, "catalogue run: no HERDR_SESSION");
+  assert.equal(cat.env.HERDR_PANE_ID, undefined, "catalogue run: no HERDR_PANE_ID");
+  assert.equal(cat.env.HERDR_TAB_ID, undefined);
+  const up = calls.at(-1)!;
+  assert.equal(up.argv[1], "up");
+  assert.equal(up.env.HERDR_SESSION, "webui-test-1");
+  assert.equal(up.env.HERDR_PANE_ID, "w1:p7");
+  for (const k of ["HERDR_TAB_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID", "HERDR_ENV"]) assert.equal(up.env[k], undefined, `no ${k} reaches up`);
+  // containers: the runner receives the same shape (no leadPane and no HERDR_* added)
+  let seen: { roles: readonly string[]; deadlineMs: number; models?: Record<string, string>; leadPane?: string } | undefined;
+  const m2 = make({
+    spawn: spawn as never,
+    env: { HOME: "/home/u", HERDR_SESSION: "evil", HERDR_PANE_ID: "evil" } as NodeJS.ProcessEnv,
+  });
+  await m2.svc.catalog();
+  await m2.svc.start({ name: "webui-test-1", dir: "/home/u/dev", roles: ["explorer"], endsAt: 1_000_000 + 123_456, leadPane: "w1:p7", runner: async (o) => { seen = { ...o }; return undefined; } });
+  assert.equal(seen?.leadPane, undefined, "the container runner gets no leadPane");
 });
 
 test("off: null without audit, enabled() false", async () => {
@@ -608,3 +707,58 @@ test("[lc51 t4b] parseRolesJson refuses a role key 'lead' (the override key is r
   assert.equal(parseRolesJson(JSON.stringify(j)), undefined);
   assert.ok(parseRolesJson(catalogueJson()) !== undefined, "positive control: another key works");
 });
+
+// --- [lc90-t2] the model gate is the probed list, not TEAM_ALLOWED_MODELS --------------------------
+test("[lc90-t2] prepare uses the probed list: new providers pass, old allowlist ids not in the list refuse, defaults need no probe", async () => {
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueWithLead("claude-bridge/claude-sonnet-5-5"), truncated: false }));
+  const calls: Array<{ refresh?: boolean; maxAgeMs?: number }> = [];
+  const list = modelRows(["LocalAI/llama-3", "LocalAI/llama-3:q4"]);
+  const probe: ProbeLike = { get: async (refresh, maxAgeMs) => { calls.push({ ...(refresh !== undefined ? { refresh } : {}), ...(maxAgeMs !== undefined ? { maxAgeMs } : {}) }); return { state: "ok", at: 1_000_000, list }; } };
+  const m = make({ spawn: spawn as never, models: probe });
+  const ok = await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3" });
+  assert.ok(ok.ok && ok.models?.backend === "LocalAI/llama-3", "a fresh-list provider outside the old allowlist passes");
+  assert.deepEqual(calls, [{ refresh: false, maxAgeMs: 300_000 }], "the list is asked fresh (at most 5 min old)");
+  const colon = await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3:q4" });
+  assert.ok(colon.ok && colon.models?.backend === "LocalAI/llama-3:q4", "a colon in an id passes");
+  for (const old of ["ollama-cloud/glm-5.3", "radius/glm-5.3", "vendor/strange-1"]) {
+    const r = await m.svc.prepare(["backend"], { backend: old });
+    assert.ok(!r.ok && r.why === "model", `${old} is not in this list (old allowlist no longer decides)`);
+  }
+  const n = calls.length;
+  const def = await m.svc.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5", lead: "claude-bridge/claude-sonnet-5-5" });
+  assert.ok(def.ok && def.models === undefined, "role and lead defaults pass as before");
+  assert.equal(calls.length, n, "no probe when every value equals its default");
+});
+
+test("[lc90-t2] prepare: a stale or failed list leaves only the defaults; no list fails closed", async () => {
+  const { spawn } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const good = modelRows(["LocalAI/llama-3"]);
+  let reply: ModelProbeReply = { state: "ok", at: 1_000_000 - 6 * 60_000, list: good };
+  const probe: ProbeLike = { get: async () => reply };
+  const m = make({ spawn: spawn as never, models: probe });
+  const old = await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3" });
+  assert.ok(!old.ok && old.why === "model", "a 6 min old list is not accepted even if the reply says ok");
+  reply = { state: "ok", at: 1_000_000 - 4 * 60_000, list: good };
+  assert.ok((await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3" })).ok, "4 min old is within the 5 min window");
+  reply = { state: "ok", at: 1_000_000 - 6 * 60_000, stale: true, list: good };
+  assert.ok(!(await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3" })).ok, "old list after a failed probe: defaults only");
+  reply = { state: "failed", at: 1_000_000 };
+  const failed = await m.svc.prepare(["backend"], { backend: "LocalAI/llama-3" });
+  assert.ok(!failed.ok && failed.why === "model", "failed probe: a non-default override refuses");
+  const def = await m.svc.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5" });
+  assert.ok(def.ok && def.models === undefined, "the role default still starts when no list is available");
+  // no probe dep at all = no list = defaults only
+  const { spawn: spawn2 } = fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false }));
+  const mNo = (() => {
+    let t = 1_000_000;
+    return createTeamService({
+      cfg: { teamSetupDir: DIR, sessionPath: REAL_PATH, herdrBin: "/usr/local/bin/herdr" },
+      env: { HOME: "/home/u" }, now: () => t,
+      audit: { log: () => {} }, uid: UID, fs: goodFs(), spawn: spawn2 as never,
+    });
+  })();
+  const noProbe = await mNo.prepare(["backend"], { backend: "LocalAI/llama-3" });
+  assert.ok(!noProbe.ok && noProbe.why === "model");
+  assertEqualsOk(await mNo.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5" }));
+});
+const assertEqualsOk = (r: Awaited<ReturnType<ReturnType<typeof createTeamService>["prepare"]>>) => assert.ok(r.ok && r.models === undefined);

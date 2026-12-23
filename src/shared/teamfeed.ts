@@ -10,7 +10,8 @@ export const THREAD_TAIL_BYTES = 4 * 1024 * 1024;
 export const THREAD_PAGE_TAIL_BYTES = 16 * 1024 * 1024;
 export const THREAD_ANSWER_MAX = 192 * 1024;
 export const THREAD_ENTRIES = 60;
-export const THREAD_PARSER_VERSION = "p3";
+export const THREAD_SWITCHES_MAX = 10; // [lc89-s1] newest model switches kept per agent
+export const THREAD_PARSER_VERSION = "p4"; // [lc90-t5a] model_change used + owner direction
 export const FEED_FIRST_READ_BYTES = 64 * 1024 * 1024;
 export const FEED_MAX_ENTRIES = 200;
 export const FEED_WINDOW_MS = 24 * 3600_000;
@@ -21,16 +22,19 @@ export const SCAN_SESSIONS_MAX = 8;
 export const SCAN_FILES_MAX = 32;
 
 export type ThreadEntry =
-  | { k: "you" | "assistant"; at: number; text: string; truncated?: true }
+  | { k: "you"; at: number; text: string; truncated?: true }
+  | { k: "assistant"; at: number; text: string; truncated?: true; error?: true } // [lc89-s1] error = stopReason "error"; never the error text
   | { k: "tool"; at: number; name: string; gist?: string }
   | { k: "msg-in"; at: number; id: string; from: string; text: string; truncated?: true }
   | { k: "msg-out"; at: number; id: string; to: string; text: string; truncated?: true };
 
-// lc74: display-only markers from the session file (used = last assistant message, home = quota guard).
-export const THREAD_PROVIDER_RE = /^[a-z0-9-]{1,40}$/;
+// lc74: display-only markers from the session file (used = newer of last assistant message and last model_change, home = quota guard).
+export const THREAD_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/; // [lc90-t5a] accepts LocalAI, still ASCII only
 export type ThreadUsed = { provider: string; model: string };
 export type ThreadHome = { provider: string; model: string; at: number };
-export type ThreadMarkers = { used?: ThreadUsed; home?: ThreadHome };
+/** [lc89-s1] one recorded model switch; direction is present only when a marker recorded it ("owner" = changed through Relay). */
+export type ThreadSwitch = { at: number; provider: string; model: string; direction?: "fallback" | "home" | "owner" };
+export type ThreadMarkers = { used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true };
 
 export type FeedEntry = {
   id: string;
@@ -50,7 +54,8 @@ const own = (o: Rec, k: string): boolean => Object.prototype.hasOwnProperty.call
 const isAt = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const isStr = (v: unknown): v is string => typeof v === "string";
 
-const KEYS_TEXT = new Set(["k", "at", "text", "truncated"]);
+const KEYS_YOU = new Set(["k", "at", "text", "truncated"]);
+const KEYS_ASSISTANT = new Set(["k", "at", "text", "truncated", "error"]);
 const KEYS_TOOL = new Set(["k", "at", "name", "gist"]);
 const KEYS_IN = new Set(["k", "at", "id", "from", "text", "truncated"]);
 const KEYS_OUT = new Set(["k", "at", "id", "to", "text", "truncated"]);
@@ -64,10 +69,17 @@ export function isThreadEntry(v: unknown): v is ThreadEntry {
   try {
     if (!isRec(v) || !own(v, "k")) return false;
     const k = v.k;
-    if (k === "you" || k === "assistant") {
-      if (!onlyKeys(v, KEYS_TEXT) || !own(v, "at") || !own(v, "text")) return false;
+    if (k === "you") {
+      if (!onlyKeys(v, KEYS_YOU) || !own(v, "at") || !own(v, "text")) return false;
       if (!isAt(v.at) || !isStr(v.text) || v.text.length > THREAD_BUBBLE_MAX) return false;
       if (own(v, "truncated") && v.truncated !== true) return false;
+      return true;
+    }
+    if (k === "assistant") {
+      if (!onlyKeys(v, KEYS_ASSISTANT) || !own(v, "at") || !own(v, "text")) return false;
+      if (!isAt(v.at) || !isStr(v.text) || v.text.length > THREAD_BUBBLE_MAX) return false;
+      if (own(v, "truncated") && v.truncated !== true) return false;
+      if (own(v, "error") && v.error !== true) return false;
       return true;
     }
     if (k === "tool") {
@@ -110,6 +122,28 @@ export function markerUsed(v: unknown): ThreadUsed | undefined {
   }
 }
 
+/** [lc89-s1] strict guard for a thread switch list: non-empty, bounded, fresh literals; any bad item rejects the list. */
+export function validThreadSwitches(v: unknown): ThreadSwitch[] | undefined {
+  try {
+    if (!Array.isArray(v) || v.length === 0 || v.length > THREAD_SWITCHES_MAX) return undefined;
+    const out: ThreadSwitch[] = [];
+    for (const item of v) {
+      if (!isPlainRec(item) || !own(item, "at") || !own(item, "provider") || !own(item, "model")) return undefined;
+      if (!isAt(item.at) || typeof item.provider !== "string" || !THREAD_PROVIDER_RE.test(item.provider)) return undefined;
+      if (typeof item.model !== "string" || !TEAM_MODEL_RE.test(item.model)) return undefined;
+      const sw: ThreadSwitch = { at: item.at, provider: item.provider, model: item.model };
+      if (own(item, "direction")) {
+        if (item.direction !== "fallback" && item.direction !== "home" && item.direction !== "owner") return undefined;
+        sw.direction = item.direction;
+      }
+      out.push(sw);
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
 export function markerHome(v: unknown): ThreadHome | undefined {
   try {
     if (!isPlainRec(v) || !own(v, "provider") || !own(v, "model") || !own(v, "at")) return undefined;
@@ -125,8 +159,12 @@ export function markerHome(v: unknown): ThreadHome | undefined {
   }
 }
 
-/** One pane's effective model [lc76]: `used` = last assistant message, `home` = set while on a quota fallback. Display only. */
-export type PaneModel = { pane: string; used?: ThreadUsed; home?: ThreadHome };
+/** [lc90-t5a] a model switch the Relay asked for and the agent has not applied yet; same strict shape as ThreadHome. */
+export type ThreadPending = { provider: string; model: string; at: number };
+export const markerPending = markerHome;
+
+/** One pane's effective model [lc76]: `used` = confirmed model, `home` = set while on a quota fallback, `pending` = requested switch. Display only. */
+export type PaneModel = { pane: string; used?: ThreadUsed; home?: ThreadHome; pending?: ThreadPending };
 
 /** Server and client: a bad item or field is dropped alone, a repeated pane is refused, the list is capped. */
 export function validPaneModels(v: unknown): PaneModel[] {
@@ -138,9 +176,10 @@ export function validPaneModels(v: unknown): PaneModel[] {
     if (!isRec(item) || !own(item, "pane") || !isPaneId(item.pane) || seen.has(item.pane)) continue;
     const used = own(item, "used") ? markerUsed(item.used) : undefined;
     const home = own(item, "home") ? markerHome(item.home) : undefined;
-    if (used === undefined && home === undefined) continue;
+    const pending = own(item, "pending") ? markerPending(item.pending) : undefined;
+    if (used === undefined && home === undefined && pending === undefined) continue;
     seen.add(item.pane);
-    out.push({ pane: item.pane, ...(used !== undefined ? { used } : {}), ...(home !== undefined ? { home } : {}) });
+    out.push({ pane: item.pane, ...(used !== undefined ? { used } : {}), ...(home !== undefined ? { home } : {}), ...(pending !== undefined ? { pending } : {}) });
   }
   return out;
 }
@@ -165,18 +204,21 @@ export function isFeedEntry(v: unknown): v is FeedEntry {
 // --- lc64 F2b: the shared pane.thread frame builder (closed, key-by-key literals) ----------
 
 export type ThreadFrame =
-  | { t: "pane.thread"; session: string; pane: string; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome }
+  | { t: "pane.thread"; session: string; pane: string; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
   | { t: "pane.thread"; session: string; pane: string; same: true; version: string };
 
 export function threadFrame(
   session: string,
   pane: string,
-  a: { entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome } | { same: true; version: string },
+  a: { entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true } | { same: true; version: string },
 ): ThreadFrame {
   if ("same" in a) return { t: "pane.thread", session, pane, same: true, version: a.version };
   const frame: Extract<ThreadFrame, { entries: ThreadEntry[] }> = { t: "pane.thread", session, pane, entries: a.entries, more: a.more, version: a.version };
   if (a.used !== undefined) frame.used = { provider: a.used.provider, model: a.used.model };
   if (a.home !== undefined) frame.home = { provider: a.home.provider, model: a.home.model, at: a.home.at };
+  const switches = a.switches !== undefined ? validThreadSwitches(a.switches) : undefined;
+  if (switches !== undefined) frame.switches = switches;
+  if (a.switchesPartial === true) frame.switchesPartial = true;
   return frame;
 }
 

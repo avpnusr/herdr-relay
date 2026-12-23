@@ -153,3 +153,14 @@ test("tile footer: a pause replaces the activity [lc76 amendment 4]", () => {
   assert.equal(tileFooter({ ...cs, paused: { until: NOW + 20_000, kind: "waiting" } }, undefined, NOW), "Resets in under 1 min");
   assert.equal(tileFooter({ ...cs, paused: { until: NOW + 90 * MIN, kind: "neutral" } }, undefined, NOW), `Paused until ${hhmm(NOW + 90 * MIN)}`);
 });
+
+test("lc85: a review is headed 'Current review' / 'Last review'", () => {
+  const review = task({ kind: "review", title: "Review checkout" });
+  assert.equal(cardLine(card({ variant: "working", line: "current", bucket: "working", task: review }), NOW).label, "Current review");
+  assert.equal(cardLine(card({ variant: "finished", line: "current", bucket: "finished", task: review }), NOW).label, "Last review");
+});
+
+test("lc85: without an assignment the lead's last message is a quote, never a title", () => {
+  const l = cardLine(card({ variant: "working", line: "unavailable", bucket: "working" }), NOW, { leadName: "Milo", quote: "Fix the header" });
+  assert.deepEqual(l, { label: "Working", tone: "work", note: "Last message from Milo: “\u2068Fix the header\u2069”" });
+});

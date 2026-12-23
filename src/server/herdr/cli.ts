@@ -315,16 +315,18 @@ export async function workspaceCreate(bin: string, session: string, cwd: string,
  * readiness. The wrapper limit is herdr's --timeout plus 5 s, so herdr's own timeout
  * error (mapped to "timeout") normally wins and the SIGKILL is only the backstop.
  */
-export async function agentStart(bin: string, session: string, pane: string, name: string = "pi", timeoutMs: number = AGENT_START_TIMEOUT_MS, leadName?: string, reach?: Reach, leadModel?: string): Promise<void> {
+export async function agentStart(bin: string, session: string, pane: string, name: string = "pi", timeoutMs: number = AGENT_START_TIMEOUT_MS, leadName?: string, reach?: Reach, model?: string): Promise<void> {
   // the name is a POSITIONAL argument: anything option-shaped would be read as an option
   if (!isSessionName(session) || !isPaneId(pane) || !isSessionName(name)) throw new Error("failed");
   // the team lead's herdr name (start team spec): <session>.lead, checked BEFORE any spawn
   if (leadName !== undefined && (leadName !== `${session}.lead` || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}[.]lead$/.test(leadName))) throw new Error("failed");
-  // [lc51] the lead's model: only with a lead name, only a TEAM_MODEL_RE shape - never an option injection
-  if (leadModel !== undefined && (leadName === undefined || !TEAM_MODEL_RE.test(leadModel))) throw new Error("failed");
+  // [lc51 + lc90-t2] a model (team lead or solo): TEAM_MODEL_RE shape only - never an option injection
+  if (model !== undefined && !TEAM_MODEL_RE.test(model)) throw new Error("failed");
   const herdrTimeout = timeoutMs - 5_000;
   if (!(herdrTimeout > 3_000) || herdrTimeout > 300_000) throw new Error("failed"); // herdr's own floor and cap
-  const tail = leadName === undefined ? [] : ["--", "--name", leadName, ...(leadModel !== undefined ? ["--model", leadModel] : [])];
+  const tail = leadName === undefined
+    ? (model === undefined ? [] : ["--", "--model", model])
+    : ["--", "--name", leadName, ...(model !== undefined ? ["--model", model] : [])];
   const { stdout, stderr, code } = await run(bin, ["--session", session, "agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", String(herdrTimeout), ...tail], timeoutMs, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
 }

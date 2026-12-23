@@ -9,8 +9,9 @@ import { browserStore } from "./sidebarwidth.ts";
 import { commitTeamOpen, readTeamOpen, teamRows } from "./sidebarteam.ts";
 
 /** `roomHome`: the plain room page is already on screen. `onNavigate` closes the phone drawer. */
-export function SidebarTeam({ session, cards, now, roomHome, onNavigate }: { session: string; cards: readonly Card[]; now: number; roomHome: boolean; onNavigate: () => void }) {
-  const [open, setOpen] = useState(() => readTeamOpen(browserStore()));
+/** `unfolded`: the More sheet was opened for this list, so it starts open whatever the sidebar's fold says. */
+export function SidebarTeam({ session, cards, now, roomHome, onNavigate, unfolded }: { session: string; cards: readonly Card[]; now: number; roomHome: boolean; onNavigate: () => void; unfolded?: boolean }) {
+  const [open, setOpen] = useState(() => unfolded === true || readTeamOpen(browserStore()));
   const rows = teamRows(cards, now);
   const toggle = () => { commitTeamOpen(browserStore(), !open); setOpen(!open); };
   const go = (paneId: string) => {

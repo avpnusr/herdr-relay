@@ -62,7 +62,7 @@ test("today's spend is a row without percent; zero spend gives none", () => {
 test("provider switching (quota guard + failover): a row without percent only while the guard is on", () => {
   const on = usageRows({ ...none, quota: { guard: { on: true, percent: 97 }, failover: "return" } }).rows;
   assert.deepEqual(on.map((x) => [x.id, x.label, x.percent, x.level]), [["failover", "Provider switching", undefined, "ok"]]);
-  assert.match(on[0].detail, /97 percent/);
+  assert.match(on[0].detail, /pause at 97 %/);
   assert.notEqual(usageRows({ ...none, quota: { guard: { on: true, percent: 97 }, failover: "off" } }).rows[0].detail, on[0].detail);
   assert.deepEqual(usageRows({ ...none, quota: { guard: { on: false, percent: 97 }, failover: "return" } }).rows, []);
 });

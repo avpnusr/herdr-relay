@@ -423,3 +423,87 @@ test("[lc63 T6] default palette auto; a stored dark stays dark; a stored teal st
   assert.deepEqual(parseSettingsFile("{}"), { settings: DEFAULT_SETTINGS }, "no palette key -> auto");
   assert.equal(parseSettingsFile('{"alertDelay":"5"}').settings.palette, "auto");
 });
+
+// --- lc85-e2 team presets ---------------------------------------------------------------------------
+import { TEAM_PRESETS_MAX } from "./teampresets.ts";
+
+test("lc85-e2 teamPresets: default [], strict put, audit count only, equal and round trip", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.teamPresets, []);
+  assert.equal(TEAM_PRESETS_MAX, 12);
+  assert.deepEqual(validPut("teamPresets", [], { nowMs: 0 }), { key: "teamPresets", value: [] });
+  const one = { name: "Everyday development", roles: ["frontend", "backend"], models: { lead: "radius/kimi-k3.1-pro", backend: "ollama-cloud/deepseek-v4.1-flash" } };
+  const ok = validPut("teamPresets", [one], { nowMs: 0 });
+  assert.deepEqual(ok, { key: "teamPresets", value: [one] });
+  assert.throws(() => (ok!.value as unknown as unknown[]).push({}), "the validated value is frozen");
+  for (const bad of [
+    {}, "x", null, [one, one],
+    [{ name: "", roles: ["a"] }], [{ name: "x".repeat(41), roles: ["a"] }],
+    [{ name: "A", roles: [] }], [{ name: "A", roles: ["lead"] }], [{ name: "A", roles: ["a"], x: 1 }],
+    [{ name: "A", roles: ["a"], models: {} }], [{ name: "A", roles: ["a"], models: { a: "bad id" } }],
+    Array.from({ length: 13 }, (_, i) => ({ name: `T${i}`, roles: ["a"] })),
+  ]) {
+    assert.equal(validPut("teamPresets", bad, { nowMs: 0 }), undefined, JSON.stringify(bad).slice(0, 80));
+  }
+  const v = validPut("teamPresets", [one, { name: "Smoke", roles: ["tests"] }], { nowMs: 0 })!.value;
+  assert.deepEqual(auditPut("teamPresets", v), { count: 2 }, "count only, never names, roles or models");
+  assert.equal(putEqual("teamPresets", v, validPut("teamPresets", [one, { name: "Smoke", roles: ["tests"] }], { nowMs: 0 })!.value), true);
+  assert.equal(putEqual("teamPresets", v, validPut("teamPresets", [{ name: "Smoke", roles: ["tests"] }, one], { nowMs: 0 })!.value), false, "order is part of the value");
+  assert.equal(putEqual("teamPresets", v, validPut("teamPresets", [one], { nowMs: 0 })!.value), false);
+});
+
+test("lc85-e2 teamPresets: file parse keeps valid presets, an invalid one resets only that key, old file silent", () => {
+  const one = { name: "Everyday development", roles: ["frontend", "backend"], models: { lead: "radius/kimi-k3.1-pro" } };
+  const text = JSON.stringify({ palette: "light", teamPresets: [one] });
+  const r = parseSettingsFile(text);
+  assert.equal(r.warning, undefined);
+  assert.deepEqual(r.settings.teamPresets, [one]);
+  assert.equal(r.settings.palette, "light");
+  // survives the settings round trip: write out, read back, same value
+  const again = parseSettingsFile(JSON.stringify({ teamPresets: r.settings.teamPresets }));
+  assert.equal(again.warning, undefined);
+  assert.deepEqual(again.settings.teamPresets, [one]);
+  const bad = parseSettingsFile('{"palette":"light","teamPresets":[{"name":"A","roles":["lead"]}]}');
+  assert.equal(bad.settings.palette, "light", "the valid palette survives");
+  assert.deepEqual(bad.settings.teamPresets, [], "only teamPresets resets");
+  assert.ok(bad.warning && !bad.warning.includes("lead"), "one fixed warning, no content echo");
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.teamPresets, []);
+  assert.equal(old.warning, undefined);
+});
+
+// --- lc90-t3 owner ----------------------------------------------------------------------------------
+test("lc90-t3 owner: default empty, strict put, audit never echoes the name, equal, frozen", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.owner, { name: "", avatar: "" });
+  assert.deepEqual(validPut("owner", { name: "", avatar: "" }, { nowMs: 0 }), { key: "owner", value: { name: "", avatar: "" } });
+  const v = validPut("owner", { name: "Milo", avatar: "0123456789abcdef" }, { nowMs: 0 });
+  assert.deepEqual(v, { key: "owner", value: { name: "Milo", avatar: "0123456789abcdef" } });
+  assert.throws(() => { (v!.value as { name: string }).name = "x"; }, "the validated value is frozen");
+  for (const bad of [null, "x", {}, { name: "Milo" }, { avatar: "" }, { name: "Milo", avatar: "", x: 1 }, { name: "a".repeat(41), avatar: "" }, { name: "a\u202Eb", avatar: "" }, { name: "", avatar: "bad" }]) {
+    assert.equal(validPut("owner", bad, { nowMs: 0 }), undefined, JSON.stringify(bad).slice(0, 80));
+  }
+  const audit = auditPut("owner", v!.value);
+  assert.equal(JSON.stringify(audit).includes("Milo"), false, "the audit never echoes the name");
+  assert.equal(putEqual("owner", v!.value, { name: "Milo", avatar: "0123456789abcdef" }), true);
+  assert.equal(putEqual("owner", v!.value, { name: "Milo", avatar: "" }), false);
+  assert.equal(putEqual("owner", v!.value, { name: "", avatar: "0123456789abcdef" }), false);
+});
+
+test("lc90-t3 owner: file parse keeps a valid owner, a bad one resets only owner, old file loads silent", () => {
+  const good = { palette: "light", owner: { name: "Milo", avatar: "0123456789abcdef" } };
+  const r = parseSettingsFile(JSON.stringify(good));
+  assert.equal(r.warning, undefined);
+  assert.deepEqual(r.settings.owner, good.owner);
+  assert.equal(r.settings.palette, "light");
+  const bad = parseSettingsFile('{"palette":"light","owner":{"name":"a\\u202Eb","avatar":""}}');
+  assert.equal(bad.settings.palette, "light", "the valid palette survives");
+  assert.deepEqual(bad.settings.owner, { name: "", avatar: "" }, "only owner resets");
+  assert.ok(bad.warning && !bad.warning.includes("Milo") && !bad.warning.includes("\\u202E"), "one fixed warning, no content echo");
+  const badAvatar = parseSettingsFile('{"owner":{"name":"Milo","avatar":"nothex"}}');
+  assert.deepEqual(badAvatar.settings.owner, { name: "", avatar: "" });
+  const old = parseSettingsFile('{"palette":"contrast"}');
+  assert.deepEqual(old.settings.owner, { name: "", avatar: "" });
+  assert.equal(old.warning, undefined);
+  const again = parseSettingsFile(JSON.stringify({ owner: r.settings.owner }));
+  assert.equal(again.warning, undefined);
+  assert.deepEqual(again.settings.owner, good.owner);
+});

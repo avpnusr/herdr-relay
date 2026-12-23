@@ -86,10 +86,10 @@ test("roomcollab (3): a review says what came of it: 'Review approved' or 'Revie
   const sentences = await Promise.all(list.map(sentenceText));
   const ok = chips.findIndex((c) => c.startsWith("Review approved"));
   assert.ok(ok >= 0, `the approved review is a row: ${JSON.stringify(chips)}`);
-  assert.equal(sentences[ok], "Kit approved the review");
+  assert.equal(sentences[ok], "Kit approved the review: \u2068Review the patch\u2069");
   const plain = chips.findIndex((c) => c.startsWith("Review completed"));
   assert.ok(plain >= 0, `the review without a verdict is a row: ${JSON.stringify(chips)}`);
-  assert.equal(sentences[plain], "Kit completed the review");
+  assert.equal(sentences[plain], "Kit completed the review: \u2068Review the schema\u2069");
   await clean(page, problems, log);
 });
 

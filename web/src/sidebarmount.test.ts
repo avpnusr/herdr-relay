@@ -29,7 +29,7 @@ test("RoomPage.tsx and Sidebar.tsx both get their cards from cardsFor; neither b
   const room = read("room/RoomPage.tsx");
   assert.match(room, /cardsFor\(tree, qa, session, now, \{ timeline, usage: u, guard, last,/);
   assert.doesNotMatch(room, /buildCards/);
-  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last \}\)/, "[lc67 D4, fx7] the timeline (the models), usage and guard: the same pause as the room; no feed");
+  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last, hidden, \.\.\.\(feed !== undefined \? \{ feed \} : \{\}\) \}\)/, "[lc67 D4, fx7, lc85] the same facts as the room: models, pause, the feed's lead pane, answered asks");
   assert.doesNotMatch(side, /buildCards/);
 });
 
@@ -85,7 +85,7 @@ test("Shell.tsx: the rail class sits on .shell, the flag is stored with the widt
   assert.match(shell, /useState\(\(\) => readRail\(browserStore\(\)\)\)/);
   assert.match(shell, /commitRail\(browserStore\(\), !rail\); setRail\(!rail\)/, "the toggle stores the NEW value");
   assert.match(shell, /showHandle\(vw\) && !rail/);
-  assert.match(shell, /rail=\{rail\} onRail=/);
+  assert.match(shell, /rail, onRail:/);
   assert.match(side, /aria-pressed=\{p\.rail\}/);
   assert.match(side, /aria-label=\{p\.rail \? "Expand sidebar" : "Collapse sidebar"\}/);
 });
@@ -105,7 +105,7 @@ test("shell.css: every sidebar rule is on tokens (no colour literal, no !importa
   for (const m of css.matchAll(/transition:([^;}]*)/g)) assert.match(m[1]!, /var\(--dur-/, m[0]);
   assert.match(css, /@media \(max-width: 719px\) \{[^@]*\.side-i[^{]*\{[^}]*min-height: 2\.75rem/);
   assert.ok(read("shell.css").split("\n").length < 1000);
-  for (const cls of ["side-brand", "side-collapse", "side-sec", "side-i", "side-tm", "side-foot", "side-menu", "side-acct", "side-rule", "side-team"]) assert.ok(css.includes(`.${cls}`), `.${cls} is styled`);
+  for (const cls of ["side-brand", "side-collapse", "side-sec", "side-i", "side-tm", "side-foot", "side-acct", "side-rule", "side-team"]) assert.ok(css.includes(`.${cls}`), `.${cls} is styled`);
 });
 
 test("no text chevron glyph is left in the app: toggles draw <Icon name=chevron-*> [lc67 C2-T0]", () => {
@@ -115,18 +115,16 @@ test("no text chevron glyph is left in the app: toggles draw <Icon name=chevron-
   assert.match(readFileSync(new URL("room/ConversationView.tsx", dir), "utf8"), /<Icon name=\{open \? "chevron-down" : "chevron-right"\} \/>/);
 });
 
-test("[lc76-2b] one scroller in the sidebar: brand on top and foot at the bottom stand outside .side-scroll, My team has no inner scroll; a very short screen scrolls the whole sidebar instead", () => {
+test("[lc76-2b] one scroller in the sidebar: the whole sidebar (brand, lists, foot) is it; My team has no inner scroll [lc85]", () => {
   const at = (s: string): number => side.indexOf(s);
   const open = at('class="side-scroll"');
   const close = at("<SidebarFoot");
   assert.ok(at('class="side-brand"') < open, "the brand is above the scroller");
-  for (const c of ["<SessionList", "<SidebarNav", 'data-testid="space-row"', "<SidebarTeam"]) assert.ok(at(c) > open && at(c) < close, `${c} scrolls`);
+  for (const c of ["<SessionList", "<SidebarNav", "<SideSpaces", "<SidebarTeam"]) assert.ok(at(c) > open && at(c) < close, `${c} scrolls`);
   assert.match(side, /<\/div>\s*<SidebarFoot /, "the foot is after the scroller, not inside it");
   const plain = css.replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, "");
   const scrollers = [...plain.matchAll(/([^{}\n][^{}]*)\{[^}]*overflow(?:-y)?:\s*(?:auto|scroll)/g)].map((m) => m[1]!.trim()).filter((s) => /side/.test(s));
-  assert.deepEqual(scrollers, [".side-scroll"]);
-  assert.match(plain, /\.sidebar \{[^}]*overflow: hidden;/);
-  assert.match(plain, /\.side-scroll \{[^}]*flex: 1 1 0; min-height: 0;/);
-  assert.match(css, /@media \(max-height: 599px\) \{\s*\.sidebar \{ overflow-y: auto; \}\s*\.side-scroll \{ flex: none; overflow: visible; \}/);
+  assert.deepEqual(scrollers, [".sidebar"]);
+  assert.match(plain, /\.sidebar \{[^}]*overflow-y: auto;/);
   assert.match(css, /\.is-rail #side-sessions-list\[hidden\] \{ display: block; \}/, "the rail has no header to unfold with");
 });

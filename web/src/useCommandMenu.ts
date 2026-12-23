@@ -12,7 +12,7 @@ export function useCommandMenu(overlayOpen: boolean): boolean {
     const on = (e: KeyboardEvent) => {
       if (panelOpen.get()) return; // the settings panel is modal: nothing behind it reacts
       if (commandKey(e, cmdOpen.get()) !== "toggle") return; // every other key is the dialog's own, or the page's
-      if (!cmdOpen.get() && document.querySelector(".backdrop, .scroll-overlay") !== null) return; // a dialog is open: the menu does not open over it
+      if (!cmdOpen.get() && document.querySelector(".backdrop, .scroll-overlay, .ui-menu") !== null) return; // a dialog or an action menu (top layer) is open: the palette does not open over it
       e.preventDefault();
       e.stopPropagation();
       toggleCommand();

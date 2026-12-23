@@ -73,46 +73,38 @@ test("the card of an asking lead: state input (chip, status line, sidebar status
   const cards = cardsFor(t, undefined, "team", NOW, { last: mapOf(msg(l, Q)) });
   const lead = cards.find((c) => c.paneId === l.paneId)!;
   assert.equal(lead.state, "input");
-  assert.equal(chipText(lead), "Needs input");
-  assert.equal(statusLabel(lead, NOW), "Needs input");
+  assert.equal(chipText(lead), "Needs you"); // one word for blocked and asking; the status line says which [lc85]
+  assert.equal(statusLabel(lead, NOW), "Needs your answer");
   const row = teamRows(cards, NOW).find((r) => r.paneId === l.paneId)!;
-  assert.deepEqual([row.status, row.badge], ["Needs input", "attn"]);
+  assert.deepEqual([row.status, row.badge], ["Needs your answer", "attn"]);
   assert.equal(cards.find((c) => c.role === "backend")!.state, "idle", "the worker is untouched");
   const calm = cardsFor(t, undefined, "team", NOW, { last: mapOf(msg(l, "ok")) }).find((c) => c.paneId === l.paneId)!;
   assert.equal(calm.state, "idle");
   assert.equal(cardsFor(t, undefined, "team", NOW).find((c) => c.paneId === l.paneId)!.state, "idle", "no messages: no claim");
 });
-test("the card caption says 'Waiting for your answer' for an asking lead and nothing about availability", () => {
+test("the card caption says 'Needs your answer' for an asking lead and nothing about availability", () => {
   const l = pane("lead", "idle", { since: NOW - 2 * H });
   const cards = cardsFor(tree(l, pane("backend", "idle")), undefined, "team", NOW, { last: mapOf(msg(l, Q)) });
   const lead = cards.find((c) => c.paneId === l.paneId)!;
   const v = cardLine(lead, NOW, { asks: true });
-  assert.deepEqual([v.label, v.tone], ["Waiting for your answer", "attn"]);
+  assert.deepEqual([v.label, v.tone], ["Needs your answer", "attn"]);
   assert.doesNotMatch(JSON.stringify(v), /Available/);
   assert.equal(cardLine(lead, NOW, {}).label, "Available for assignments", "without the flag the idle caption is unchanged");
 });
 
 const lead = { role: "lead", label: "Milo", cs: { variant: "idle", line: "available", bucket: "idle" } as never };
-test("briefing: one asking lead -> 'Milo is waiting for your answer' with the age, the question as a quoted line; never the calm text", () => {
-  const b = briefingOf({ cards: [lead], heroCount: 1, assignments: [], now: NOW, leadName: "Milo", ask: { headline: Q, at: NOW - 2 * H }, quote: { text: Q, at: NOW - 2 * H } });
-  assert.equal(b.title, "Milo is waiting for your answer · 2 h ago");
-  assert.equal(b.titleLead, "Milo is waiting for your answer");
-  assert.equal(b.titleAge, "2 h ago");
-  assert.equal(b.lines[0], `“${Q}”`);
-  assert.equal(b.tone, "attn");
-  assert.equal(b.quote, undefined, "the question is the line: no second quote");
-  assert.doesNotMatch(JSON.stringify(b), /available|Nothing is assigned/i);
+test("briefing: one asking lead [lc90]: the banner has the question, the summary neither quotes nor counts it; never the calm 'available' text", () => {
+  const b = briefingOf({ cards: [lead], heroCount: 0, banner: true, heroLead: true, assignments: [], now: NOW, leadName: "Milo", quote: { text: Q, at: NOW - 2 * H } });
+  assert.equal(b.title, "Nobody is working right now.");
+  assert.equal(b.min, true);
+  assert.equal(b.quote, undefined);
+  assert.ok(!JSON.stringify(b).includes(Q));
+  assert.doesNotMatch(JSON.stringify(b), /decision|answer|available|Nothing is assigned/i);
 });
-test("briefing: without an age the title has none; several decisions keep the count; no ask keeps the old sentence", () => {
-  assert.equal(briefingOf({ cards: [lead], heroCount: 1, assignments: [], now: NOW, leadName: "Milo", ask: { headline: Q } }).title, "Milo is waiting for your answer");
-  assert.equal(briefingOf({ cards: [lead], heroCount: 2, assignments: [], now: NOW, leadName: "Milo", ask: { headline: Q, at: NOW - H } }).title, "2 decisions waiting for you");
-  assert.equal(briefingOf({ cards: [lead], heroCount: 1, assignments: [], now: NOW, leadName: "Milo" }).title, "1 decision waiting for you");
-  assert.equal(briefingOf({ cards: [lead], heroCount: 0, assignments: [], now: NOW, leadName: "Milo" }).title, "The team is available");
-});
-test("briefing: a long or hostile question is one clamped line of text", () => {
-  const b = briefingOf({ cards: [lead], heroCount: 1, assignments: [], now: NOW, leadName: "Milo", ask: { headline: `**${"x".repeat(400)}**?`, at: NOW } });
-  assert.ok(Array.from(b.lines[0]!).length <= 142, "clamped (140 + the two quotes)");
-  assert.doesNotMatch(b.lines[0]!, /\*\*/);
+test("briefing: a lead message stays a quote while the banner holds nothing of the lead's pane", () => {
+  const b = briefingOf({ cards: [lead], heroCount: 0, assignments: [], now: NOW, leadName: "Milo", quote: { text: "All done.", at: NOW - H } });
+  assert.equal(b.title, "The team is available");
+  assert.equal(b.quote?.text, "All done.");
 });
 
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
@@ -124,9 +116,9 @@ test("wiring: every consumer gets the same last-message map", () => {
   assert.match(page, /cardsFor\(tree, qa, session, now, \{ timeline, usage: u, guard, last,/);
   assert.match(page, /heroItemsFor\(tree, now, qa, leadPane, last, DONE_WINDOW_MS, hidden\)\), \[tree, now, qa, leadPane, last, hidden\]/);
   assert.match(page, /heroItemsFor\(tree, nowMs\(\), queueAnswer\.get\(\), leadPane, lastMessages\.get\(\), DONE_WINDOW_MS, hidden\)/);
-  assert.match(read("../Sidebar.tsx"), /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last \}\)/);
-  assert.match(read("Briefing.tsx"), /lead\?\.state === "input"/);
-  assert.match(read("Briefing.tsx"), /ask: \{ headline: questionOf\(entry\.text\)\.headline/);
+  assert.match(read("../Sidebar.tsx"), /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last, hidden, \.\.\.\(feed !== undefined \? \{ feed \} : \{\}\) \}\)/);
+  assert.match(read("Briefing.tsx"), /banner: heroPanes\.size > 0, heroLead/);
+  assert.doesNotMatch(read("Briefing.tsx"), /questionOf/, "[lc90] the question is the banner's");
   assert.match(read("RosterCard.tsx"), /asks: card\.state === "input"/);
 });
 test("only a message that ENDS with a question asks: an earlier question followed by a closing note does not", () => {

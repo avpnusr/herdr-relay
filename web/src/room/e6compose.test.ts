@@ -28,7 +28,7 @@ test("RoomPage: the model is built ONCE (useHandoffs), the roster gets it with t
 });
 
 test("Roster: the grid and the aside sit in div.r-now-body; the panel is rendered in div.r-now-aside with the grid's own hold; nothing says 'nothing renders here' any more", () => {
-  assert.match(roster, /<div class=\{`r-now-body\$\{working\.length > 2 \? " is-many" : ""\}`\}>/);
+  assert.match(roster, /<div class=\{`r-now-body\$\{working\.length > 2 \? " is-many" : ""\}\$\{working\.length === 1 \? " is-one" : ""\}`\}>/);
   assert.match(roster, /<div class="r-now-grid">\{working\.map\(cardOf\)\}<\/div>/);
   assert.ok(roster.indexOf('class="r-now-grid"') < roster.indexOf('class="r-now-aside"'), "the panel comes after the cards: below them at 1180 px and less [lc76]");
   assert.match(roster, /<div class="r-now-aside">\{onOpen !== undefined && onMessage !== undefined && <CollabPanel /);

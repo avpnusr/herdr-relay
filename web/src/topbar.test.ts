@@ -88,7 +88,7 @@ test("CSS: the bar is a flex row of .work (not sticky over scrolling content); t
 test("a ring carries its provider's mark in its middle; the switcher renders nothing without a session; My team has no scroll box of its own [lc67 T5 step 0, lc76-1c, lc76-2b]", () => {
   assert.match(code("UsageRings.tsx"), /<\/svg>\s*\n\s*<ProviderMark provider=\{r\.id\} \/>/);
   assert.match(code("TopBar.tsx"), /if \(items\.length === 0\) return null;/);
-  assert.doesNotMatch(cssFile("shell.css"), /#side-team-list \{[^}]*overflow/, "one scroller in the sidebar: .side-scroll");
+  assert.doesNotMatch(cssFile("shell.css"), /#side-team-list \{[^}]*overflow/, "one scroller in the sidebar: the sidebar itself");
 });
 
 

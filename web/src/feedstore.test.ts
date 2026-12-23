@@ -4,7 +4,7 @@ import { feedFrame, type FeedEntry } from "../../src/shared/teamfeed.ts";
 import type { ServerMsg } from "../../src/shared/protocol.ts";
 import { containersStatus } from "./containers.ts";
 import { applyServerMsg, lastError, resetOnLogout, setConnection } from "./store.ts";
-import { feedOf, feeds, FEED_POLL_MS, holdFeed } from "./feedstore.ts";
+import { feedOf, feeds, FEED_POLL_MS, holdFeed, patchFeedModel } from "./feedstore.ts";
 import { asks, putTree, rig, setup, setVisible, teardown } from "./teampolltest.ts";
 
 const S = "s1";
@@ -168,4 +168,33 @@ test("[lc76] a second hold joins: it asks again only while the feed is unanswere
   holdFeed("late"); // the tree's instance changed
   assert.equal(asks("team.messages"), 1, "an answered feed is not asked again");
   assert.deepEqual([feedOf(feeds.get(), "late")?.status, feedOf(feeds.get(), "late")?.leadPane], ["ok", "w1:p1"]);
+});
+
+test("[lc90 r2f] a patch that changes `pending` drops the version, so the next poll gets the server's truth; a late `same` does not bring it back", () => {
+  const to = { provider: "openai-codex", model: "gpt-6", at: 5 };
+  holdFeed(S);
+  applyServerMsg({ t: "team.messages", session: S, entries: [E(1)], models: [{ pane: "w1:p1", used: { provider: "radius", model: "claude-sonnet-4-6" } }], version: "v1" } as never);
+  patchFeedModel(S, "w1:p1", { used: { provider: "radius", model: "claude-opus-4-6" } });
+  assert.equal(cur()?.version, "v1", "a confirmed model that replaces the server's keeps it");
+  tick(); // asked with v1, answer still on the way
+  patchFeedModel(S, "w1:p1", { pending: to });
+  assert.equal(cur()?.version, undefined);
+  same("v1");
+  assert.equal(cur()?.version, undefined);
+  tick();
+  assert.deepEqual(rig.sent.at(-1), { t: "team.messages", session: S });
+  applyServerMsg({ t: "team.messages", session: S, entries: [E(1)], models: [{ pane: "w1:p1", pending: to }], version: "v2" } as never);
+  patchFeedModel(S, "w1:p1", { pending: undefined });
+  assert.equal(cur()?.version, undefined, "a removal too");
+});
+
+test("[lc90 r4] a confirmed model for an agent the server knows none of drops the version: the next full answer decides", () => {
+  holdFeed(S);
+  frame([E(1)], "v1");
+  patchFeedModel(S, "w1:p1", { used: { provider: "radius", model: "claude-opus-4-6" } });
+  assert.equal(cur()?.version, undefined);
+  tick();
+  assert.deepEqual(rig.sent.at(-1), { t: "team.messages", session: S });
+  frame([E(1)], "v1");
+  assert.equal(cur()?.models?.find((m) => m.pane === "w1:p1")?.used, undefined);
 });

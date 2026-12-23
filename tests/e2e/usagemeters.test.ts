@@ -166,7 +166,7 @@ test("usage meters (d): the drawer's 'Usage & budget' opens the Usage & budget p
 
 // ---- e: the pace footnote ------------------------------------------------------------------------------
 
-test("usage meters (e): the pace footnote is on the Usage & budget page (each has a window length and a future reset)", async () => {
+test("usage meters (e): the tick note is on the Usage & budget page, in each card's Details (each has a window length and a future reset)", async () => {
   const { page, problems } = await open({ width: 1280, height: 800 });
   // [lc76-1c] a ring opens a popover; its link leads to the page and closes it
   await page.getByTestId("usage-claude").locator(".ui-pop-btn").click();
@@ -175,7 +175,11 @@ test("usage meters (e): the pace footnote is on the Usage & budget page (each ha
   await pop.waitFor({ state: "hidden" });
   await waitUntil("the usage route", () => onUsageRoute(page), 15_000);
   const p = await usagePage(page);
-  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) await p.getByTestId(id).waitFor({ state: "visible", timeout: 20_000 });
+  for (const id of ["usage-panel-claude", "usage-panel-ollama", "usage-panel-radius"]) {
+    const card = p.getByTestId(id);
+    await card.waitFor({ state: "visible", timeout: 20_000 });
+    await card.locator("details summary").click(); // [lc85 D5] the tick help and raw readings live inside Details
+  }
   assert.match(await p.getByTestId("usage-panel-claude").innerText(), new RegExp(NOTE), "Claude has a window length and a future reset");
   assert.match(await p.getByTestId("usage-panel-ollama").innerText(), new RegExp(NOTE), "Ollama has a window length and a future reset");
   assert.match(await p.getByTestId("usage-panel-radius").innerText(), new RegExp(NOTE), "Radius: a fixed 31-day period, the reset is 10 days ahead");

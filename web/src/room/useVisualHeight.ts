@@ -1,4 +1,4 @@
-// The phone drawer is as high as what is visible [lc74 T9b]: iOS does not shrink the layout for its keyboard (it ignores `interactive-widget`), so the composer would sit under it.
+// The drawer of a phone or a low window is as high as what is visible [lc74 T9b, lc91-i]: iOS does not shrink the layout for its keyboard (it ignores `interactive-widget`), so the composer would sit under it.
 // --vvh and --vvt come from visualViewport; the CSS falls back to 100dvh and 0. `data-short` is for the same reason an attribute: a max-height media query does not see that keyboard.
 import { useLayoutEffect } from "preact/hooks";
 
@@ -11,12 +11,13 @@ interface Styled { style: { setProperty(name: string, value: string): void; remo
 
 /** Keeps the two properties and `data-short` of `el` in step with `vv`; returns the release. */
 export function bindVisualHeight(el: Styled, vv: ViewportLike): () => void {
-  const clear = (): void => { el.style.removeProperty("--vvh"); el.style.removeProperty("--vvt"); el.toggleAttribute("data-short", false); };
+  const unsize = (): void => { el.style.removeProperty("--vvh"); el.style.removeProperty("--vvt"); };
+  const clear = (): void => { unsize(); el.toggleAttribute("data-short", false); };
   const set = (): void => {
-    if (vv.scale > 1.01) return clear(); // pinch zoom: the drawer must not shrink with the zoom
+    el.toggleAttribute("data-short", vv.height * vv.scale <= 600); // the unzoomed height: a pinch zoom keeps the layout it found
+    if (vv.scale > 1.01) return unsize(); // pinch zoom: the drawer must not shrink with the zoom
     el.style.setProperty("--vvh", `${vv.height}px`);
     el.style.setProperty("--vvt", `${vv.offsetTop}px`);
-    el.toggleAttribute("data-short", vv.height <= 600);
   };
   set();
   vv.addEventListener("resize", set);
@@ -24,9 +25,9 @@ export function bindVisualHeight(el: Styled, vv: ViewportLike): () => void {
   return () => { vv.removeEventListener("resize", set); vv.removeEventListener("scroll", set); clear(); };
 }
 
-export function useVisualHeight(ref: { readonly current: HTMLElement | null }, on: boolean): void {
+export function useVisualHeight(ref: { readonly current: HTMLElement | null }): void {
   useLayoutEffect(() => {
-    if (!on || ref.current === null || window.visualViewport == null) return;
+    if (ref.current === null || window.visualViewport == null) return;
     return bindVisualHeight(ref.current, window.visualViewport);
-  }, [on]);
+  }, []);
 }

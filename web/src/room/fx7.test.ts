@@ -34,7 +34,7 @@ test("the sidebar's My team: a paused card is Paused there too, because the side
   assert.equal(rows.find((r) => r.role === "lead")!.status, "Idle", "no model, no pause");
   const side = read("../Sidebar.tsx");
   assert.match(side, /todayAnswer\(useSignal\(timelineSnapshot\)\)/);
-  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last \}\)/);
+  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last, hidden, \.\.\.\(feed !== undefined \? \{ feed \} : \{\}\) \}\)/);
 });
 
 const paused = (role: string, label: string) => ({ role, label, cs: { variant: "paused", line: "available", bucket: "waiting", paused: { until: NOW + 3_600_000, kind: "waiting" } } as Truth });
@@ -52,16 +52,17 @@ test("the hero: N paused agents are 'paused', never 'waiting'; a mixed team says
 
 test("the hero says 'Needs your approval' for a herdr blocked agent (chip and region); the card chip stays 'Needs you'", () => {
   const hero = read("AttentionCard.tsx");
-  assert.match(hero, /const needs = item\.kind === "blocked" \? "Needs your approval" : ask !== undefined \? "Needs your answer" : "Needs your input";/);
+  assert.match(hero, /i\.kind === "blocked" \? "Needs your approval" : i\.kind === "ask" \|\| card\.state === "input" \? "Needs your answer" : "Finished"/, "[lc85] a finished lead that asks nothing is named as finished, it is no decision");
+  assert.match(hero, /const needs = needsOf\(item, card\);/);
   assert.match(hero, /aria-label=\{needs\}/);
   assert.match(hero, /<i aria-hidden="true" \/>\{needs\}<\/span>/);
   assert.doesNotMatch(hero, /Needs approval/);
   assert.equal(chipText({ ...by.backend!, state: "blocked" }), "Needs you");
 });
 
-test("the card's name and role are ellipsised by CSS (one line, no hard cut in the markup), the role line is left out when it repeats the name, dir=auto stays", () => {
+test("the card's name and role are clamped by CSS to two lines (no hard cut in the markup) [lc85], the role line is left out when it repeats the name, dir=auto stays", () => {
   const css = read("room-team.css");
-  for (const sel of ["r-card-name", "r-card-role"]) assert.match(css, new RegExp(`\\.${sel}\\s*{[^}]*text-overflow:\\s*ellipsis[^}]*white-space:\\s*nowrap`), sel);
+  assert.match(css, /\.r-card-name, \.r-card-role\s*{[^}]*-webkit-line-clamp:\s*2;[^}]*overflow:\s*hidden/);
   const card = read("RosterCard.tsx");
   assert.match(card, /<b class="r-card-name" dir="auto" title=\{card\.label\}>/);
   assert.match(card, /role !== undefined && <span class="r-card-role" dir="auto">\{role\}<\/span>/);

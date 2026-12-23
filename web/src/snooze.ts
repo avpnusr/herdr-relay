@@ -1,6 +1,7 @@
 // Snooze and quiet hours (snooze spec), the client half: the two server settings every device shares, the indicator chip's text and the timer that ends it. The values are registered
 // pending settings (`snooze`, `quietHours`): pushes and errors reach them, and a change is sent through the same send / confirm / revert flow with its OWN status line. The rows that
 // change them come with the Settings rows; memory only, no browser storage.
+import type { AlertDelayId } from "../../src/shared/settings.ts";
 import { DEFAULT_QUIET, DEFAULT_SNOOZE, QUIET_MAX_MIN, quietReason, type QuietHours, type Snooze } from "../../src/shared/quiet.ts";
 import { createPending } from "./pendingsetting.ts";
 import type { PendingStatus } from "./pendingsetting.ts";
@@ -128,3 +129,13 @@ export function snoozeState(s: Snooze, nowMs: number): string {
   return c === undefined ? "Alerts are not snoozed." : `${c.text}.`;
 }
 export const quietState = (q: QuietHours): string => (q.on ? `Quiet hours are on: ${minutesToTime(q.from)} to ${minutesToTime(q.to)}.` : "Quiet hours are off.");
+
+/** What the server would do with the lead's next alert [lc89]: a blocked lead at once, a finish after the delay; quiet is judged when it would be sent, and drops the alert. */
+export function alertPreview(s: { snooze: Snooze; quietHours: QuietHours }, delay: AlertDelayId, nowMs: number): string[] {
+  const line = (when: string, minutes: number): string => {
+    const why = quietReason(s, nowMs + minutes * 60_000); // "0" is the server's 3 s debounce
+    const what = why === "snoozed" ? "no alert, alerts are snoozed" : why === "quiet" ? "no alert, that is inside quiet hours" : `an alert ${minutes === 0 ? "right away" : `after ${minutes} min`}`;
+    return `${when}: ${what}.`;
+  };
+  return [line("Lead asks for input now", 0), line("Lead finishes now and no worker is working", Number(delay))];
+}

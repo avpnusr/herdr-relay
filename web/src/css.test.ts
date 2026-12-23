@@ -240,8 +240,8 @@ test("lc52 usage page [lc67 C2-T1c: moved out of Settings]: one heading per mete
   assert.doesNotMatch(panel, /usage-meter-title|usage-panel-|MetersControl|tick = time elapsed|meterRows|metersOf/);
   const page = readFileSync(new URL("UsagePage.tsx", dir), "utf8");
   const at = (needle: string) => page.indexOf(needle);
-  const order = ["c.rows.map(", "tick = time elapsed", "c.lines.map(", "<QuotaSummaryLine", "usage-note"].map(at);
-  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1]!)), `block order: rows, tick footnote, lines, summary, note (${order})`);
+  const order = ["c.rows.map(", "c.lines.map(", "<QuotaSummaryLine", "usage-note", "tick = time elapsed"].map(at);
+  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1]!)), `block order: rows, lines, summary, note, then the details with the tick help [lc85 d1] (${order})`);
 });
 
 test("usage rings on a phone [lc76-1c]: the texts and the spending leave the bar, rings that do not fit become one ring with a bottom sheet, the snooze chip stays", () => {

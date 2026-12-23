@@ -39,8 +39,10 @@ const startThread = async () => {
 };
 const threadReq = (c: Client, over: Record<string, unknown> = {}): void =>
   c.send({ t: "pane.thread", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", ...over });
-const versionOf = (entries: ThreadEntry[], more = false, used?: { provider: string; model: string }, home?: { provider: string; model: string; at: number }): string =>
-  createHash("sha256").update(`${THREAD_PARSER_VERSION}|${JSON.stringify(entries)}|${more}|${JSON.stringify({ used: used ?? null, home: home ?? null })}`).digest("hex").slice(0, 32);
+const versionOf = (entries: ThreadEntry[], more = false, used?: { provider: string; model: string }, home?: { provider: string; model: string; at: number }, switches?: Array<{ at: number; provider: string; model: string; direction?: "fallback" | "home" }>, switchesPartial = false): string => {
+  const marker = { used: used ?? null, home: home ?? null, ...(switches !== undefined ? { switches } : {}), ...(switchesPartial ? { switchesPartial: true } : {}) };
+  return createHash("sha256").update(`${THREAD_PARSER_VERSION}|${JSON.stringify(entries)}|${more}|${JSON.stringify(marker)}`).digest("hex").slice(0, 32);
+};
 
 test("ok answer: entries in order, more false, exact threadFrame shape, nothing audited", async () => {
   const file = newFile("ok.jsonl", [userLine("hello"), assistantLine("world")]);
@@ -193,7 +195,8 @@ test("[lc74] full answer carries used/home key by key; cached hit and same answe
   const entries: ThreadEntry[] = [{ k: "you", at, text: "hi" }, { k: "assistant", at, text: "hello" }];
   const used = { provider: "claude-bridge", model: "claude-sonnet-5-5" };
   const homeObj = { provider: "radius", model: "glm-5.3-flash", at };
-  assert.deepEqual(fr, threadFrame("webui-test-1", "w1:p1", { entries, more: false, version: versionOf(entries, false, used, homeObj), used, home: homeObj }));
+  const switches = [{ at, provider: "radius", model: "glm-5.3-flash", direction: "fallback" as const }];
+  assert.deepEqual(fr, threadFrame("webui-test-1", "w1:p1", { entries, more: false, version: versionOf(entries, false, used, homeObj, switches), used, home: homeObj, switches }));
   // a second connection inside the 1 s cache: the cache-hit path also carries the markers
   const d = await wsOpen(f);
   threadReq(d);

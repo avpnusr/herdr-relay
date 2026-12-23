@@ -1,0 +1,250 @@
+// [lc90-t4] A pi extension that lets herdr-webui change the model of THIS running agent. It listens on a
+// unix socket <links>/<16 hex of sha256(session \0 pane)>.sock (dir 0700, socket 0600) and speaks
+// src/shared/modellink.ts. Only in the interactive TUI of a herdr pane: subagent children inherit the pane's
+// env and must not take the socket. The model is looked up exactly, never persisted as the default, and
+// nothing is thrown into pi. Installed by deploy/quota-guard/install.sh.
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
+import type { Server, Socket } from "node:net";
+import { join } from "node:path";
+import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkRequest } from "../../src/shared/modellink.ts";
+import type { LinkFailCode, LinkRef, LinkRequest } from "../../src/shared/modellink.ts";
+import { PATHS } from "./paths.ts";
+
+export interface RegisterOpts {
+  paths: { readonly links: string } | undefined;
+  env?: Record<string, string | undefined>;
+  idleMs?: number;
+}
+
+const CONNECTIONS_MAX = 4;
+const IDLE_MS = 10_000;
+const ENTRY = "herdr-model-switch";
+// the same rules as src/server/ids.ts
+const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PANE_RE = /^w[0-9A-Z]+:p[0-9A-Z]+$/;
+
+// shortcut: a unix socket path over ~107 bytes (a very long HOME) does not listen, so the agent reads as not
+// loaded; move the directory under XDG_RUNTIME_DIR if that ever happens
+export const linkPath = (dir: string, session: string, pane: string): string =>
+  join(dir, `${createHash("sha256").update(`${session}\0${pane}`).digest("hex").slice(0, 16)}.sock`);
+
+const refOf = (m: any): LinkRef | null => (m ? { provider: m.provider, model: m.id } : null);
+const same = (a: LinkRef | null, b: LinkRef): boolean => a !== null && a.provider === b.provider && a.model === b.model;
+
+/** Is something listening on this socket file? Only a refused connection proves it is stale. */
+const stale = (path: string): Promise<boolean> => new Promise((done) => {
+  const c = createConnection(path);
+  c.once("connect", () => { c.destroy(); done(false); });
+  c.once("error", (e: NodeJS.ErrnoException) => done(e.code === "ECONNREFUSED"));
+});
+
+export function register(pi: any, o: RegisterOpts): void {
+  if (o.paths === undefined) return;
+  const dir = o.paths.links;
+  const env = o.env ?? process.env;
+  const idleMs = o.idleMs ?? IDLE_MS;
+
+  let ctx: any;
+  let epoch = 0;
+  let link = "";
+  let server: Server | undefined;
+  const conns = new Set<Socket>();
+  let pending: { id: string; from: LinkRef; to: LinkRef; conn: Socket } | undefined;
+  let redo: LinkRef | undefined; // switched during a run: set again once it has ended
+  let applying = false;
+
+  const send = (conn: Socket, message: unknown): void => {
+    if (conn.destroyed) return;
+    if (conn.writableLength > LINK_MESSAGE_MAX) { conn.destroy(); return; } // the reader stopped reading
+    conn.write(`${JSON.stringify(message)}\n`);
+    conn.setTimeout(idleMs);
+  };
+  const fail = (conn: Socket, id: string, code: LinkFailCode): void => send(conn, { t: "failed", id, code, current: refOf(ctx.model) });
+  const dropPending = (code: LinkFailCode): void => {
+    const p = pending;
+    pending = undefined;
+    if (p) fail(p.conn, p.id, code);
+  };
+
+  const apply = async (conn: Socket, id: string, from: LinkRef, to: LinkRef): Promise<void> => {
+    applying = true;
+    try {
+      if (!same(refOf(ctx.model), from)) return fail(conn, id, "changed");
+      const model = ctx.modelRegistry.find(to.provider, to.model);
+      if (!model) return fail(conn, id, "unknown");
+      const during = !ctx.isIdle();
+      if (await pi.setModel(model) !== true) return fail(conn, id, "no_auth");
+      if (!same(refOf(ctx.model), to)) return fail(conn, id, "failed");
+      pi.appendEntry(ENTRY, { provider: to.provider, model: to.model });
+      if (during) redo = to;
+      send(conn, { t: "applied", id, current: to, thinking: pi.getThinkingLevel() });
+    } catch {
+      fail(conn, id, "failed"); // no error text: it may hold anything
+    } finally {
+      applying = false;
+    }
+  };
+
+  const applyPending = async (): Promise<void> => {
+    const p = pending;
+    pending = undefined;
+    if (p) await apply(p.conn, p.id, p.from, p.to);
+  };
+
+  /** The model list of THIS agent: whitelisted fields only, cut so the answer stays under the limit. */
+  const state = (): unknown => {
+    const registry = ctx.modelRegistry;
+    const name = (p: string): string => String(registry.getProviderDisplayName?.(p) ?? p);
+    const rows = registry.getAvailable().map((m: any) => ({
+      p: String(m.provider), id: String(m.id), name: String(m.name ?? m.id),
+      ...(Number.isInteger(m.contextWindow) && m.contextWindow > 0 ? { ctx: m.contextWindow } : {}),
+      ...(m.reasoning === true ? { reasoning: true } : {}),
+      ...(m.input?.includes("image") ? { image: true } : {}),
+    }));
+    const providersOf = (list: any[]) => {
+      const n = new Map<string, number>();
+      for (const r of list) n.set(r.p, (n.get(r.p) ?? 0) + 1);
+      return [...n].map(([p, count]) => ({ p, name: name(p), n: count }));
+    };
+    const usage = ctx.getContextUsage?.();
+    const head = {
+      t: "state", link, session: ctx.sessionManager.getSessionFile() ?? null, current: refOf(ctx.model),
+      thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), tokens: Number.isInteger(usage?.tokens) ? usage.tokens : null,
+      ...(pending ? { pending: { id: pending.id, to: pending.to, when: "settled" } } : {}),
+    };
+    let left = LINK_MESSAGE_MAX - Buffer.byteLength(JSON.stringify({ ...head, providers: providersOf(rows), models: [] })) - 64;
+    let kept = 0;
+    while (kept < rows.length && (left -= Buffer.byteLength(JSON.stringify(rows[kept])) + 1) >= 0) kept++;
+    const models = rows.slice(0, kept);
+    return { ...head, providers: providersOf(models), models, ...(kept < rows.length ? { dropped: rows.length - kept } : {}) };
+  };
+
+  const handle = async (conn: Socket, req: LinkRequest): Promise<void> => {
+    if (req.t === "get") return send(conn, state());
+    if (req.link !== link) return fail(conn, req.id, "changed");
+    if (req.t === "cancel") {
+      if (pending?.id !== req.id) return fail(conn, req.id, "changed");
+      if (pending.conn !== conn) fail(conn, req.id, "cancelled");
+      return dropPending("cancelled");
+    }
+    if (applying || !same(refOf(ctx.model), req.from)) return fail(conn, req.id, "changed");
+    if (!ctx.modelRegistry.find(req.to.provider, req.to.model)) return fail(conn, req.id, "unknown");
+    dropPending("replaced");
+    if (req.when === "settled" && !ctx.isIdle()) {
+      pending = { id: req.id, from: req.from, to: req.to, conn };
+      return send(conn, { t: "pending", id: req.id });
+    }
+    await apply(conn, req.id, req.from, req.to);
+  };
+
+  const connection = (conn: Socket): void => {
+    conns.add(conn);
+    conn.unref();
+    conn.setTimeout(idleMs);
+    conn.on("timeout", () => { if (pending?.conn !== conn) conn.destroy(); });
+    conn.on("error", () => {});
+    conn.on("close", () => {
+      conns.delete(conn);
+      if (pending?.conn === conn) pending = undefined; // never a switch nobody can see
+    });
+    let buf = Buffer.alloc(0);
+    conn.on("data", (data: Buffer) => {
+      buf = Buffer.concat([buf, data]);
+      for (let end = buf.indexOf(10); end >= 0 && !conn.destroyed; end = buf.indexOf(10)) {
+        const req = end <= LINK_REQUEST_MAX ? parseLinkRequest(buf.toString("utf8", 0, end)) : undefined;
+        buf = buf.subarray(end + 1);
+        if (req === undefined) { conn.destroy(); return; }
+        handle(conn, req).catch(() => conn.destroy());
+      }
+      if (buf.length > LINK_REQUEST_MAX) conn.destroy();
+    });
+  };
+
+  const close = (): void => {
+    epoch++;
+    pending = undefined;
+    redo = undefined;
+    for (const c of conns) c.destroy();
+    server?.close(); // also unlinks the socket
+    server = undefined;
+  };
+
+  const listen = async (session: string, pane: string): Promise<void> => {
+    const mine = epoch;
+    const uid = process.getuid?.();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const d = lstatSync(dir);
+    if (!d.isDirectory() || d.uid !== uid || (d.mode & 0o077) !== 0) return;
+    const path = linkPath(dir, session, pane);
+    const old = lstatSync(path, { throwIfNoEntry: false });
+    if (old) {
+      if (!old.isSocket() || old.uid !== uid || !(await stale(path)) || mine !== epoch) return;
+      unlinkSync(path);
+    }
+    const s = createServer(connection);
+    s.maxConnections = CONNECTIONS_MAX;
+    s.unref();
+    s.on("error", () => {});
+    await new Promise<void>((done) => {
+      s.once("error", () => done());
+      s.listen(path, done);
+    });
+    if (!s.listening) return;
+    if (mine !== epoch) { s.close(); return; }
+    server = s;
+    chmodSync(path, 0o600);
+  };
+
+  /** Every handler: keep the newest context, never throw into pi. */
+  const on = (event: string, fn: (e: any) => unknown): void => pi.on(event, async (e: unknown, c: unknown) => {
+    try {
+      ctx = c;
+      await fn(e);
+    } catch { /* model switching is optional: pi goes on */ }
+  });
+
+  on("session_start", async () => {
+    close();
+    const { HERDR_SESSION: session, HERDR_PANE_ID: pane } = env;
+    if (ctx.mode !== "tui" || !session || !SESSION_RE.test(session) || session.includes("..") || !pane || !PANE_RE.test(pane)) return;
+    link = randomBytes(16).toString("hex");
+    await listen(session, pane);
+  });
+  on("session_shutdown", close);
+  on("model_select", () => dropPending("changed")); // ours never runs with a request pending
+  on("agent_settled", async () => {
+    // a switch during the last answer of a run is lost on resume (pi writes model_change BEFORE that answer):
+    // set the same model again, which writes it after the answer, and keep the thinking level as it is
+    const again = redo;
+    redo = undefined;
+    if (!applying && again && same(refOf(ctx.model), again)) {
+      applying = true; // a set now answers "changed": this repeat would undo it
+      try {
+        const level = pi.getThinkingLevel();
+        await pi.setModel(ctx.model);
+        if (pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
+      } finally {
+        applying = false;
+      }
+    }
+    await applyPending();
+  });
+  // a manual /compact is "not idle" but ends without agent_settled; at session_compact pi is still busy,
+  // one turn later it is not
+  const compacted = (): void => {
+    const mine = epoch;
+    setImmediate(async () => {
+      try {
+        if (mine === epoch && ctx.isIdle()) await applyPending();
+      } catch { /* as in on(): nothing is thrown into pi */ }
+    });
+  };
+  on("session_compact", compacted);
+  on("session_compact_failed", compacted);
+}
+
+export default function (pi: any): void {
+  register(pi, { paths: PATHS });
+}

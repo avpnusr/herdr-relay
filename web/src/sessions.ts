@@ -1,4 +1,6 @@
-import type { SessionState, SessionSummary } from "../../src/shared/protocol.ts";
+import type { SessionState, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
+import { isLeadPane } from "../../src/shared/push.ts";
+import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { Progress } from "./store.ts";
 
 const STATE_RANK: Record<SessionState, number> = { running: 0, disconnected: 1, incompatible: 2, stopped: 3 };
@@ -26,6 +28,15 @@ export const canConfirm = (name: string, typed: string): boolean => name !== "" 
 export const canStart = (s: SessionSummary): boolean => s.state === "stopped";
 /** Never a running session, never herdr's default one. */
 export const canDelete = (s: SessionSummary): boolean => s.state === "stopped" && s.default !== true;
+
+const DIRS_MAX = 3;
+const DIR_CHARS = 160;
+/** The distinct working directories the session's panes recorded [lc89], the lead's first. An agent controls its cwd: cleaned, and cut from the front (the end names the project). */
+export function projectDirs(tree: SessionTree | undefined): { dirs: string[]; more: number } {
+  const panes = Object.values(tree?.panes ?? {}).sort((a, b) => Number(isLeadPane(b)) - Number(isLeadPane(a)));
+  const all = [...new Set(panes.map((p) => sanitizeLabel(p.cwd, Infinity)).filter((d) => d !== ""))];
+  return { dirs: all.slice(0, DIRS_MAX).map((d) => (d.length > DIR_CHARS ? `…${d.slice(-DIR_CHARS).replace(/^[\uDC00-\uDFFF]/, "")}` : d)), more: Math.max(0, all.length - DIRS_MAX) };
+}
 
 /** Client-side rows for operations in flight whose session is not in the list yet (non-links: never a route). */
 export const pendingRows = (p: ReadonlyMap<string, Progress>, list: SessionSummary[]): { name: string; step: Exclude<Progress["step"], "failed"> }[] =>

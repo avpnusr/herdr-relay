@@ -19,8 +19,8 @@ const DAY = 86_400_000;
 const NOW = new Date(2026, 5, 15, 12, 0).getTime();
 const MID = new Date(2026, 5, 15).getTime();
 
-const period = (s: number, e: number, n = 1, usd = 0.5, o?: { delegated?: boolean; cancelled?: boolean; model?: string }): Period =>
-  ({ s, e, n, usd, delegated: o?.delegated ?? false, cancelled: o?.cancelled ?? false, ...(o?.model !== undefined ? { model: o.model } : {}) });
+const period = (s: number, e: number, n = 1, usd = 0.5, o?: { delegated?: boolean; cancelled?: boolean; model?: string; split?: Period["split"] }): Period =>
+  ({ s, e, n, usd, delegated: o?.delegated ?? false, cancelled: o?.cancelled ?? false, ...(o?.model !== undefined ? { model: o.model } : {}), ...(o?.split !== undefined ? { split: o.split } : {}) });
 const lane = (group: string, role: string, periods: Period[], sent?: Array<[string, number]>, recv?: Array<[string, number]>, plain?: true): LaneData => ({
   id: plain === true ? { group, role, plain: true } : { group, role },
   periods,
@@ -275,4 +275,30 @@ test("the default caps are the shared constants", () => {
   assert.ok(a.lanes[0].bars.length <= TIMELINE_MAX_BARS);
   assert.ok(a.links.length <= TIMELINE_MAX_LINKS);
   assert.ok(JSON.stringify(a).length <= TIMELINE_ANSWER_MAX);
+});
+
+test("[lc89-s1] bars: valid split entries survive the wire rounded to 4 decimals; hostile entries are dropped; no split key when empty", () => {
+  const s = snap([
+    lane("g", "a", [
+      period(MID, MID + MIN, 2, 0.3, {
+        model: "vendor/m",
+        split: [
+          { provider: "claude-bridge", model: "vendor/m", usd: 0.123456 },
+          { provider: "radius", model: "glm-5.3", usd: 0.05 },
+          { provider: "Bad Provider", model: "glm-5.3", usd: 0.01 },
+          { provider: "radius", model: "bad model", usd: 0.01 },
+          { provider: "radius", model: "glm-5.3", usd: -1 },
+        ],
+      }),
+      period(MID + MIN, MID + 2 * MIN, 1, 0.1, { split: [{ provider: "Bad Provider", model: "m", usd: 0.1 }] }),
+    ]),
+  ]);
+  const a = build(s, "today", NOW);
+  const [b1, b2] = a.lanes[0]!.bars;
+  assert.deepEqual(b1!.split, [
+    { provider: "claude-bridge", model: "vendor/m", usd: 0.1235 },
+    { provider: "radius", model: "glm-5.3", usd: 0.05 },
+  ]);
+  assert.equal("split" in b2!, false, "no valid entries -> the key is absent");
+  assert.equal(b2!.usd, 0.1);
 });

@@ -28,9 +28,9 @@ test("no style attribute, no innerHTML, no browser storage in the picker or the 
 });
 
 test("[lc51 T7] three preset buttons with aria-pressed from presetOf; a click applies the preset", () => {
-  assert.match(picker, /\(\["small", "Small"\], \["medium", "Medium"\], \["full", "Full"\]\)|\["small", "Small"\]/);
-  assert.match(picker, /<button\s+key=\{id\} type="button"[^>]*data-testid=\{`team-preset-\$\{id\}`\}[^>]*aria-pressed=\{preset === id \? "true" : "false"\}/);
-  assert.match(picker, /onClick=\{\(\) => onChange\(applyPreset\(id, catalog\)\)\}/);
+  assert.match(picker, /PRESET_CARDS\.map\(/);
+  assert.match(picker, /<button\s+key=\{c\.id\} type="button"[^>]*data-testid=\{`team-preset-\$\{c\.id\}`\}[^>]*aria-pressed=\{preset === c\.id \? "true" : "false"\}/);
+  assert.match(picker, /onChange\(applyPreset\(c\.id, catalog\)\)/);
   assert.match(picker, /const preset = presetOf\(state, catalog\);/);
 });
 
@@ -41,22 +41,19 @@ test("[lc51 T7] one checkbox row per catalogue role; an unavailable role is disa
   assert.match(picker, /const on = state\.selected\.includes\(r\.key\) && r\.available;/);
 });
 
-test("[lc51 T7] model menus: a <select> per role (disabled while unchecked) and for the lead, only when the server offered models; labelled; the default is marked", () => {
-  assert.match(picker, /const menus = models !== undefined && models\.length > 0;/);
-  assert.match(picker, /\{menus && \(\s*<select[^>]*data-testid=\{`team-model-\$\{r\.key\}`\}[^>]*aria-label=\{`Model for \$\{roleLabel\(r\.key\)\}`\}[^>]*disabled=\{!on\}/);
+test("[lc51 T7, lc90-t8] models: a button per role (disabled while unchecked) and for the lead, only where the host can open the picker; no <select>", () => {
+  assert.match(picker, /const menus = onModel !== undefined;/);
+  assert.match(picker, /\{menus && \(\s*<ModelButton testid=\{`team-model-\$\{r\.key\}`\} label=\{roleLabel\(r\.key\)\} disabled=\{!on\}/);
   assert.match(picker, /\{menus && lead !== undefined && \(\s*<div class="team-row team-row-lead">/);
-  assert.match(picker, /data-testid="team-model-lead" aria-label="Model for the lead"/);
-  assert.match(picker, /setModel\(state, r\.key, \(e\.target as HTMLSelectElement\)\.value, defs\)/);
-  assert.match(picker, /setModel\(state, "lead", \(e\.target as HTMLSelectElement\)\.value, defs\)/);
-  assert.match(picker, /\{m\}\{m === def \? " \(default\)" : ""\}/, "the default option says so");
-  assert.match(picker, /const options = \(def: string \| undefined\) => modelOptions\(def, list\);/, "the default first, once: modelOptions (team.test.ts)");
+  assert.match(picker, /<ModelButton testid="team-model-lead" label="the lead"/);
+  assert.doesNotMatch(picker, /<select|<option/, "no hardcoded or second model list");
 });
 
-test("[lc51 T7] team-status: Solo / the preset name / Custom, plus what a preset skipped; all text nodes", () => {
+test("[lc51 T7] team-status: the size hint / the preset name / Custom, plus what a preset skipped; all text nodes", () => {
   assert.match(picker, /data-testid="team-status" role="status"/);
   assert.match(picker, /"Custom"/);
   assert.match(picker, /skippedByPreset\(preset, catalog\)/);
-  assert.match(picker, /Solo/);
+  assert.match(picker, /Choose a team size to continue/);
 });
 
 test("the catalogue text (key, lane) and model ids are rendered only as text nodes", () => {
@@ -88,7 +85,6 @@ test("team CSS [lc51 T7]: rows, presets, selects and the confirm list are tap-si
   const rules = rawCss.slice(rawCss.indexOf("/* team */"), rawCss.indexOf("/* ideas */"));
   assert.match(rules, /\.team-preset\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.match(rules, /\.team-row\s*{[^}]*min-height:\s*var\(--tap\)/);
-  assert.match(rules, /\.team-model\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.match(rules, /\.team-choice\s*{[^}]*min-height:\s*var\(--tap\)/);
   assert.match(rules, /\.team-preset\[aria-pressed="true"\][^{}]*{[^}]*background:\s*var\(--sel\)/); // [theme-t9] the selector list also carries the :hover form
   assert.match(rules, /\.team-lines\s*{/);
@@ -99,33 +95,32 @@ test("team CSS [lc51 T7]: rows, presets, selects and the confirm list are tap-si
 });
 
 test("the dialog never adds the guidelines line itself (only teamResultText does, when workers started)", () => {
-  assert.doesNotMatch(dialog, /GUIDELINES_LINE|lead-guidelines/);
+  assert.doesNotMatch(dialog, /GUIDELINES_LINE|lead\.md/);
 });
 
 test("'Use this path' resends through resendArgs (roles kept), never a bare send(name, resolved)", () => {
   assert.match(dialog, /resendArgs\(submitted!, to\)/);
-  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models\)/, "the re-send keeps the models");
+  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models, submitted!\.model\)/, "the re-send keeps the models and the solo model");
   assert.doesNotMatch(dialog, /send\(submitted!\.name, resolved\)/);
 });
 
 test("[lc51 T7] phone: a row stacks its menu under the name (no overflow at 390 px), the model id wraps", () => {
   const css = rawCss.slice(rawCss.indexOf("/* team */"), rawCss.indexOf("/* ideas */"));
   assert.match(css, /\.team-row\s*{[^}]*flex-wrap:\s*wrap/);
-  assert.match(css, /\.team-model\s*{[^}]*max-width:\s*100%/);
+  assert.match(readFileSync(new URL("./modelpicker.css", import.meta.url), "utf8"), /\.team-row \.mp-button\s*{[^}]*max-width:\s*100%/);
   assert.match(css, /\.team-row-pick\s*{[^}]*flex:\s*1 1 12rem/);
   assert.match(css, /\.team-row-lane, \.team-row-note\s*{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.team-presets\s*{[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /\.team-presets\s*{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/, "[lc90] three equal cards, also at 390 px");
   assert.match(css, /\.team-choice input\s*{[^}]*position:\s*absolute[^}]*opacity:\s*0/, "the mode chips keep their hidden-but-focusable input");
   assert.doesNotMatch(css.match(/\.team-choice input\s*{[^}]*}/)?.[0] ?? "", /display:\s*none|visibility:\s*hidden/);
 });
 
-test("[lc51 T6] the dialog: models go out only for a team AND only when the server offered a model list; the confirm screen lists every role with its model", () => {
+test("[lc51 T6, lc90-t8] the dialog: models go out only for a team; the confirm screen lists every role with its model", () => {
   assert.match(dialog, /const meta = useSignal\(teamMeta\);/);
-  assert.match(dialog, /const listed = teamOn && \(meta\?\.models\.length \?\? 0\) > 0;/, "an empty list (an old server) means no menus and no models");
-  assert.match(dialog, /confirmView\(roles, models, catalog \?\? \[\], listed \? meta\?\.lead : undefined\)/);
+  assert.match(dialog, /confirmView\(roles, models, catalog \?\? \[\], meta\?\.lead\)/);
   assert.match(dialog, /view\.lines\.map\(\(l\) => <li key=\{l\}>\{l\}<\/li>\)/, "the lines are text nodes");
-  assert.match(dialog, /models\?: Record<string, string> \}/);
-  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} models=\{menus \? meta!\.models : undefined\} lead=\{menus \? meta!\.lead : undefined\} \/>/);
+  assert.match(dialog, /models\?: Record<string, string>; model\?: string \}/);
+  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} list=\{list\} lead=\{meta\?\.lead\} onModel=\{wantContainer \? undefined : openPicker\} \/>/);
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
 });
 
@@ -139,5 +134,17 @@ test("[lc76 3c] portraits beside each preset and role, a composition row, friend
   const rules = rawCss.slice(rawCss.indexOf("/* team picker [lc76 3c]"), rawCss.indexOf("/* end team picker */"));
   assert.match(rules, /\.team-compose\s*{[^}]*display:\s*flex/);
   assert.match(rules, /\.team-row-av\s*{[^}]*flex:\s*none/);
-  assert.match(read("team.ts"), /Main developer/, "the confirm wording in team.ts is unchanged");
+  assert.match(read("team.ts"), /import \{ roleLabel \} from "\.\/room\/rolelabel\.ts"/, "one label source for the form and the confirm step [lc90-t18]");
+});
+
+test("[lc90] preset cards: avatar, name, real member count, use, and a selected mark that is not colour alone", () => {
+  assert.match(picker, /<Avatar card=\{avatarCard\(c\.face\)\} size=\{48\}/);
+  assert.match(picker, /const members = presetMembers\(c\.id, catalog\);/);
+  assert.match(picker, /<span class="team-preset-name">\{c\.name\}<\/span>/);
+  assert.match(picker, /<span class="team-preset-count">\{members\} \{members === 1 \? "member" : "members"\}<\/span>/);
+  assert.match(picker, /<span class="team-preset-use">\{c\.use\}<\/span>/);
+  assert.match(picker, /<span class="team-preset-mark" aria-hidden="true">/);
+  assert.match(rawCss, /\.team-preset-mark\s*{[^}]*visibility:\s*hidden/);
+  assert.match(rawCss, /\.team-preset\[aria-pressed="true"\] \.team-preset-mark\s*{[^}]*visibility:\s*visible/);
+  assert.match(rawCss, /\.team-preset \.r-av\s*{[^}]*width:\s*3rem;\s*height:\s*3rem/);
 });

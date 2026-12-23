@@ -226,6 +226,9 @@ button.link { min-height: 0; min-width: 0; padding: 0 var(--space-1); border: 0;
   button.link:hover:not(:disabled) { background: transparent; text-decoration: underline; }
 }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.ago { min-height: 0; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
+button.ago:hover:not(:disabled) { background: none; }
+@media (max-width: 719px) { button.ago { min-height: 2.75rem; } }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; } /* solid (>= 3:1 on the cream and yellow grounds), no border-radius: the ring follows the control's own corners [lc63 T1a-2b: the room's ring, global] */
 .main { -webkit-font-smoothing: auto; } /* terminals: the platform default */
 .main :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } /* terminals: the dense ring (a 22px pane button cannot carry the fat one) */
@@ -283,4 +286,7 @@ form button { margin-top: var(--space-3); }
 .dot[data-st="blocked"] { animation: pulse 2.2s ease-in-out infinite; }
 /* a hidden page runs no animation (main.tsx sets data-hidden) [lc76 P0]; !important: a later `animation:` shorthand would set the play state back to running */
 :root[data-hidden] *, :root[data-hidden] *::before, :root[data-hidden] *::after { animation-play-state: paused !important; }
+/* robot animation, a device preference [lc89] (room/convprefs.ts sets data-anim). Calm: only robots that work or wait for you move. It only removes motion, so reduced motion still wins. */
+:root[data-anim="off"] :is(.r-av, .r-av *) { animation: none !important; }
+:root[data-anim="calm"] :is(.r-av.is-idle, .r-av.is-idle *, .r-av.is-done, .r-av.is-done *, .r-av.is-nod) { animation: none !important; }
 

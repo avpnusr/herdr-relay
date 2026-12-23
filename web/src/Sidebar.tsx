@@ -9,6 +9,8 @@ import { spaceRows, type Selection } from "./shellstate.ts";
 import { SessionList } from "./SessionList.tsx";
 import { queueAnswer } from "./queueview.ts";
 import { quotaGuard } from "./quotaguard.ts";
+import { hiddenAsks, hiddenFor } from "./room/askhide.ts";
+import { feedOf, feeds } from "./feedstore.ts";
 import { cardsFor } from "./room/roomcards.ts";
 import { todayAnswer } from "./room/roomtimeline.ts";
 import { timelineSnapshot } from "./timeline.ts";
@@ -50,19 +52,47 @@ export interface SidebarProps {
 }
 
 
-export function Sidebar(p: SidebarProps) {
+/** The queue answer and the cards of "My team" (that session's tree only; undefined without one): the sidebar and the More sheet show the same. */
+export function useSideTeam(p: Pick<SidebarProps, "tree" | "navSession" | "now">) {
   const queue = useSignal(queueAnswer); // read only: the Shell owns the loop
   const u = useSignal(usage);
   const guard = useSignal(quotaGuard);
-  const last = useSignal(lastMessages); // read only: the room holds it, so "Needs input" shows here while the room page is open; elsewhere no message, no claim
+  const last = useSignal(lastMessages); // read only: the room holds it, so "Needs you" shows here while the room page is open; elsewhere no message, no claim
   const timeline = todayAnswer(useSignal(timelineSnapshot)); // the room holds the `today` loop: the models of the agents, so a paused card is paused here too (elsewhere no model: the herdr status)
+  const session = p.navSession;
+  const feed = feedOf(useSignal(feeds), session ?? ""); // read only: the room holds it; it names the lead pane, without which an ask marks nobody [lc85]
+  const hidden = hiddenFor(useSignal(hiddenAsks), session ?? ""); // an ask the owner just answered is gone here too
+  const shown = session !== undefined && p.tree !== undefined && p.tree.instance !== "" && p.tree.name === session;
+  return { queue, cards: shown ? cardsFor(p.tree, queue, session, p.now, { timeline, usage: u, guard, last, hidden, ...(feed !== undefined ? { feed } : {}) }) : undefined };
+}
+
+/** The spaces of the selected session; nothing when they only repeat its row. */
+export function SideSpaces({ tree, sel, onNavigate }: { tree: SessionTree | undefined; sel: Selection; onNavigate(): void }) {
+  const spaces = spaceRows(tree, sel);
+  if (!showSpaces(spaces, sel.session === undefined ? undefined : sanitizeLabel(sel.session))) return null; // the labels are sanitized: compare like with like
+  return (
+    <section class="side-nav" aria-label="spaces">
+      <div class="side-sec"><span class="lbl">Spaces</span></div>
+      {spaces.map((w) => (
+        <a
+          key={w.workspaceId} class={`side-i${w.selected ? " is-on" : ""}`} data-testid="space-row" data-space={w.workspaceId}
+          href={w.firstTab !== undefined && sel.session !== undefined ? tabHref(sel.session, w.firstTab) : "#/"} aria-current={w.selected ? "true" : undefined} onClick={onNavigate}
+        >
+          {w.dot !== undefined ? <Dot state={w.dot} /> : <span class="dot" data-st="stopped" aria-hidden="true" />}
+          <span class="lbl">{w.label}</span>
+          <span class="side-bdg">{w.tabCount}<span class="sr-only"> {w.tabCount === 1 ? "tab" : "tabs"}</span></span>
+        </a>
+      ))}
+    </section>
+  );
+}
+
+export function Sidebar(p: SidebarProps) {
+  const { queue, cards } = useSideTeam(p);
   const aside = useRef<HTMLElement>(null);
   useEffect(() => { if (p.open) aside.current?.querySelector<HTMLElement>("a, button")?.focus(); }, [p.open]); // the opened drawer takes focus
-  const spaces = spaceRows(p.tree, p.sel);
-  const sname = p.sel.session === undefined ? undefined : sanitizeLabel(p.sel.session); // the labels are sanitized: compare like with like
   const session = p.navSession;
   const input = navInputOf({ sessions: p.sessions, sel: { ...p.sel, session }, ideasCount: p.ideasCount, queue });
-  const team = session !== undefined && p.tree !== undefined && p.tree.instance !== "" && p.tree.name === session; // My team: that session's tree only
 
   return (
     <aside ref={aside} class={`sidebar drawer${p.open ? " open" : ""}`} data-testid="sidebar" aria-label="Main navigation">
@@ -79,25 +109,11 @@ export function Sidebar(p: SidebarProps) {
         />
         <div class="side-rule" />
         <SidebarNav entries={workspaceEntries(input)} onNavigate={p.onNavigate} />
-        {showSpaces(spaces, sname) && (
-          <section class="side-nav" aria-label="spaces">
-            <div class="side-sec"><span class="lbl">Spaces</span></div>
-            {spaces.map((w) => (
-              <a
-                key={w.workspaceId} class={`side-i${w.selected ? " is-on" : ""}`} data-testid="space-row" data-space={w.workspaceId}
-                href={w.firstTab !== undefined && p.sel.session !== undefined ? tabHref(p.sel.session, w.firstTab) : "#/"} aria-current={w.selected ? "true" : undefined} onClick={p.onNavigate}
-              >
-                {w.dot !== undefined ? <Dot state={w.dot} /> : <span class="dot" data-st="stopped" aria-hidden="true" />}
-                <span class="lbl">{w.label}</span>
-                <span class="side-bdg">{w.tabCount}<span class="sr-only"> {w.tabCount === 1 ? "tab" : "tabs"}</span></span>
-              </a>
-            ))}
-          </section>
-        )}
-        {team && (
+        <SideSpaces tree={p.tree} sel={p.sel} onNavigate={p.onNavigate} />
+        {cards !== undefined && session !== undefined && (
           <>
             <div class="side-rule" />
-            <SidebarTeam session={session} cards={cardsFor(p.tree, queue, session, p.now, { timeline, usage: u, guard, last })} now={p.now} roomHome={onRoomHome(p.sel)} onNavigate={p.onNavigate} />
+            <SidebarTeam session={session} cards={cards} now={p.now} roomHome={onRoomHome(p.sel)} onNavigate={p.onNavigate} />
           </>
         )}
       </div>

@@ -25,8 +25,8 @@ test("source: the blocked branch has the terminal link and NO quick buttons; the
   assert.match(done, /room-hero-composer-slot/);
   assert.match(src, /tabHref\(/);
 });
-test("source: the index is clamped, the pager only for several items, arrows only on the pager, one ask of the shown pane", () => {
-  assert.match(src, /Math\.min\(index, items\.length - 1\)/);
+test("source: the item is kept by key (its place is clamped when it is gone), the pager only for several items, arrows only on the pager, one ask of the shown pane", () => {
+  assert.match(src, /Math\.min\(held\.current\.at, items\.length - 1\)/);
   assert.match(src, /items\.length > 1/);
   assert.match(src, /onKeyDown=/);
   assert.doesNotMatch(src, /document\.addEventListener|window\.addEventListener/, "no global keys");
@@ -39,7 +39,7 @@ test("source: RoomPage renders the hero above the roster; the CSS block is there
   const page = read("RoomPage.tsx");
   assert.match(page, /<AttentionCard /);
   assert.ok(page.indexOf("<AttentionCard") < page.indexOf("<Briefing") && page.indexOf("<Briefing") < page.indexOf("<Roster"), "[lc76 p1] what needs the owner comes first (the hero renders only with items), then the briefing, then the roster");
-  assert.match(page, /<h1>\{view === "queue" \? "Worker queue" : view === "messages" \? "Conversations" : "Team room"\}<\/h1>/, "[lc76 p1] the page title is the sidebar's word, without the session name");
+  assert.match(page, /<h1\{[^\n]*?\}>\{view === "queue" \? "Worker queue" : view === "messages" \? "Conversations" : view === "decisions" \? "Decisions" : "Team room"\}<\/h1>/, "[lc76 p1] the page title is the sidebar's word, without the session name");
   assert.match(read("room.css"), /@media \(min-width: 720px\) \{[^@]*\.r-hero:has\(\.r-s-blocked\) \.r-hero-art \.r-av \{ width: 112px; height: 112px; \}/, "[lc76 p1] a blocked agent's portrait is small");
   const css = read("room.css").replace(/\/\*[\s\S]*?\*\//g, "");
   for (const sel of [".r-hero", ".r-hero-art", ".r-hero-who", ".r-hero h2", ".r-hero-quick", ".r-pager"]) assert.ok(css.includes(`${sel} {`) || css.includes(`${sel},`), sel);

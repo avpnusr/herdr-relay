@@ -42,11 +42,11 @@ test("groupsOf: by cs.bucket, unknown/missing goes to idle, order kept inside ea
 });
 
 test("nowCards/restCards concatenate in group order; NOW_GROUPS/REST_GROUPS constants", () => {
-  assert.deepEqual([...NOW_GROUPS], ["needs", "working", "waiting"]);
-  assert.deepEqual([...REST_GROUPS], ["finished", "idle"]);
+  assert.deepEqual([...NOW_GROUPS], ["working"]);
+  assert.deepEqual([...REST_GROUPS], ["needs", "waiting", "finished", "idle"]);
   const cards = [card("r1", "finished"), card("i1", "idle"), card("wait", "waiting"), card("work", "working"), card("n", "needs")];
-  assert.deepEqual(ids(nowCards(cards)), ["n", "work", "wait"]);
-  assert.deepEqual(ids(restCards(cards)), ["r1", "i1"]);
+  assert.deepEqual(ids(nowCards(cards)), ["work"]);
+  assert.deepEqual(ids(restCards(cards)), ["n", "wait", "r1", "i1"]);
 });
 
 test("filterCards returns a copy for all; filters by bucket; input frozen and not mutated", () => {
@@ -70,7 +70,7 @@ test("visibleFilters: fixed order, waiting only when > 0", () => {
   assert.deepEqual(visibleFilters(c(2)), ["all", "working", "needs", "waiting", "finished", "idle"]);
 });
 
-test("mode: active when any now-group card (needs/working/waiting), calm otherwise", () => {
+test("mode: active when any card needs, works or waits, calm otherwise", () => {
   assert.equal(mode([]), "calm");
   assert.equal(mode([card("f", "finished"), card("i", "idle"), card("x", "weird")]), "calm");
   for (const b of ["needs", "working", "waiting"] as const) assert.equal(mode([card("p", b)]), "active", b);

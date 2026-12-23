@@ -768,3 +768,20 @@ test("addEntry: newId avoids assign ids as well as entry ids", () => {
   const r = add({ home, proj, rand: () => { if (i >= seq.length) throw new Error("rand over"); return seq[i++]!; } });
   assert.ok(r.ok && r.id === "bbbbbbbb", JSON.stringify(r));
 });
+
+test("lc85-f2 addEntry: mission is stored on the add line and copied to the assignment; bad mission refused", () => {
+  const { home, proj } = mkProj();
+  const r = add({ home, proj, title: "Queued work", mission: "Ship release" });
+  assert.ok(r.ok, JSON.stringify(r));
+  const line = readFileSync(join(queueDir(home), "s1.jsonl"), "utf8").trimEnd().split("\n").at(-1)!;
+  const ev = parseQueueLine(line);
+  assert.equal(ev?.t === "add" && ev.mission, "Ship release");
+  const read = readQueue(queueDir(home), "s1");
+  assert.equal(read?.state === "ok" && read.q.assigns[0]!.mission, "Ship release");
+  const bad = add({ home, proj, title: "Queued work", mission: "a".repeat(61) });
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.equal(bad.why, "bad mission");
+  const noTitle = add({ home, proj, mission: "Ship release" });
+  assert.equal(noTitle.ok, false);
+  if (!noTitle.ok) assert.equal(noTitle.why, "a title is required");
+});

@@ -152,3 +152,19 @@ test("prototype pollution: own __proto__ key, null prototype, custom prototype, 
   assert.equal(parseAssignments([getter]), undefined);
   assert.equal(({} as Record<string, unknown>).task, undefined);
 });
+
+test("lc85-f2 mission: parser accepts optional mission, refuses bad ones (whole list); builder copies it", () => {
+  const got = parseAssignments([json(valid({ mission: "Ship release" }))])!;
+  assert.equal(got[0]!.mission, "Ship release");
+  const none = parseAssignments([json(valid())])!;
+  assert.equal("mission" in none[0]!, false);
+  const base = json(valid()) as Record<string, unknown>;
+  for (const bad of ["", "a".repeat(61), "<bad>", 5, null]) refused([{ ...base, mission: bad }]);
+  const q = foldQueue(encodeQueueEvent({
+    t: "assign", id: "0a000001", task: "t1", worker: "backend", from: "lead", by: "lead",
+    kind: "task", title: "Title", mission: "Ship release", dir: "/p", ts: 1000,
+  }));
+  const built = buildAssignments(q);
+  assert.equal(built[0]!.mission, "Ship release");
+  assert.deepEqual(parseAssignments(json(built)), built);
+});

@@ -13,12 +13,17 @@ import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import type { BrowserContext, Page } from "playwright-core";
 import { PALETTE_IDS, type PaletteId } from "../../src/shared/settings.ts";
 import {
   cspViolations, guardStreams, guardStreamsDroppable, openPage, openPane, openSettingsTab, ptySize, rawClient, screenText, sleep, startHarness, tabUrl,
   takeControl, trackWs, waitTabKnown, waitUntil, type Harness, type Throwaway, type WsLog,
 } from "./harness.ts";
+import { asstLine, userLine } from "./convlines.ts";
+import { waitConversation } from "./drawerfixture.ts";
+import { createPiFixture } from "./pifixture.ts";
+import { card, openRoom } from "./roomteamfixture.ts";
 
 let h: Harness;
 const contexts: BrowserContext[] = [];
@@ -405,7 +410,7 @@ test("e: a second device follows the change live, also after a reconnect", async
   }
 });
 
-test("f: on a phone the entry is in the drawer, the sheet is full screen and the focus returns", async () => {
+test("f: on a phone the entry is in the More sheet, the sheet is full screen and the focus returns", async () => {
   const ctx = await h.browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true, storageState: await h.storageState() });
   contexts.push(ctx);
   await guardStreams(ctx); // the app lists the real sessions of the host: never open a stream to one of them
@@ -414,11 +419,11 @@ test("f: on a phone the entry is in the drawer, the sheet is full screen and the
   try {
     await page.goto(`${h.url}/#/`); // a touch viewport: the sidebar is a drawer
     await page.getByTestId("drawer-toggle").waitFor({ timeout: 20_000 });
-    assert.equal(await page.getByTestId("settings-open").isVisible(), false, "the entry is hidden while the drawer is closed");
+    assert.equal(await page.getByTestId("settings-open").isVisible(), false, "the sidebar's entry is hidden on a phone");
 
+    assert.equal(await page.getByTestId("more-settings").count(), 0, "More starts closed");
     await page.getByTestId("drawer-toggle").click();
-    await page.getByTestId("settings-open").waitFor({ state: "visible" });
-    await page.getByTestId("settings-open").click();
+    await page.getByTestId("more-settings").click();
     await panel(page).waitFor({ state: "visible" });
 
     // the sheet covers the screen
@@ -470,6 +475,39 @@ test("g: the panel works with the keyboard and stores nothing in the browser", a
   }
 });
 
+test("i: Robot animation and Long messages survive a reload, and Alerts shows What happens next", async () => {
+  const { page } = await open();
+  await h.openWorkspace(page);
+  await openSettings(page);
+  const checked = (id: string) => page.getByTestId(id).getAttribute("aria-checked");
+  assert.equal(await checked("pref-anim-full"), "true", "Robot animation starts Full");
+  assert.equal(await checked("pref-long-folded"), "true", "Long messages starts Folded");
+  await page.getByTestId("pref-anim-calm").click();
+  await page.getByTestId("pref-long-open").click();
+  await waitUntil("both preferences to be chosen", async () => (await checked("pref-anim-calm")) === "true" && (await checked("pref-long-open")) === "true", 10_000);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.anim), "calm", "the chosen animation level is applied");
+  const stored = await page.evaluate(() => ({ anim: localStorage.getItem("hw.anim"), long: localStorage.getItem("hw.longmessages") }));
+  assert.deepEqual(stored, { anim: "calm", long: "open" }, "the choices are stored on this device");
+
+  await page.reload();
+  await page.getByTestId("session-row").first().waitFor({ timeout: 20_000 });
+  await openSettings(page);
+  assert.equal(await checked("pref-anim-calm"), "true", "Robot animation is still Calm after the reload");
+  assert.equal(await checked("pref-anim-full"), "false", "Full is not checked after the reload");
+  assert.equal(await checked("pref-long-open"), "true", "Long messages is still Expanded after the reload");
+  assert.equal(await checked("pref-long-folded"), "false", "Folded is not checked after the reload");
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.anim), "calm", "the reloaded page applies the stored animation level");
+
+  await openSettingsTab(page, "alerts");
+  const preview = page.getByTestId("alert-preview");
+  await preview.waitFor({ state: "visible" });
+  assert.equal(await page.locator(".settings-row-title", { hasText: "What happens next" }).isVisible(), true, "the What happens next row is shown");
+  const lines = await preview.locator(".alert-preview li").allInnerTexts();
+  assert.equal(lines.length, 2, `two preview lines: ${JSON.stringify(lines)}`);
+  assert.match(lines[0]!, /^Lead asks for input now: an alert right away\.$/);
+  assert.match(lines[1]!, /^Lead finishes now and no worker is working: an alert after 2 min\.$/);
+});
+
 test("h: a corrupt settings.json falls back to the default (auto) and the server stays alive", async () => {
   const bad = await startHarness({ settingsFile: "{ this is not json" });
   try {
@@ -488,5 +526,142 @@ test("h: a corrupt settings.json falls back to the default (auto) and the server
     await ctx.close().catch(() => {});
   } finally {
     await bad.stop();
+  }
+});
+
+// --- [lc90 t7/t10b] the owner's name and picture -------------------------------------------------------------
+const chunk = (type: string, data: Buffer): Buffer => {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body) >>> 0);
+  return Buffer.concat([len, body, crc]);
+};
+function png(w: number, hgt: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(hgt, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc(hgt * (1 + w * 3));
+  for (let y = 0; y < hgt; y++) {
+    const off = y * (1 + w * 3);
+    for (let x = 0; x < w; x++) {
+      raw[off + 1 + x * 3] = Math.round((x * 255) / w);
+      raw[off + 2 + x * 3] = Math.round((y * 255) / hgt);
+      raw[off + 3 + x * 3] = 180;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("j: the owner name and picture show on the owner's bubble, the default picture restores the art, an SVG is refused", async () => {
+  const fx = createPiFixture(h);
+  const s = await h.newSession();
+  const file = fx.sessionFile("owner-bubble.jsonl", userLine("the owner asks") + asstLine("the agent answers"));
+  const pane = await fx.plantedPane("frontend", "idle", file, s);
+  const storedOwner = (): { name?: string; avatar?: string } | undefined => {
+    try { return (JSON.parse(readFileSync(join(h.configDir, "settings.json"), "utf8")) as { owner?: { name?: string; avatar?: string } }).owner; } catch { return undefined; }
+  };
+  const { page } = await open();
+  await openRoom(page, h, s);
+  await card(page, pane.pane).locator(".r-card-name").click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible" });
+  await waitConversation(page, 2);
+  const ownerBubble = () => page.locator('[data-testid^="conv-bubble-"].is-you');
+  assert.equal(await ownerBubble().count(), 1, "one owner bubble in the conversation");
+  assert.equal((await ownerBubble().locator(".r-conv-who").innerText()).trim(), "You", "the owner is You by default");
+  const defaultSrc = await ownerBubble().locator("img.owner-av").getAttribute("src");
+  assert.match(defaultSrc ?? "", /avatars\/owner\.webp$/, `the default owner art shows: ${defaultSrc}`);
+  assert.equal(await ownerBubble().locator("img.owner-av.is-custom").count(), 0, "no custom picture yet");
+  await page.getByTestId("room-drawer-close").click();
+  await page.getByTestId("room-drawer").waitFor({ state: "detached" });
+
+  await openSettings(page);
+  const you = page.locator('.settings-section[data-section="you"]');
+  await you.waitFor({ state: "visible" });
+  assert.equal(((await you.locator(".section-head").textContent()) ?? "").trim(), "Your profile", "Settings shows the Your profile section");
+  assert.equal((await you.locator(".settings-row-title").innerText()).trim(), "Name and picture", "Your profile shows Name and picture");
+  const previewImg = you.locator('[data-testid="owner-avatar"] img.owner-av');
+  assert.match((await previewImg.getAttribute("src")) ?? "", /avatars\/owner\.webp$/, "the preview starts with the default art");
+  assert.equal(await previewImg.getAttribute("class"), "owner-av is-96", "the profile card shows the default art at its size");
+  assert.equal(await page.getByTestId("owner-default").count(), 0, "no Use the default picture without a custom picture");
+
+  try {
+    // set the name: Enter/blur saves it and the server confirms
+    const nameInput = page.getByTestId("owner-name");
+    await nameInput.fill("Sam");
+    await nameInput.evaluate((el) => (el as HTMLInputElement).blur());
+    await waitUntil("the owner name to be stored", () => storedOwner()?.name === "Sam", 10_000);
+    await waitUntil("the owner status to be Saved", async () => (await page.getByTestId("owner-status").getAttribute("data-kind")) === "saved", 10_000);
+    assert.equal(await nameInput.inputValue(), "Sam", "the field shows the chosen name");
+
+    // set the picture: choose, crop, Save; the browser re-encodes it, the server stores it, the push confirms it
+    await page.getByTestId("owner-file").setInputFiles({ name: "me.png", mimeType: "image/png", buffer: png(600, 600) });
+    await page.getByTestId("owner-crop").waitFor({ state: "visible" });
+    assert.equal(storedOwner()?.avatar ?? "", "", "nothing is uploaded before Save");
+    await page.getByTestId("owner-crop-save").click();
+    await waitUntil("the owner picture to be stored", () => /^[0-9a-f]{16}$/.test(storedOwner()?.avatar ?? ""), 20_000);
+    const avatar = storedOwner()!.avatar!;
+    await page.getByTestId("owner-crop").waitFor({ state: "detached" });
+    await waitUntil("the preview to show the custom picture", async () => (await previewImg.getAttribute("src")) === `/api/bg?v=${avatar}`, 10_000);
+    assert.equal(await previewImg.getAttribute("class"), "owner-av is-96 is-custom", "the preview shows the custom picture");
+    await waitUntil("the owner status to be Saved after the picture", async () => (await page.getByTestId("owner-status").getAttribute("data-kind")) === "saved", 10_000);
+    assert.equal(await page.getByTestId("owner-default").count(), 1, "Use the default picture is offered");
+
+    // the owner's bubble shows both the name and the custom picture
+    await closeSettings(page);
+    await card(page, pane.pane).locator(".r-card-name").click();
+    await page.getByTestId("room-drawer").waitFor({ state: "visible" });
+    await waitConversation(page, 2);
+    assert.equal((await ownerBubble().locator(".r-conv-who").innerText()).trim(), "Sam", "the owner bubble shows the chosen name");
+    const bubbleImg = ownerBubble().locator("img.owner-av");
+    assert.equal(await bubbleImg.getAttribute("src"), `/api/bg?v=${avatar}`, "the owner bubble shows the custom picture");
+    assert.equal(await bubbleImg.getAttribute("class"), "owner-av is-28 is-custom", "the bubble picture is marked custom");
+    await page.getByTestId("room-drawer-close").click();
+    await page.getByTestId("room-drawer").waitFor({ state: "detached" });
+
+    // Use the default picture restores the default art; the name stays
+    await openSettings(page);
+    await you.waitFor({ state: "visible" });
+    await page.getByTestId("owner-default").click();
+    await waitUntil("the default picture to be stored", () => storedOwner()?.avatar === "", 10_000);
+    await waitUntil("the preview to show the default art again", async () => /avatars\/owner\.webp$/.test((await previewImg.getAttribute("src")) ?? ""), 10_000);
+    assert.equal(await previewImg.getAttribute("class"), "owner-av is-96", "the preview is back to the default art");
+    assert.equal(await nameInput.inputValue(), "Sam", "Use the default picture keeps the name");
+    await closeSettings(page);
+    await card(page, pane.pane).locator(".r-card-name").click();
+    await page.getByTestId("room-drawer").waitFor({ state: "visible" });
+    await waitConversation(page, 2);
+    const restoredImg = ownerBubble().locator("img.owner-av");
+    assert.match((await restoredImg.getAttribute("src")) ?? "", /avatars\/owner\.webp$/, "the owner bubble is back to the default art");
+    assert.equal(await ownerBubble().locator("img.owner-av.is-custom").count(), 0, "the bubble picture is no longer custom");
+    await page.getByTestId("room-drawer-close").click();
+    await page.getByTestId("room-drawer").waitFor({ state: "detached" });
+
+    // an SVG is refused: fixed text, nothing stored, the default art stays
+    await openSettings(page);
+    await you.waitFor({ state: "visible" });
+    await page.getByTestId("owner-file").setInputFiles({ name: "bad.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>') });
+    await waitUntil("the SVG refusal text", async () => (await page.getByTestId("owner-status").innerText()).trim() === "This browser cannot read that picture. Try a JPEG or PNG.", 10_000);
+    assert.equal(await page.getByTestId("owner-status").getAttribute("data-kind"), "error", "the refusal is shown as an error");
+    assert.equal(storedOwner()?.avatar, "", "the refused SVG stores nothing");
+    assert.equal(await page.getByTestId("owner-crop").count(), 0, "the profile card stays after the refused SVG");
+    assert.match((await previewImg.getAttribute("src")) ?? "", /avatars\/owner\.webp$/, "the default art stays after the refused SVG");
+    assert.equal(await previewImg.getAttribute("class"), "owner-av is-96", "the preview is still the default art");
+  } finally {
+    // leave the shared harness's settings at the default owner for any later test
+    const nameInput = page.getByTestId("owner-name");
+    if (await nameInput.count() > 0) {
+      await nameInput.fill("");
+      await nameInput.evaluate((el) => (el as HTMLInputElement).blur());
+      await waitUntil("the owner name to be reset", () => storedOwner()?.name === "", 10_000).catch(() => {});
+    }
   }
 });

@@ -1,11 +1,11 @@
 // lc67 B2a: pure AssignmentView builder over QueueState.assigns (browser-safe, no fs/process/timers).
 import { DEPENDS_MAX, ROLE_RE, TASK_RE, type QueueBy, type QueueState } from "./queue.ts";
-import { isBriefName, isKind, isProgressLabel, isSummary, isTitle, isVerdict } from "./queueassign.ts";
+import { isBriefName, isKind, isMission, isSummary, isTitle, isVerdict, parseProgressBody, type AssignmentProgress } from "./queueassign.ts";
+
+export type { AssignmentProgress } from "./queueassign.ts";
 
 export const ASSIGN_DONE_SHOWN = 20;
 export const ASSIGN_VIEW_MAX = 120;
-
-export interface AssignmentProgress { done: number; total: number; label: string; at: number }
 
 export interface AssignmentView {
   task: string;
@@ -15,6 +15,7 @@ export interface AssignmentView {
   kind: "task" | "review";
   title: string;
   summary?: string;
+  mission?: string;
   brief?: string;
   report?: string;
   verdict?: "approved" | "changes";
@@ -47,6 +48,7 @@ export function buildAssignments(q: QueueState): AssignmentView[] {
       kind: a.kind,
       title: a.title,
       ...(a.summary !== undefined ? { summary: a.summary } : {}),
+      ...(a.mission !== undefined ? { mission: a.mission } : {}),
       ...(a.brief !== undefined ? { brief: a.brief } : {}),
       ...(a.report !== undefined ? { report: a.report } : {}),
       ...(a.verdict !== undefined && a.kind === "review" && a.doneAt !== undefined ? { verdict: a.verdict } : {}),
@@ -58,7 +60,19 @@ export function buildAssignments(q: QueueState): AssignmentView[] {
       ...(a.doneSummary !== undefined ? { doneSummary: a.doneSummary } : {}),
       recordedFor: a.by === "lead" && a.from !== "lead",
       ...(state === "open" && a.progress !== undefined
-        ? { progress: { done: a.progress.done, total: a.progress.total, label: a.progress.label, at: a.progress.at } }
+        ? {
+            progress: {
+              label: a.progress.label,
+              at: a.progress.at,
+              ...(a.progress.done !== undefined && a.progress.total !== undefined
+                ? { done: a.progress.done, total: a.progress.total } : {}),
+              ...(a.progress.failed !== undefined ? { failed: a.progress.failed } : {}),
+              ...(a.progress.stages !== undefined
+                ? { stages: a.progress.stages.map((s) => ({ name: s.name, state: s.state })) } : {}),
+              ...(a.progress.next !== undefined ? { next: a.progress.next } : {}),
+              ...(a.progress.by !== undefined ? { by: a.progress.by } : {}),
+            },
+          }
         : {}),
     };
     if (state === "done") done.push({ v, doneAt: a.doneAt!, i });
@@ -78,7 +92,7 @@ export function buildAssignments(q: QueueState): AssignmentView[] {
 
 const TIME_MAX = 8_640_000_000_000_000;
 const ASSIGN_ITEM_KEYS = new Set([
-  "task", "worker", "from", "by", "kind", "title", "summary", "brief", "report", "verdict",
+  "task", "worker", "from", "by", "kind", "title", "summary", "mission", "brief", "report", "verdict",
   "dependsOn", "at", "state", "sentAt", "doneAt", "doneSummary", "recordedFor", "progress",
 ]);
 const own = (o: Record<string, unknown>, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
@@ -122,6 +136,7 @@ export function parseAssignments(raw: unknown): AssignmentView[] | undefined {
       if (!own(o, "recordedFor") || typeof o.recordedFor !== "boolean"
         || o.recordedFor !== (o.by === "lead" && o.from !== "lead")) return undefined;
       if (own(o, "summary") && !isSummary(o.summary)) return undefined;
+      if (own(o, "mission") && !isMission(o.mission)) return undefined;
       if (own(o, "brief") && !isBriefName(o.brief)) return undefined;
       if (own(o, "report") && !isBriefName(o.report)) return undefined;
       if (own(o, "verdict") && !isVerdict(o.verdict)) return undefined;
@@ -141,12 +156,11 @@ export function parseAssignments(raw: unknown): AssignmentView[] | undefined {
         const p = o.progress;
         if (typeof p !== "object" || p === null || Array.isArray(p) || Object.getPrototypeOf(p) !== Object.prototype) return undefined;
         const pr = p as Record<string, unknown>;
-        if (Object.keys(pr).length !== 4 || !own(pr, "done") || !own(pr, "total") || !own(pr, "label") || !own(pr, "at")) return undefined;
-        const done = pr.done, total = pr.total, label = pr.label, at = pr.at;
-        if (typeof done !== "number" || !Number.isSafeInteger(done) || done < 0) return undefined;
-        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 1 || total > 1_000_000 || done > total) return undefined;
-        if (!isProgressLabel(label) || !isSafeInt(at)) return undefined;
-        progress = { done, total, label, at };
+        if (!own(pr, "at") || !isSafeInt(pr.at)) return undefined;
+        const { at, ...bodyRaw } = pr; // allowed-key check + shared validator
+        const pb = parseProgressBody(bodyRaw, o.worker);
+        if (pb === undefined) return undefined;
+        progress = { ...pb, at: at as number };
       }
       out.push({
         task: o.task,
@@ -156,6 +170,7 @@ export function parseAssignments(raw: unknown): AssignmentView[] | undefined {
         kind: o.kind as "task" | "review",
         title: o.title,
         ...(own(o, "summary") ? { summary: o.summary as string } : {}),
+        ...(own(o, "mission") ? { mission: o.mission as string } : {}),
         ...(own(o, "brief") ? { brief: o.brief as string } : {}),
         ...(own(o, "report") ? { report: o.report as string } : {}),
         ...(own(o, "verdict") ? { verdict: o.verdict as "approved" | "changes" } : {}),

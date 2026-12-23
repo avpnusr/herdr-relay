@@ -2,19 +2,23 @@
 // Every label is herdr or agent text: sanitized here once, rendered by the UI as a text node. An agent item is NEVER an href (it carries the data for `goToAgent`).
 import type { SessionSummary } from "../../src/shared/protocol.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
+import type { AssignmentView } from "../../src/shared/assignview.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
+import type { Mark } from "./room/bookmarks.ts";
+import { reportRows } from "./room/workview.ts";
+import { fmtWhen } from "./timelinefeed.ts";
 import type { IconName } from "./room/icons.ts";
 import type { Card } from "./room/roomview.ts";
-import { ideasHref, usageHref } from "./route.ts";
+import { ideasHref, roomQueueHref, usageHref } from "./route.ts";
 import { TABS } from "./settingstabs.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 import { teamRows } from "./sidebarteam.ts";
 import { terminalsEntry, workspaceEntries } from "./sidebarview.ts";
 import { switchItems } from "./topbarview.ts";
 
-export const GROUPS = ["Actions", "Pages", "Sessions", "Agents", "Settings", "Ideas"] as const;
+export const GROUPS = ["Actions", "Pages", "Sessions", "Agents", "Assignments", "Reports", "Bookmarks", "Settings", "Ideas"] as const;
 export type CommandGroup = (typeof GROUPS)[number];
-export type CommandRun = { href: string } | { call: "newSession" | "settings" | "signout" } | { call: "panel"; arg: string } | { call: "agent"; session: string; pane: string };
+export type CommandRun = { href: string } | { call: "newSession" | "settings" | "signout" } | { call: "panel"; arg: string } | { call: "agent"; session: string; pane: string } | { call: "reports" | "models"; session: string } | { call: "bookmark"; session: string; pane: string; key: string };
 export interface CommandItem { id: string; group: CommandGroup; label: string; hint?: string; keywords?: string; icon: IconName; run: CommandRun }
 
 export const LABEL_MAX = 80;
@@ -27,6 +31,10 @@ export interface CommandInput {
   nav: Parameters<typeof workspaceEntries>[0];
   cards: readonly Card[];
   ideas: readonly Idea[];
+  /** The worker queue's assignments of the selected session [lc85 D7]. */
+  assignments?: readonly AssignmentView[];
+  /** The bookmarked messages of the selected session [lc89]: a place and a time, no text. */
+  marks?: readonly Mark[];
   now: number;
 }
 
@@ -42,7 +50,7 @@ const actions = (): CommandItem[] => [
   { id: "act:new", group: "Actions", label: "New session", icon: "plus", run: { call: "newSession" } },
   { id: "act:settings", group: "Actions", label: "Settings", icon: "settings", run: { call: "settings" } },
   { id: "act:usage", group: "Actions", label: "Usage & budget", icon: "usage", keywords: "quota limits spend", run: { href: usageHref() } },
-  { id: "act:diagnostics", group: "Actions", label: "Diagnostics", icon: "diagnostics", run: { call: "panel", arg: "diagnostics" } },
+  { id: "act:diagnostics", group: "Actions", label: "Diagnostics", icon: "diagnostics", keywords: "system health", run: { call: "panel", arg: "diagnostics" } },
   { id: "act:signout", group: "Actions", label: "Sign out", icon: "logout", keywords: "log out logout", run: { call: "signout" } },
 ];
 
@@ -61,9 +69,29 @@ export function buildItems(i: CommandInput): CommandItem[] {
     id: `agent:${r.paneId}`, group: "Agents", label: cleanLabel(r.label, "Agent"), icon: "team", keywords: cleanLabel(r.role, ""),
     ...hintOf(`${roleLabel(r.role)} · ${r.status}`), run: { call: "agent", session, pane: r.paneId },
   }));
+  const assignments = session === undefined ? [] : (i.assignments ?? []).slice(0, CARD_CAP).map((a, n): CommandItem => ({
+    id: `asg:${n}:${a.task}`, group: "Assignments", label: cleanLabel(a.title, cleanLabel(a.task, "Assignment")), icon: "check", keywords: cleanLabel(`${a.task} ${a.worker}`, ""),
+    ...hintOf(`${a.kind === "review" ? "Review" : "Task"} · ${roleLabel(a.worker)} · ${a.state}${a.verdict === "changes" ? ", changes requested" : ""} · Worker queue`), run: { href: roomQueueHref(session) },
+  }));
   const settings = TABS.map((t): CommandItem => ({ id: `set:${t.sections[0]}`, group: "Settings", label: `${t.title} settings`, icon: "settings", run: { call: "panel", arg: t.sections[0]! } }));
-  const ideas = session === undefined ? [] : i.ideas.slice(0, CARD_CAP).map((d): CommandItem => ({
+  // [lc89 §15] reports, the latest review, the model overview, bookmarks
+  const reports = session === undefined ? [] : reportRows({ assignments: [...(i.assignments ?? [])] }, i.cards).rows.map((r): CommandItem => ({
+    id: `report:${r.id}`, group: "Reports", label: cleanLabel(`${r.verdict ?? "No verdict"} · ${cleanLabel(r.title, "Report")}`, "Report"), icon: "check", keywords: cleanLabel(`report ${r.file} ${r.name}`, ""),
+    ...hintOf(`${r.name} · Report list`), run: { call: "reports", session },
+  }));
+  const review = session === undefined ? undefined : [...(i.assignments ?? [])].filter((a) => a.kind === "review" && a.state === "done").sort((x, y) => (y.doneAt ?? 0) - (x.doneAt ?? 0))[0];
+  const extra: CommandItem[] = session === undefined ? [] : [
+    ...(review === undefined ? [] : [{ id: "act:latest-review", group: "Actions", label: "Open latest review", icon: "check", keywords: "verdict report", ...hintOf(`${review.verdict === "approved" ? "Approved" : review.verdict === "changes" ? "Changes requested" : "No verdict"} · ${review.title}`), run: review.report !== undefined ? { call: "reports", session } : { href: roomQueueHref(session) } } satisfies CommandItem]),
+    ...(i.cards.length === 0 ? [] : [{ id: "act:models", group: "Actions", label: "Show model assignments", icon: "team", keywords: "model overview provider", run: { call: "models", session } } satisfies CommandItem]),
+  ];
+  const marks = session === undefined ? [] : [...(i.marks ?? [])].sort((x, y) => y.at - x.at).flatMap((m): CommandItem[] => {
+    const card = i.cards.find((c) => c.paneId === m.pane);
+    return card === undefined ? [] : [{ id: `mark:${m.pane}:${m.key}`, group: "Bookmarks", label: `Bookmarked message: ${cleanLabel(card.label, "Agent")}`, icon: "bookmark", keywords: "saved", ...hintOf(fmtWhen(m.at, i.now)), run: { call: "bookmark", session, pane: m.pane, key: m.key } }];
+  });
+  const ideas = session === undefined ? [] : i.ideas.filter((d) => d.archived !== true).slice(0, CARD_CAP).map((d): CommandItem => ({
     id: `idea:${d.id}`, group: "Ideas", label: cleanLabel(d.text, "Idea"), icon: "ideas", run: { href: ideasHref(session) }, ...hintOf(d.status),
   }));
-  return [...actions(), ...pages, ...sessions, ...agents, ...settings, ...ideas];
+  const acts = actions();
+  acts.splice(-1, 0, ...extra); // Sign out stays last
+  return [...acts, ...pages, ...sessions, ...agents, ...assignments, ...reports, ...marks, ...settings, ...ideas];
 }

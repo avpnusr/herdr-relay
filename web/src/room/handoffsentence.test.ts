@@ -40,9 +40,9 @@ test("handoffSentence: exact sentences for every kind/state (incl. review verdic
   assert.equal(handoffSentence(h("waiting", "backend", "reviewer", { t: "wait", worker: "reviewer", on: "backend" }, "need the api shape"), "Kit", "Remy"), "Remy waits for Kit: need the api shape");
   assert.equal(handoffSentence(h("message", "lead", "backend", { t: "messages", n: 1 }), "Milo", "Kit"), "Milo sent a message to Kit");
   assert.equal(handoffSentence(h("message", "lead", "backend", { t: "messages", n: 3 }), "Milo", "Kit"), "Milo sent 3 messages to Kit");
-  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true, "approved"), "R"), "Remy", "Milo"), "Remy approved the review");
-  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true, "changes"), "R"), "Remy", "Milo"), "Remy requested changes");
-  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true), "R"), "Remy", "Milo"), "Remy completed the review");
+  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true, "approved"), "R"), "Remy", "Milo"), "Remy approved the review: \u2068R\u2069");
+  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true, "changes"), "R"), "Remy", "Milo"), "Remy requested changes: \u2068R\u2069");
+  assert.equal(handoffSentence(h("result", "reviewer", "lead", assignRef("reviewer", "r1", true), "R"), "Remy", "Milo"), "Remy completed the review: \u2068R\u2069");
 });
 
 test("subject is capped at 80 chars in sentences; missing subject falls back like old queue text", () => {

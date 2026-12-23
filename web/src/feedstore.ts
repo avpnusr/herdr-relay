@@ -22,6 +22,20 @@ function put(e: FeedState): void {
   if (next.size > FEEDS_MAX) next.delete(next.keys().next().value as string);
   feeds.set(next);
 }
+/** [lc90-t9] A confirmed or pending model change, shown before the next poll. `undefined` removes a field. A changed `pending`, or a model for an agent
+ * the server named none for, drops the version: the next poll then gets the whole answer, so a guess of ours never outlives what the server holds. */
+export function patchFeedModel(session: string, pane: string, patch: { [K in "used" | "home" | "pending"]?: PaneModel[K] | undefined }): void {
+  const e = feeds.get().get(session);
+  if (e === undefined) return;
+  const old = e.models?.find((m) => m.pane === pane);
+  const next = Object.fromEntries(Object.entries({ ...old, pane, ...patch }).filter(([, v]) => v !== undefined)) as PaneModel;
+  if (old === undefined && Object.keys(next).length === 1) return; // nothing to remove
+  const models = [...(e.models ?? []).filter((m) => m.pane !== pane), ...(Object.keys(next).length > 1 ? [next] : [])];
+  const { version, ...rest } = e;
+  const moved = JSON.stringify(old?.pending) !== JSON.stringify(next.pending) || (old?.used === undefined && next.used !== undefined);
+  put({ ...rest, ...(version !== undefined && !moved ? { version } : {}), models });
+}
+
 const none = (session: string): FeedState => ({ session, status: "none", entries: [] });
 const setNone = (session: string): void => { const c = feeds.get().get(session); if (c === undefined || c.status !== "none" || c.entries.length > 0) put(none(session)); };
 
@@ -57,7 +71,7 @@ feedHooks.answer = (m) => {
   const raw = m as unknown as { same?: unknown; entries?: unknown; leadPane?: unknown; models?: unknown; version?: unknown };
   const version = raw.version;
   if (typeof version !== "string" || version.length < 1 || version.length > 64) return;
-  if (raw.same === true) { if (cur !== undefined) put({ ...cur, status: "ok", version }); return; }
+  if (raw.same === true) { if (cur !== undefined) put({ ...cur, status: "ok" }); return; } // the version is the one we sent, unless a patch dropped it since
   if (!Array.isArray(raw.entries)) return;
   const models = validPaneModels(raw.models);
   put({ session: m.session, status: "ok", entries: raw.entries.slice(-FEED_MAX_ENTRIES).filter(isFeedEntry), ...(typeof raw.leadPane === "string" ? { leadPane: raw.leadPane } : {}), ...(models.length > 0 ? { models } : {}), version });

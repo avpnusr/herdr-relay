@@ -178,7 +178,7 @@ test("statusLabel: every state, minutes from sinceMs, one phrase when it is unde
   assert.equal(statusLabel(c("paused"), NOW), "Paused");
     assert.equal(statusLabel(c("idle"), NOW), "Idle");
   assert.equal(statusLabel(c("unknown"), NOW), "Unknown");
-  assert.equal(statusLabel(c("input"), NOW), "Needs input");
+  assert.equal(statusLabel(c("input"), NOW), "Needs your answer");
 });
 
 test("source: pure (no JSX, signals, DOM, storage) and no error state", () => {
@@ -358,4 +358,18 @@ test("chatMode: blocked is always the terminal; done is the chat on a phone, inl
   assert.equal(chatMode(false, item("blocked")), "terminal");
   assert.equal(chatMode(true, item("done")), "chat");
   assert.equal(chatMode(false, item("done")), "inline");
+});
+
+test("[lc84] an unknown agent whose spare is the gate's robot does not take Vera's place", () => {
+  // "c" hashes to the lime spare; it comes first by pane id
+  const cards = buildCards({ tree: tree(named("c"), named("gate")), now: NOW });
+  assert.deepEqual(cards.map((c) => c.role), ["gate", "c"]);
+  assert.equal(cards[0]!.persona.name, "Vera");
+  assert.notEqual(cards[1]!.persona.file, "lime");
+});
+
+test("[lc84] an agent merely named like a fixed person takes no fixed rank and no fixed face from the gate", () => {
+  const cards = buildCards({ tree: tree(named("Milo"), named("gate")), now: NOW });
+  assert.deepEqual(cards.map((c) => c.role), ["gate", "Milo"]);
+  assert.equal(cards[0]!.persona.name, "Vera");
 });

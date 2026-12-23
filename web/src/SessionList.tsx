@@ -7,9 +7,9 @@ import type { SessionSummary } from "../../src/shared/protocol.ts";
 import { isContainerSession, containersStatus } from "./containers.ts";
 import { Dot } from "./Dot.tsx";
 import { sessionHref } from "./route.ts";
-import { canDelete, canStart, pendingRows, sortSessions } from "./sessions.ts";
+import { canDelete, canStart, pendingRows, projectDirs, sortSessions } from "./sessions.ts";
 import { stepText } from "./lifecycle.ts";
-import type { Progress } from "./store.ts";
+import { trees, type Progress } from "./store.ts";
 import { blockedBadge, sessionDot } from "./shellstate.ts";
 import { useDismiss } from "./useDismiss.ts";
 import { Icon } from "./room/Icon.tsx";
@@ -21,9 +21,9 @@ import { browserStore } from "./sidebarwidth.ts";
 import { commitTeamOpen, readTeamOpen } from "./sidebarteam.ts";
 import { FILTER_FROM, SESSIONS_KEY, sessionGroups } from "./sidebarview.ts";
 
-interface RowProps { s: SessionSummary; container: boolean; selected: boolean; asks: number; starting: boolean; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
+interface RowProps { s: SessionSummary; container: boolean; selected: boolean; asks: number; starting: boolean; dirs: ReturnType<typeof projectDirs>; onNavigate(): void; onStop(): void; onStart(): void; onDelete(): void }
 
-function SessionRow({ s, container, selected, asks, starting, onNavigate, onStop, onStart, onDelete }: RowProps) {
+function SessionRow({ s, container, selected, asks, starting, dirs, onNavigate, onStop, onStart, onDelete }: RowProps) {
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
@@ -62,6 +62,13 @@ function SessionRow({ s, container, selected, asks, starting, onNavigate, onStop
           {s.state === "running" && <button type="button" class="danger" data-testid="session-stop" onClick={() => { setMenu(false); onStop(); }}>Stop {name}…</button>}
           {canStart(s) && <button type="button" data-testid="session-start" onClick={() => { setMenu(false); onStart(); }}>Start {name}</button>}
           {canDelete(s) && <button type="button" class="danger" data-testid="session-delete" onClick={() => { setMenu(false); onDelete(); }}>Delete {name}…</button>}
+          {dirs.dirs.length > 0 && (
+            <div class="row-menu-info" data-testid="session-dirs">
+              <span>Working directory</span>
+              {dirs.dirs.map((d) => <bdi key={d} class="row-menu-dir">{d}</bdi>)}
+              {dirs.more > 0 && <span>+{dirs.more} more</span>}
+            </div>
+          )}
         </div>
         )}
       </div>
@@ -90,6 +97,8 @@ function OrderRow({ s, index, count, onMove }: OrderRowProps) {
 }
 
 export interface SessionListProps {
+  /** the More sheet was opened for this list: it starts open whatever the sidebar's fold says */
+  unfolded?: boolean;
   sessions: SessionSummary[];
   /** the owner's session order ([] = automatic) */
   order: readonly string[];
@@ -106,8 +115,8 @@ export interface SessionListProps {
   onNew(): void;
 }
 
-export function SessionList({ sessions, order, loaded, selected, rail, progress, onNavigate, onStop, onStart, onDelete, onNew }: SessionListProps) {
-  const [open, setOpen] = useState(() => readTeamOpen(browserStore(), SESSIONS_KEY));
+export function SessionList({ sessions, order, loaded, selected, rail, progress, onNavigate, onStop, onStart, onDelete, onNew, unfolded }: SessionListProps) {
+  const [open, setOpen] = useState(() => unfolded === true || readTeamOpen(browserStore(), SESSIONS_KEY));
   const [stoppedOpen, setStoppedOpen] = useState(false); // folded again after a reload
   const [query, setQuery] = useState("");
   const asks = useAskCount(selected); // shortcut: one queue loop, the selected session's answer only, so the other rows show no asks; a per-session ask count needs the server summary to carry it
@@ -115,6 +124,7 @@ export function SessionList({ sessions, order, loaded, selected, rail, progress,
   const draft = useSignal(orderDraft);
   const ostatus = useSignal(orderStatus);
   const known = useSignal(settingsLoaded); // the saved order is known only after the first `settings` message
+  const treeMap = useSignal(trees);
   const [moved, setMoved] = useState<{ text: string; name: string; which: "up" | "down" } | undefined>();
   const move = (name: string, dir: -1 | 1) => {
     const n = moveSession(name, dir);
@@ -137,7 +147,7 @@ export function SessionList({ sessions, order, loaded, selected, rail, progress,
   const toggle = () => { commitTeamOpen(browserStore(), !open, SESSIONS_KEY); setOpen(!open); };
   const row = (s: SessionSummary) => (
     <SessionRow
-      key={s.name} s={s} container={isContainerSession(cstatus, s.name)} selected={s.name === selected} asks={s.name === selected ? asks : 0} starting={progress.get(s.name)?.step !== undefined && progress.get(s.name)?.step !== "failed"}
+      key={s.name} s={s} dirs={projectDirs(treeMap.get(s.name))} container={isContainerSession(cstatus, s.name)} selected={s.name === selected} asks={s.name === selected ? asks : 0} starting={progress.get(s.name)?.step !== undefined && progress.get(s.name)?.step !== "failed"}
       onNavigate={onNavigate} onStop={() => onStop(s.name)} onStart={() => onStart(s.name)} onDelete={() => onDelete(s.name)}
     />
   );

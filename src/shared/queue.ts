@@ -3,8 +3,9 @@
 // module imports only queueassign.ts (itself importless), no fs, no process, no timers.
 // Bad log lines are counted (never thrown); goText throws on PROGRAMMER input, never on
 // file data. Item texts are DATA.
-import { ROLE_RE, isAskOptions, isAssignFrom, isBriefName, isDepends, isKind, isProgressLabel, isSummary, isTitle, isVerdict } from "./queueassign.ts";
-export { ASK_OPTION_MAX, ASK_OPTIONS_MAX, ASSIGN_KINDS, BRIEF_NAME_RE, DEPENDS_MAX, SUMMARY_RE, TITLE_RE, VERDICTS } from "./queueassign.ts";
+import { ROLE_RE, isAskOptions, isAssignFrom, isBriefName, isDepends, isKind, isMission, isSummary, isTitle, isVerdict, parseProgressBody, type AssignmentProgress, type ProgressBody } from "./queueassign.ts";
+export type { AssignmentProgress, ProgressBody, ProgressStage, ProgressStageState } from "./queueassign.ts";
+export { ASK_OPTION_MAX, ASK_OPTIONS_MAX, ASSIGN_KINDS, BRIEF_NAME_RE, DEPENDS_MAX, MISSION_RE, SUMMARY_RE, TITLE_RE, VERDICTS } from "./queueassign.ts";
 export { ROLE_RE };
 
 /** The JS Date max: a larger time is unusable; the server and the browser parser both cap times here. */
@@ -21,6 +22,7 @@ export const PROJECT_DIR_RE = /^\/[A-Za-z0-9._/@+:=,-]*$/; // the team script's 
 export const ENTRY_ID_RE = /^[0-9a-f]{8}$/;
 export const PROGRESS_MIN_MS = 30_000;
 export const PROGRESS_LOG_MAX = 512 * 1024;
+export const PROGRESS_LINE_MAX = 1024; // the CLI's line cap (the parser stays at QUEUE_LINE_MAX 4096)
 // the delivery-text chars: no space, no newline, no "!" - the same class as PROJECT_DIR_RE
 export const GO_BRIEF_RE = /^[A-Za-z0-9._/@+:=,-]+$/;
 // the declared wait text [lc62 W1]: closed class, 1..80 chars, no newline/markup
@@ -28,12 +30,12 @@ export const WAIT_TEXT_RE = /^[A-Za-z0-9 .,:;'()\/+_-]{1,80}$/;
 
 export type QueueBy = "lead" | "worker";
 export type QueueEvent =
-  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number; title?: string; summary?: string; kind?: "task" | "review"; dependsOn?: string[] }
-  | { t: "assign"; id: string; task: string; worker: string; from: string; by: QueueBy; kind: "task" | "review"; title: string; summary?: string; brief?: string; dependsOn?: string[]; dir: string; ts: number }
+  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number; title?: string; summary?: string; mission?: string; kind?: "task" | "review"; dependsOn?: string[] }
+  | { t: "assign"; id: string; task: string; worker: string; from: string; by: QueueBy; kind: "task" | "review"; title: string; summary?: string; mission?: string; brief?: string; dependsOn?: string[]; dir: string; ts: number }
   | { t: "sent"; id: string; ts: number }
   | { t: "unsent"; id: string }
   | { t: "done"; task: string; worker: string; by: QueueBy; ts: number; summary?: string; report?: string; verdict?: "approved" | "changes" }
-  | { t: "progress"; task: string; worker: string; done: number; total: number; label: string; ts: number }
+  | ({ t: "progress"; task: string; worker: string; ts: number } & ProgressBody)
   | { t: "drop"; id: string }
   | { t: "hold"; worker: string } // a role or "*"
   | { t: "release"; worker: string } // a role or "*"
@@ -66,11 +68,13 @@ export function encodeQueueEvent(e: QueueEvent): string {
     Object.assign(o, { id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts });
     if (e.title !== undefined) o.title = e.title;
     if (e.summary !== undefined) o.summary = e.summary;
+    if (e.mission !== undefined) o.mission = e.mission;
     if (e.kind !== undefined) o.kind = e.kind;
     if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
   } else if (e.t === "assign") {
     o.id = e.id; o.task = e.task; o.worker = e.worker; o.from = e.from; o.by = e.by; o.kind = e.kind; o.title = e.title;
     if (e.summary !== undefined) o.summary = e.summary;
+    if (e.mission !== undefined) o.mission = e.mission;
     if (e.brief !== undefined) o.brief = e.brief;
     if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
     o.dir = e.dir; o.ts = e.ts;
@@ -81,7 +85,16 @@ export function encodeQueueEvent(e: QueueEvent): string {
     if (e.summary !== undefined) o.summary = e.summary;
     if (e.report !== undefined) o.report = e.report;
     if (e.verdict !== undefined) o.verdict = e.verdict;
-  } else if (e.t === "progress") Object.assign(o, { task: e.task, worker: e.worker, done: e.done, total: e.total, label: e.label, ts: e.ts });
+  } else if (e.t === "progress") {
+    Object.assign(o, { task: e.task, worker: e.worker });
+    if (e.done !== undefined) { o.done = e.done; o.total = e.total; }
+    if (e.failed !== undefined) o.failed = e.failed;
+    if (e.stages !== undefined) o.stages = e.stages.map((s) => ({ name: s.name, state: s.state }));
+    o.label = e.label;
+    if (e.next !== undefined) o.next = e.next;
+    if (e.by !== undefined) o.by = e.by;
+    o.ts = e.ts;
+  }
   else if (e.t === "drop") Object.assign(o, { id: e.id });
   else if (e.t === "wait") Object.assign(o, { worker: e.worker, on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
   else if (e.t === "resume") Object.assign(o, { worker: e.worker });
@@ -115,12 +128,14 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
       // the lead's own task: worker lead only with from=lead and by=lead (a worker never records for the lead)
       if (o.worker === "lead" && (o.from !== "lead" || o.by !== "lead")) return undefined;
       if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+      if (o.mission !== undefined && !isMission(o.mission)) return undefined;
       if (o.brief !== undefined && !isBriefName(o.brief)) return undefined;
       if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
       if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir) || !isTs(o.ts)) return undefined;
       return {
         t: "assign", id: o.id, task: o.task, worker: o.worker, from: o.from, by: o.by, kind: o.kind, title: o.title,
         ...(o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(o.mission !== undefined ? { mission: o.mission } : {}),
         ...(o.brief !== undefined ? { brief: o.brief } : {}),
         ...(o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
         dir: o.dir, ts: o.ts,
@@ -132,10 +147,11 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
       if (!isBrief(o.brief) || !GO_BRIEF_RE.test(o.brief) || !isTask(o.task)) return undefined;
       if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir)) return undefined;
       if (!isBy(o.by) || !isTs(o.ts)) return undefined;
-      const hasExtras = o.title !== undefined || o.summary !== undefined || o.kind !== undefined || o.dependsOn !== undefined;
+      const hasExtras = o.title !== undefined || o.summary !== undefined || o.mission !== undefined || o.kind !== undefined || o.dependsOn !== undefined;
       if (hasExtras) {
         if (o.title === undefined || !isTitle(o.title)) return undefined; // title REQUIRED with any other extra
         if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+        if (o.mission !== undefined && !isMission(o.mission)) return undefined;
         if (o.kind !== undefined && !isKind(o.kind)) return undefined;
         if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
       }
@@ -143,6 +159,7 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
         t: "add", id: o.id, worker: o.worker, brief: o.brief, task: o.task, dir: o.dir, by: o.by, ts: o.ts,
         ...(hasExtras ? { title: o.title } : {}),
         ...(hasExtras && o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(hasExtras && o.mission !== undefined ? { mission: o.mission } : {}),
         ...(hasExtras && o.kind !== undefined ? { kind: o.kind } : {}),
         ...(hasExtras && o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
       };
@@ -166,11 +183,14 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
         ...(o.verdict !== undefined ? { verdict: o.verdict } : {}),
       };
     case "progress": {
-      if (!isTask(o.task) || !isRole(o.worker)) return undefined;
-      if (typeof o.done !== "number" || !Number.isSafeInteger(o.done) || o.done < 0) return undefined;
-      if (typeof o.total !== "number" || !Number.isSafeInteger(o.total) || o.total < 1 || o.total > 1_000_000) return undefined;
-      if (o.done > o.total || !isProgressLabel(o.label) || !isTs(o.ts)) return undefined;
-      return { t: "progress", task: o.task, worker: o.worker, done: o.done, total: o.total, label: o.label, ts: o.ts };
+      if (!isTask(o.task) || !isRole(o.worker) || !isTs(o.ts)) return undefined;
+      const body: Record<string, unknown> = {};
+      for (const k of ["label", "done", "total", "failed", "stages", "next", "by"]) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) body[k] = o[k];
+      }
+      const pb = parseProgressBody(body, o.worker);
+      if (pb === undefined) return undefined;
+      return { t: "progress", task: o.task, worker: o.worker, ...pb, ts: o.ts };
     }
     case "drop":
       if (!isId(o.id)) return undefined;
@@ -225,6 +245,7 @@ export interface Assign {
   kind: "task" | "review";
   title: string;
   summary?: string;
+  mission?: string;
   brief?: string;
   dependsOn: string[];
   dir: string;
@@ -236,7 +257,7 @@ export interface Assign {
   report?: string;
   verdict?: "approved" | "changes";
   dropped?: boolean;
-  progress?: { done: number; total: number; label: string; at: number };
+  progress?: AssignmentProgress;
   progressComplete?: true; // internal: the assignment has already reported done == total
 }
 
@@ -268,8 +289,9 @@ export function foldQueue(text: string): QueueState {
     }
     return undefined;
   };
-  const mergeAssign = (a: Assign, e: { summary?: string; brief?: string; dependsOn?: string[] }): void => {
+  const mergeAssign = (a: Assign, e: { summary?: string; mission?: string; brief?: string; dependsOn?: string[] }): void => {
     if (a.summary === undefined && e.summary !== undefined) a.summary = e.summary;
+    if (a.mission === undefined && e.mission !== undefined) a.mission = e.mission;
     if (a.brief === undefined && e.brief !== undefined) a.brief = e.brief;
     if (a.dependsOn.length === 0 && e.dependsOn !== undefined) a.dependsOn = [...e.dependsOn];
   };
@@ -298,6 +320,7 @@ export function foldQueue(text: string): QueueState {
           dependsOn: e.dependsOn !== undefined ? [...e.dependsOn] : [], dir: e.dir, ts: e.ts,
         };
         if (e.summary !== undefined) a.summary = e.summary;
+        if (e.mission !== undefined) a.mission = e.mission;
         if (e.brief !== undefined) a.brief = e.brief;
         s.assigns.push(a);
       }
@@ -310,7 +333,7 @@ export function foldQueue(text: string): QueueState {
         const brief = isBriefName(base) ? base : undefined;
         const existing = openAssign(e.worker, e.task);
         if (existing !== undefined) {
-          mergeAssign(existing, { summary: e.summary, brief, dependsOn: e.dependsOn });
+          mergeAssign(existing, { summary: e.summary, mission: e.mission, brief, dependsOn: e.dependsOn });
           if (existing.entryId === undefined) existing.entryId = e.id;
         } else {
           const a: Assign = {
@@ -318,6 +341,7 @@ export function foldQueue(text: string): QueueState {
             dependsOn: e.dependsOn !== undefined ? [...e.dependsOn] : [], dir: e.dir, ts: e.ts, entryId: e.id,
           };
           if (e.summary !== undefined) a.summary = e.summary;
+          if (e.mission !== undefined) a.mission = e.mission;
           if (brief !== undefined) a.brief = brief;
           s.assigns.push(a);
           seenAssign.add(e.id);
@@ -371,8 +395,18 @@ export function foldQueue(text: string): QueueState {
         if (en !== undefined && en.sentAt === undefined) a = undefined; // still queued, not an open assignment
       }
       if (a !== undefined && e.ts >= a.ts && (a.progress === undefined || e.ts >= a.progress.at)) {
-        a.progress = { done: e.done, total: e.total, label: e.label, at: e.ts };
-        if (e.done === e.total) a.progressComplete = true;
+        // lc85: every report is a full snapshot (a report without stages clears earlier stages)
+        a.progress = {
+          label: e.label,
+          ...(e.done !== undefined ? { done: e.done, total: e.total } : {}),
+          ...(e.failed !== undefined ? { failed: e.failed } : {}),
+          ...(e.stages !== undefined ? { stages: e.stages.map((s) => ({ name: s.name, state: s.state })) } : {}),
+          ...(e.next !== undefined ? { next: e.next } : {}),
+          ...(e.by !== undefined ? { by: e.by } : {}),
+          at: e.ts,
+        };
+        // done === total is also true when both are undefined: only real counts complete
+        if (e.done !== undefined && e.total !== undefined && e.done === e.total) a.progressComplete = true;
       }
     } else if (e.t === "wait") {
       s.waits.set(e.worker, { on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });

@@ -6,10 +6,13 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { transformSync } from "rolldown/utils";
+import { feeds } from "../feedstore.ts";
 import { threadKey, threads } from "../threadstore.ts";
 import type { Card } from "./roomview.ts";
+import { readMode, setReadMode } from "./convprefs.ts";
 
-const HOOKS = "data:text/javascript,export const useState=(v)=>[typeof v==='function'?v():v,()=>{}];export const useRef=(v)=>({current:v});export const useEffect=()=>{};export const useLayoutEffect=()=>{};export const useMemo=(f)=>f();export const useCallback=(f)=>f;";
+// `globalThis.hwGroup` stands in for the only `useState(false)` of the header: the open "Reading mode" group
+const HOOKS = "data:text/javascript,export const useState=(v)=>[typeof v==='function'?v():v===false&&globalThis.hwGroup===true?true:v,(n)=>{globalThis.hwSet=n}];export const useRef=(v)=>({current:v});export const useEffect=()=>{};export const useLayoutEffect=()=>{};export const useMemo=(f)=>f();export const useCallback=(f)=>f;";
 registerHooks({
   resolve(spec, context, next) {
     return spec === "preact/hooks" && /useSignal\.ts|DrawerHeader\.tsx/.test(context.parentURL ?? "") ? { url: HOOKS, shortCircuit: true } : next(spec, context);
@@ -24,14 +27,14 @@ registerHooks({
 const { DrawerHeader } = await import("./DrawerHeader.tsx");
 
 type El = { type: unknown; name: string; props: Record<string, any> };
-/** Every element; Icon, Avatar, ProviderMark and ModelChip are recorded by name, not run. */
+/** Every element; Icon, Avatar, ProviderMark and ModelChip are recorded by name, not run. The children of the shared Menu and its items are read too. */
 function render(node: unknown, out: { els: El[]; text: string } = { els: [], text: "" }): { els: El[]; text: string } {
   if (Array.isArray(node)) for (const n of node) render(n, out);
   else if (typeof node === "string" || typeof node === "number") out.text += `${node}`;
   else if (node !== null && typeof node === "object") {
     const { type, props } = node as { type: any; props: Record<string, unknown> };
     if (typeof type === "function" && type.name === "Fragment") render(props.children, out);
-    else { out.els.push({ type, name: typeof type === "function" ? type.name : String(type), props }); if (typeof type !== "function") render(props.children, out); }
+    else { out.els.push({ type, name: typeof type === "function" ? type.name : String(type), props }); if (typeof type !== "function" || type.name === "Menu" || type.name === "MenuItem") render(props.children, out); }
   }
   return out;
 }
@@ -56,10 +59,10 @@ test("model button: modelFacts drives it — `used` wins with its provider's mar
   const v = view();
   const p = popover(v);
   assert.equal(p.props.class, "r-dh-model");
-  assert.equal(p.props.label, "Model: Radius claude-opus-4-6. Details");
+  assert.equal(p.props.label, "Model: radius claude-opus-4-6. Details");
   const inner = trigger(v);
   assert.equal(inner.els.find((e) => e.name === "ProviderMark")!.props.provider, "radius");
-  assert.equal(inner.text, "Opus 4.6");
+  assert.equal(inner.text, "radius · Opus 4.6"); // [lc90-t9] "Provider · model"; [t14] the real provider id, as in the picker
   assert.ok(byId(inner, "room-drawer-model"), "the test id stays");
   assert.ok(byId(inner, "card-model"), "the model chip test id stays");
 
@@ -85,10 +88,10 @@ test("model popover: provider, model id, configured on a real mismatch, and the 
   thread({ used, home }); // the quota guard's fallback keeps the model id and changes the provider
   let v = view();
   let t = panel(v);
-  for (const s of ["Radius", "claude-opus-4-6", "Opus 4.6", "Fallback, normally Opus 4.6 (Anthropic)"]) assert.ok(t.includes(s), s);
+  for (const s of ["radius", "claude-opus-4-6", "Opus 4.6", "Fallback, normally Opus 4.6 (claude-bridge)"]) assert.ok(t.includes(s), s);
   assert.ok(!t.includes("Configured:"), "a fallback is no configured-model warning");
-  assert.equal(byId(trigger(v), "room-drawer-fallback")!.props.title, "Fallback, normally Opus 4.6 (Anthropic)");
-  assert.ok(popover(v).props.label.includes("Fallback, normally Opus 4.6 (Anthropic)"));
+  assert.equal(byId(trigger(v), "room-drawer-fallback")!.props.title, "Fallback, normally Opus 4.6 (claude-bridge)");
+  assert.ok(popover(v).props.label.includes("Fallback, normally Opus 4.6 (claude-bridge)"));
   thread({ used, home: { provider: "radius", model: "claude-sonnet-4-6", at: 1 } });
   assert.ok(panel(view()).includes("Fallback, normally Sonnet 4.6"));
   thread({ used, home: { ...used, at: 1 } });
@@ -103,6 +106,37 @@ test("model popover: provider, model id, configured on a real mismatch, and the 
   assert.ok(panel(view({ queue: queue("claude-bridge/claude-opus-4-6") })).includes("Configured: claude-bridge/claude-opus-4-6"));
   thread({ used });
   assert.equal(popover(view()).props.class, "r-dh-model", "always the shared popover, no native title only");
+});
+
+test("[lc90-t9] switching possible: a Change button, and a tap on the model does the same; the label says so", () => {
+  thread({ used });
+  calls.length = 0;
+  const v = view({ onModel: log("model") });
+  const change = byId(v, "drawer-model-change")!;
+  assert.equal(textOf(change), "Change");
+  assert.equal(change.props["aria-label"], "Change model");
+  change.props.onClick();
+  popover(v).props.onPress();
+  assert.deepEqual(calls, [["model"], ["model"]]);
+  assert.equal(popover(v).props.label, "Model: radius claude-opus-4-6. Change");
+  assert.ok(panel(v).includes("claude-opus-4-6"), "hover and focus still show the exact id");
+});
+
+test("[lc90-t9] switching not possible: no Change button, the popover says why, a tap opens it", () => {
+  thread({ used });
+  const v = view({ noModel: "Only pi agents can change their model here." });
+  assert.equal(byId(v, "drawer-model-change"), undefined);
+  assert.equal(popover(v).props.onPress, undefined);
+  assert.ok(panel(v).includes("Only pi agents can change their model here."));
+});
+
+test("[lc90-t9] the header follows the feed where the thread knows nothing (a container or a thread still loading)", () => {
+  thread({});
+  feeds.set(new Map([["s", { session: "s", status: "ok", entries: [], models: [{ pane: "p1", used }] }]]));
+  assert.equal(trigger(view()).text, "radius · Opus 4.6");
+  thread({ used: { provider: "openai-codex", model: "gpt-6" } });
+  assert.equal(trigger(view()).text, "openai-codex · gpt-6", "the open thread is the fresher one");
+  feeds.set(new Map());
 });
 
 test("menu: details, diagnostics and the terminal; details falls back to the Overview tab until onDetails is passed", () => {
@@ -125,27 +159,56 @@ test("menu: details, diagnostics and the terminal; details falls back to the Ove
   assert.deepEqual(calls, [["pop", undefined], ["tab", "overview", true]]);
 });
 
-test("menu keys: the button opens with the arrows, arrows wrap inside, Home and End, Tab closes", () => {
+test("menu button: a press and the arrows open it, a second press closes it; the keys inside are the shared Menu's (ui/menu.test.ts)", () => {
   thread({});
   calls.length = 0;
   let stopped = 0;
-  const key = (k: string, extra: object = {}) => ({ key: k, preventDefault: () => { stopped++; }, ...extra });
+  const key = (k: string) => ({ key: k, preventDefault: () => { stopped++; } });
   byId(view(), "room-drawer-menu")!.props.onClick();
   byId(view(), "room-drawer-menu")!.props.onKeyDown(key("ArrowUp"));
+  byId(view(), "room-drawer-menu")!.props.onKeyDown(key("Enter"));
   byId(view({ pop: "menu" }), "room-drawer-menu")!.props.onClick();
   assert.deepEqual(calls, [["pop", "menu"], ["pop", "menu"], ["pop", undefined]]);
   assert.equal(stopped, 1);
-
-  const focused: number[] = [];
-  const items = [0, 1].map((i) => ({ focus: () => focused.push(i) }));
-  const menu = view({ pop: "menu" }).els.find((e) => e.props.role === "menu")!;
-  const press = (k: string, at: number) => menu.props.onKeyDown(key(k, { target: items[at], currentTarget: { querySelectorAll: () => items } }));
-  press("ArrowDown", 1); press("ArrowUp", 0); press("Home", 1); press("End", 0);
-  assert.deepEqual(focused, [0, 1, 0, 1]);
+  const menu = view({ pop: "menu" }).els.find((e) => e.name === "Menu")!;
+  assert.deepEqual([menu.props.id, menu.props.label], ["r-dh-menu", "More actions"]);
   calls.length = 0;
-  stopped = 0;
-  press("Tab", 0);
-  assert.deepEqual([calls, stopped], [[["pop", undefined]], 0], "the browser still moves the focus");
+  menu.props.onClose();
+  assert.deepEqual(calls, [["pop", undefined]]);
+});
+
+test("[lc91] menu: the reading group opens in place; a choice keeps the reader's place, stores the mode and closes the menu; no search entry", () => {
+  thread({});
+  const g = globalThis as { hwGroup?: boolean; hwSet?: unknown };
+  const row = (v: ReturnType<typeof view>) => byId(v, "room-drawer-menu-reading")!;
+  const closed = view({ pop: "menu" });
+  assert.equal(row(closed).props.expanded, false);
+  assert.equal(row(closed).props.trail, "Clean");
+  assert.equal(byId(closed, "conv-mode-clean"), undefined);
+  assert.equal(byId(closed, "room-drawer-menu-search"), undefined);
+  row(closed).props.onClick();
+  assert.equal(g.hwSet, true);
+  g.hwGroup = true;
+  const open = view({ pop: "menu", onMode: log("mode") });
+  assert.equal(row(open).props.expanded, true);
+  assert.deepEqual(["clean", "detailed", "technical"].map((id) => byId(open, `conv-mode-${id}`)!.props.checked), [true, false, false]);
+  calls.length = 0;
+  byId(open, "conv-mode-technical")!.props.onClick();
+  assert.deepEqual(calls, [["pop", undefined], ["mode"]]);
+  assert.equal(readMode.get(), "technical");
+  setReadMode("clean");
+  g.hwGroup = false;
+});
+
+test("[lc91] the header's search is there at every width and says whether it is open", () => {
+  thread({});
+  for (const narrow of [false, true]) {
+    calls.length = 0;
+    const b = byId(view({ narrow, find: true, onFind: log("find") }), "room-drawer-search")!;
+    assert.equal(b.props["aria-pressed"], true);
+    b.props.onClick();
+    assert.deepEqual(calls, [["find"]]);
+  }
 });
 
 test("expand and close; no expand on a phone", () => {

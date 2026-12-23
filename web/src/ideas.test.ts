@@ -5,7 +5,7 @@ import type { ClientMsg } from "../../src/shared/protocol.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
 import { applyServerMsg, replayHooks, resetOnLogout, setConnection, setTransport, wantedSubs } from "./store.ts";
 import {
-  addIdea, chipCounts, dropIdea, followIdeas, ideaLists, ideaStateText, ideaStatus, setIdeaNote, setIdeaStatus, setIdeaText, type FollowEnv,
+  addIdea, chipCounts, dropIdea, followIdeas, ideaLists, ideaStateText, ideaStatus, setIdeaMeta, setIdeaNote, setIdeaStatus, setIdeaText, type FollowEnv,
 } from "./ideas.ts";
 
 const sent: ClientMsg[] = [];
@@ -85,6 +85,28 @@ test("followIdeas while offline: no throw, and the replay hook still asks for th
 test("chipCounts: open = open + planned + doing, doing = doing, done is not counted", () => {
   assert.deepEqual(chipCounts([]), { open: 0, doing: 0 });
   assert.deepEqual(chipCounts([idea("a"), idea("b", "planned"), idea("c", "doing"), idea("d", "doing"), idea("e", "done")]), { open: 4, doing: 2 });
+});
+
+test("[lc85 E3] archived items are not counted", () => {
+  assert.deepEqual(chipCounts([idea("a", "open", { archived: true }), idea("b", "doing", { archived: true }), idea("c")]), { open: 1, doing: 0 });
+});
+
+test("[lc85 E3] addIdea sends the optional fields normalised and only when set; setIdeaMeta sends exactly one change", () => {
+  addIdea("s", "idea", "text", { title: "  A   title ", priority: "high", task: "lc85-e3" });
+  assert.deepEqual(sent.at(-1), { t: "ideas.add", session: "s", kind: "idea", text: "text", title: "A title", priority: "high", task: "lc85-e3" });
+  push("s");
+  addIdea("s", "idea", "text", { title: "  ", task: "" });
+  assert.deepEqual(sent.at(-1), { t: "ideas.add", session: "s", kind: "idea", text: "text" });
+  push("s");
+  for (const [change, wire] of [[{ title: " New " }, { title: "New" }], [{ title: "" }, { title: "" }], [{ priority: "low" }, { priority: "low" }], [{ task: "a.b-1" }, { task: "a.b-1" }], [{ archived: false }, { archived: false }]] as const) {
+    assert.equal(setIdeaMeta("s", "0a1b2c3d", change), true);
+    assert.deepEqual(sent.at(-1), { t: "ideas.set", session: "s", id: "0a1b2c3d", ...wire });
+    push("s");
+  }
+  const n = sent.length;
+  assert.equal(setIdeaMeta("s", "0a1b2c3d", { task: "not a task" }), false);
+  assert.equal(addIdea("s", "idea", "text", { title: "x".repeat(101) }), false);
+  assert.equal(sent.length, n, "a refused value is never sent");
 });
 
 test("ideaStateText: too_large has its text, ok has none", () => {

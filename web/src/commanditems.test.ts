@@ -8,7 +8,7 @@ import { ICON_PATHS } from "./room/icons.ts";
 import { buildCards } from "./room/roomview.ts";
 import { CARD_CAP, GROUPS, LABEL_MAX, buildItems, cleanLabel, type CommandInput, type CommandItem } from "./commanditems.ts";
 import { rank } from "./commandmatch.ts";
-import { ideasHref, roomHref, timelineHref, usageHref } from "./route.ts";
+import { ideasHref, roomQueueHref, roomHref, timelineHref, usageHref } from "./route.ts";
 import { navEntries, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
 
 const NOW = 1_000_000;
@@ -18,23 +18,23 @@ const tree = (...ps: PaneNode[]): SessionTree => ({ name: "alpha", instance: "i"
 const idea = (id: string, text: string, status: Idea["status"] = "open"): Idea => ({ id, kind: "idea", text, status, by: "web", createdAt: 1, updatedAt: 1 });
 const input = (over: Partial<CommandInput> = {}): CommandInput => ({
   sessions: [ses("alpha"), ses("beta"), ses("old", "stopped")], order: [], nav: { session: "alpha", state: "running", sel: {} },
-  cards: buildCards({ tree: tree(pane("w1:p1", undefined, "idle"), pane("w1:p2", "backend", "working")), now: NOW }), ideas: [idea("i1", "Ship the palette", "doing")], now: NOW, ...over,
+  cards: buildCards({ tree: tree(pane("w1:p1", undefined, "idle"), pane("w1:p2", "backend", "working")), now: NOW }), ideas: [idea("i1", "Ship the palette", "doing")], assignments: [{ task: "lc0", worker: "backend", from: "lead", by: "lead", kind: "task", title: "First task", dependsOn: [], at: 1, state: "open", recordedFor: true }], now: NOW, ...over,
 });
 const by = (items: CommandItem[], g: string) => items.filter((i) => i.group === g);
 
 test("groups come in the plan's order and each item has a stable id, a group, a label and a drawable icon", () => {
   const items = buildItems(input());
-  assert.deepEqual(GROUPS, ["Actions", "Pages", "Sessions", "Agents", "Settings", "Ideas"]);
+  assert.deepEqual(GROUPS, ["Actions", "Pages", "Sessions", "Agents", "Assignments", "Reports", "Bookmarks", "Settings", "Ideas"]);
   const seen = [...new Set(items.map((i) => i.group))];
-  assert.deepEqual(seen, [...GROUPS]);
+  assert.deepEqual(seen, GROUPS.filter((g) => g !== "Reports" && g !== "Bookmarks"));
   assert.equal(new Set(items.map((i) => i.id)).size, items.length, "ids are unique");
   for (const i of items) { assert.ok(i.label.length > 0 && i.label.length <= LABEL_MAX, i.id); assert.ok(i.icon in ICON_PATHS, `${i.id}: ${i.icon}`); }
 });
 
 test("Actions: New session, Settings, Usage & budget, Diagnostics, Sign out, with the ids and runs the UI maps", () => {
   const a = by(buildItems(input()), "Actions");
-  assert.deepEqual(a.map((i) => [i.id, i.label]), [["act:new", "New session"], ["act:settings", "Settings"], ["act:usage", "Usage & budget"], ["act:diagnostics", "Diagnostics"], ["act:signout", "Sign out"]]);
-  assert.deepEqual(a.map((i) => i.run), [{ call: "newSession" }, { call: "settings" }, { href: usageHref() }, { call: "panel", arg: "diagnostics" }, { call: "signout" }]);
+  assert.deepEqual(a.map((i) => [i.id, i.label]), [["act:new", "New session"], ["act:settings", "Settings"], ["act:usage", "Usage & budget"], ["act:diagnostics", "Diagnostics"], ["act:models", "Show model assignments"], ["act:signout", "Sign out"]]);
+  assert.deepEqual(a.map((i) => i.run), [{ call: "newSession" }, { call: "settings" }, { href: usageHref() }, { call: "panel", arg: "diagnostics" }, { call: "models", session: "alpha" }, { call: "signout" }]);
   assert.deepEqual(rank(buildItems(input()), "log out").map((i) => i.id), ["act:signout"], "Sign out is found by the words people try");
 });
 
@@ -81,8 +81,8 @@ test("Agents: one per agent of the SELECTED session; running one calls goToAgent
 
 test("Settings sections: one per settings tab, opening the panel on that tab's first section", () => {
   const s = by(buildItems(input()), "Settings");
-  assert.deepEqual(s.map((i) => i.id), ["set:appearance", "set:notifications", "set:usage", "set:quickreplies", "set:diagnostics"]);
-  assert.deepEqual(s.map((i) => i.label), ["Look settings", "Alerts settings", "Quota settings", "Replies settings", "Diagnostics settings"]);
+  assert.deepEqual(s.map((i) => i.id), ["set:you", "set:notifications", "set:usage", "set:quickreplies", "set:diagnostics"]);
+  assert.deepEqual(s.map((i) => i.label), ["Appearance settings", "Alerts settings", "Quota settings", "Replies settings", "System health settings"]);
   assert.deepEqual(s.map((i) => i.run), s.map((i) => ({ call: "panel", arg: i.id.slice(4) })));
 });
 
@@ -146,4 +146,50 @@ test("the Activity page is found by its old name: 'tim' and 'timeline' put it fi
   const items = buildItems(input());
   for (const q of ["tim", "timeline"]) assert.equal(rank(items, q)[0]?.id, "page:timeline-open", q);
   assert.equal(items.find((i) => i.id === "page:timeline-open")!.label, "Activity", "the label is still Activity");
+});
+
+test("Assignments of the selected session [lc85 D7]: type, who, state and destination in the hint; newest first; they open the Worker queue", () => {
+  const asg = (task: string, state: string, at: number, more: object = {}) => ({ task, worker: "frontend", from: "lead", by: "lead", kind: "task", title: `Title ${task}`, dependsOn: [], at, state, recordedFor: true, ...more }) as never;
+  const list = by(buildItems(input({ assignments: [asg("lc1", "done", 10, { doneAt: 50, verdict: "changes" }), asg("lc2", "open", 30), asg("lc3", "queued", 20, { kind: "review", title: " " })] })), "Assignments");
+  assert.deepEqual(list.map((i) => [i.label, i.hint]), [
+    ["Title lc1", "Task · Frontend developer · done, changes requested · Worker queue"],
+    ["Title lc2", "Task · Frontend developer · open · Worker queue"],
+    ["lc3", "Review · Frontend developer · queued · Worker queue"],
+  ]);
+  for (const i of list) assert.deepEqual(i.run, { href: roomQueueHref("alpha") });
+  assert.equal(new Set(list.map((i) => i.id)).size, 3);
+  assert.match(list[0]!.keywords!, /lc1/);
+  assert.equal(by(buildItems(input({ assignments: undefined })), "Assignments").length, 0);
+});
+
+test("[lc85 e2f] Ideas: archived ones are not offered, and they do not use up the cap", () => {
+  const archived = Array.from({ length: CARD_CAP }, (_, n): Idea => ({ ...idea(`a${n}`, `old ${n}`), archived: true }));
+  assert.deepEqual(by(buildItems(input({ ideas: [...archived, idea("i1", "Ship the palette")] })), "Ideas").map((i) => i.id), ["idea:i1"]);
+});
+
+test("[lc89] reports, the latest review, model assignments and bookmarked messages", () => {
+  const done = (task: string, kind: "task" | "review", doneAt: number, report?: string) => ({ task, worker: "backend", from: "lead", by: "lead" as const, kind, title: `T ${task}`, dependsOn: [], at: 1, state: "done" as const, doneAt, recordedFor: true, ...(report !== undefined ? { report } : {}) });
+  const base = input();
+  const i = input({ assignments: [done("r1", "review", 10, "r1.md"), done("r2", "review", 20), done("t1", "task", 30, "t1.md")], marks: [{ pane: "w1:p2", key: "bubble:5", at: 5 }, { pane: "w1:p2", key: "bubble:9", at: 9 }, { pane: "gone", key: "bubble:1", at: 1 }] });
+  const items = buildItems(i);
+  assert.deepEqual(by(items, "Reports").map((x) => [x.label, x.run]), [["No verdict · T t1", { call: "reports", session: "alpha" }], ["No verdict · T r1", { call: "reports", session: "alpha" }]]);
+  assert.match(by(items, "Reports")[0]!.keywords!, /t1\.md/);
+  const latest = items.find((x) => x.id === "act:latest-review")!;
+  assert.equal(latest.hint, "No verdict · T r2");
+  const long = "x".repeat(72) + " Approved"; // 80 characters and more: the verdict leads, so it is never the part cut off
+  for (const [verdict, word] of [["approved", "Approved"], ["changes", "Changes requested"]] as const) {
+    const got = buildItems(input({ assignments: [{ ...done("r9", "review", 10, "r9.md"), title: long, verdict }] }));
+    assert.ok(got.find((x) => x.id === "act:latest-review")!.hint!.startsWith(`${word} · xxx`));
+    assert.ok(by(got, "Reports")[0]!.label.startsWith(`${word} · xxx`));
+    assert.ok(by(got, "Reports")[0]!.label.length <= LABEL_MAX, "the verdict counts towards the label limit");
+  }
+  assert.deepEqual(latest.run, { href: roomQueueHref("alpha") }, "the newest review has no report: the queue page");
+  assert.deepEqual(buildItems(input({ assignments: [done("r1", "review", 10, "r1.md")] })).find((x) => x.id === "act:latest-review")!.run, { call: "reports", session: "alpha" });
+  assert.deepEqual(items.find((x) => x.id === "act:models")!.run, { call: "models", session: "alpha" });
+  const marks = by(items, "Bookmarks");
+  assert.equal(marks.length, 2, "a mark of an agent that is gone is not offered");
+  assert.deepEqual(marks[0]!.run, { call: "bookmark", session: "alpha", pane: "w1:p2", key: "bubble:9" }, "newest first");
+  assert.match(marks[0]!.label, /^Bookmarked message: /);
+  const none = buildItems({ ...base, cards: [], assignments: [] });
+  assert.equal(none.some((x) => x.id === "act:latest-review" || x.id === "act:models" || x.group === "Bookmarks" || x.group === "Reports"), false);
 });

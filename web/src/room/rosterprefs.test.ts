@@ -18,6 +18,8 @@ test("saved choices come back", () => {
   saveView(s, "list");
   assert.deepEqual(readRosterPrefs(s), { models: true, view: "list" });
   saveModels(s, false);
+  saveView(s, "compact");
+  assert.deepEqual(readRosterPrefs(s), { models: false, view: "compact" });
   saveView(s, "grid");
   assert.deepEqual(readRosterPrefs(s), { models: false, view: "grid" });
 });

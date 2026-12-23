@@ -17,7 +17,7 @@ const fakeReader = (key: string): ThreadReader => ({
 });
 
 test("thread version hashes THREAD_PARSER_VERSION + visible entries + more, stable for the same key", async () => {
-  assert.equal(THREAD_PARSER_VERSION, "p3");
+  assert.equal(THREAD_PARSER_VERSION, "p4");
   const reader = fakeReader("K1");
   const svc = createThreadService({ reader, root: "/root", now: () => 1_000_000 });
   const r = await svc.get("/fake/x.jsonl");

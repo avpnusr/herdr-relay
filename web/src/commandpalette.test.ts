@@ -76,7 +76,7 @@ test("useCommandMenu.ts: ONE document keydown listener in CAPTURE phase (xterm s
   assert.ok(on.indexOf("panelOpen.get()") >= 0 && on.indexOf("panelOpen.get()") < on.indexOf("commandKey("), "the panel check comes first");
   assert.ok(on.indexOf('!== "toggle") return') < on.indexOf("preventDefault"), "an unhandled key is never touched");
   assert.ok(on.indexOf("preventDefault") < on.indexOf("stopPropagation") && on.indexOf("stopPropagation") < on.indexOf("toggleCommand()"));
-  assert.match(on, /\.backdrop, \.scroll-overlay/, "another dialog is open: the menu does not open over it");
+  assert.match(on, /querySelector\("\.backdrop, \.scroll-overlay, \.ui-menu"\)/, "another dialog or an action menu (mounted only while open, in the top layer) is open: the palette does not open over it [lc91-f]");
 });
 
 test("useCommandMenu.ts: focus goes back once when the menu closes, unless the action opened another overlay", () => {

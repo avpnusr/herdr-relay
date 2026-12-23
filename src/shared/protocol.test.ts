@@ -633,3 +633,34 @@ test("[lc64] parseClientMsg: team.messages refusals (strict keys, session shape,
   bad(JSON.stringify({ ...FEED_BASE, session: "" }));
   for (const v of ["", "a".repeat(65), "XYZ", 5, null]) bad(JSON.stringify({ ...FEED_BASE, version: v }));
 });
+
+// --- [lc85-e3] ideas.add/set optional title, priority, task, archived ----------------------------------
+test("lc85-e3 parseClientMsg: ideas.add/set accept the new optional fields and refuse bad shapes", () => {
+  ok('{"t":"ideas.add","session":"s1","kind":"task","text":"t","title":"Ship presets","priority":"high","task":"lc85-e3"}',
+    { t: "ideas.add", session: "s1", kind: "task", text: "t", title: "Ship presets", priority: "high", task: "lc85-e3" });
+  ok('{"t":"ideas.add","session":"s1","kind":"idea","text":"t"}', { t: "ideas.add", session: "s1", kind: "idea", text: "t" }); // old call unchanged
+  for (const extra of ['"title":5', '"priority":"urgent"', '"priority":""', '"task":"-x"', '"task":""', '"archived":true', '"junk":1']) {
+    bad(`{"t":"ideas.add","session":"s1","kind":"idea","text":"t",${extra}}`);
+  }
+  bad('{"t":"ideas.add","session":"s1","kind":"idea","text":"t","title":"' + "t".repeat(401) + '"}');
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":"' + "t".repeat(400) + '"}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", title: "t".repeat(400) });
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":"' + "t".repeat(401) + '"}');
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":""}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", title: "" }); // '' clears
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","priority":"normal"}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", priority: "normal" });
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","priority":""}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", priority: "" }); // '' clears
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","priority":"urgent"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","priority":null}');
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","task":"lc85-e3"}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", task: "lc85-e3" });
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","task":""}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", task: "" }); // '' clears
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","task":"-x"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","task":"a b"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","task":"' + "a".repeat(61) + '"}');
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":true}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", archived: true });
+  ok('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":false}', { t: "ideas.set", session: "s1", id: "a1b2c3d4", archived: false });
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":"yes"}');
+  // EXACTLY ONE change still holds across the new fields
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":"a","priority":"high"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":"a","text":"t"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":true,"status":"done"}');
+  bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":true,"junk":1}');
+});

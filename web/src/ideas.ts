@@ -2,7 +2,7 @@
 // A write is PENDING until the next `ideas` push of that session, an error carrying the session's ref, `down`, or 5 s (`Not confirmed`); writes are serialised per session on the
 // server, so no per-kind value is matched. Texts are DATA: normalised with the shared normaliser before they leave, rendered by the view as text nodes only.
 import type { ClientMsg, ErrorCode } from "../../src/shared/protocol.ts";
-import { IDEA_NOTE_MAX, normalizeIdeaText, type Idea, type IdeaKind, type IdeaStatus } from "../../src/shared/ideas.ts";
+import { IDEA_NOTE_MAX, IDEA_TASK_RE, IDEA_TITLE_MAX, normalizeIdeaText, type Idea, type IdeaKind, type IdeaPriority, type IdeaStatus } from "../../src/shared/ideas.ts";
 import { ideasHooks, replayHooks, send, signal, type Signal } from "./store.ts";
 
 export interface IdeasPush { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }
@@ -92,8 +92,8 @@ export function followIdeas(session: string | undefined, env: FollowEnv = docEnv
 
 // ---- reading helpers ----
 export const chipCounts = (items: readonly Idea[]): { open: number; doing: number } => ({
-  open: items.filter((i) => i.status !== "done").length,
-  doing: items.filter((i) => i.status === "doing").length,
+  open: items.filter((i) => i.status !== "done" && i.archived !== true).length,
+  doing: items.filter((i) => i.status === "doing" && i.archived !== true).length,
 });
 
 export const ideaStateText = (state: "ok" | "too_large"): string | undefined => (state === "too_large" ? "The list is too large: run herdr-ideas compact in a terminal." : undefined);
@@ -110,9 +110,25 @@ function write(session: string, m: ClientMsg): boolean {
 }
 const refused = (session: string): false => { if (!pending(session)) setStatus(session, { kind: "error", text: "That text was refused." }); return false; };
 
-export function addIdea(session: string, kind: IdeaKind, text: string): boolean {
+export interface IdeaExtra { title?: string; priority?: IdeaPriority; task?: string }
+/** A title as it goes on the wire: '' for blank, undefined for one the server would refuse. */
+const wireTitle = (raw: string): string | undefined => (raw.trim() === "" ? "" : normalizeIdeaText(raw, IDEA_TITLE_MAX));
+const wireTask = (raw: string): string | undefined => { const t = raw.trim(); return t === "" || IDEA_TASK_RE.test(t) ? t : undefined; };
+
+export function addIdea(session: string, kind: IdeaKind, text: string, extra: IdeaExtra = {}): boolean {
   const t = normalizeIdeaText(text);
-  return t === undefined ? refused(session) : write(session, { t: "ideas.add", session, kind, text: t });
+  const title = wireTitle(extra.title ?? "");
+  const task = wireTask(extra.task ?? "");
+  if (t === undefined || title === undefined || task === undefined) return refused(session);
+  return write(session, { t: "ideas.add", session, kind, text: t, ...(title !== "" ? { title } : {}), ...(extra.priority !== undefined ? { priority: extra.priority } : {}), ...(task !== "" ? { task } : {}) });
+}
+export type IdeaChange = { title: string } | { priority: IdeaPriority | "" } | { task: string } | { archived: boolean };
+/** ONE change per message; '' clears title, priority and task. */
+export function setIdeaMeta(session: string, id: string, change: IdeaChange): boolean {
+  let c: IdeaChange = change;
+  if ("title" in change) { const title = wireTitle(change.title); if (title === undefined) return refused(session); c = { title }; }
+  if ("task" in change) { const task = wireTask(change.task); if (task === undefined) return refused(session); c = { task }; }
+  return write(session, { t: "ideas.set", session, id, ...c });
 }
 export function setIdeaStatus(session: string, id: string, status: IdeaStatus, note?: string): boolean {
   if (note === undefined) return write(session, { t: "ideas.set", session, id, status });

@@ -16,6 +16,19 @@ export function barLevels(values: readonly number[]): number[] {
 export interface CardActivity { bars: number[]; summary?: string; hourLine?: string; dayLine?: string; since?: string }
 
 const hhmm = (ms: number): string => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const SEEN_MS = 5 * 60_000;
+const DOING: Readonly<Record<string, string>> = { Edited: "editing files", Ran: "running commands", Read: "reading files", Searched: "searching" };
+
+/** One quiet line from the newest tool call, at most 5 minutes old: "Last seen" says it is inferred, not reported [lc85]. */
+export function lastSeen(item: ActivityItem | undefined, now: number): string | undefined {
+  const last = item?.last;
+  if (last === undefined || now - last.at > SEEN_MS) return undefined;
+  const [verb = "", tool] = (last.newest ?? last.summary).split(" "); // [lc85-b7] newest action, not the most frequent one
+  const doing = verb === "Used" ? (tool === undefined ? undefined : `using \u2068${tool}\u2069`) : Object.hasOwn(DOING, verb) ? DOING[verb] : undefined;
+  const age = ageLabel(last.at, now);
+  return doing === undefined || age === undefined ? undefined : `Last seen ${doing}, ${age}`;
+}
+
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** The card's row; undefined = no data (the card keeps its status line). */

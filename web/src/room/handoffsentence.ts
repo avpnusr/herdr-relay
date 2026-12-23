@@ -1,4 +1,5 @@
 // lc67 e2: Handoff sentences and labels (pure; names are passed in).
+import { iso } from "./away.ts";
 import type { Handoff, HandoffRef } from "./handoffmodel.ts";
 
 const SUBJECT_MAX = 80;
@@ -31,9 +32,10 @@ export function handoffSentence(h: Handoff, fromName: string, toName: string): s
       if (t === "queue") return `${fromName} → ${toName}: ${subjectOrTask(h)}`;
       if (t === "assign" && ref.review === true) {
         const v = (ref as { verdict?: unknown }).verdict;
-        if (v === "approved") return `${fromName} approved the review`;
-        if (v === "changes") return `${fromName} requested changes`;
-        return `${fromName} completed the review`;
+        const what = cap(h.subject) === "" ? "" : `: ${iso(cap(h.subject))}`; // named by what was reviewed [lc85 d1]
+        if (v === "approved") return `${fromName} approved the review${what}`;
+        if (v === "changes") return `${fromName} requested changes${what}`;
+        return `${fromName} completed the review${what}`;
       }
       return `${fromName} delivered the result to ${toName}`;
     }
@@ -60,7 +62,7 @@ export function handoffLabel(h: Handoff): string {
       case "result": {
         if (review) {
           const v = (ref as { verdict?: unknown }).verdict;
-          if (v === "approved") return "Review approved";
+          if (v === "approved") return h.life?.afterChanges === true ? "Approved after changes" : "Review approved";
           if (v === "changes") return "Changes requested";
           return "Review completed";
         }

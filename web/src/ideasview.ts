@@ -1,15 +1,16 @@
 // Pure helpers of the Ideas UI (no DOM, no signals): grouping, provenance, the chip text and the draft counter.
-import { IDEA_TEXT_MAX, normalizeIdeaText, type Idea, type IdeaBy } from "../../src/shared/ideas.ts";
+import type { AssignmentView } from "../../src/shared/assignview.ts";
+import { IDEA_TEXT_MAX, IDEA_TITLE_MAX, normalizeIdeaText, type Idea, type IdeaBy, type IdeaPriority } from "../../src/shared/ideas.ts";
 
-export interface Groups { doing: Idea[]; planned: Idea[]; open: Idea[]; done: Idea[]; doneTotal: number }
+export interface Groups { doing: Idea[]; planned: Idea[]; open: Idea[]; done: Idea[]; archived: Idea[]; doneTotal: number }
 
 /** Each group keeps the list order; `done` is what the server sent (the newest 30), `doneTotal` how many exist. */
 export function groupIdeas(items: readonly Idea[], doneTotal: number): Groups {
-  const by = (s: Idea["status"]): Idea[] => items.filter((i) => i.status === s);
-  return { doing: by("doing"), planned: by("planned"), open: by("open"), done: by("done"), doneTotal };
+  const by = (s: Idea["status"]): Idea[] => items.filter((i) => i.status === s && i.archived !== true);
+  return { doing: by("doing"), planned: by("planned"), open: by("open"), done: by("done"), archived: items.filter((i) => i.archived === true), doneTotal };
 }
 
-/** `web` items were typed by the owner; `cli` items come from an agent through the command. */
+/** `by` is the LAST writer, not the author: `web` is the owner, `cli` an agent through the command. */
 export const provenance = (by: IdeaBy): "you" | "agent" => (by === "web" ? "you" : "agent");
 
 /** The count part of the chip: `7`, `7 ▶2`; `undefined` (no push yet) and nothing open have none. */
@@ -37,15 +38,39 @@ export function addConfirmed(before: ReadonlySet<string>, items: readonly Idea[]
   return t !== undefined && items.some((i) => !before.has(i.id) && i.text === t);
 }
 
-/** An edit is confirmed by a push in which that item shows the saved text. */
-export function editConfirmed(items: readonly Idea[], id: string, draft: string): boolean {
-  const t = normalizeIdeaText(draft);
-  return t !== undefined && items.some((i) => i.id === id && i.text === t);
+export type EditField = "text" | "title" | "task";
+/** An edit is confirmed by a push in which that item shows the saved value; an emptied title or task shows as absent. */
+export function editConfirmed(items: readonly Idea[], id: string, draft: string, field: EditField = "text"): boolean {
+  if (field !== "text" && draft.trim() === "") return items.some((i) => i.id === id && i[field] === undefined);
+  const t = field === "task" ? draft.trim() : normalizeIdeaText(draft, field === "title" ? IDEA_TITLE_MAX : IDEA_TEXT_MAX);
+  return t !== undefined && items.some((i) => i.id === id && i[field] === t);
 }
 
 /** What a send (add or edit) does next: `close` on the confirming push, `keep` (text stays, the error shows) on an error, `wait` otherwise (a foreign push changes nothing). */
 export type Outcome = "close" | "keep" | "wait";
 export const addOutcome = (before: ReadonlySet<string>, items: readonly Idea[], draft: string, st: { kind: string } | undefined): Outcome =>
   addConfirmed(before, items, draft) ? "close" : st?.kind === "error" ? "keep" : "wait";
-export const editOutcome = (items: readonly Idea[], id: string, draft: string, st: { kind: string } | undefined): Outcome =>
-  editConfirmed(items, id, draft) ? "close" : st?.kind === "error" ? "keep" : "wait";
+export const editOutcome = (items: readonly Idea[], id: string, draft: string, st: { kind: string } | undefined, field: EditField = "text"): Outcome =>
+  editConfirmed(items, id, draft, field) ? "close" : st?.kind === "error" ? "keep" : "wait";
+
+export interface IdeaFilter { query: string; priority: IdeaPriority | ""; from: "you" | "agent" | "" }
+export function filterIdeas(items: readonly Idea[], f: IdeaFilter): Idea[] {
+  const q = f.query.trim().toLowerCase();
+  return items.filter((i) => (f.priority === "" || i.priority === f.priority) && (f.from === "" || provenance(i.by) === f.from)
+    && (q === "" || [i.title, i.text, i.note, i.task].some((s) => s?.toLowerCase().includes(q))));
+}
+
+const TASK_STATE: Record<AssignmentView["state"], string> = { queued: "queued", open: "assigned", done: "done" };
+/** What the queue RECORDS about a linked task id, the newest round per worker and kind; an open assignment is "assigned", never "running". */
+export function taskFacts(task: string | undefined, assignments: readonly AssignmentView[] | undefined): string[] {
+  const latest = new Map<string, AssignmentView>();
+  for (const a of assignments ?? []) {
+    const key = `${a.worker} ${a.kind}`;
+    if (a.task === task && a.at >= (latest.get(key)?.at ?? 0)) latest.set(key, a);
+  }
+  return [...latest.values()].map((a) =>
+    `${a.worker}${a.kind === "review" ? " (review)" : ""}: ${TASK_STATE[a.state]}${a.verdict === "approved" ? ", approved" : a.verdict === "changes" ? ", changes requested" : ""}${a.report !== undefined ? `, report ${a.report}` : ""}`);
+}
+
+/** The draft put into the lead's composer; the owner reads and sends it. */
+export const discussDraft = (i: Idea): string => `Let's discuss idea ${i.id}: ${i.title ?? i.text}`;

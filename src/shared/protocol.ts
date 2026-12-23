@@ -2,12 +2,14 @@ import { isPaneId, isSessionName, isTabId } from "../server/ids.ts";
 import { isAuth, isEndpointShape, isP256dh } from "./push.ts";
 import { GEN_RE, PROMPT_RAW_MAX } from "./prompt.ts";
 import { RENAME_NEEDS_FROM, TAB_LABEL_RAW_MAX } from "./tablabel.ts";
-import { teamRequestProblem, validRoleKeys, validTeamModels, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import { TEAM_MODEL_RE, teamRequestProblem, validRoleKeys, validTeamModels, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import type { ModelList } from "./models.ts";
+import type { LinkRef, LinkThinking } from "./modellink.ts";
 import type { ContainersStatus } from "./containers.ts";
 import type { ContainerWhy } from "./containers.ts";
 import {
-  IDEA_ID_RE, IDEA_KINDS, IDEA_RAW_NOTE_MAX, IDEA_RAW_TEXT_MAX, IDEA_STATUSES,
-  type Idea, type IdeaKind, type IdeaStatus,
+  IDEA_ID_RE, IDEA_KINDS, IDEA_PRIORITIES, IDEA_RAW_NOTE_MAX, IDEA_RAW_TEXT_MAX, IDEA_RAW_TITLE_MAX, IDEA_STATUSES, IDEA_TASK_RE,
+  type Idea, type IdeaKind, type IdeaPriority, type IdeaStatus,
 } from "./ideas.ts";
 import { type Settings, MAX_SETTING_VALUE_CHARS, validPut, validSessionOrder, type PutKey, type PutValues } from "./settings.ts";
 import type { Usage } from "./usage.ts";
@@ -85,6 +87,14 @@ export interface SessionSummary {
   default?: boolean; // herdr's default flag (lifecycle spec): hides Delete for the default session
 }
 
+/** [lc90-t5b] every failure/refusal of the model surface: one closed set for server, browser and audit. */
+export const MODEL_SWITCH_CODES = ["no_auth", "unknown", "changed", "failed", "cancelled", "replaced", "unconfirmed", "lost", "not_loaded", "not_pi", "container", "gone", "limit"] as const;
+export type ModelSwitchCode = (typeof MODEL_SWITCH_CODES)[number];
+/** [lc90-t5b] a settled switch the server holds (and the agent has pending). */
+export type ModelPending = { id: string; to: LinkRef; when: "settled"; at: number };
+/** Error ref for a malformed model.* message. */
+export const modelRef = (session: unknown, pane: unknown): string => isSessionName(session) && isPaneId(pane) ? `model:${session}/${pane}` : "model";
+
 export type ClientMsg =
   | { t: "list.sub" }
   | { t: "tree.sub" | "tree.unsub"; session: string }
@@ -94,7 +104,7 @@ export type ClientMsg =
   | { t: "term.resize"; sid: number; lease: number; cols: number; rows: number }
   | { t: "term.release" | "term.close"; sid: number }
   | { t: "session.stop"; name: string; typedName: string }
-  | { t: "session.new"; name: string; cwd: string; team?: TeamRequest; container?: true }
+  | { t: "session.new"; name: string; cwd: string; team?: TeamRequest; container?: true; model?: string }
   | { t: "session.start"; name: string }
   | { t: "session.delete"; name: string; typedName: string }
   | { t: "pane.history"; session: string; pane: string; instance: string; ansi?: boolean }
@@ -109,6 +119,10 @@ export type ClientMsg =
   | { t: "settings.order"; order: string[] }
   | { t: "settings.put"; key: PutKey; value: PutValues[PutKey] }
   | { t: "team.catalog" }
+  | { t: "models.list"; refresh?: true }
+  | { t: "model.get"; session: string; pane: string; instance: string; gen: string } // [lc90-t5b] the running agent's model + registry
+  | { t: "model.set"; session: string; pane: string; instance: string; gen: string; id: string; from: LinkRef; to: LinkRef; when: "now" | "settled" }
+  | { t: "model.cancel"; session: string; pane: string; instance: string; gen: string; id: string }
   | { t: "usage.sub" }
   | { t: "activity.sub" } // activity feed spec: answered with a head at once, ONE listener per connection
   | { t: "activity.list" } // the view's ask: answered from memory
@@ -126,8 +140,8 @@ export type ClientMsg =
   | { t: "tab.rename"; session: string; tab: string; instance: string; label: string; from?: string }
   | { t: "ideas.sub" | "ideas.unsub"; session: string }
   | { t: "containers.status" } // [lc35 T18] the container feature's one ask
-  | { t: "ideas.add"; session: string; kind: IdeaKind; text: string }
-  | { t: "ideas.set"; session: string; id: string; status?: IdeaStatus; note?: string; text?: string } // EXACTLY ONE change
+  | { t: "ideas.add"; session: string; kind: IdeaKind; text: string; title?: string; priority?: IdeaPriority; task?: string } // [lc85-e3] optional fields
+  | { t: "ideas.set"; session: string; id: string; status?: IdeaStatus; note?: string; text?: string; title?: string; priority?: "" | IdeaPriority; task?: string; archived?: boolean } // EXACTLY ONE change
   | { t: "ideas.drop"; session: string; id: string };
 
 export type ErrorCode =
@@ -161,7 +175,14 @@ export type ServerMsg =
   | FeedFrame
   | ActivityFrame
   | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
-  | { t: "team.catalog"; roles: TeamRole[] | null; models?: string[]; lead?: string } // [lc51] the catalogue tells the built-in list
+  | { t: "team.catalog"; roles: TeamRole[] | null; lead?: string } // [lc51] the catalogue tells the lead when known
+  | ({ t: "models.list"; state: "ok"; at: number; stale?: true } & ModelList) // [lc90-t2] the top-level list fields parse as ModelList
+  | { t: "models.list"; state: "failed"; at: number; providers: readonly []; models: readonly [] }
+  | ({ t: "model.state"; session: string; pane: string; current: LinkRef | null; thinking: LinkThinking; busy: boolean; tokens: number | null; pending?: ModelPending } & ModelList) // [lc90-t5b] answer to model.get
+  | { t: "model.pending"; session: string; pane: string; id: string; to: LinkRef; when: "settled"; at: number }
+  | { t: "model.applied"; session: string; pane: string; id: string; current: LinkRef; thinking: LinkThinking }
+  | { t: "model.cancelled"; session: string; pane: string; id: string }
+  | { t: "model.failed"; session: string; pane: string; op: "get" | "set" | "cancel"; id?: string; code: ModelSwitchCode; current?: LinkRef | null }
   | { t: "settings"; settings: Settings }
   | { t: "activity.head"; newest: number } // activity feed spec: at once after activity.sub and after every append
   | { t: "activity"; events: ActivityEvent[]; newest: number }
@@ -196,6 +217,23 @@ const isAbsolute = (s: string) => s.startsWith("/");
 // any extra field, so a hostile client cannot smuggle more in (settings panel spec).
 const hasOnlyKeys = (m: Record<string, unknown>, keys: string[]): boolean =>
   Object.keys(m).every((k) => keys.includes(k));
+// [lc90-t5b] the agent link's ref rules (same as shared/modellink.ts ref)
+const MODEL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MODEL_REF_UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}⠀]/u;
+const isModelRef = (v: unknown): v is LinkRef => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  if (Object.keys(r).length !== 2 || !Object.prototype.hasOwnProperty.call(r, "provider") || !Object.prototype.hasOwnProperty.call(r, "model")) return false;
+  const { provider, model } = r;
+  return typeof provider === "string" && provider.length > 0 && provider.length <= 40 && !provider.includes("/") && !MODEL_REF_UNSAFE.test(provider)
+    && typeof model === "string" && model.length > 0 && model.length <= 200 && !MODEL_REF_UNSAFE.test(model);
+};
+const modelTarget = (m: any): { session: string; pane: string; instance: string; gen: string } | undefined => {
+  if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
+  if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
+  if (!isStr(m.gen) || !GEN_RE.test(m.gen)) return undefined;
+  return { session: m.session, pane: m.pane, instance: m.instance, gen: m.gen };
+};
 
 // C0, DEL, C1 and bidi controls never belong in a path (an agent in a pane controls its cwd)
 const CWD_BAD = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
@@ -259,9 +297,17 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       // message (a typo'd flag must never silently start a host session)
       const container = m.container;
       if (container !== undefined && container !== true) return undefined;
+      // [lc90-t2] Solo model: a string in TEAM_MODEL_RE shape, never with a team or container
+      const model = m.model;
+      if (model !== undefined) {
+        if (typeof model !== "string" || !TEAM_MODEL_RE.test(model)) return undefined;
+        if (m.team !== undefined || container === true) return undefined;
+      }
       if (m.team === undefined) return container === true
         ? { t: "session.new", name: m.name, cwd: m.cwd, container: true }
-        : { t: "session.new", name: m.name, cwd: m.cwd }; // Solo: byte-identical to before
+        : model === undefined
+          ? { t: "session.new", name: m.name, cwd: m.cwd } // Solo: byte-identical to before
+          : { t: "session.new", name: m.name, cwd: m.cwd, model };
       // a team is strict: an invalid one is a parse failure, never silently Solo
       if (typeof m.team !== "object" || m.team === null || Array.isArray(m.team)) return undefined;
       {
@@ -284,6 +330,29 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
     case "team.catalog":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "team.catalog" };
+    case "models.list":
+      if (!hasOnlyKeys(m, ["t", "refresh"])) return undefined;
+      if (m.refresh !== undefined && m.refresh !== true) return undefined;
+      return m.refresh === true ? { t: "models.list", refresh: true } : { t: "models.list" };
+    case "model.get": {
+      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "gen"])) return undefined;
+      const target = modelTarget(m);
+      return target === undefined ? undefined : { t: "model.get", ...target };
+    }
+    case "model.set": {
+      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "gen", "id", "from", "to", "when"])) return undefined;
+      const target = modelTarget(m);
+      if (target === undefined || !isStr(m.id) || !MODEL_ID_RE.test(m.id)) return undefined;
+      if (!isModelRef(m.from) || !isModelRef(m.to)) return undefined;
+      if (m.when !== "now" && m.when !== "settled") return undefined;
+      return { t: "model.set", ...target, id: m.id, from: { provider: m.from.provider, model: m.from.model }, to: { provider: m.to.provider, model: m.to.model }, when: m.when };
+    }
+    case "model.cancel": {
+      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "gen", "id"])) return undefined;
+      const target = modelTarget(m);
+      if (target === undefined || !isStr(m.id) || !MODEL_ID_RE.test(m.id)) return undefined;
+      return { t: "model.cancel", ...target, id: m.id };
+    }
     case "containers.status": // [lc35 T18] strict: extra keys refuse
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "containers.status" };
@@ -436,30 +505,53 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (!hasOnlyKeys(m, ["t", "session"])) return undefined;
       if (!isSessionName(m.session)) return undefined;
       return { t: m.t, session: m.session };
-    case "ideas.add":
-      if (!hasOnlyKeys(m, ["t", "session", "kind", "text"])) return undefined;
+    case "ideas.add": {
+      if (!hasOnlyKeys(m, ["t", "session", "kind", "text", "title", "priority", "task"])) return undefined;
       if (!isSessionName(m.session)) return undefined;
       if (typeof m.kind !== "string" || !(IDEA_KINDS as readonly string[]).includes(m.kind)) return undefined;
       if (!isStr(m.text) || m.text.length > IDEA_RAW_TEXT_MAX) return undefined; // shape and raw ceiling only
-      return { t: "ideas.add", session: m.session, kind: m.kind, text: m.text };
+      const hasTitle = m.title !== undefined;
+      const hasPriority = m.priority !== undefined;
+      const hasTask = m.task !== undefined;
+      if (hasTitle && (!isStr(m.title) || m.title.length > IDEA_RAW_TITLE_MAX)) return undefined;
+      if (hasPriority && (typeof m.priority !== "string" || !(IDEA_PRIORITIES as readonly string[]).includes(m.priority))) return undefined;
+      if (hasTask && (!isStr(m.task) || !IDEA_TASK_RE.test(m.task))) return undefined; // strict: a task id is not normalised
+      return {
+        t: "ideas.add", session: m.session, kind: m.kind, text: m.text,
+        ...(hasTitle ? { title: m.title } : {}),
+        ...(hasPriority ? { priority: m.priority } : {}),
+        ...(hasTask ? { task: m.task } : {}),
+      };
+    }
     case "ideas.set": {
-      if (!hasOnlyKeys(m, ["t", "session", "id", "status", "note", "text"])) return undefined;
+      if (!hasOnlyKeys(m, ["t", "session", "id", "status", "note", "text", "title", "priority", "task", "archived"])) return undefined;
       if (!isSessionName(m.session) || !isStr(m.id) || !IDEA_ID_RE.test(m.id)) return undefined;
       const hasStatus = m.status !== undefined;
       const hasNote = m.note !== undefined;
       const hasText = m.text !== undefined;
-      // EXACTLY ONE change: status (optionally with a note), or a text, or a note alone
-      if (hasText && (hasStatus || hasNote)) return undefined;
-      if (hasStatus && hasText) return undefined;
-      if (!hasStatus && !hasNote && !hasText) return undefined;
+      const hasTitle = m.title !== undefined;
+      const hasPriority = m.priority !== undefined;
+      const hasTask = m.task !== undefined;
+      const hasArchived = m.archived !== undefined;
+      // EXACTLY ONE change: status (optionally with a note), note alone, text, title, priority, task or archived
+      const groups = (hasStatus || hasNote ? 1 : 0) + (hasText ? 1 : 0) + (hasTitle ? 1 : 0) + (hasPriority ? 1 : 0) + (hasTask ? 1 : 0) + (hasArchived ? 1 : 0);
+      if (groups !== 1) return undefined;
       if (hasStatus && (typeof m.status !== "string" || !(IDEA_STATUSES as readonly string[]).includes(m.status))) return undefined;
       if (hasNote && (!isStr(m.note) || m.note.length > IDEA_RAW_NOTE_MAX)) return undefined; // '' allowed: it clears
       if (hasText && (!isStr(m.text) || m.text.length > IDEA_RAW_TEXT_MAX)) return undefined;
+      if (hasTitle && (!isStr(m.title) || m.title.length > IDEA_RAW_TITLE_MAX)) return undefined; // '' clears
+      if (hasPriority && (typeof m.priority !== "string" || (m.priority !== "" && !(IDEA_PRIORITIES as readonly string[]).includes(m.priority)))) return undefined; // '' clears
+      if (hasTask && (!isStr(m.task) || (m.task !== "" && !IDEA_TASK_RE.test(m.task)))) return undefined; // '' clears
+      if (hasArchived && typeof m.archived !== "boolean") return undefined;
       return {
         t: "ideas.set", session: m.session, id: m.id,
         ...(hasStatus ? { status: m.status } : {}),
         ...(hasNote ? { note: m.note } : {}),
         ...(hasText ? { text: m.text } : {}),
+        ...(hasTitle ? { title: m.title } : {}),
+        ...(hasPriority ? { priority: m.priority } : {}),
+        ...(hasTask ? { task: m.task } : {}),
+        ...(hasArchived ? { archived: m.archived } : {}),
       };
     }
     case "ideas.drop":

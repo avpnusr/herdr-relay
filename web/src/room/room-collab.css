@@ -35,6 +35,15 @@
 .r-co-st-t { min-width: 0; overflow-wrap: anywhere; }
 .r-co-row.is-assigned .r-co-state { color: var(--work); }
 .r-co-row.is-result .r-co-state { color: var(--done); }
+/* changes requested [lc85 d1]: attention, never the green of a finished result (declared after .is-result, so it wins) */
+.r-co-row.is-changes .r-co-line { background: var(--hand-track); }
+.r-co-row.is-changes .r-ho-pk { background: var(--attn); box-shadow: none; }
+.r-co-row.is-changes .r-co-state { color: var(--attn); }
+.r-co-hist { min-height: 2.75rem; margin: 0; margin-inline-start: calc(32px + var(--space-2)); padding: 0 var(--space-1); border: 0; background: none; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; text-decoration: underline; }
+@media (hover: hover) { .r-co-hist:hover:not(:disabled) { background: var(--hand-row); } }
+.r-co-steps { margin: 0; margin-inline-start: calc(32px + var(--space-2)); padding: 0 var(--space-1) var(--space-2); list-style: none; font-size: var(--fs-sm); color: var(--fg); }
+.r-co-steps li { overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-co-older { margin: 0; margin-inline-start: calc(32px + var(--space-2)); padding: 0 var(--space-1) var(--space-2); color: var(--muted); font-size: var(--fs-xs); }
 .r-co-when { font-weight: 400; white-space: nowrap; } /* the age never breaks apart: the label wraps (beside its icon), the age moves down whole */
 .r-co-sub { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; unicode-bidi: isolate; }
 /* waits too long: a tinted row, the words say how long (never a verdict about the agent) */

@@ -8,7 +8,7 @@ import { PERSONAS, SPARES } from "./personas.ts";
 
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
 const css = stripComments(read("room-avatar.css"));
-const FILES = [...PERSONAS, ...SPARES].map((p) => p.file);
+const FILES = [...new Set([...PERSONAS, ...SPARES].map((p) => p.file))]; // [lc84] gate shares the lime art
 
 /** The text between the braces that open at `open` (brace matched), and the index after the closing one. */
 function block(src: string, open: number): [string, number] {

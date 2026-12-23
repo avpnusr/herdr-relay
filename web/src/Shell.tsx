@@ -22,7 +22,7 @@ import { sessionOrder, settingsLoaded, syncDraft } from "./sessionorder.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { decideReply, pendingReply, replyTimeLeft } from "./pendingreply.ts";
 import { parseRoute, roomHref, tabHref } from "./route.ts";
-import { Sidebar } from "./Sidebar.tsx";
+import { Sidebar, type SidebarProps } from "./Sidebar.tsx";
 import { PHONE_QUERY } from "./breakpoint.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { useCommandMenu } from "./useCommandMenu.ts";
@@ -46,6 +46,8 @@ import { connect, type Connection } from "./ws.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { useAttention } from "./useAttention.ts";
 import { useNow } from "./useNow.ts";
+import { useMedia } from "./usemedia.ts";
+import { MoreSheet } from "./MoreSheet.tsx";
 import { useSignal } from "./useSignal.ts";
 import { realEnv, startViewReporter } from "./viewreport.ts";
 
@@ -79,6 +81,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     return () => removeEventListener("hashchange", clear);
   }, []);
   const [drawer, setDrawer] = useState(false);
+  const phone = useMedia(PHONE_QUERY);
   const open = useSignal(panelOpen); // the settings panel: not a route, an overlay outside .shell; .shell is inert while it is open
   useEffect(() => initPanel(window), []);
   useEffect(() => startBadgeSync(realBadgeEnv), []); // the cursors and the app icon badge (the activity head handler registers when activity.ts is imported, which badge.ts does)
@@ -91,7 +94,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     const sel = matchMedia(PHONE_QUERY).matches ? '[data-testid="drawer-toggle"]' : '[data-testid="settings-open"]'; // every phone route has exactly one drawer toggle (the bar's Menu, or the tab strip's)
     document.querySelector<HTMLElement>(sel)?.focus();
   }, [open]);
-  useEffect(() => { // Escape closes the phone drawer and gives focus back to its toggle (an outside press is the scrim)
+  useLayoutEffect(() => { // Escape closes the phone drawer and gives focus back to its toggle (an outside press is the scrim); attached with the drawer, not after the paint
     if (!drawer) return;
     const on = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -191,6 +194,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const view = resolved.kind === "view" && !pushTapPending(route) ? resolved : undefined;
   const phoneNav = resolved.kind !== "view"; // the tab routes keep the tab strip's ☰ (one drawer toggle per route); every other route gets the bottom bar on a phone
   const phoneCurrent = phoneCurrentOf(sel);
+  const sheet = drawer && phoneNav && phone; // More on a phone is its own sheet [lc85]; the tab routes keep the sidebar drawer
 
   const confirmed = (typedName: string) => {
     if (confirm === undefined) return;
@@ -218,19 +222,21 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   };
 
   const newDialog = newOpen && ( // the dialog opens over the room as well as over the terminals
-    <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m)} onCancel={() => setNewOpen(false)} />
+    <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m, one) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m, one)} onCancel={() => setNewOpen(false)} />
   );
+
+  const side: SidebarProps = {
+    sessions: list, order, loaded, tree, sel, navSession: navName, now, open: drawer, browsers,
+    ideasCount: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined),
+    progress: prog, onNavigate: () => setDrawer(false), onStop: (n) => ask("stop", n), onDelete: (n) => ask("delete", n),
+    onStart: start, onNew: () => setNewOpen(true), onLogout, onSettings: () => { setDrawer(false); openPanel(); },
+    rail, onRail: () => { commitRail(browserStore(), !rail); setRail(!rail); },
+  };
 
   return (
     <>
     <div class={`shell${rail ? " is-rail" : ""}`} data-testid="shell" inert={open || cmd ? true : undefined}>
-      <Sidebar
-        sessions={list} order={order} loaded={loaded} tree={tree} sel={sel} navSession={navName} now={now} open={drawer} browsers={browsers}
-        ideasCount={chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined)}
-        progress={prog} onNavigate={() => setDrawer(false)} onStop={(n) => ask("stop", n)} onDelete={(n) => ask("delete", n)}
-        onStart={start} onNew={() => setNewOpen(true)} onLogout={onLogout} onSettings={() => { setDrawer(false); openPanel(); }}
-        rail={rail} onRail={() => { commitRail(browserStore(), !rail); setRail(!rail); }}
-      />
+      {!sheet && <Sidebar {...side} open={drawer} />}
       {showHandle(vw) && !rail && (
         <ResizeHandle
           width={sbw}
@@ -240,7 +246,8 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
           onReset={() => { clearWidth(browserStore()); setUserWidth(undefined); }}
         />
       )}
-      {drawer && <div class="drawer-scrim open" onClick={() => setDrawer(false)} aria-hidden="true" />}
+      {drawer && !sheet && <div class="drawer-scrim open" onClick={() => setDrawer(false)} aria-hidden="true" />}
+      {sheet && <MoreSheet {...side} />}
       <div class="work">
         <TopBar sessions={list} order={order} selected={sel.session} />
         {conn === "down" && (

@@ -35,3 +35,9 @@ export function restoreTop(a: {
   const top = a.rowTop(a.anchor.key);
   return top === undefined ? a.anchor.scrollTop : top - a.anchor.offset;
 }
+
+/** A bookmark whose row is not in the loaded messages shows the newest [lc89]: say so, and offer only what can be done. */
+export function lostMarkText(mark: string | undefined, keys: readonly string[], canLoad: boolean): string | undefined {
+  if (mark === undefined || keys.includes(mark)) return undefined;
+  return `The bookmarked message is not loaded.${canLoad ? " Load earlier messages to find it." : ""}`;
+}

@@ -73,10 +73,11 @@ test("the foot: usage, settings and diagnostics rows, the Terminals link, the co
   const at = (s: string): number => foot.indexOf(s);
   assert.ok(at('data-testid="side-usage"') > 0 && at('data-testid="settings-open"') > at('data-testid="side-usage"') && at('data-testid="side-diagnostics"') > at('data-testid="settings-open"'), "order");
   assert.ok(at("sidebar-conn") > at("side-diagnostics") && at("side-account") > at("sidebar-conn"), "pill, then the account menu");
-  assert.doesNotMatch(rule(shellCss, ".side-foot"), /position:/, "it stands below .side-scroll [lc76-2b]: a sticky foot covered My team on a short screen [T5]");
+  assert.doesNotMatch(rule(shellCss, ".side-foot"), /position:/, "it scrolls with the column [lc85]: a sticky foot covered My team on a short screen [T5]");
   assert.match(rule(shellCss, ".side-foot"), /margin:\s*auto /, "...and stays at the bottom of a tall one");
   assert.match(rule(shellCss, ".side-foot"), /env\(safe-area-inset-bottom\)/);
-  assert.match(rule(shellCss, ".side-menu"), /position:\s*absolute/);
+  assert.doesNotMatch(shellCss, /\.side-menu/, "the account menu is the shared Menu in the top layer [lc91 D]: nothing positions it here");
+  assert.doesNotMatch(shellCss, /\.side-foot span\b/, "the rail hides only the rows' own words, never the words of the open menu inside the foot");
   assert.match(rule(shellCss, '.sidebar .sidebar-section[aria-label="sessions"] .row-main'), /flex-direction:\s*row/);
   assert.match(rule(shellCss, '.sidebar .sidebar-section[aria-label="sessions"] .row-sub'), /color:\s*var\(--muted\)/);
   assert.doesNotMatch(rule(cssFile("pages.css"), ".timeline-entry"), /inline-flex/);

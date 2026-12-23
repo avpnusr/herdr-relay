@@ -364,3 +364,41 @@ test("ideas (i): idea_add / idea_set / idea_drop carry fixed fields; no idea tex
   assert.equal(JSON.stringify(c.msgs.filter((m) => m.t === "error")).includes(editMark), false, "an error frame never echoes the text");
   assert.equal(consoleText.join("\n").includes(textMark) || consoleText.join("\n").includes(editMark), false, "nor the page console");
 });
+
+// ---- j: priority, title, task and archive ------------------------------------------------------------------------------------------------------
+
+test("ideas (j): the row shows priority, title and task with Updated; an archived idea is found under Archived and can be restored", async () => {
+  const t = await session();
+  const { page } = await open(t.name);
+  const text = marker("archive");
+  await page.getByTestId("ideas-add").click();
+  await page.getByTestId("idea-dialog").waitFor();
+  await page.getByTestId("idea-kind-task").click();
+  await page.getByTestId("idea-text").fill(text);
+  await page.getByTestId("idea-title").fill("Ship the archive");
+  await page.getByTestId("idea-priority").selectOption("high");
+  await page.getByTestId("idea-task").fill("T-42");
+  await page.getByTestId("idea-add").click();
+  await page.getByTestId("idea-dialog").waitFor({ state: "detached" });
+  const row = rowWith(page, text);
+  await row.waitFor({ state: "visible", timeout: 10_000 });
+  const rowText = (await row.innerText()).replace(/\s+/g, " ");
+  assert.match(rowText, /task · you/, `the kind and the provenance: ${rowText}`);
+  assert.match(rowText, /High priority/, `the priority is on the row: ${rowText}`);
+  assert.match(rowText, /Ship the archive/, `the title is on the row: ${rowText}`);
+  assert.match(rowText, /Task T-42/, `the linked task is on the row: ${rowText}`);
+  assert.match(rowText, /Updated /, `the row carries its update time: ${rowText}`);
+  await openRow(page, text);
+  await sleep(1100); // the write budget is 2/s
+  await page.getByTestId("idea-archive").click();
+  const archived = page.getByTestId("ideas-archived");
+  await waitUntil("the archived section", async () => /Archived \(1\)/.test(await archived.innerText().catch(() => "")), 10_000);
+  assert.equal(await rowWith(page, text).count(), 0, "an archived idea is not in the main list");
+  await archived.click();
+  await waitRow(page, text);
+  const archivedText = (await rowWith(page, text).innerText()).replace(/\s+/g, " ");
+  assert.match(archivedText, /Ship the archive/, `the archived row keeps its title: ${archivedText}`);
+  assert.match(archivedText, /High priority/, `the archived row keeps its priority: ${archivedText}`);
+  await openRow(page, text);
+  assert.equal((await page.getByTestId("idea-archive").innerText()).trim(), "Unarchive", "the archived row offers Unarchive");
+});

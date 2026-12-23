@@ -29,7 +29,7 @@ test("ConversationView: the states and the items have their ids; every branch is
 });
 test("ConversationView: text nodes with dir=auto only; no innerHTML, no style, a face only with a persona (an unconfirmed message never gets a persona look)", () => {
   assert.doesNotMatch(view, /innerHTML|dangerouslySetInnerHTML|\sstyle=/);
-  assert.doesNotMatch(view, /Avatar/);
+  assert.doesNotMatch(view, /\bAvatar\b/); // no robot; OwnerAvatar is the owner's own picture [lc90 t7]
   assert.doesNotMatch(view, /verified/i);
   assert.match(view, /unconfirmed/);
   assert.match(view, /dir="auto"/);

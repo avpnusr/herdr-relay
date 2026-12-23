@@ -37,12 +37,20 @@
 .idea-counter { margin: 0; font-size: var(--fs-xs); color: var(--muted); text-align: right; }
 .ideas-view > .empty { margin: 0; padding: var(--space-5); border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: var(--surface); }
 
-/* usage page [lc67 C2-T1b]: #/usage, cards on the shared surface; the bars and the today/budget rows keep their settings.css look */
+/* usage page [lc67 C2-T1b] [lc85 d1]: #/usage, a summary row and one surface per provider; the bars and the today/budget rows keep their settings.css look */
 .usage-page { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-5) max(var(--space-6), calc((100% - 56rem) / 2)) var(--space-6); }
 .usage-head h2 { margin: 0; min-width: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; color: var(--fg); }
 .usage-sec { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .usage-sec h3 { margin: 0; padding: 0 var(--space-1); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.usage-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: var(--space-4); }
+.usage-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3); margin: 0; }
+.usage-stat { min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.usage-stat dt { font-size: var(--fs-xs); color: var(--muted); }
+.usage-stat dd { margin: 0; overflow-wrap: anywhere; }
+.usage-stat .usage-stat-value { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.02em; }
+.usage-stat .usage-stat-note { font-size: var(--fs-xs); color: var(--muted); }
+.usage-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.usage-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-3) var(--space-5); align-items: start; }
+.usage-details summary { min-height: 2rem; line-height: 2rem; cursor: pointer; font-size: var(--fs-xs); color: var(--muted); }
 .usage-card { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .usage-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); min-width: 0; }
 .usage-card-head .ui-mark { --mark-size: 1.5rem; }
@@ -52,10 +60,24 @@
 @media (max-width: 719px) {
   .usage-page { padding: var(--space-4) var(--space-4) var(--space-6); gap: var(--space-4); } /* the bottom bar's room and the safe area are .work's padding (chrome.css), not repeated here */
   .usage-head h2 { font-size: 1.5rem; }
-  .usage-cards { grid-template-columns: 1fr; }
+  .usage-details summary { min-height: 2.75rem; line-height: 2.75rem; }
   .usage-sec > .usage-block { padding: var(--space-3) var(--space-4); }
   .usage-sec .budget-input, .usage-sec .budget-continue { min-height: 2.75rem; }
+  .usage-ranges > button { min-height: 2.75rem; }
 }
+.usage-ranges { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.usage-ranges > [aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.usage-ranges > [aria-pressed="true"]:hover:not(:disabled) { background: var(--fg); color: var(--bg); }
+.usage-agents { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.usage-agents > li { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); min-width: 0; padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.usage-agent-name { min-width: 0; overflow-wrap: anywhere; }
+.usage-agent-usd { flex: none; font-variant-numeric: tabular-nums; }
+.usage-trend-box { display: flex; flex-direction: column; gap: var(--space-2); }
+.usage-trend-box h4, .usage-split h4 { margin: var(--space-3) 0 var(--space-1); }
+.usage-split { display: flex; flex-direction: column; gap: var(--space-2); }
+.usage-trend { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.usage-trend > li { display: grid; grid-template-columns: minmax(8.5rem, max-content) minmax(2rem, 1fr) minmax(5rem, max-content); align-items: center; gap: var(--space-3); font-size: var(--fs-sm); }
+.usage-trend .usage-agent-usd { text-align: right; }
 /* end usage page */
 /* backgrounds (terminal backgrounds spec rev 2): ONE dimming veil on the picture layer of .main, every terminal layer transparent over it. Nothing here matches without data-bg / data-bgp, so an owner with no background sees today's CSS byte for byte. These rules come LAST: the veil must win the cascade against the opaque terminal rules above. */
 [data-bgp="1"] { --bg-image: radial-gradient(ellipse at 20% 15%, color-mix(in srgb, var(--term-cursor) 50%, var(--term-fg)), color-mix(in srgb, var(--term-cursor) 55%, var(--term-bg)) 35%, var(--term-bg) 85%); --bg-size: cover; --bg-repeat: no-repeat; } /* Aurora */
@@ -98,9 +120,19 @@
 .tl-ranges button[aria-pressed="true"], .tl-ranges button[aria-pressed="true"]:hover:not(:disabled) { background: var(--sel); color: var(--on-sel); filter: none; }
 .tl-zoom button { border-radius: var(--radius-ctl); background: var(--surface); font-weight: 600; }
 .tl-group select { min-height: var(--tap); max-width: 100%; padding: 0 var(--space-3); font: inherit; font-size: max(16px, var(--fs-md)); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); }
-.timeline-view .tl-help { font-size: var(--fs-xs); }
+.tl-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.timeline-view .tl-summary > p { font-size: var(--fs-xs); }
+.tl-about .ui-pop-btn { padding: 0 var(--space-3); font-size: var(--fs-xs); font-weight: 600; color: var(--accent); }
+.timeline-view .tl-about .ui-pop p { color: var(--fg); font-size: var(--fs-sm); }
+.tl-feed { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
+.tl-event { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--tap); padding: var(--space-1) var(--space-3); border-top: 1px solid var(--line); font-size: var(--fs-sm); }
+.tl-event:first-child { border-top: 0; }
+.tl-event-who { font-weight: 650; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.tl-event-what { flex: 1 1 12ch; min-width: 0; }
+.tl-event-when { color: var(--muted); font-size: var(--fs-xs); }
+.tl-event-blocked .tl-event-what { color: var(--st-wait); font-weight: 600; }
 .timeline-view .tl-notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--surface); font-size: var(--fs-sm); }
-.tl-body { display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; } /* hidden: the bands and label cells follow the card's corners */
+.tl-body { flex: none; display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; } /* hidden: the bands and label cells follow the card's corners; flex none: the page scrolls, the chart is never squeezed */
 .tl-labels { flex: none; max-width: 40%; position: sticky; left: 0; z-index: 1; background: var(--surface); border-right: 1px solid var(--line-strong); } /* rows share ROW_H / GROUP_H / AXIS_H with the SVG (css.test.ts pins the numbers) */
 .tl-label-axis { height: 28px; }
 .tl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-3); font-size: var(--fs-sm); line-height: 28px; }
@@ -214,14 +246,46 @@
   .ideas-head h2, .timeline-view .tl-head h2 { font-size: 1.5rem; }
   .idea-status-chip, .idea-kind-chip, .idea-action, .idea-head, .ideas-head button, .tl-ranges button, .tl-zoom button, .tl-group select, .timeline-view .tl-card-actions .link { min-height: 2.75rem; }
   .timeline-view .tl-card-actions .link { display: inline-flex; align-items: center; padding: 0 var(--space-3); }
+  .tl-event .link, .tl-about .ui-pop-btn { display: inline-flex; align-items: center; min-height: 2.75rem; }
 }
 /* end pages look */
 
 /* team picker [lc76 3c]: the roster portrait beside presets and roles, plus a composition row; the existing settings.css team rules still lay out the form. */
-.team-preset { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); }
 .team-row-av { flex: none; display: inline-flex; align-items: center; }
 .team-row-av .r-av { width: 1.75rem; height: 1.75rem; object-fit: contain; }
-.team-preset .team-row-av .r-av, .team-compose-item .r-av { width: 1.5rem; height: 1.5rem; }
+.team-compose-item .r-av { width: 1.5rem; height: 1.5rem; }
 .team-compose { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .team-compose-item { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; padding: 0 var(--space-2) 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg); font-size: var(--fs-xs); font-weight: 600; }
 /* end team picker */
+/* Settings > Appearance > Your profile [lc91 C]: the owner's picture and name, and the crop step. `.owner-control button.x` ties the global button hover and comes later, so it wins. */
+.settings-section { scroll-margin-top: var(--space-4); } /* Edit profile scrolls here: the heading stays clear of the tabs */
+.owner-control { display: flex; flex-direction: column; gap: var(--space-2); border-radius: var(--radius-ctl); }
+.owner-control .bg-status:empty { position: absolute; min-height: 0; } /* no empty strip; the live region stays */
+.owner-control[data-over] { outline: 2px dashed var(--accent); outline-offset: var(--space-1); }
+.owner-card, .owner-crop { display: flex; align-items: flex-start; gap: var(--space-4); }
+.owner-fields, .owner-crop-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.owner-control button.owner-avatar { position: relative; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; }
+.owner-av.is-96 { width: 6rem; height: 6rem; }
+.owner-cam { position: absolute; right: 0; bottom: 0; display: flex; padding: var(--space-1); border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface); color: var(--fg); }
+.owner-control button.owner-avatar:hover:not(:disabled) .owner-cam { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.owner-name { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; max-width: 20rem; }
+.owner-name input { min-height: var(--tap); padding: 0 var(--space-2); font-size: max(1rem, var(--fs-md)); } /* 16 px: iOS does not zoom */
+.owner-control .bg-pick { border-radius: var(--radius-ctl); font-weight: 600; } /* the label looks like the button beside it */
+.owner-stage { position: relative; flex: none; width: min(16rem, 100%); aspect-ratio: 1; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); }
+.owner-stage::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--bg) 70%, transparent); pointer-events: none; } /* the round mask */
+.owner-stage:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; } /* the canvas's own ring would be clipped */
+.owner-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.owner-stage canvas:active { cursor: grabbing; }
+.owner-round { width: 4rem; height: 4rem; border-radius: 50%; }
+.owner-crop .bg-picture { display: grid; } /* one column: Save and Cancel get one width */
+.owner-zoom { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; align-self: stretch; }
+.owner-zoom input { min-height: var(--tap); padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+@media (max-width: 719px) {
+  .owner-card, .owner-crop { flex-direction: column; align-items: center; }
+  .owner-fields, .owner-crop-side { align-self: stretch; }
+  .owner-crop-side { align-items: center; }
+  .owner-name { max-width: none; }
+  .owner-fields .bg-picture { justify-content: center; }
+  .owner-crop .bg-picture { grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .owner-name input, .owner-zoom input, .owner-control .bg-pick, .owner-control .bg-remove { min-height: 2.75rem; }
+}

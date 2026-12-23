@@ -1,6 +1,8 @@
 // [lc74 T3] The drawer's Overview tab, from props only: a section without data is not drawn. Everything from herdr or an agent is a text node. It has no scroller of its own.
+import { Ago } from "../Ago.tsx";
 import { useState } from "preact/hooks";
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
+import type { ThreadSwitch } from "../../../src/shared/teamfeed.ts";
 import { ageLabel } from "../lastmessage.ts";
 import { Markdown } from "../Markdown.tsx";
 import { clipEnd } from "../md.ts";
@@ -13,7 +15,10 @@ import { drawerSections } from "./drawer.ts";
 import type { Handoff } from "./handoffmodel.ts";
 import { handoffSentence } from "./handoffsentence.ts";
 import { Icon } from "./Icon.tsx";
+import { switchRows } from "./modelfacts.ts";
 import { avatarUrl, personaFor } from "./personas.ts";
+import { ProgressBlock } from "./ProgressBlock.tsx";
+import { progressOf, progressView } from "./progressview.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 import type { CardTask } from "./taskview.ts";
@@ -28,13 +33,16 @@ export interface OverviewTabProps {
   task?: CardTask; msgs?: { from?: CardMsgLabel; to?: CardMsgLabel };
   /** the full text of the questions this agent waits on */
   asks?: readonly string[];
+  /** the recorded model switches, oldest first; `switchesPartial`: older history was not read */
+  switches?: readonly ThreadSwitch[];
+  switchesPartial?: true;
   terminalHref: string;
   detailsOpen?: boolean;
   /** switches the drawer to Conversation, where the latest messages are read; omitted = no link */
   onConversation?: () => void;
 }
 
-export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, terminalHref, detailsOpen = false, onConversation }: OverviewTabProps) {
+export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, switches, switchesPartial, terminalHref, detailsOpen = false, onConversation }: OverviewTabProps) {
   const v = drawerSections(card, queue, now, task);
   const line = cardLine(card, now, { leadName, brief: task?.src !== undefined, asks: card.state === "input" });
   const assigns = (queue?.state === "ok" ? queue.assignments : undefined) ?? [];
@@ -42,8 +50,9 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
   // a recorded assignment wins; else the lead's message title or the running queue task (drawer.ts)
   const kind = card.cs.line;
   const current = line.title !== undefined && (kind === "current" || kind === "next" || kind === "needs")
-    ? { head: line.label, title: line.title, sub: line.sub, src: undefined }
-    : v.none ? undefined : { head: v.hasTitle ? "Current task" : "Current assignment", title: v.assignment, sub: undefined, src: v.assignmentSrc };
+    ? { head: line.label, title: line.title, sub: line.sub, src: undefined, at: card.cs.task?.since }
+    : v.none ? undefined : { head: v.hasTitle ? "Current task" : "Current assignment", title: v.assignment, sub: undefined, src: v.assignmentSrc, at: undefined };
+  const progress = progressView(progressOf(assigns, card.role, card.cs.task?.task), now, card.state === "working");
   const name = (role: string): string => nameOf(cardOf(cards, role), role);
   // one row per peer, its newest handoff
   const collab: { other: string; h: Handoff }[] = [];
@@ -65,7 +74,7 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
       {line.note !== undefined && <p class="r-ov-status r-dim">{line.note}</p>}
       {asks !== undefined && asks.length > 0 && (
         <section>
-          <h3>Waiting for your answer</h3>
+          <h3>Needs your answer</h3>
           {asks.map((q, i) => <p key={i} class="r-ov-ask" dir="auto">{q}</p>)}
         </section>
       )}
@@ -75,8 +84,10 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
           <div class="r-task">
             <strong dir="auto">{current.title}</strong>
             {current.sub !== undefined && <small class="r-task-src" dir="auto">{current.sub}</small>}
+            {current.at !== undefined && <small class="r-task-src" data-testid="drawer-task-at">{`Assigned ${new Date(current.at).toLocaleString()}`}</small>}
             {current.src !== undefined && <small class="r-task-src" data-testid="drawer-task-src">{current.src}</small>}
             {line.more !== undefined && <small class="r-task-src">{line.more}</small>}
+            {progress !== undefined && <ProgressBlock progress={progress} leadName={leadName} testId="drawer-progress" />}
           </div>
         </section>
       )}
@@ -129,12 +140,23 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
                 <li key={`${a.task}:${a.at}`} class="r-ov-done">
                   <strong dir="auto">{a.title}</strong>
                   {a.doneSummary !== undefined && <span dir="auto">{a.doneSummary}</span>}
-                  <small>{[verdict, forWho, age].filter((s) => s !== undefined).join(" · ")}</small>
+                  <small>{[verdict, forWho].filter((s) => s !== undefined).join(" · ")}{age !== undefined && <>{(verdict ?? forWho) !== undefined && " · "}<Ago at={a.doneAt} text={age} /></>}</small>
                   {a.report !== undefined && <small dir="auto">{`Report: ${a.report}`}</small>}
                 </li>
               );
             })}
           </ul>
+        </section>
+      )}
+      {(switches !== undefined || switchesPartial === true) && (
+        <section data-testid="drawer-switches">
+          <h3>Model switches</h3>
+          {switches !== undefined && (
+            <ul class="r-ov-list">
+              {switchRows(switches, now).map((s, i) => <li key={i} class="r-ov-done"><span dir="auto">{s.text}</span><small>{[s.when, s.direction].filter((x) => x !== undefined && x !== "").join(" · ")}</small></li>)}
+            </ul>
+          )}
+          {switchesPartial === true && <p class="r-ov-status r-dim">Older history not read</p>}
         </section>
       )}
       <details class="r-dd" open={detailsOpen}>

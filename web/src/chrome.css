@@ -23,6 +23,19 @@
   .shell:has(> .r-pnav) .work { padding-bottom: calc(56px + env(safe-area-inset-bottom)); } /* the fixed bottom bar (room.css .r-pnav) sits below the page, never over it */
 }
 
+/* the phone's More sheet [lc85 §17.3] (MoreSheet.tsx, rendered only on a phone): a bottom sheet that borrows the sidebar's rows */
+.sidebar.more-sheet { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; max-height: 85dvh; overflow-y: auto; border-right: 0; border-top: 1px solid var(--line-strong); border-radius: var(--radius-hero) var(--radius-hero) 0 0; box-shadow: var(--shadow-2); padding: var(--space-3) max(var(--space-3), env(safe-area-inset-right)) calc(var(--space-3) + env(safe-area-inset-bottom)) max(var(--space-3), env(safe-area-inset-left)); }
+.more-sheet > * { flex: none; }
+.more-head { display: flex; align-items: center; gap: var(--space-2); }
+.more-head h2 { flex: 1; margin: 0; font-size: var(--fs-xl); }
+.more-btn { min-width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: none; }
+.more-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.more-tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1); min-height: 4.5rem; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); color: var(--fg); font-weight: 600; text-align: center; text-decoration: none; }
+.more-tile[aria-current="page"] { border-color: var(--accent); background: var(--accent-bg); color: var(--accent-fg); }
+.more-tile .side-bdg { position: absolute; top: var(--space-2); right: var(--space-2); margin: 0; }
+.more-wide { grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; min-height: 3.5rem; padding-inline: var(--space-4); }
+.more-wide > span { flex: 1; text-align: left; }
+
 /* dialogs: bottom sheet on phones, centred card from 700px */
 .backdrop { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center; background: var(--backdrop); }
 .dialog { width: 100%; max-width: 640px; max-height: 90dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-5); padding-bottom: calc(var(--space-5) + env(safe-area-inset-bottom)); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-hero) var(--radius-hero) 0 0; box-shadow: var(--shadow-2); }

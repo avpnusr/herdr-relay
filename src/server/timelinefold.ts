@@ -3,7 +3,7 @@
 // rules, constants in shared/timeline.ts). No fs, no clock, no I/O: strings and numbers in,
 // plain data out. Hostile input is refused, never thrown; no free text leaves except
 // TIMELINE_NAME_RE-validated names and raw model strings the SCANNER validates later.
-import { BUSY_GAP_MS, IDLE_GAP_MS, TIMELINE_NAME_RE, TIMELINE_MSG_ID_RE } from "../shared/timeline.ts";
+import { BUSY_GAP_MS, IDLE_GAP_MS, TIMELINE_NAME_RE, TIMELINE_MSG_ID_RE, TIMELINE_SPLIT_MAX, type TimelineSplit } from "../shared/timeline.ts";
 
 const LINE_MAX = 1024 * 1024; // a line over 1 MiB is hostile: refused before JSON.parse
 const FOLD_HARD = 10_000; // a hostile file must not grow the fold unbounded (B7.6)
@@ -13,7 +13,7 @@ const MODEL_MAX = 100; // the scanner validates against TEAM_MODEL_RE; here only
 export type Point =
   | { kind: "name"; name: string } // a session_info with a valid name, else no point
   | { kind: "user" | "tool"; ts: number }
-  | { kind: "assistant"; ts: number; stop: "toolUse" | "stop" | "aborted" | "error" | "other"; usd: number; model?: string }
+  | { kind: "assistant"; ts: number; stop: "toolUse" | "stop" | "aborted" | "error" | "other"; usd: number; model?: string; provider?: string }
   | { kind: "sent" | "recv"; ts: number; id: string };
 
 const parseTs = (v: unknown): number | undefined => {
@@ -70,7 +70,11 @@ export function classifyLine(line: string): Point | undefined {
       const usdRaw = cost === undefined ? undefined : cost.total;
       const usd = typeof usdRaw === "number" && Number.isFinite(usdRaw) && usdRaw >= 0 && usdRaw <= MONEY_MAX ? usdRaw : 0;
       const model = typeof mm.model === "string" && mm.model.length >= 1 && mm.model.length <= MODEL_MAX ? mm.model : undefined;
-      return model === undefined ? { kind: "assistant", ts, stop, usd } : { kind: "assistant", ts, stop, usd, model };
+      const provider = typeof mm.provider === "string" && mm.provider.length >= 1 && mm.provider.length <= MODEL_MAX ? mm.provider : undefined;
+      const point: Extract<Point, { kind: "assistant" }> = { kind: "assistant", ts, stop, usd };
+      if (model !== undefined) point.model = model;
+      if (provider !== undefined) point.provider = provider;
+      return point;
     }
     return undefined; // an unknown role is no point
   }
@@ -79,7 +83,7 @@ export function classifyLine(line: string): Point | undefined {
 
 // ---- the two-state machine ---------------------------------------------------------------------------
 
-export interface Period { s: number; e: number; n: number; usd: number; model?: string; delegated: boolean; cancelled: boolean }
+export interface Period { s: number; e: number; n: number; usd: number; model?: string; split?: TimelineSplit[]; delegated: boolean; cancelled: boolean }
 export interface Fold { periods: Period[]; open: Period | undefined; busy: boolean; lastTs: number; dropped: number }
 
 export const newFold = (): Fold => ({ periods: [], open: undefined, busy: false, lastTs: 0, dropped: 0 });
@@ -107,6 +111,7 @@ export function foldPoint(f: Fold, p: Point, forkTs?: number): void {
     open.n++; // ALL assistant entries count, toolUse ones too
     open.usd += p.usd;
     if (p.model !== undefined) open.model = p.model;
+    if (p.provider !== undefined && p.model !== undefined) open.split = addSplit(open.split, p.provider, p.model, p.usd);
     if (p.stop === "toolUse") {
       f.busy = true; // the model is working: the reply's own time is the gap after this point
     } else {
@@ -117,6 +122,18 @@ export function foldPoint(f: Fold, p: Point, forkTs?: number): void {
   // sent: neutral — it extends the period and changes nothing else
   f.lastTs = ts;
 }
+
+/** [lc89-s1] accumulate one recorded provider/model pair in first-seen order, bounded per bar. */
+function addSplit(list: TimelineSplit[] | undefined, provider: string, model: string, usd: number): TimelineSplit[] {
+  if (list === undefined) return [{ provider, model, usd }];
+  const hit = list.find((e) => e.provider === provider && e.model === model);
+  if (hit !== undefined) { hit.usd += usd; return list; }
+  if (list.length < TIMELINE_SPLIT_MAX) list.push({ provider, model, usd });
+  return list;
+}
+
+const cloneSplit = (s: TimelineSplit[] | undefined): TimelineSplit[] | undefined =>
+  s === undefined ? undefined : s.slice(0, TIMELINE_SPLIT_MAX).map((e) => ({ provider: e.provider, model: e.model, usd: e.usd }));
 
 export function allPeriods(f: Fold): Period[] {
   return f.open === undefined ? [...f.periods] : [...f.periods, f.open]; // periods are pushed in ascending order
@@ -161,13 +178,20 @@ export function mergePeriods(ps: Period[]): Period[] {
       cur.e = Math.max(cur.e, p.e);
       cur.n += p.n;
       cur.usd += p.usd;
+      if (p.split !== undefined) {
+        if (cur.split === undefined) cur.split = cloneSplit(p.split);
+        else for (const e of p.split) cur.split = addSplit(cur.split, e.provider, e.model, e.usd);
+      }
       if (endsLater) { // the later-ending one decides cancelled; the model only when it HAS one (B7.8)
         cur.cancelled = p.cancelled;
         if (p.model !== undefined) cur.model = p.model;
       }
       // delegated stays: cur started earlier
     } else {
-      out.push({ ...p });
+      const copy: Period = { ...p };
+      const split = cloneSplit(p.split);
+      if (split !== undefined) copy.split = split;
+      out.push(copy);
     }
   }
   return out;

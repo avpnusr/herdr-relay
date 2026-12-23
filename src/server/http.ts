@@ -28,6 +28,8 @@ import type { UsageService } from "./usage.ts"; // SPIKE usage meters
 import type { PushService } from "./pushservice.ts";
 import type { ViewRegistry } from "./views.ts";
 import type { TeamService } from "./team.ts";
+import type { ModelProbeService } from "./modelprobe.ts";
+import type { ModelLinkService } from "./modellink.ts";
 import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
 import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore } from "./ideasstore.ts";
@@ -51,6 +53,10 @@ export interface ServerDeps {
   push: PushService; // push notifications (push spec): logout-all is the revoke
   views: ViewRegistry; // what the owner is looking at (per connection, cleared in kill)
   team: TeamService; // the team start feature (start team spec)
+  /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
+  models?: Pick<ModelProbeService, "get">;
+  /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
+  modelLink?: ModelLinkService;
   ideas: IdeasStore; // the ideas store (ideas view spec): one per server
   backgrounds: BackgroundStore; // the background picture store (terminal backgrounds spec): one per server
   uploads: UploadStore; // the reply-picture store (attach picture spec): one per server
@@ -476,6 +482,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         push: deps.push,
         views: deps.views,
         team: deps.team,
+        ...(deps.models !== undefined ? { models: deps.models } : {}), // [lc90-t2] the models.list surface
+        ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
         ideas: deps.ideas,
         ideasLimiter,
         activity: deps.activity,

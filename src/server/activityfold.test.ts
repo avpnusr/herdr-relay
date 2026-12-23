@@ -123,3 +123,23 @@ test("since is set at the 4000 cap only when the oldest counted tick is newer th
   assert.equal(spreadItem.since, undefined, "oldest older than 23 h: no since");
   assert.equal(Object.hasOwn(spreadItem, "since"), false);
 });
+
+test("lc85-b7 last: newest names the newest tool call only when its verb differs from the summary's", () => {
+  const r = fold([
+    tool("read", NOW - 5 * 60_000), tool("read", NOW - 4 * 60_000), tool("read", NOW - 3 * 60_000),
+    tool("bash", NOW - 2 * 60_000),
+  ]);
+  assert.equal(r.last!.summary, "Read 3 times");
+  assert.equal(r.last!.newest, "Ran 1 command");
+  assert.equal(r.last!.at, NOW - 2 * 60_000);
+  const same = fold([tool("read", NOW - 120_000), tool("read", NOW - 60_000)]);
+  assert.equal(same.last!.summary, "Read 2 times");
+  assert.equal("newest" in same.last!, false, "same verb: newest omitted");
+  const long = "n".repeat(60);
+  const custom = fold([tool("read", NOW - 180_000), tool("read", NOW - 160_000), tool("read", NOW - 140_000), tool(long, NOW - 60_000)]);
+  assert.equal(custom.last!.summary, "Read 3 times");
+  assert.equal(custom.last!.newest, `Used ${"n".repeat(40)}`, "a Used name stays bounded at 40 chars");
+  const known = fold([tool("grep", NOW - 180_000), tool("grep", NOW - 160_000), tool("bash", NOW - 60_000)]);
+  assert.equal(known.last!.summary, "Searched 2 times");
+  assert.equal(known.last!.newest, "Ran 1 command");
+});

@@ -13,6 +13,8 @@ export interface LineCtx {
   leadName?: string;
   /** a lead message exists for this agent (the lc66 brief): shown as a small note when the agent has no recorded assignment */
   brief?: boolean;
+  /** the lead's last confirmed message to this agent, as a short line: the card quotes it when there is no recorded assignment [lc85] */
+  quote?: string;
   /** the lead waits for the owner's answer (card state `input`, fx9): that is the whole line, never "Available for assignments" */
   asks?: boolean;
   /** this card is the team lead's [lc76 L3] */
@@ -26,7 +28,7 @@ const join = (...p: Array<string | undefined>): string | undefined => { const s 
 export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: LineCtx = {}): CardLineView {
   const cs = card.cs;
   if (cs === null || typeof cs !== "object") return { label: "", tone: "quiet" };
-  if (ctx.asks === true) return { label: "Waiting for your answer", tone: "attn" };
+  if (ctx.asks === true) return { label: "Needs your answer", tone: "attn" };
   const lead = ctx.leadName ?? "the lead";
   const t = cs.task;
   const out: CardLineView = { label: "", tone: TONE[cs.variant] ?? "quiet" };
@@ -35,7 +37,7 @@ export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: L
   switch (cs.line) {
     case "current":
       if (t === undefined) return { ...out, ...unavailable(cs, ctx, lead) };
-      Object.assign(out, { label: cs.variant === "finished" && t.leadSelf !== true ? "Last task" : "Current task", title: t.title, ...(assigned !== undefined ? { sub: assigned } : {}) });
+      Object.assign(out, { label: `${cs.variant === "finished" && t.leadSelf !== true ? "Last" : "Current"} ${t.kind === "review" ? "review" : "task"}`, title: t.title, ...(assigned !== undefined ? { sub: assigned } : {}) });
       break;
     case "last": {
       if (t === undefined) return { ...out, ...unavailable(cs, ctx, lead) };
@@ -70,9 +72,9 @@ export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: L
   return out;
 }
 
-/** No recorded assignment: a working agent says only that (the lead: that it leads), anybody else nothing [lc76 L3]; a lead message (the lc66 brief) is only a small note, never a task. */
+/** No recorded assignment: a working agent says only that (the lead: that it leads), anybody else nothing [lc76 L3]; a lead message (the lc66 brief) is only a quote or a small note, never a task. */
 function unavailable(cs: Truth, ctx: LineCtx, lead: string): Pick<CardLineView, "label" | "note"> {
-  return { label: cs.variant !== "working" ? "" : ctx.isLead === true ? "Leading the team" : "Working", ...(ctx.brief === true ? { note: `Brief from ${lead} (not a recorded assignment)` } : {}) };
+  return { label: cs.variant !== "working" ? "" : ctx.isLead === true ? "Leading the team" : "Working", ...(ctx.quote !== undefined ? { note: `Last message from ${lead}: “\u2068${ctx.quote}\u2069”` } : ctx.brief === true ? { note: `Brief from ${lead} (not a recorded assignment)` } : {}) };
 }
 
 /** The one footer line of a roster tile: a pause replaces the activity; a time is never made up (`activity` is the feed's item, `at` 24 h only) [lc76]. */

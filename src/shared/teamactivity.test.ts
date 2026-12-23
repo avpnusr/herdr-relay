@@ -47,3 +47,11 @@ test("activityFrame builds closed key-by-key literals", () => {
   const sameExtra = activityFrame("s1", { same: true, version: "v", items } as never);
   assert.deepEqual(sameExtra, { t: "team.activity", session: "s1", same: true, version: "v" });
 });
+
+test("lc85-b7 isActivityItem: last.newest is optional and must be a string like summary", () => {
+  assert.equal(isActivityItem({ ...valid(), last: { at: 1700, summary: "Read 3 times", newest: "Ran 1 command" } }), true);
+  for (const bad of [5, null, true, [], {}]) {
+    assert.equal(isActivityItem({ ...valid(), last: { at: 1700, summary: "x", newest: bad } }), false, `newest ${JSON.stringify(bad)}`);
+  }
+  assert.equal(isActivityItem({ ...valid(), last: { at: 1700, summary: "x", newest: "", extra: 1 } }), false, "extra key still refused");
+});

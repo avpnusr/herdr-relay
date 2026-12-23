@@ -802,8 +802,9 @@ test("[lc40] T6 (a): team + container happy: progress to done, begin team: roles
   assert.equal(rt.rec.beginCalls[0]!.cwd, proj, "the project dir reaches begin");
   assert.equal(rt.rec.beginCalls[0]!.team, 3, "begin gets team: roles.length + 1");
   assert.equal(rt.rec.beginCalls[0]!.name, "webui-test-1");
-  const startCall = g.teamFake!.calls.find((c) => c[0] === "start")![1] as { runner?: unknown };
+  const startCall = g.teamFake!.calls.find((c) => c[0] === "start")![1] as { runner?: unknown; leadPane?: unknown };
   assert.ok(startCall.runner !== undefined, "start got a runner");
+  assert.equal(startCall.leadPane, undefined, "[lc90-t13] a container team start gets no leadPane");
   assert.deepEqual(rt.rec.execTeamCalls, [{ name: "webui-test-1", roles: ["explorer", "backend"], deadlineMs: 55_000 }], "the runner reached execTeam with the roles and the deadline");
   assert.deepEqual(g.progress.at(-1)!.team, { started: 2, failed: [] }, "done.team");
   const line = g.auditLines.find((l) => l.event === "team_start")!;

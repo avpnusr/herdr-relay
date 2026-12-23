@@ -2,8 +2,8 @@
 import type { Card } from "./roomview.ts";
 
 export type Group = "needs" | "working" | "waiting" | "finished" | "idle";
-export const NOW_GROUPS = ["needs", "working", "waiting"] as const;
-export const REST_GROUPS = ["finished", "idle"] as const;
+export const NOW_GROUPS = ["working"] as const;
+export const REST_GROUPS = ["needs", "waiting", "finished", "idle"] as const;
 export type FilterKey = "all" | "working" | "needs" | "waiting" | "finished" | "idle";
 
 const GROUPS: readonly Group[] = ["needs", "working", "waiting", "finished", "idle"];
@@ -21,16 +21,15 @@ export function groupsOf(cards: readonly Card[]): Record<Group, Card[]> {
   return out;
 }
 
-/** Expanded "Working now" cards in group order (needs, working, waiting). */
+/** Expanded "Working now" cards: the working agents only [lc90]; what needs the owner is the banner's. */
 export function nowCards(cards: readonly Card[]): Card[] {
-  const g = groupsOf(cards);
-  return [...g.needs, ...g.working, ...g.waiting];
+  return groupsOf(cards).working;
 }
 
-/** Compact "rest" cards in group order (finished, idle). */
+/** Roster tiles in group order (needs, waiting, finished, idle). */
 export function restCards(cards: readonly Card[]): Card[] {
   const g = groupsOf(cards);
-  return [...g.finished, ...g.idle];
+  return REST_GROUPS.flatMap((k) => g[k]);
 }
 
 /** Counts per filter key; all = cards.length = sum of the five buckets (unknown bucket counts as idle). */
@@ -63,7 +62,8 @@ export function visibleFilters(counts: Record<FilterKey, number>): FilterKey[] {
   return base;
 }
 
-/** Active when any expanded (needs/working/waiting) card exists; calm otherwise. */
+/** Active when any card needs, works or waits; calm otherwise. */
 export function mode(cards: readonly Card[]): "active" | "calm" {
-  return nowCards(cards).length > 0 ? "active" : "calm";
+  const g = groupsOf(cards);
+  return g.needs.length + g.working.length + g.waiting.length > 0 ? "active" : "calm";
 }

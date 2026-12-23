@@ -138,6 +138,13 @@ async function openQueue(fx: Fixture, size = { width: 1100, height: 900 }): Prom
   return { page: p.page, context: p.context };
 }
 const workerBlock = (page: Page) => page.getByTestId("room-queue-worker-backend");
+/** The per-worker block: it sits in the "Automatic queue, by worker" disclosure under the readable rows [lc85]; open it and wait for the block. */
+async function showWorker(page: Page): Promise<void> {
+  const blocks = page.getByTestId("room-queue-workers");
+  await blocks.waitFor({ timeout: 30_000 });
+  if ((await blocks.getAttribute("open")) === null) await blocks.locator("summary").click();
+  await workerBlock(page).waitFor({ timeout: 30_000 });
+}
 
 // ---- the cases --------------------------------------------------------------------------------------------------------------
 
@@ -145,20 +152,28 @@ test("queue (a): the room's queue shows the running brief, the two queued ones a
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN); // a start BEFORE the send: no relaunch warning
   const { page } = await openQueue(f);
-  await workerBlock(page).waitFor({ timeout: 30_000 });
+  await showWorker(page);
   const text = await workerBlock(page).innerText();
   assert.match(text, /sent \d+ min ago/, `the running brief: ${text}`);
   assert.equal(/waiting for done/.test(text), false, "the age line does not repeat the status");
-  assert.match(text, /Kit Backend developer/, `the head shows the persona name and the role: ${text}`);
+  assert.match(text, /Kit\s+Backend developer/, `the head shows the persona name and the role: ${text}`);
   assert.match(text, /run-one/, `the running brief: ${text}`);
   assert.match(text, /run-two/, `the queued briefs: ${text}`);
   assert.match(text, /run-three/, `the queued briefs: ${text}`);
   assert.match(text, /added \d+ min ago/, `the age of a queued brief: ${text}`);
   assert.match(text, /finished 1/, `the finished count: ${text}`);
+  // the readable rows above the blocks [lc85]: every brief is a row; the queued ones wait
+  for (const task of ["run-one", "run-two", "run-three"]) assert.equal(await page.getByTestId(`work-row-backend-${task}`).count(), 1, `a readable row for ${task}`);
+  const waiting = await page.getByTestId("work-group-waiting").innerText();
+  assert.match(waiting, /run-two/, `a queued brief waits: ${waiting}`);
+  assert.match(waiting, /run-three/, `a queued brief waits: ${waiting}`);
+  assert.match(waiting, /queued \d+ min ago/, `with its age: ${waiting}`);
   const meta = (await workerBlock(page).locator(".r-q-meta").innerText()).trim();
-  assert.match(meta, /^(?:Needs you|Needs input|Unknown|Working|Waiting|Finished|Paused|Idle)$/, `the meta is one status word from the card: ${meta}`);
+  assert.match(meta, /^(?:Needs you|Needs your answer|Unknown|Working|Waiting|Finished|Paused|Idle)$/, `the meta is one status word from the card: ${meta}`);
   assert.equal(/\bagent\b/.test(meta), false, "the pane is ok so its text is omitted");
-  assert.equal(await page.locator('[data-testid="room-queue"] h2').count(), 0, "no second queue heading");
+  const headings = await page.locator('[data-testid="room-queue"] h2').allInnerTexts();
+  assert.equal(headings.some((t) => /queue/i.test(t)), false, `no second queue heading: ${JSON.stringify(headings)}`);
+  assert.equal(await page.locator('[data-testid="room-queue"] h2').count(), await page.locator('[data-testid^="work-group-"] > h2').count(), "the only headings are the work groups'");
   assert.equal(await workerBlock(page).locator(".r-q-list li").count(), 2, "two queued briefs");
   assert.equal(await page.getByTestId("room-queue-relaunched-backend").count(), 0, "no relaunch warning");
 
@@ -169,8 +184,8 @@ test("queue (a): the room's queue shows the running brief, the two queued ones a
   await entry.click();
   await waitUntil("the queue route of the room", async () => (await page.evaluate(() => location.hash)) === `#/s/${encodeURIComponent(f.name)}/room/queue`, 15_000);
   await page.getByTestId("room-queue").waitFor({ timeout: 20_000 });
-  await page.getByTestId("room-queue-worker-backend").waitFor({ timeout: 20_000 });
-  assert.match(await page.getByTestId("room-queue-worker-backend").innerText(), /run-one/, "the room's queue shows the same running brief");
+  await showWorker(page);
+  assert.match(await workerBlock(page).innerText(), /run-one/, "the room's queue shows the same running brief");
 });
 
 test("queue (b): a worker started after the brief was sent shows the relaunch warning in the room's queue; started earlier it does not", async () => {
@@ -191,7 +206,7 @@ test("queue (c): a done appended to the log shows up in the room's queue without
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
-  await workerBlock(page).waitFor({ timeout: 30_000 });
+  await showWorker(page);
   assert.match(await workerBlock(page).innerText(), /sent \d+ min ago/, "the brief is marked as sent");
   const r = appendQueue(queueDir(), f.name, { t: "done", task: "run-one", worker: "backend", by: "worker", ts: Date.now() });
   assert.equal(r, "ok", "the done line was written");
@@ -227,10 +242,10 @@ test("queue (e): a hostile task id and a garbage line are skipped: the room's qu
   const sentAt = plantLog(f, hostile + "this is not json\n");
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
-  await workerBlock(page).waitFor({ timeout: 30_000 });
+  await showWorker(page);
   const notes = await page.locator(".r-q-note").allInnerTexts();
   assert.ok(notes.some((n) => /2 unreadable line\(s\) in the queue log were skipped/.test(n)), `the skipped note: ${JSON.stringify(notes)}`);
-  assert.equal(await page.locator('[data-testid="room-queue"] b').count(), 0, "no element from the log");
+  assert.equal(await page.locator('[data-testid="room-queue"] .r-work-list b, [data-testid="room-queue"] .r-q-workers b').count(), 0, "no element from the log");
   assert.equal((await page.getByTestId("room-queue").innerText()).includes("<b>x</b>"), false, "the hostile task is not shown");
 });
 
@@ -242,24 +257,23 @@ test("queue (f): a 390 px phone: the room's queue does not overflow and More tak
   p.page.setDefaultTimeout(20_000);
   await p.page.goto(`${h.url}/#/s/${encodeURIComponent(f.name)}/queue`);
   await p.page.getByTestId("room-queue").waitFor({ timeout: 30_000 });
-  await workerBlock(p.page).waitFor({ timeout: 30_000 });
+  await showWorker(p.page);
   const m = await p.page.evaluate(() => {
     const el = document.querySelector<HTMLElement>('[data-testid="room-queue"]')!;
     return { doc: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }, page: { sw: el.scrollWidth, cw: el.clientWidth } };
   });
   assert.ok(m.doc.sw <= m.doc.cw, `the document overflows: ${JSON.stringify(m)}`);
   assert.ok(m.page.sw <= m.page.cw, `the queue page overflows: ${JSON.stringify(m)}`);
-  // [lc67 C1-T6] the queue left the bottom bar: the bar has Team, Chat, Ideas and More; the queue is in the drawer
+  // [lc67 C1-T6] the queue left the bottom bar: the bar has Team, Chat, Ideas and More; the queue is in the More sheet
   for (const id of ["room-pnav-team", "room-pnav-chat", "room-pnav-ideas"]) {
     const item = p.page.getByTestId(id);
     await item.waitFor({ timeout: 20_000 });
     assert.ok(await item.isVisible(), `${id} is on the bottom bar of a phone`);
   }
   assert.equal(await p.page.getByTestId("room-pnav-queue").count(), 0, "the queue is not in the bottom bar any more");
-  // More opens the drawer, and the drawer has the queue
+  // More opens the sheet, and the sheet has the queue [lc85]
   await p.page.getByTestId("drawer-toggle").click();
-  await waitUntil("the sidebar to be open", async () => await p.page.getByTestId("sidebar").evaluate((el) => el.classList.contains("open")), 15_000);
-  await p.page.getByTestId("nav-queue").click();
+  await p.page.getByTestId("more-queue").click();
   await waitUntil("the queue route of the room", async () => (await p.page.evaluate(() => location.hash)) === `#/s/${encodeURIComponent(f.name)}/room/queue`, 15_000);
   await p.page.getByTestId("room-queue").waitFor({ timeout: 20_000 });
 });
@@ -268,9 +282,65 @@ test("queue (g): the room's queue shows no path, no file name and no terminal id
   const sentAt = plantLog(f);
   writeState(f, sentAt - MIN);
   const { page } = await openQueue(f);
-  await workerBlock(page).waitFor({ timeout: 30_000 });
+  await showWorker(page);
   const text = await page.getByTestId("room-queue").innerText();
   for (const s of ["/home", ".jsonl", ".herdr-team", "state.json", f.proj, "term_", f.terminal]) {
     assert.equal(text.includes(s), false, `the page shows "${s}": ${text}`);
   }
+});
+
+test("queue (h): mission groups and the Reports list show recorded missions and file names only", async () => {
+  const now = Date.now();
+  const old = now - 30 * MIN;
+  const assign = (hex: string, task: string, title: string, ts: number, mission: string, kind: "task" | "review" = "task"): string =>
+    JSON.stringify({ t: "assign", id: hex, task, worker: "backend", from: "lead", by: "lead", kind, title, mission, dir: f.proj, ts }) + "\n";
+  const sent = (hex: string, ts: number): string => JSON.stringify({ t: "sent", id: hex, ts }) + "\n";
+  const done = (task: string, ts: number, summary: string, extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({ t: "done", task, worker: "backend", by: "worker", ts, summary, ...extra }) + "\n";
+  const extra = [
+    assign("bbbb0001", "m-one", "Build the checkout", old, "Checkout launch"),
+    sent("bbbb0001", old + MIN),
+    done("m-one", old + 2 * MIN, "Checkout is built", { report: "m-one-report.md" }),
+    assign("bbbb0002", "m-two", "Review the checkout", old + 3 * MIN, "Checkout launch", "review"),
+    sent("bbbb0002", old + 4 * MIN),
+    done("m-two", old + 5 * MIN, "Looks good", { verdict: "approved", report: "m-two-report.md" }),
+    assign("bbbb0003", "m-three", "Write the notes", old + 6 * MIN, "Docs refresh"),
+    sent("bbbb0003", old + 7 * MIN),
+    done("m-three", old + 8 * MIN, "Notes are written"),
+  ].join("");
+  const sentAt = plantLog(f, extra);
+  writeState(f, sentAt - MIN);
+  const { page } = await openQueue(f);
+  const missions = page.getByTestId("work-mission");
+  await waitUntil("two mission groups", async () => (await missions.count()) === 2, 20_000);
+  const checkout = missions.filter({ hasText: "Checkout launch" });
+  const docs = missions.filter({ hasText: "Docs refresh" });
+  assert.equal(await checkout.count(), 1, "one group per exact mission label");
+  assert.equal(await docs.count(), 1, "one group per exact mission label");
+  assert.equal(await checkout.getAttribute("open"), null, "a mission group starts closed");
+  assert.match(await checkout.locator("summary").innerText(), /2 recorded assignments done/, "the mission counts its done assignments, never a percent");
+  assert.match(await docs.locator("summary").innerText(), /1 recorded assignment done/, "singular for one");
+  await checkout.locator("summary").click();
+  assert.match(await checkout.innerText(), /Build the checkout/, "the opened mission lists its finished task");
+  assert.match(await checkout.innerText(), /Review the checkout/, "both done assignments of the mission are listed");
+
+  const reportsBtn = page.getByTestId("queue-filter-reports");
+  assert.match((await reportsBtn.innerText()).trim(), /^Reports\s+2$/, "the Reports toggle counts the recorded reports");
+  await reportsBtn.click();
+  await waitUntil("the reports list", async () => (await page.getByTestId("queue-reports").count()) === 1, 10_000);
+  assert.equal(await reportsBtn.getAttribute("aria-pressed"), "true", "Reports is the active view");
+  const reports = page.getByTestId("queue-reports");
+  assert.match(await reports.innerText(), /File names only: open them on the server\./, "the list says it shows names only");
+  const rows = reports.locator('[data-testid^="report-row-"]');
+  await waitUntil("two report rows", async () => (await rows.count()) === 2, 10_000);
+  const texts = (await rows.allInnerTexts()).map((t) => t.replace(/\s+/g, " "));
+  assert.match(texts[0]!, /Review the checkout/, "newest finished report first");
+  assert.match(texts[0]!, /Kit · Approved/, "the reviewer's verdict is shown");
+  assert.match(texts[0]!, /m-two-report\.md/, "the report file name is shown");
+  assert.match(texts[1]!, /Build the checkout/, "the older report follows");
+  assert.match(texts[1]!, /m-one-report\.md/, "the older report file name is shown");
+  assert.equal((await reports.innerText()).includes("Checkout is built"), false, "no report content is shown");
+  await page.getByTestId("queue-filter-work").click();
+  await waitUntil("the work view again", async () => (await page.getByTestId("queue-reports").count()) === 0, 10_000);
+  assert.equal(await page.getByTestId("queue-filter-work").getAttribute("aria-pressed"), "true", "Work is the active view again");
 });

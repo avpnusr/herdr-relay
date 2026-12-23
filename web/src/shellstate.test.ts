@@ -230,7 +230,7 @@ test("[lc76-p3] the Shell points the navigation (sidebar, My team, Terminals, ph
   const side = read("./Sidebar.tsx");
   assert.match(shell, /navSession\(sel\.session, lastShown\.current, list, orderKnown \? order : undefined\)/);
   assert.match(shell, /const tree = navName !== undefined \? all\.get\(navName\) : undefined;/);
-  assert.match(shell, /<Sidebar[\s\S]*?navSession=\{navName\}/);
+  assert.match(shell, /navSession: navName,[\s\S]*?<Sidebar \{\.\.\.side\}/);
   assert.match(side, /const session = p\.navSession;/);
   assert.match(side, /navInputOf\(\{ sessions: p\.sessions, sel: \{ \.\.\.p\.sel, session \}/);
   assert.match(side, /selected=\{p\.sel\.session\}/, "no session row is marked current for a remembered session");

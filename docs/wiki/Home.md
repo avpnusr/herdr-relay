@@ -2,7 +2,7 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when an agent needs you.
 
-![The Team room, the home of a session: the request that needs you with its quick replies, the Team summary, and a card per agent with its face and state, between the sidebar and the Live collaboration panel](../screenshots/team-room-desktop.png)
+![The Team room, the home of a session: the request that needs you with its quick replies and reply field, the Team summary, the Working now cards and the Team roster tiles with faces and states, between the sidebar and the Live collaboration panel](../screenshots/team-room-desktop.png)
 
 The app has one design, in light, dark and high contrast.
 
@@ -15,7 +15,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 
 A session opens on its [Team room](Team-room.md): a summary of how the team is doing, the request that needs you at the top, and a card per agent with its face, the logo of its model provider and its state (`working`, `blocked`, `done` or `idle`). Under **Terminals** you see every tab and every pane. You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
 
-The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, settings and ideas) and the usage rings. The sidebar lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
+The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, assignments, reports, bookmarks, settings tabs and ideas) and the usage rings. The sidebar lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
 
 ## The three promises
 
@@ -55,7 +55,7 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 **Stay informed**
 
 - [Usage and quota](Usage-and-quota.md): the Claude, Ollama, Radius and OpenAI meters, the **Usage & budget** page, the quota guard, usage alerts.
-- [Diagnostics](Diagnostics.md): the Diagnostics tab - one verdict with reasons, the real machine numbers, and the four versions.
+- [Diagnostics](Diagnostics.md): the System health tab - one verdict with reasons, the real machine numbers, and the four versions.
 - [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the activity log and the icon badge.
 - [Activity (work timeline)](Work-timeline.md): who of your agents worked when, the handoffs between them and the alerts, on one chart.
 - [Spend limits](Spend-limits.md): a monthly budget per herdr session; at the limit its agents pause and you get a push alert, until you continue.

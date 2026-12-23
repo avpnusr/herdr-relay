@@ -2,12 +2,13 @@
 // and mounting a composer resets a finished `sent` state. One timer; it is cleared when a newer toast replaces it and on unmount.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { composerState } from "../composer.ts";
+import { appliedToast, modelApplied } from "../modelswitch.ts";
 import { useSignal } from "../useSignal.ts";
 import { toastText, type Card } from "./roomview.ts";
 
 export const TOAST_MS = 4000;
 
-export function RoomToast({ session, cards }: { session: string; cards: Card[] }) {
+export function RoomToast({ session, cards, openPane }: { session: string; cards: Card[]; openPane?: string }) {
   const state = useSignal(composerState);
   const first = useRef(state); // a `sent` that was already there when the page opened is old news
   const cardsRef = useRef(cards);
@@ -21,6 +22,16 @@ export function RoomToast({ session, cards }: { session: string; cards: Card[] }
     const t = setTimeout(() => setText(undefined), TOAST_MS);
     return () => clearTimeout(t);
   }, [state]);
+  const applied = useSignal(modelApplied); // [lc90-t9] a model change the agent confirmed, possibly after its drawer was closed
+  const firstApplied = useRef(applied);
+  useEffect(() => {
+    if (applied === undefined || applied === firstApplied.current || applied.session !== session) return;
+    const said = appliedToast(applied, cardsRef.current.find((c) => c.paneId === applied.pane)?.label ?? "The agent", openPane);
+    if (said === undefined) return;
+    setText(said);
+    const t = setTimeout(() => setText(undefined), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [applied]);
   useEffect(() => setText(undefined), [session]);
   return text === undefined ? null : <div class="r-toast" role="status" data-testid="room-toast">{text}</div>;
 }

@@ -326,7 +326,7 @@ test("backgrounds (a): a picked PNG becomes a stripped JPEG in the store and sho
   await a.page.goto(tabUrl(h, t, t.tab));
   await a.page.locator(".main .term-wrap").first().waitFor();
   await openSettings(a.page);
-  await a.page.locator('input[type=file]').setInputFiles({ name: "x.png", mimeType: "image/png", buffer: png(2400, 1200) });
+  await a.page.getByTestId("bg-file").setInputFiles({ name: "x.png", mimeType: "image/png", buffer: png(2400, 1200) });
 
   await a.page.locator('.main[data-bg="image"]').waitFor({ timeout: 40_000 });
 
@@ -539,7 +539,7 @@ test("backgrounds (h): a file the browser cannot read shows the fixed text and s
   await p.page.goto(tabUrl(h, t, t.tab));
   await p.page.locator(".main .term-wrap").first().waitFor();
   await openSettings(p.page);
-  await p.page.locator('input[type=file]').setInputFiles({ name: "x.heic", mimeType: "image/heic", buffer: Buffer.from("not an image at all") });
+  await p.page.getByTestId("bg-file").setInputFiles({ name: "x.heic", mimeType: "image/heic", buffer: Buffer.from("not an image at all") });
   await waitUntil("the error text", async () => (await bgStatus(p.page).innerText()).includes("cannot read"), 20_000);
   assert.match(await bgStatus(p.page).innerText(), /cannot read that picture/i);
   const puts = p.log.sent.filter((m) => m.t === "settings.put" && m.key === "backgrounds");
@@ -554,7 +554,7 @@ test("backgrounds (i): with the socket down the picture is uploaded but the choi
   await o.page.getByTestId("settings-open").click();
   await panel(o.page).waitFor({ state: "visible" });
   await o.page.locator('[data-section="background"]').scrollIntoViewIfNeeded();
-  await o.page.locator('input[type=file]').setInputFiles({ name: "x.png", mimeType: "image/png", buffer: png(800, 600) });
+  await o.page.getByTestId("bg-file").setInputFiles({ name: "x.png", mimeType: "image/png", buffer: png(800, 600) });
   await waitUntil("the status line", async () => (await bgStatus(o.page).innerText()).includes("Not connected."), 30_000);
   assert.match(await bgStatus(o.page).innerText(), /Not connected\./);
 

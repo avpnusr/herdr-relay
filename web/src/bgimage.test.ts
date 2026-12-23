@@ -68,10 +68,10 @@ test("every BgError has a fixed owner-facing text", () => {
 });
 
 // --- prepareImage with stubbed browser globals ---
-interface Rig { calls: unknown[][]; closes: number; draws: number[][]; canvas: { width: number; height: number } }
+interface Rig { calls: unknown[][]; closes: number; draws: number[][]; args: number[][]; canvas: { width: number; height: number } }
 /** createImageBitmap answers come from `answers` in order; `blobs` are what toBlob gives per quality step; `drawThrows` makes drawImage throw. */
 function rig(answers: Array<"ok" | Error>, blobs: Array<Blob | null>, drawThrows = false): Rig {
-  const r: Rig = { calls: [], closes: 0, draws: [], canvas: { width: 0, height: 0 } };
+  const r: Rig = { calls: [], closes: 0, draws: [], args: [], canvas: { width: 0, height: 0 } };
   const g = globalThis as Record<string, unknown>;
   let n = 0;
   g.createImageBitmap = async (...args: unknown[]) => {
@@ -82,7 +82,7 @@ function rig(answers: Array<"ok" | Error>, blobs: Array<Blob | null>, drawThrows
   };
   let b = 0;
   const canvas = Object.assign(r.canvas, {
-    getContext: () => ({ fillStyle: "", fillRect() {}, drawImage: (_i: unknown, _x: number, _y: number, w: number, h: number) => { if (drawThrows) throw new Error("draw"); r.draws.push([w, h]); } }),
+    getContext: () => ({ fillStyle: "", fillRect() {}, drawImage: (_i: unknown, ...a: number[]) => { if (drawThrows) throw new Error("draw"); r.args.push(a); r.draws.push(a.slice(-2)); } }),
     toBlob: (cb: (x: Blob | null) => void) => cb(blobs[b++] ?? null),
   });
   g.document = { createElement: () => canvas, documentElement: {} };
@@ -133,4 +133,24 @@ test("prepareImage: a null blob (the engine failed to encode) is cannot_read; a 
 
 test("the upload-failed text says a few minutes (the 409 and 429 refusals last that long)", () => {
   assert.match(BG_ERROR_TEXT.upload_failed, /few minutes/);
+});
+
+test("prepareImage square [lc90 t7]: a centre crop to 512 px, never upscaled, within the given byte limit", async () => {
+  const opts = { square: true, edge: 512, maxBytes: 100 };
+  const fits = new Blob([new Uint8Array(100)]);
+  let r = rig(["ok"], [new Blob([new Uint8Array(101)]), fits]);
+  assert.equal(await prepareImage(picked, opts), fits);
+  assert.deepEqual(r.args, [[500, 0, 3000, 3000, 0, 0, 512, 512]]);
+  r = rig(["ok"], [fits]);
+  (globalThis as Record<string, unknown>).createImageBitmap = async () => ({ width: 200, height: 300, close() {} });
+  await prepareImage(picked, opts);
+  assert.deepEqual(r.args, [[0, 50, 200, 200, 0, 0, 200, 200]]);
+});
+
+test("prepareImage refuses SVG by type and by name before decoding [lc90 t7]", async () => {
+  for (const f of [new File(["<svg/>"], "a.png", { type: "image/svg+xml" }), new File(["<svg/>"], "A.SVG"), new File(["x"], "a.svgz", { type: "image/png" })]) {
+    const r = rig(["ok"], []);
+    assert.equal(await prepareImage(f), "cannot_read", f.name);
+    assert.equal(r.calls.length, 0, f.name);
+  }
 });

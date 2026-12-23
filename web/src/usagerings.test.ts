@@ -73,7 +73,7 @@ test("popover detail: every window with used, left, reset and pace; the near-lim
 });
 
 test("switching line: what the quota guard setting says, nothing while off or not loaded", () => {
-  assert.equal(switchingLine({ guard: { on: true, percent: 90 }, failover: "return" }, NOW), "Switches at 90 percent, switches back when the quota resets");
+  assert.equal(switchingLine({ guard: { on: true, percent: 90 }, failover: "return" }, NOW), "Claude agents pause at 90 % (7 day: 99 %). When a quota is used up: Switch back when the quota resets");
   assert.equal(switchingLine({ guard: { on: false, percent: 90 }, failover: "return" }, NOW), undefined);
   assert.equal(switchingLine(undefined, NOW), undefined);
 });

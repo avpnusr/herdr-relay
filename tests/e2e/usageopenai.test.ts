@@ -53,6 +53,8 @@ test("usage openai (b): the Usage page has an OpenAI card with the 5-hour and th
   const labels = (await card.locator(".usage-row-head > span:first-child").allTextContents()).map((t) => t.trim());
   assert.deepEqual(labels, ["5-hour", "Week"], "the card has the 5-hour and the week row");
   assert.equal(await card.locator(".usage-tick").count(), 2, "both windows have a tick (their length is known)");
+  assert.doesNotMatch(await card.innerText(), /tick = time elapsed in the window/, "the tick help is folded in Details [lc85 D5]");
+  await card.locator("details summary").click();
   assert.match(await card.innerText(), /tick = time elapsed in the window/, "the card explains the tick");
   assert.match(await card.innerText(), /plan: plus/, "the card names the plan");
   await assertMark(card); // the OpenAI mark

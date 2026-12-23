@@ -233,6 +233,8 @@ test("markdown (6): a long code line scrolls INSIDE the block: the row stays ins
   for (const size of [{ width: 1400, height: 900 }, { width: 390, height: 844 }]) {
     const { page, problems, log } = await open(size);
     await page.goto(messagesUrl(s));
+    await page.getByTestId("room-messages-view").waitFor({ state: "visible", timeout: 30_000 });
+    if (size.width < 600) await page.getByTestId("msg-filter-all").click(); // a phone starts on the agent list [lc85 D4]
     await page.getByTestId("room-messages").waitFor({ state: "visible", timeout: 30_000 });
     const row = page.locator('[data-testid^="msg-row-"]').first();
     await row.waitFor({ state: "visible", timeout: 30_000 });

@@ -2,7 +2,10 @@
 // Names come from the cards by the room's role rule (collabview.cardOf); a role without exactly one card is shown as its (sanitized, clamped) text.
 import { sanitizeLabel } from "../../../src/shared/text.ts";
 import { ageText } from "../age.ts";
-import { cardOf, stuckLabel, stuckOf } from "./collabview.ts";
+import { fmtWhen } from "../timelinefeed.ts";
+import { iso } from "./away.ts";
+import { cardOf, changesAsked, stuckLabel, stuckOf } from "./collabview.ts";
+import type { Step } from "./lifecycle.ts";
 import { handoffLabel, handoffSentence } from "./handoffsentence.ts";
 import type { Handoff, HandoffState } from "./handoffmodel.ts";
 import type { IconName } from "./icons.ts";
@@ -26,6 +29,9 @@ export interface RowView {
   b: Persona;
   open?: Card;
   stuck: boolean;
+  /** changes were requested: not a finished state [lc85 d1] */ changes?: true;
+  /** one line per recorded step, only when there is more than one; `older` = the answer holds only the newest finished tasks */ history?: string[];
+  older?: true;
 }
 
 export const nameOf = (c: Card | undefined, role: string): string => {
@@ -38,6 +44,11 @@ const whenOf = (at: number, now: number): string => {
   return age === "now" ? "just now" : `${age} ago`;
 };
 
+const STEP: Readonly<Record<Step["kind"], (who: string) => string>> = {
+  assigned: (w) => `Assigned to ${w}`, again: (w) => `Assigned again to ${w}`, queued: (w) => `Queued for ${w}`, review: (w) => `Review requested from ${w}`,
+  delivered: (w) => `${w} delivered`, approved: (w) => `${w} approved`, changes: (w) => `${w} requested changes`, reviewed: (w) => `${w} completed the review`,
+};
+
 export function rowView(h: Handoff, cards: readonly Card[], now: number, stuck: boolean): RowView {
   const from = typeof h?.from === "string" ? h.from : "";
   const to = typeof h?.to === "string" ? h.to : "";
@@ -47,11 +58,16 @@ export function rowView(h: Handoff, cards: readonly Card[], now: number, stuck: 
   const cb = cardOf(cards, to);
   const toName = nameOf(cb, to);
   const at = typeof h?.at === "number" && Number.isFinite(h.at) ? h.at : now;
+  const changes = changesAsked(h);
+  const steps = h?.life?.steps ?? [];
+  const history = steps.length < 2 ? undefined : steps.map((s) => `${fmtWhen(s.at, now)} · ${STEP[s.kind](iso(nameOf(cardOf(cards, s.who), s.who)))}`);
   return {
     id, key: `${id}|${state}`, state,
+    ...(changes ? { changes: true as const } : {}),
+    ...(history !== undefined ? { history, ...(h?.life?.older === true ? { older: true as const } : {}) } : {}),
     sentence: handoffSentence(h, nameOf(ca, from), toName),
     label: stuck ? stuckLabel(h, now) : handoffLabel(h),
-    icon: ICON[state] ?? "circle",
+    icon: changes ? "circle" : ICON[state] ?? "circle",
     when: stuck ? "" : whenOf(at, now),
     ...(stuck && state === "assigned" ? { sub: `${toName} is idle` } : {}),
     a: ca?.persona ?? personaFor(from), b: cb?.persona ?? personaFor(to),

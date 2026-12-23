@@ -10,8 +10,8 @@ import { queueOpenCount } from "./room/roomstate.ts";
 export const showSpaces = (spaces: readonly { label: string }[], sessionName: string | undefined): boolean =>
   spaces.length > 0 && !(spaces.length === 1 && spaces[0]!.label === sessionName);
 
-/** The plain room page, not its queue or conversations views. */
-export const onRoomHome = (sel: Selection): boolean => sel.room === true && sel.roomQueue !== true && sel.roomMessages !== true;
+/** The plain room page, not its queue, conversations or decisions views. */
+export const onRoomHome = (sel: Selection): boolean => sel.room === true && sel.roomQueue !== true && sel.roomMessages !== true && sel.roomDecisions !== true;
 
 export interface NavEntry { testid: string; label: string; href: string; current: boolean; count?: string }
 

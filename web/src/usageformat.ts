@@ -1,6 +1,6 @@
 // SPIKE (throwaway until the user decides): pure formatting of the usage meters (status-bar chips and the Settings "Usage" section).
 // Units: Claude `updatedAt`/`resetsAt` are epoch SECONDS, Ollama `checkedAt` is epoch MILLISECONDS, Ollama dates are ISO strings, utilization is a 0..1 fraction.
-import { RADIUS_FUTURE_MS, RADIUS_STALE_MS } from "../../src/shared/quotaguard.ts"; // the guard's own bound: one source
+import { RADIUS_FUTURE_MS, RADIUS_STALE_MS, type Failover } from "../../src/shared/quotaguard.ts"; // the guard's own bound: one source
 import { OPENAI_STALE_MS, type ClaudeUsage, type ClaudeWindow, type OllamaUsage, type OpenAiPollState, type OpenAiUsage, type RadiusPollState, type RadiusUsage } from "../../src/shared/usage.ts";
 
 export type Level = "ok" | "warn" | "crit";
@@ -188,3 +188,10 @@ export function openAiStatusText(o: OpenAiUsage | undefined, poll: { state: Open
   const old = openAiIsStale(o, nowMs) ? `Last reading as of ${formatAsOf(nowMs, o.checkedAt)} ago` : undefined;
   return o.limitReached === true ? `OpenAI limit reached${old !== undefined ? `. ${old}` : ""}` : old;
 }
+
+/** The three failover modes in plain words: the settings chips and the usage popover. */
+export const FAILOVER_LABEL: Readonly<Record<Failover, string>> = { off: "Do not switch", return: "Switch back when the quota resets", stay: "Stay on the other provider" };
+
+/** The guard's limit in the usage popover: the usage page's words (pauseSummary), then its radio group's label and chip [lc85]. */
+export const guardText = (percent: number, mode: unknown): string =>
+  `Claude agents pause at ${percent} % (7 day: ${Math.max(percent, 99)} %). When a quota is used up: ${FAILOVER_LABEL[typeof mode === "string" && Object.hasOwn(FAILOVER_LABEL, mode) ? mode as Failover : "return"]}`;

@@ -10,6 +10,9 @@ const OPEN: ReadonlySet<HandoffState> = new Set<HandoffState>(["assigned", "wait
 const TASK: ReadonlySet<HandoffState> = new Set<HandoffState>(["assigned", "waiting", "reported", "result"]);
 const STATES: ReadonlySet<string> = new Set(["assigned", "waiting", "reported", "result", "message"]);
 
+/** A review that asked for changes and has not been answered by a newer step: unresolved, so it stays on top [lc85 d1]. */
+export const changesAsked = (h: Handoff): boolean => h?.state === "result" && h.ref?.t === "assign" && h.ref.verdict === "changes";
+
 const okRow = (h: unknown): h is Handoff => {
   const x = h as Partial<Handoff> | null | undefined;
   return x !== null && typeof x === "object" && typeof x.id === "string" && typeof x.state === "string" && STATES.has(x.state) && typeof x.at === "number" && Number.isFinite(x.at);
@@ -25,19 +28,20 @@ export function stuckOf(h: Handoff, now: number, workerVariant?: string): boolea
 
 export const stuckLabel = (h: Handoff, now: number): string => `Waiting for ${ageText(now - h.at)}`;
 
-const rank = (h: Handoff): number => (h.state === "waiting" ? 0 : h.state === "assigned" && !(h.ref?.t === "assign" && h.ref.review === true) ? 1 : 2);
+const rank = (h: Handoff): number => (h.state === "waiting" || changesAsked(h) ? 0 : h.state === "assigned" && !(h.ref?.t === "assign" && h.ref.review === true) ? 1 : 2);
 const byRule = (stuck: ReadonlySet<string>) => (x: Handoff, y: Handoff): number =>
   (Number(stuck.has(y.id)) - Number(stuck.has(x.id))) || (rank(x) - rank(y)) || compareHandoffs(x, y);
 
-/** The panel's rows: open ones first (overdue, then waits, open assignments, what awaits a review; newest first in each), then closed ones (result, message) newest first; message rows only when there is no task row at all; cut to `cap`.
+/** The panel's rows: open ones first (overdue, then waits and requested changes, open assignments, what awaits a review; newest first in each), then closed ones (result, message) newest first; message rows only when there is no task row at all; cut to `cap`.
  *  Footer: no rows = "No handoffs seen"; no open row = "Nothing open right now"; else "" (rows cut: the panel's "View all activity" link). */
 export function liveRows(hs: readonly Handoff[], now: number, stuckIds: ReadonlySet<string>, cap: number): { rows: Handoff[]; footer: string; hasStuck: boolean; hasOpen: boolean; total: number } {
   const seen = new Set<string>();
   const valid = (Array.isArray(hs) ? hs : []).filter((h) => okRow(h) && !seen.has(h.id) && !!seen.add(h.id));
   const stuck: ReadonlySet<string> = stuckIds instanceof Set ? stuckIds : new Set();
   const all = valid.some((h) => TASK.has(h.state)) ? valid.filter((h) => h.state !== "message") : valid;
-  const open = all.filter((h) => OPEN.has(h.state)).sort(byRule(stuck));
-  const closed = all.filter((h) => !OPEN.has(h.state)).sort(compareHandoffs);
+  const isOpen = (h: Handoff): boolean => OPEN.has(h.state) || changesAsked(h);
+  const open = all.filter(isOpen).sort(byRule(stuck));
+  const closed = all.filter((h) => !isOpen(h)).sort(compareHandoffs);
   const n = typeof cap === "number" && Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 0;
   const rows = [...open, ...closed].slice(0, n);
   const footer = all.length === 0 ? "No handoffs seen" : open.length === 0 ? "Nothing open right now" : "";

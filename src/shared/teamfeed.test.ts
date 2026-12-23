@@ -5,7 +5,7 @@ import {
   THREAD_ENTRY_MAX, THREAD_BUBBLE_MAX, THREAD_PARSER_VERSION, THREAD_BLOCKS_MAX, THREAD_TAIL_BYTES, THREAD_ANSWER_MAX, THREAD_ENTRIES,
   FEED_FIRST_READ_BYTES, FEED_MAX_ENTRIES, FEED_WINDOW_MS, FEED_ANSWER_MAX, CARD_WINDOW_MS,
   LINE_MAX, SCAN_SESSIONS_MAX, SCAN_FILES_MAX, THREAD_PAGE_TAIL_BYTES,
-  isThreadEntry, isFeedEntry,
+  isThreadEntry, isFeedEntry, validThreadSwitches, THREAD_SWITCHES_MAX, threadFrame,
 } from "./teamfeed.ts";
 
 test("constants: the exact shared table", () => {
@@ -120,8 +120,8 @@ test("[lc74] guards: you/assistant up to THREAD_BUBBLE_MAX; msg-in/msg-out and f
   assert.equal(isFeedEntry({ ...fe, text: msg + "y" }), false);
 });
 
-test("[lc74] parser version is p3", () => {
-  assert.equal(THREAD_PARSER_VERSION, "p3");
+test("[lc74] parser version is p4 (lc90-t5a)", () => {
+  assert.equal(THREAD_PARSER_VERSION, "p4");
 });
 
 test("[lc74] a max-size bubble of 4-byte characters fits in one answer", async () => {
@@ -220,14 +220,15 @@ test("[lc74] threadFrame: used/home written key by key with fresh literals, abse
 test("[lc74] markerUsed/markerHome: own keys only, provider and TEAM_MODEL_RE, fresh literals", async () => {
   const { markerUsed, markerHome, THREAD_PROVIDER_RE } = await import("./teamfeed.ts");
   assert.equal(THREAD_PROVIDER_RE.test("claude-bridge"), true);
-  assert.equal(THREAD_PROVIDER_RE.test("Radius"), false);
-  assert.equal(THREAD_PROVIDER_RE.test("a".repeat(41)), false);
+  assert.equal(THREAD_PROVIDER_RE.test("LocalAI"), true, "[lc90-t5a] uppercase and dots accepted");
+  assert.equal(THREAD_PROVIDER_RE.test("a.b_c-d0"), true);
+  for (const bad of ["", ".x", "-x", "_x", "a b", "a\n", "a".repeat(41), "LocalAI\n"]) assert.equal(THREAD_PROVIDER_RE.test(bad), false, JSON.stringify(bad));
   const used = markerUsed({ provider: "radius", model: "glm-5.3", extra: "x" });
   assert.deepEqual(used, { provider: "radius", model: "glm-5.3" });
   assert.deepEqual(Object.keys(used!), ["provider", "model"]);
   for (const bad of [
     null, undefined, [], "x", 42, true, {},
-    { provider: "Radius", model: "glm-5.3" },
+    { provider: "Bad Provider", model: "glm-5.3" },
     { provider: "", model: "glm-5.3" },
     { provider: "radius", model: "x".repeat(500) },
     { provider: "radius", model: "bad model" },
@@ -246,7 +247,7 @@ test("[lc74] markerUsed/markerHome: own keys only, provider and TEAM_MODEL_RE, f
     { provider: "radius", model: "glm-5.3", at: "5" },
     { provider: "radius", model: "glm-5.3", at: Infinity },
     { provider: "radius", model: "glm-5.3", at: NaN },
-    { provider: "RADIUS", model: "glm-5.3", at: 5 },
+    { provider: "Bad Provider", model: "glm-5.3", at: 5 },
     { provider: "radius", model: "x".repeat(500), at: 5 },
     JSON.parse('{"__proto__":{"provider":"radius","model":"glm-5.3","at":5}}'),
     Object.create({ provider: "radius", model: "glm-5.3", at: 5 }),
@@ -296,9 +297,12 @@ test("[lc76] validPaneModels: bad items and bad fields are dropped alone; pane i
   assert.deepEqual(validPaneModels(undefined), []);
   assert.deepEqual(validPaneModels({ length: 1 }), []);
   assert.deepEqual(validPaneModels([
-    null, 7, {}, { pane: "../x", used }, { pane: "w1:p1" }, { pane: "w1:p2", used: { provider: "Bad", model: "m" } },
+    null, 7, {}, { pane: "../x", used }, { pane: "w1:p1" }, { pane: "w1:p2", used: { provider: "Bad Provider", model: "m" } },
     { pane: "w1:p3", used, home: { ...home, at: -1 }, extra: "LEAK" }, { pane: "w1:p3", home }, { pane: "w1:p4", used: "x", home },
-  ]), [{ pane: "w1:p3", used }, { pane: "w1:p4", home }]);
+    { pane: "w1:p5", used, pending: { provider: "LocalAI", model: "llama-3", at: 7, extra: "LEAK" } },
+    { pane: "w1:p6", pending: { provider: "LocalAI", model: "llama-3", at: 8 } },
+    { pane: "w1:p7", used, pending: { provider: "bad provider", model: "m", at: 9 } },
+  ]), [{ pane: "w1:p3", used }, { pane: "w1:p4", home }, { pane: "w1:p5", used, pending: { provider: "LocalAI", model: "llama-3", at: 7 } }, { pane: "w1:p6", pending: { provider: "LocalAI", model: "llama-3", at: 8 } }, { pane: "w1:p7", used }]);
   const many = Array.from({ length: SCAN_FILES_MAX + 5 }, (_, i) => ({ pane: `w1:p${i + 1}`, used }));
   assert.equal(validPaneModels(many).length, SCAN_FILES_MAX);
 });
@@ -308,4 +312,44 @@ test("[lc76] feedFrame: models pass through, absent when not given", async () =>
   const models = [{ pane: "w1:p1", used: { provider: "radius", model: "glm-5.3" } }];
   assert.deepEqual(feedFrame("s", { entries: [], version: "ab", models }), { t: "team.messages", session: "s", entries: [], models, version: "ab" });
   assert.equal("models" in feedFrame("s", { entries: [], version: "ab" }), false);
+});
+
+test("[lc89-s1] assistant error is an optional true flag only on assistant entries", () => {
+  assert.equal(isThreadEntry({ k: "assistant", at: 1, text: "", error: true }), true);
+  assert.equal(isThreadEntry({ k: "assistant", at: 1, text: "x", error: true }), true);
+  assert.equal(isThreadEntry({ k: "you", at: 1, text: "x", error: true }), false, "you cannot be an error reply");
+  assert.equal(isThreadEntry({ k: "assistant", at: 1, text: "x", error: false }), false, "error must be true");
+  assert.equal(isThreadEntry({ k: "assistant", at: 1, text: "x", error: 1 }), false, "error must be boolean true");
+  assert.equal(isThreadEntry({ k: "assistant", at: 1, text: "x" }), true);
+});
+
+test("[lc89-s1] thread switch guard: valid list, fresh literals, bad item rejects the list", () => {
+  const good = [{ at: 1, provider: "claude-bridge", model: "claude-sonnet-5-5" }, { at: 2, provider: "radius", model: "glm-5.3", direction: "fallback" as const }, { at: 3, provider: "LocalAI", model: "llama-3", direction: "owner" as const }];
+  assert.deepEqual(validThreadSwitches(good), good);
+  assert.equal(THREAD_SWITCHES_MAX, 10);
+  assert.deepEqual(validThreadSwitches([{ ...good[1], extra: 1 }]), [{ at: 2, provider: "radius", model: "glm-5.3", direction: "fallback" }], "extra keys never leak");
+  for (const bad of [
+    "x", null, {}, [], [null],
+    [{ at: NaN, provider: "radius", model: "m" }],
+    [{ at: -1, provider: "radius", model: "m" }],
+    [{ at: 1, provider: "Bad Provider", model: "m" }],
+    [{ at: 1, provider: "a b", model: "m" }],
+    [{ at: 1, provider: "radius", model: "bad model" }],
+    [{ at: 1, provider: "radius", model: "m", direction: "manual" }],
+    [{ at: 1, provider: "radius", model: "m", direction: false }],
+    Array.from({ length: THREAD_SWITCHES_MAX + 1 }, (_, i) => ({ at: i, provider: "radius", model: "m" })),
+  ]) assert.equal(validThreadSwitches(bad), undefined, JSON.stringify(bad));
+});
+
+test("[lc89-s1] threadFrame carries switches and switchesPartial only when valid and set", () => {
+  const entries: import("./teamfeed.ts").ThreadEntry[] = [{ k: "assistant", at: 1, text: "", error: true }];
+  const switches = [{ at: 1, provider: "radius", model: "glm-5.3", direction: "fallback" as const }];
+  const full = threadFrame("s", "w1:p1", { entries, more: false, version: "v", switches, switchesPartial: true });
+  assert.deepEqual((full as { switches?: unknown }).switches, switches);
+  assert.equal((full as { switchesPartial?: boolean }).switchesPartial, true);
+  const plain = threadFrame("s", "w1:p1", { entries, more: false, version: "v" });
+  assert.equal("switches" in plain, false);
+  assert.equal("switchesPartial" in plain, false);
+  const bad = threadFrame("s", "w1:p1", { entries, more: false, version: "v", switches: [{ nope: true }] as unknown as typeof switches });
+  assert.equal("switches" in bad, false, "a malformed switch list is omitted");
 });

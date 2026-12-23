@@ -44,7 +44,7 @@ export function createScanCore<E extends { at: number }>(o: {
   maxEntries: number; // prune cap AND the 2x fresh trim
   windowMs: number;
   accept: (line: string) => E[]; // the per-line prefilter + parse; returns [] for lines it does not want
-  mark?: (line: string) => Record<string, unknown> | undefined; // last-wins per key, null removes the key
+  mark?: (line: string, seen: Readonly<Record<string, unknown>>) => Record<string, unknown> | undefined; // last-wins per key, null removes the key; `seen`: the values so far
 }): ScanCore<E> {
   const first = o.first ?? DEFAULT_FIRST;
   const chunk = o.chunk ?? DEFAULT_CHUNK;
@@ -99,7 +99,7 @@ export function createScanCore<E extends { at: number }>(o: {
         const r = await o.reader.readFrom(path, o.root, rec.state, {
           first, chunk, budget: remaining, lineMax: LINE_MAX,
           onLine: (line: string) => {
-            if (o.mark !== undefined) Object.assign(marks, o.mark(line));
+            if (o.mark !== undefined) Object.assign(marks, o.mark(line, { ...rec.marks, ...marks }));
             const got = o.accept(line);
             if (got.length === 0) return; // refused or nothing wanted on this line
             for (const e of got) {

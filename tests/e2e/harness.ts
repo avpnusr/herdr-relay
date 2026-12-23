@@ -12,7 +12,7 @@
 //     (`configRoot`), so a web-started pane's `pi` is the stub and the app lists only this run's sessions, never the user's real ones or another test file's.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as httpsServer } from "node:https";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect as netConnect, createServer as netServer } from "node:net";
@@ -114,6 +114,27 @@ export interface Proxied {
   log(): string;
 }
 
+/** The model list the e2e probe stub answers (`HERDR-MODELS`): three providers, one id under two providers, one unknown provider. */
+export const PROBE_MODELS = {
+  default: { p: "claude-bridge", id: "claude-sonnet-5-5" },
+  providers: [
+    { p: "claude-bridge", name: "Claude Bridge", n: 3 },
+    { p: "ollama-cloud", name: "Ollama Cloud", n: 5 },
+    { p: "mystery-lab", name: "Mystery Lab", n: 1 },
+  ],
+  models: [
+    { p: "claude-bridge", id: "claude-opus-5-5", name: "Claude Opus 5.5", ctx: 1_000_000, reasoning: true, image: true },
+    { p: "claude-bridge", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", ctx: 1_000_000, reasoning: true, image: true },
+    { p: "claude-bridge", id: "shared-model", name: "Shared Model", ctx: 131_072 },
+    { p: "ollama-cloud", id: "glm-5.3", name: "GLM 5.3", ctx: 131_072 },
+    { p: "ollama-cloud", id: "glm-5.3-flash", name: "GLM 5.3 Flash", ctx: 131_072 },
+    { p: "ollama-cloud", id: "deepseek-v4.1-flash:1214", name: "DeepSeek V4.1 Flash", ctx: 131_072, reasoning: true },
+    { p: "ollama-cloud", id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash", ctx: 131_072 },
+    { p: "ollama-cloud", id: "shared-model", name: "Shared Model (Ollama)", ctx: 131_072 },
+    { p: "mystery-lab", id: "mystery-1", name: "Mystery One" },
+  ],
+} as const;
+
 export interface Harness {
   url: string;
   token: string;
@@ -147,6 +168,8 @@ export interface Harness {
   /** lines the stub pi wrote (one per start) */
   piStarts(): string[];
   setPiMode(mode: "ready" | "stuck"): void;
+  /** Controls the fake `pi --mode rpc` model probe (never the real pi). */
+  setProbeMode(mode: "ok" | "fail"): void;
   /** every session of the host with name -> running, from `herdr session list --json` */
   sessionList(): Record<string, { running: boolean; default: boolean }>;
   /** `herdr --session <throwaway> ...` for a session the APP created (guardSession applies) */
@@ -195,6 +218,28 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
   const home = opts.shortBase === true ? base : join(base, "home");
   mkdirSync(home, { recursive: true });
   const stubs = join(REPO, "tests", "e2e", "stubs");
+  // Model probe stub: the server runs `systemd-run ... pi --mode rpc ... -e <modelprobe-ext.ts>`. A fake systemd-run answers that
+  // invocation with one HERDR-MODELS line (never the real pi); every other invocation goes to the real systemd-run (lifecycle units).
+  const probeBin = join(base, "probe-bin");
+  mkdirSync(probeBin, { recursive: true, mode: 0o700 });
+  const probeModels = join(base, "probe-models.txt");
+  writeFileSync(probeModels, `HERDR-MODELS ${JSON.stringify(PROBE_MODELS)}\n`, { mode: 0o600 });
+  const fakeSystemdRun = join(probeBin, "systemd-run");
+  const shq = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
+  const realSystemdRun = spawnSync("which", ["systemd-run"], { encoding: "utf8", env: cleanEnv() }).stdout.trim() || "/usr/bin/systemd-run";
+  writeFileSync(fakeSystemdRun, `#!/bin/sh
+probe=0
+for a in "$@"; do
+  case "$a" in */modelprobe-ext.ts) probe=1 ;; esac
+done
+if [ "$probe" = 1 ]; then
+  if [ "$(cat "$HOME/modelprobe-mode" 2>/dev/null)" = fail ]; then exit 1; fi
+  cat ${shq(probeModels)}
+  exit 0
+fi
+exec ${shq(realSystemdRun)} "$@"
+`, { mode: 0o700 });
+  chmodSync(fakeSystemdRun, 0o700);
   writeFileSync(join(home, ".bashrc"), `export PATH=${stubs}:$PATH\nPS1='e2e$ '\n`);
   writeFileSync(join(home, ".profile"), `[ -f ~/.bashrc ] && . ~/.bashrc\n`);
   const sessions = new Map<string, { proc: ChildProcess }>();
@@ -314,7 +359,7 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
     const port = await freePort();
     const cfgPath = join(cfgDir, "config.json");
     // `opts.config` (e.g. { pushSubject }) first: the harness's own keys always win (one exception: `sessionPath`, which the team e2e must point at a trusted copy of the stubs)
-    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, sessionNamePrefix: PREFIX, alertIgnoreSessions: opts.config?.alertIgnoreSessions ?? [], hideSessions: opts.config?.hideSessions ?? [], sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` })); // alertIgnoreSessions []: the push/activity e2e must still see its throwaway sessions (overridable)
+    writeFileSync(cfgPath, JSON.stringify({ ...opts.config, port, cookieSecure: false, herdrBin: bin, systemdRunBin: fakeSystemdRun, sessionNamePrefix: PREFIX, alertIgnoreSessions: opts.config?.alertIgnoreSessions ?? [], hideSessions: opts.config?.hideSessions ?? [], sessionPath: typeof opts.config?.sessionPath === "string" ? opts.config.sessionPath : `${stubs}:/usr/local/bin:/usr/bin:/bin` })); // alertIgnoreSessions []: the push/activity e2e must still see its throwaway sessions (overridable)
     const env = cleanEnv({ HERDR_WEBUI_CONFIG: cfgPath });
     // the app (and so every session it starts) runs with the temp HOME and this run's `configRoot` as XDG_CONFIG_HOME
     const appEnv: Record<string, string> = { ...env, HOME: home, XDG_CONFIG_HOME: configRoot };
@@ -475,6 +520,7 @@ export async function startHarness(opts: { unit?: boolean; settingsFile?: string
       mkdir: (name) => { const d = join(base, name); mkdirSync(d, { recursive: true }); return d; },
       piStarts: () => (existsSync(join(home, "pi-started")) ? readFileSync(join(home, "pi-started"), "utf8").split("\n").filter(Boolean) : []),
       setPiMode: (mode) => { if (mode === "stuck") writeFileSync(join(home, "pi-mode"), "stuck\n"); else rmSync(join(home, "pi-mode"), { force: true }); },
+      setProbeMode: (mode) => { if (mode === "fail") writeFileSync(join(home, "modelprobe-mode"), "fail\n"); else rmSync(join(home, "modelprobe-mode"), { force: true }); },
       sessionList: () => {
         const r = spawnSync(bin, ["session", "list", "--json"], { env: cleanEnv(), encoding: "utf8", timeout: 10_000 });
         const list = JSON.parse(r.stdout).sessions as { name: string; running: boolean; default?: boolean }[];
@@ -760,9 +806,19 @@ export async function tickRole(scope: Locator | Page, key: string, on = true): P
   await waitUntil(`the ${key} role to be ${on ? "checked" : "unchecked"}`, async () => (await box.isChecked()) === on, 5000);
 }
 
-/** A model menu of the team picker [lc51]: picks a model and waits until the select shows it. */
+/** A model menu of the team picker [lc51, lc90-t8]: opens the two-step picker, picks `provider/id` and waits until the button shows it. */
 export async function pickModel(scope: Locator | Page, key: string, model: string): Promise<void> {
-  const sel = scope.getByTestId(`team-model-${key}`);
-  await sel.selectOption(model);
-  await waitUntil(`the ${key} model to be ${model}`, async () => (await sel.inputValue()) === model, 5000);
+  const btn = scope.getByTestId(`team-model-${key}`);
+  await btn.click();
+  const picker = scope.getByTestId("model-picker");
+  await picker.waitFor({ state: "visible" });
+  if (await picker.locator(`[data-testid="model-row"][data-ref="${model}"]`).count() === 0) {
+    const back = picker.getByTestId("model-back");
+    if (await back.count() > 0) await back.click();
+    const provider = model.slice(0, model.indexOf("/"));
+    await picker.locator(`[data-testid="model-provider"][data-p="${provider}"]`).click();
+  }
+  await picker.locator(`[data-testid="model-row"][data-ref="${model}"]`).click();
+  await picker.waitFor({ state: "detached" });
+  await waitUntil(`the ${key} model to be ${model}`, async () => (await btn.innerText()).includes(model), 5000);
 }

@@ -13,9 +13,11 @@ export interface PopoverProps {
   children: ComponentChildren;
   /** Extra class on the wrapper, to place it. */
   class?: string;
+  /** A press does this instead of toggling the panel; hover and keyboard focus still show it [lc90-t9]. */
+  onPress?: () => void;
 }
 
-export function Popover({ label, trigger, children, class: cls }: PopoverProps) {
+export function Popover({ label, trigger, children, class: cls, onPress }: PopoverProps) {
   const id = useId();
   const wrap = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -56,7 +58,7 @@ export function Popover({ label, trigger, children, class: cls }: PopoverProps) 
       onFocusOut={(e) => ctl.blur(inside(e.relatedTarget))}>
       {/* popovertarget keeps the press on the trigger from light-dismissing; the browser's own toggle is cancelled, popover.ts decides */}
       <button type="button" class="ui-pop-btn" ref={button} popovertarget={id} aria-label={label} aria-describedby={id}
-        onClick={(e) => { e.preventDefault(); ctl.click(); }}
+        onClick={onPress === undefined ? (e) => { e.preventDefault(); ctl.click(); } : (e) => { e.preventDefault(); ctl.dismiss(); onPress(); }}
         onFocus={(e) => { if (inside(e.relatedTarget) !== true) ctl.focus(e.currentTarget.matches(":focus-visible")); }}>{trigger}</button>
       <div class="ui-pop" id={id} ref={panel} popover="auto" onToggle={(e) => { if (e.newState === "closed") ctl.closed(); }}>{children}</div>
     </span>

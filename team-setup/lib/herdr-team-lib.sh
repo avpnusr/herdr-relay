@@ -51,12 +51,12 @@ Options:
   --roles A,B,C           (up/plan only) start only these roles (table order, at most 4 share one 'crew' tab); never with --rename
   --rename ROLE=NEW       rename a role (herdr agent name, intercom suffix, state key); persona stays. repeatable
   --model ROLE=MODEL      model override, e.g. backend=ollama-cloud/glm-5.3 (ROLE may be lead); env HERDR_TEAM_MODEL_<ROLE>.
-                          repeatable. relaunch uses the script table, so repeat the override there
+                          repeatable. relaunch keeps the model recorded in state.json unless this is given
   --dry-run               print instead of doing; works for up (= plan), relaunch, down and lead-alias
   --yes                   do not ask for confirmation (down)
   --force                 relaunch / lead-alias even if the agent is busy
-  --no-scaffold           do not write the coordination templates into <dir>/.herdr-team (state.json, the rendered
-                          protocol and the git exclude entry are always written)
+  --no-scaffold           do not write project.md and board.md into <dir>/.herdr-team (state.json, team.md, lead.md
+                          and the git exclude entry are always written)
   -h, --help              this text
 EOF
 }
@@ -192,8 +192,8 @@ ht_resolve_dir() {
   # nothing in .herdr-team may belong to someone else: a foreign-owned state, protocol or template could steer this script (find's own failure refuses too)
   if [ -e "$COORD" ]; then
     local foreign
-    foreign="$(find "$COORD" -maxdepth 1 ! -uid "$(ht_uid)" 2>/dev/null)" || die "cannot inspect $COORD (permissions?); refusing"
-    [ -z "$foreign" ] || die "$COORD, or an entry in it, is not owned by you; refusing (a foreign-owned file could steer this script)"
+    foreign="$(find "$COORD" -maxdepth 1 \( ! -uid "$(ht_uid)" -o ! -type l -perm -0002 \) 2>/dev/null)" || die "cannot inspect $COORD (permissions?); refusing"
+    [ -z "$foreign" ] || die "$COORD, or an entry in it, is not owned by you or is writable by others; refusing (such a file could steer this script and the agents; a world-writable one: chmod o-w it)"
   fi
   local tracked="" errf grc=0
   if command -v git >/dev/null; then
@@ -208,7 +208,7 @@ ht_resolve_dir() {
   [ -z "$tracked" ] || die ".herdr-team is tracked by git in $DIR: a repository that ships it could steer this script; use another --dir or untrack it"
   ht_set_proto
 }
-ht_set_proto() { PROTO_FILE="$COORD/intercom-protocol.$PREFIX.md"; }
+ht_set_proto() { PROTO_FILE="$COORD/team.md"; }
 
 # Lead pane: only when this script runs inside a pane of the TARGET session (HERDR_SESSION must match).
 ht_lead_pane() {
@@ -327,12 +327,22 @@ ht_render() { # ht_render TEMPLATE -> stdout
 ht_write_atomic() { # ht_write_atomic FILE < content
   local f="$1" tmp; tmp="$(mktemp "$f.XXXXXX")" || die "cannot write in $(dirname "$f")"
   # shellcheck disable=SC2015 # cat/mv failure and the cleanup are meant as one chain: rm and die only run when the write failed
-  cat > "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; die "cannot write $f"; }
+  cat > "$tmp" && mv -fT "$tmp" "$f" || { rm -f "$tmp"; die "cannot write $f"; }
 }
+# team.md and lead.md are generated: rewritten by every up and relaunch; an agent reads them when it starts, so rule changes reach it at its next relaunch
+ht_check_rule_templates() { local t; for t in team.md lead.md; do [ -f "$HT_ROOT/templates/$t" ] || die "missing template $HT_ROOT/templates/$t"; done; }
+ht_write_rules() {
+  ht_check_rule_templates # before any write: a failed render would install an empty file
+  NAMES_LIST="$(ht_names_list)"; ROLES_TABLE="$(ht_roles_table)"
+  ht_render "$HT_ROOT/templates/team.md" | ht_write_atomic "$PROTO_FILE"
+  ht_render "$HT_ROOT/templates/lead.md" | ht_write_atomic "$COORD/lead.md"
+}
+# project.md is the project's own file: loaded when it is a real file (a dry run assumes the scaffold would create it)
+ht_has_project_rules() { { [ "$DRY" = 1 ] && [ "$NOSCAFFOLD" = 0 ]; } || { [ -f "$COORD/project.md" ] && [ ! -L "$COORD/project.md" ]; }; }
 ht_scaffold() {
   mkdir -p "$COORD"
   [ ! -L "$COORD" ] || die "$COORD is a symlink; refusing"
-  ht_render "$HT_ROOT/templates/protocol.md" | ht_write_atomic "$PROTO_FILE" # generated per session: always refreshed
+  ht_write_rules
   local gx gd
   if command -v git >/dev/null && gx="$(ht_git -C "$DIR" rev-parse --git-path info/exclude 2>/dev/null)"; then
     case "$gx" in /*) ;; *) gx="$DIR/$gx" ;; esac
@@ -349,7 +359,7 @@ ht_scaffold() {
   fi
   [ "$NOSCAFFOLD" = 1 ] && return 0
   local f
-  for f in PROTOCOL.md global-constraints.md lead-guidelines.md board.md; do
+  for f in project.md board.md; do
     if [ -e "$COORD/$f" ] || [ -L "$COORD/$f" ]; then say "keep   $COORD/$f (exists)"; continue; fi
     ht_render "$HT_ROOT/templates/coord/$f" | (set -C; cat > "$COORD/$f") 2>/dev/null && say "create $COORD/$f"
   done
@@ -518,6 +528,7 @@ ht_agent_state() { local j; j="$(hd agent get "$1" 2>/dev/null)" || { printf 'no
 ht_start_agent() {
   local key="$1" pane="$2" model="$3" think="$4" tools="$5" persona="$6" name="$7" try
   local a=(--model "$model" --thinking "$think" --name "$name" --append-system-prompt "$persona" --append-system-prompt "$PROTO_FILE")
+  if ht_has_project_rules; then a+=(--append-system-prompt "$COORD/project.md"); fi
   [ -z "$tools" ] || a+=(--tools "$tools")
   if [ "$DRY" = 1 ]; then plan_line herdr --session "$SESSION" agent start "$key" --kind pi --pane "$pane" --timeout 90000 -- "${a[@]}"; return 0; fi
   for try in 1 2; do
@@ -644,7 +655,7 @@ ht_up() {
   fi
   ht_build_roles 1; ht_build_tabs
   NAMES_LIST="$(ht_names_list)"; ROLES_TABLE="$(ht_roles_table)"
-  [ -f "$HT_ROOT/templates/protocol.md" ] || die "missing template $HT_ROOT/templates/protocol.md"
+  ht_check_rule_templates
   if [ "$had_state" = 1 ]; then ht_state_parse; fi
 
   if [ -n "$CREATE" ]; then
@@ -668,7 +679,7 @@ ht_up() {
     fi
   else ht_state_new; fi
   if [ "$DRY" = 1 ]; then
-    say "PLAN  scaffold $COORD: $PROTO_FILE$([ "$NOSCAFFOLD" = 1 ] || echo ", PROTOCOL.md, global-constraints.md, lead-guidelines.md, board.md"), state.json"
+    say "PLAN  scaffold $COORD: $PROTO_FILE$([ "$NOSCAFFOLD" = 1 ] || echo ", project.md, board.md"), lead.md, state.json"
   else
     ht_scaffold; ht_state_save
   fi
@@ -676,8 +687,8 @@ ht_up() {
   local failed=0 ok_n=0 skip_n=0 i k idx pane have
   if [ -n "$CREATE" ]; then
     local la=(--name "$PREFIX.lead" --model "$LEAD_MODEL" --thinking "$HT_LEAD_THINKING")
-    if [ "$NOSCAFFOLD" = 0 ] && [ -f "$COORD/lead-guidelines.md" ] && [ ! -L "$COORD/lead-guidelines.md" ]; then la+=(--append-system-prompt "$COORD/lead-guidelines.md"); fi
-    if [ "$DRY" = 1 ] && [ "$NOSCAFFOLD" = 0 ]; then la+=(--append-system-prompt "$COORD/lead-guidelines.md"); fi
+    la+=(--append-system-prompt "$PROTO_FILE" --append-system-prompt "$COORD/lead.md")
+    if ht_has_project_rules; then la+=(--append-system-prompt "$COORD/project.md"); fi
     if [ "$DRY" = 1 ]; then plan_line herdr --session "$SESSION" agent start lead --kind pi --pane "$LEAD_PANE" --timeout 90000 -- "${la[@]}"
     elif hd agent start lead --kind pi --pane "$LEAD_PANE" --timeout 90000 -- "${la[@]}" >/dev/null 2>&1; then say "OK    lead ($LEAD_PANE) $LEAD_MODEL"
     else say "FAIL  lead: could not start pi in $LEAD_PANE"; failed=$((failed+1)); fi
@@ -732,7 +743,7 @@ ht_up() {
   say ""
   say "started $ok_n, skipped $skip_n, failed $failed"
   say "intercom names: $NAMES_LIST"
-  say "next: the lead reads $COORD/lead-guidelines.md, fills $COORD/global-constraints.md, then dispatches with intercom send to $PREFIX.<role>."
+  say "next: the lead reads $COORD/lead.md, fills $COORD/project.md, then dispatches with intercom send to $PREFIX.<role>."
   if [ -z "$CREATE" ]; then say "      name the lead pi for intercom: $(basename "$0") lead-alias --session $SESSION   (or type /alias $PREFIX.lead in the lead)"
   else say "      the session keeps running after 'down'; stop it with: herdr session stop $SESSION"; fi
   [ "$failed" = 0 ]
@@ -801,7 +812,8 @@ ht_status() { ht_state_cmd_prepare 0; ht_print_table; }
 ht_relaunch() {
   ht_state_cmd_prepare 1
   [ -z "${MODEL_OVR[lead]:-}" ] || die "relaunch restarts workers only; the lead is not managed here"
-  [ -f "$PROTO_FILE" ] || die "missing $PROTO_FILE (run 'up' to render it)"
+  NOSCAFFOLD=1 # relaunch writes no project.md: it is loaded only if it is there
+  [ "$DRY" = 1 ] || ht_write_rules
   local k want st bad=0 chosen=() pane
   for want in "${ARG_ROLES[@]}"; do
     [ -n "${S_PANE[$want]:-}" ] || die "role '$want' is not in $STATE_FILE (roles: ${S_KEYS[*]})"

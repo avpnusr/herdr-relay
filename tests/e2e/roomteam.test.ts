@@ -4,7 +4,7 @@
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { openOverview } from "./drawertabs.ts";
-import { startHarness, type Harness } from "./harness.ts";
+import { startHarness, waitUntil, type Harness } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
 import { assignLine, card, clean, contexts, doneLine, laneFile, open, openRoom, plantQueue, team, waitCards, writeState } from "./roomteamfixture.ts";
 
@@ -131,7 +131,7 @@ test("roomteam (6): the briefing reports the last result of the team - it never 
   const title = page.getByTestId("briefing-title");
   await title.waitFor({ state: "visible", timeout: 30_000 });
   const text = (await title.innerText()).trim();
-  assert.match(text, /^Last result: Kit reported “The report is in the repo” · \d+ (min|h) ago$/, `the briefing reports the recorded result: ${JSON.stringify(text)}`);
+  assert.match(text, /^Last result: Kit reported “\u2068The report is in the repo\u2069” · \d+ (min|h) ago$/, `the briefing reports the recorded result, the agent's words isolated [lc85]: ${JSON.stringify(text)}`);
   assert.ok(!text.includes("In progress"), `the briefing avoids the old words: ${JSON.stringify(text)}`);
   assert.equal((await page.getByTestId("briefing-results").innerText()).trim(), "Review results", "a finished team is offered the results");
   await clean(page, problems, log);
@@ -167,5 +167,27 @@ test("roomteam (8): the card shows the model of today: the short name, the full 
   await chip.filter({ hasText: "Sonnet 5.5" }).waitFor({ state: "visible", timeout: 60_000 });
   assert.equal((await chip.textContent())?.trim(), "Sonnet 5.5", "the chip shows the short name");
   assert.equal(await chip.getAttribute("title"), "claude-sonnet-5-5", "the title carries the full id");
+  await clean(page, problems, log);
+});
+
+// ---- 9: the model overview -----------------------------------------------------------------------------------------------------
+
+test("roomteam (9): Model overview opens from the roster and says Not recorded for the lead", async () => {
+  const t = await team(h, fx, { workerFile: (s) => laneFile(s, "backend", "claude-sonnet-5-5") });
+  const { page, problems, log } = await open(h);
+  await openRoom(page, h, t.s);
+  await waitCards(page, 2);
+  const button = page.getByTestId("roster-model-center");
+  await button.click();
+  assert.equal(await button.getAttribute("aria-expanded"), "true", "the Model overview button says it is open");
+  await page.getByTestId("model-center").waitFor({ state: "visible", timeout: 20_000 });
+  const lead = page.getByTestId("model-row-lead");
+  await lead.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal((await lead.locator("td").nth(0).innerText()).trim(), "Not recorded", "the lead has no configured model recorded");
+  assert.equal((await lead.locator("td").nth(1).innerText()).trim(), "—", "the lead has no confirmed model yet");
+  assert.equal((await lead.locator("td").nth(2).innerText()).trim(), "Not confirmed yet", "the status never guesses a model");
+  const worker = page.getByTestId("model-row-backend");
+  await waitUntil("the backend confirmed model", async () => /Sonnet 5\.5/.test(await worker.locator("td").nth(1).innerText().catch(() => "")), 60_000);
+  assert.equal((await lead.locator("td").nth(0).innerText()).trim(), "Not recorded", "the lead's Configured cell stays Not recorded beside a confirmed agent");
   await clean(page, problems, log);
 });

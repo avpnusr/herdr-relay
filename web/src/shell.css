@@ -6,7 +6,7 @@
   grid-template-areas: "sidebar work";
 }
 .sidebar {
-  grid-area: sidebar; min-height: 0; overflow: hidden; display: flex; flex-direction: column;
+  grid-area: sidebar; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column;
   background: var(--bg); border-right: 1px solid var(--line);
   padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left);
 }
@@ -47,6 +47,8 @@
 .order-status[data-kind="saved"] { color: var(--st-done); }
 .row-menu { margin-left: auto; min-height: 0; min-width: var(--row-h); padding: 0; border: 0; background: transparent; color: var(--muted); }
 .row-menu-body { position: absolute; top: 100%; right: var(--space-2); z-index: 6; min-width: 16ch; margin: 0; box-shadow: var(--shadow-2); padding: var(--space-1); display: flex; flex-direction: column; gap: var(--space-1); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); } /* a popover over the list: it must not push the rows below down */
+.row-menu-info { display: flex; flex-direction: column; max-width: 16rem; padding: var(--space-1) var(--space-2); border-top: 1px solid var(--line); font-size: var(--fs-xs); color: var(--muted); }
+.row-menu-dir { overflow-wrap: anywhere; color: var(--fg); }
 
 .work { grid-area: work; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .tabstrip {
@@ -98,9 +100,9 @@
 .side-logo path { fill: none; }
 .side-grow { flex: 1; }
 .side-rule { height: 1px; margin: var(--space-2); background: var(--line); }
-/* [lc76-2b] the ONE scroller of the sidebar: brand above and foot below stay; it spans the sidebar's padding so the scrollbar sits on the edge */
-.side-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: var(--space-1); margin: 0 calc(-1 * var(--space-3)); padding: 0 var(--space-3) var(--space-2); }
-.side-scroll > * { flex: none; }
+/* the sidebar is ONE column that scrolls, brand and foot with it [lc85]: a box of its own between them showed one or two team rows */
+.side-scroll { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 calc(-1 * var(--space-3)); padding: 0 var(--space-3) var(--space-2); }
+.side-scroll, .side-scroll > *, .side-brand { flex: none; }
 .sidebar .side-fold { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 2rem; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; opacity: 1; }
 .side-group { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; margin: 0; padding: var(--space-1) var(--space-3); border: 0; background: none; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; text-align: left; }
 button.side-group { min-height: 2rem; border-radius: var(--r-1); }
@@ -134,42 +136,38 @@ button.side-group { min-height: 2rem; border-radius: var(--r-1); }
 .side-tm-nm b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .side-tm-role, .side-tm-st { color: var(--muted); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; }
 .side-tm-st { flex: none; max-width: 40%; }
-.side-foot { margin: auto calc(-1 * var(--space-3)) 0; display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom)); background: var(--side-bg); border-top: 1px solid var(--line); } /* below .side-scroll, so it stays at the bottom without covering anything */
+.side-foot { margin: auto calc(-1 * var(--space-3)) 0; display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom)); background: var(--side-bg); border-top: 1px solid var(--line); } /* margin auto: at the bottom of a tall sidebar; never covers anything */
 .side-foot .side-i { min-height: 2.125rem; font-size: var(--fs-sm); }
 .side-conn { display: flex; align-items: center; gap: var(--space-2); min-height: 2rem; padding: 0 var(--space-3); font-size: var(--fs-xs); color: var(--muted); }
 .side-conn b { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--live); }
 .side-conn.is-down b { background: var(--attn); }
-.side-acct-wrap { position: relative; }
 .side-acct { min-height: 2.75rem; }
-.side-acct > span:not(.side-me) { flex: 1; }
-.side-me { display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--accent-bg); color: var(--accent-fg); font-size: var(--fs-xs); font-weight: 650; }
-.side-menu { position: absolute; z-index: 6; left: 0; right: 0; bottom: 100%; margin-bottom: var(--space-1); padding: var(--space-1); display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-2); box-shadow: var(--shadow-2); }
-.side-menu .side-i { min-height: 2.5rem; font-size: var(--fs-sm); }
+.side-acct > span { flex: 1; }
+/* the owner's picture [lc90 t7]: the default art keeps its shape, a custom picture is round */
+.owner-av { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; }
+.owner-av.is-20 { width: 1.25rem; height: 1.25rem; }
+.owner-av.is-24 { width: 1.5rem; height: 1.5rem; }
+.owner-av.is-40 { width: 2.5rem; height: 2.5rem; }
+.owner-av.is-custom { border-radius: 50%; object-fit: cover; }
 @media (hover: hover) { .side-i:not(.is-on):hover, .sidebar .row:not(.selected):hover, .side-tm:hover, .side-sec-btn:hover, button.side-group:hover { background: var(--hover); } }
 .side-i:focus-visible, .side-tm:focus-visible, .side-sec-btn:focus-visible, .side-fold:focus-visible, button.side-group:focus-visible { outline: 3px solid var(--accent); outline-offset: -2px; }
 @media (max-width: 719px) {
-  .side-i, .sidebar .row, .side-tm, .side-foot .side-i, .side-menu .side-i { min-height: 2.75rem; }
+  .side-i, .sidebar .row, .side-tm, .side-foot .side-i { min-height: 2.75rem; }
   .side-sec-btn { width: 2.75rem; height: 2.75rem; }
   .sidebar .side-fold, button.side-group, .sidebar .side-filter { min-height: 2.75rem; }
   .side-collapse { display: none; } /* the drawer closes with its scrim, a rail is a desktop thing */
-}
-/* a very short screen (a phone on its side): the foot would leave no room for the list, so the whole sidebar is the one scroller */
-@media (max-height: 599px) {
-  .sidebar { overflow-y: auto; }
-  .side-scroll { flex: none; overflow: visible; }
 }
 /* the collapsed rail (desktop): icons only. The words stay for screen readers (visually hidden, never display:none); the handle is not rendered */
 @media (min-width: 720px) {
   .shell.is-rail { --sidebar-w: 4.75rem; }
   .is-rail .sidebar { padding-inline: var(--space-3); }
   .is-rail .side-brand { flex-direction: column; padding-inline: 0; }
-  .is-rail .lbl, .is-rail .sidebar .row-main, .is-rail .side-tm-nm, .is-rail .side-tm-st, .is-rail .side-bdg, .is-rail .side-foot span:not(.side-me), .is-rail .side-acct .r-ico { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .is-rail .lbl, .is-rail .sidebar .row-main, .is-rail .side-tm-nm, .is-rail .side-tm-st, .is-rail .side-bdg, .is-rail .side-foot :is(.side-i, .side-conn) > span, .is-rail .side-acct .r-ico { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
   .is-rail .side-grow, .is-rail .side-sec, .is-rail .sidebar .section-head, .is-rail .sidebar .row-menu, .is-rail .container-tag, .is-rail .sidebar .badge, .is-rail .side-team .side-sec-btn { display: none; }
   .is-rail .side-i, .is-rail .sidebar .row, .is-rail .side-tm, .is-rail .side-conn { justify-content: center; padding: 0; }
   .is-rail #side-team-list[hidden] { display: block; } /* the rail has no My team header to toggle it: the avatars always show */
   .is-rail #side-sessions-list[hidden] { display: block; }
   .is-rail .side-group, .is-rail .side-filter { display: none; }
-  .is-rail .side-menu { position: fixed; left: var(--space-3); right: auto; bottom: var(--space-3); width: 14rem; } /* the rail is too narrow for the menu; fixed escapes the sidebar's overflow */
   .is-rail .sidebar-handle { display: none; }
 }
 
@@ -259,6 +257,11 @@ button.side-group { min-height: 2rem; border-radius: var(--r-1); }
   :root:is([data-ui-text="large"], [data-ui-text="xlarge"]) .top-usage:not([data-n="1"]) .rings { display: none; }
   :root:is([data-ui-text="large"], [data-ui-text="xlarge"]) .top-usage:not([data-n="1"]) .ring-one { display: inline-flex; }
 }
+
+/* ---- Focus Mode [lc85 F5]: the navigation goes; the usage rings and the banners stay ---- */
+.is-focus .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "work"; }
+.is-focus .shell :is(.sidebar, .sidebar-handle, .top-switch, .top-search, .r-pnav) { display: none; }
+:root.is-focus .shell .work { padding-bottom: env(safe-area-inset-bottom); } /* the room the hidden phone bar had (chrome.css) */
 
 /* ---- the terminals frame [lc67 C2-T4]: a slim page-chrome row above the tab strip: back to the Team room, the session name, the Spaces menu. Nothing here touches the stage, frame or terminal geometry ---- */
 .tframe { flex: none; display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) var(--space-2); padding-left: calc(var(--space-2) + env(safe-area-inset-left)); padding-right: calc(var(--space-2) + env(safe-area-inset-right)); background: var(--bg); border-bottom: 1px solid var(--line); }

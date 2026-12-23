@@ -15,6 +15,37 @@
 .r-drawer:not(:has(.r-dfoot)) .r-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); } /* no footer: the last row stays above the home indicator */
 .r-body:focus-visible { outline-offset: -3px; }
 .r-body-in { max-width: 46rem; margin-inline: auto; }
+/* the search toolbar [lc85 D3, lc91-b]: its own row between the tabs and the body, so it never lies over a message; no sticky, no z-index, no scroll */
+.r-conv-b.is-error { border: 1px solid var(--danger); }
+.r-conv-b .r-conv-fail { display: block; color: var(--danger); }
+.r-find { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 6px max(22px, env(safe-area-inset-right)) 6px max(22px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--surface); }
+.r-find-row { display: flex; align-items: center; gap: 6px; }
+.r-find :is(input, select) { flex: 1; min-width: 0; min-height: 44px; }
+.r-find select { padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--field); color: var(--fg); font-size: max(16px, var(--fs-md)); } /* like the search field beside it, not the native grey */
+.r-find .r-dx { position: relative; align-self: center; margin-left: 0; }
+.r-find-up { display: inline-flex; transform: rotate(180deg); }
+.r-find input::-webkit-search-cancel-button { display: none; } /* one x in the row: the close button. Reopening selects the text */
+.r-find-glass { flex: none; display: inline-flex; color: var(--muted); }
+.r-find-count { flex: none; color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.r-find-count:not(:empty) { margin-inline: 4px; } /* clear of the field's focus ring */
+.r-find-count:empty { position: absolute; } /* stays in the accessibility tree, takes no gap */
+.r-find-filter i { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--accent); }
+.r-find-scope { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; color: var(--muted); font-size: 0.8125rem; }
+.r-find-scope p { margin: 0; }
+.r-find-scope .r-link { min-height: 44px; }
+@media (max-width: 719px) { .r-find { padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)); } .r-find-row { gap: 2px; } }
+@media (max-width: 419px) { .r-find-glass { display: none; } } /* four 44 px buttons: the field needs the room */
+@media (max-width: 359px) { .r-find-row { flex-wrap: wrap; justify-content: flex-end; } .r-find input { flex-basis: 100%; } } /* 320 px: the field gets its own line */
+.r-conv .is-hit { outline: 2px solid var(--accent); outline-offset: -2px; }
+@supports not selector(::highlight(x)) { .r-conv .is-match { outline: 1px solid var(--accent); outline-offset: -1px; } } /* no text marks there: the matching rows */
+.r-conv ::highlight(conv-find) { background-color: var(--accent); color: var(--on-accent); } /* --accent-bg is the owner's own bubble [lc91-f] */
+.r-conv-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.r-conv-foot small { margin-top: 0; }
+.r-conv-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -8px -8px -8px auto; padding: 0; border: 0; background: none; color: var(--muted); }
+.r-conv-mark[aria-pressed="true"], .r-conv-mark[aria-pressed="true"]:hover:not(:disabled) { background: none; color: var(--accent); filter: none; }
+.r-conv-mark[aria-pressed="true"] svg { fill: currentColor; }
+/* a long name keeps the composer one line high (screenshot finding 16) */
+.r-drawer .r-reply-text::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r-dfoot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px max(22px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left)); border-top: 1px solid var(--line); }
 .r-dfoot .r-link { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; min-height: 44px; }
 .r-dmsgbox { display: flex; flex-direction: column; gap: 8px; }
@@ -36,7 +67,9 @@
 .r-drawer .r-reply-text { max-height: min(10rem, 30dvh); }
 .r-drawer .md-pre { overflow-x: auto; overflow-y: hidden; }
 @media (max-width: 719px) { .r-drawer .r-dh, .r-drawer .r-ds, .r-drawer .r-body, .r-drawer .r-dfoot { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); } .r-drawer .r-dh { padding-top: max(16px, env(safe-area-inset-top)); } }
-/* a phone with little visible height (its keyboard is up, useVisualHeight.ts): a small header, the answers in one row, Quick replies as an icon beside the composer */
+/* little visible height (useVisualHeight.ts: a sideways phone, a low window, a phone with its keyboard up): a small header, the answers in one row, Quick replies as an icon beside the composer */
+.r-drawer[data-short] { top: var(--vvt, 0); bottom: auto; height: var(--vvh, 100dvh); } /* also wider than a phone: its keyboard covers the composer there too */
+.r-drawer[data-short]:has(.r-find) :is(.r-ds, .r-dfoot) { display: none; } /* the search is open: room for the messages. Both stay mounted; not :focus-within, a press in the list would move it */
 .r-drawer[data-short] .r-dh { padding-block: max(6px, env(safe-area-inset-top)) 2px; }
 .r-drawer[data-short] .r-dh h2 { font-size: 1.125rem; }
 .r-drawer[data-short] .r-dh-id { gap: 2px; }
@@ -54,7 +87,14 @@
 .r-drawer[data-short] .r-dquick-pop { max-width: none; }
 .r-drawer[data-short] .r-dquick-pop:has(> :nth-child(9)) { grid-template-columns: repeat(3, minmax(0, 1fr)); } /* two columns of more than 8 leave the screen */
 .r-drawer[data-short] .r-reply-text { max-height: calc(var(--vvh, 100dvh) * 0.2); } /* dvh does not see an iOS keyboard */
-.r-drawer[data-short] .r-dh-model .ui-mark + .r-mdl-nm, .r-drawer[data-short] .r-working { display: none; } /* the model button keeps its aria-label */
+@media (max-width: 719px) { /* a wider window has the room for both */
+  .r-drawer[data-short] .r-dh-model .ui-mark:not(.ui-mark-letter) + .r-mdl-nm { display: none; } /* a phone hides the letter mark, so its name stays; the button keeps its aria-label */
+  .r-drawer[data-short] .r-working { display: none; }
+}
+@media (min-width: 720px) { /* low and wider than a phone: the task is in Overview (a blocked agent keeps its Terminal link); a question says who waits */
+  .r-drawer[data-short] .r-ds:not(:has(.r-ds-term)) { display: none; }
+  .r-drawer[data-short] .r-dfoot:has(.r-dask) .r-working { display: none; }
+}
 .r-dh-model .ui-pop-btn { padding: 0; border-radius: var(--radius-pill); }
 .r-dh-line > .r-dh-model { min-width: 0; max-width: 100%; }
 .r-dh-mdl { display: inline-flex; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
@@ -63,3 +103,36 @@
 .r-dh-model .ui-pop .r-pm-id { font-family: var(--font-mono); }
 @media (max-height: 600px) { .r-ds-open small:not(:only-child) { display: none; } .r-dask-q span { -webkit-line-clamp: 1; } }
 @media (max-height: 600px) and (min-width: 720px) { .r-dquick-pop { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: none; } }
+/* [lc90-t9] the model: its own header row, the panel in the body, one status line */
+.r-dh-mrow { align-items: center; }
+/* the model row: a full-width line of the header; the name wraps and is never cut, Change goes below if there is no room [lc90-t14] */
+.r-dh { flex-wrap: wrap; row-gap: 6px; }
+.r-dh > .r-dh-mrow { flex: 0 0 100%; flex-wrap: wrap; }
+.r-dh-mrow .r-mdl { height: auto; min-height: 1.5rem; padding-block: 2px; white-space: normal; text-align: start; }
+.r-dh-mrow .r-mdl-nm { overflow-wrap: anywhere; }
+.r-ms-confirm { display: flex; flex-direction: column; gap: 10px; }
+.r-dh-change { min-height: 2.75rem; padding: 0 14px; font-size: 0.875rem; }
+.r-dh-mrow .ui-pop-btn { min-height: 2.75rem; }
+.r-drawer[data-short] .r-dh-change { display: none; } /* keyboard up: the model itself opens the picker */
+.r-drawer[data-short] .r-dh-mrow .ui-pop-btn { position: relative; min-height: 0; }
+.r-drawer[data-short] .r-dh-mrow .ui-pop-btn::after { content: ""; position: absolute; inset: -18px 0 -2px; max-width: 8rem; } /* 44 px to press without a taller header: up over what is above, never wider than the label, short of the header buttons */
+@media (max-width: 719px) { .r-drawer[data-short] .r-dh-mrow { padding-inline-start: 3rem; } } /* a phone: out from under the close button */
+.r-ms { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.r-ms-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.r-body .r-ms-head h3 { margin: 0; }
+.r-ms-row { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-ms-row code { display: block; color: var(--muted); font-family: var(--font-mono); font-size: 0.8125rem; }
+.r-ms-when { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); }
+.r-ms-when label { display: inline-flex; align-items: center; gap: 8px; min-height: 2.75rem; }
+.r-ms-warn { margin: 0; padding: 8px 12px; border: 2px solid var(--warn); border-radius: var(--radius-ctl); overflow-wrap: anywhere; }
+.r-ms-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.r-ms-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 22px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); overflow-wrap: anywhere; }
+.r-ms-line > span { flex: 1 1 12rem; min-width: 0; unicode-bidi: isolate; }
+.r-ms-line:empty { position: absolute; margin: 0; padding: 0; border: 0; } /* stays in the accessibility tree */
+.r-ms-line[data-state="requested"], .r-ms-line[data-state="pending"] { border-style: dashed; border-color: var(--accent); }
+.r-ms-line[data-state="confirmed"] { border-color: var(--ok); }
+.r-ms-line[data-state="failed"], .r-ms-line[data-state="unknown"] { border: 2px solid var(--warn); }
+.r-ms-line[data-state="unknown"] { border-style: dotted; }
+@media (max-width: 719px) { .r-ms-line { margin-inline: 14px; } }
+/* the avatar's negative margin ate the gap to the Back button [lc90-t18] */
+@media (max-width: 719px) { .r-drawer .r-dh .r-av { margin-left: 0; } }

@@ -56,11 +56,12 @@ async function openSettings(page: Page, phone: boolean): Promise<void> {
     await page.goto(`${h.url}/#/`);
     await page.getByTestId("drawer-toggle").waitFor({ timeout: 20_000 });
     await page.getByTestId("drawer-toggle").click();
+    await page.getByTestId("more-settings").click(); // the phone: More > Settings [lc85]
   } else {
     await page.goto(`${h.url}/#/`);
     await page.getByTestId("settings-open").waitFor({ timeout: 20_000 });
+    await page.getByTestId("settings-open").click();
   }
-  await page.getByTestId("settings-open").click();
   await panel(page).waitFor({ state: "visible" });
 }
 
@@ -114,6 +115,8 @@ async function measure(page: Page) {
 }
 type M = Awaited<ReturnType<typeof measure>>;
 const rows = (m: M) => new Set(m.tabs.map((t) => t.top)).size;
+/** The number of tabs in each row, top to bottom. */
+const rowSizes = (m: M): number[] => { const by = new Map<number, number>(); for (const t of m.tabs) by.set(t.top, (by.get(t.top) ?? 0) + 1); return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([, n]) => n); };
 function assertNoOverflow(m: M, what: string): void {
   const note = JSON.stringify(m);
   assert.equal(m.tabs.length, 5, `${what}: five tab buttons ${note}`);
@@ -124,14 +127,15 @@ function assertNoOverflow(m: M, what: string): void {
   assert.ok(m.doc.sw <= m.doc.cw, `${what}: the page overflows ${note}`);
 }
 
-test("c: desktop: the five tabs stay ONE row, nothing overflows on any tab; screenshot", async () => {
+test("c: desktop: the five tabs wrap in balanced rows (3 + 2), nothing overflows on any tab; screenshot", async () => {
   const { page } = await open();
   await openDiagnostics(page, false);
   for (const id of TABS) {
     await openSettingsTab(page, id);
     const m = await measure(page);
     assertNoOverflow(m, `desktop ${id}`);
-    assert.equal(rows(m), 1, `desktop ${id}: the tabs are one row ${JSON.stringify(m.tabs)}`);
+    // [lc85 D7] "Appearance" and "System health" are longer: the tabs wrap to two rows, no row with a single orphan tab
+    assert.deepEqual(rowSizes(m), [3, 2], `desktop ${id}: the tabs wrap 3 + 2 ${JSON.stringify(m.tabs)}`);
   }
   await openSettingsTab(page, "diagnostics");
   await page.screenshot({ path: `${OUT}/diag-desktop.png` });
@@ -208,4 +212,26 @@ test("g: the four existing settings tabs still open and show their sections", as
   }
   await openSettingsTab(page, "diagnostics");
   assert.equal(await page.getByTestId("diag-verdict").isVisible(), true);
+});
+
+test("h: the Diagnostics list shows the OpenAI row and the Worker queue row of the selected session", async () => {
+  const { page } = await open();
+  await page.goto(`${h.url}/#/s/${encodeURIComponent(h.session.name)}/terminals`);
+  await page.locator(`[data-testid="session-row"][data-session="${h.session.name}"]`).waitFor({ timeout: 20_000 });
+  await page.getByTestId("settings-open").click();
+  await panel(page).waitFor({ state: "visible" });
+  await openSettingsTab(page, "diagnostics");
+  await waitUntil("the first diagnostics snapshot", async () => /^Updated/.test((await page.getByTestId("diag-status").textContent()) ?? ""), 20_000);
+
+  const openai = page.locator(".diag-row").filter({ has: page.locator("dt", { hasText: /^OpenAI$/ }) });
+  assert.equal(await openai.count(), 1, "exactly one OpenAI row");
+  assert.equal((await openai.locator("dt").innerText()).trim(), "OpenAI");
+  const openaiValue = (await openai.locator("dd").innerText()).trim();
+  assert.match(openaiValue, /^(n\/a|\d+ %)$/, `the OpenAI row carries a reading or n/a: ${JSON.stringify(openaiValue)}`);
+
+  const queue = page.getByTestId("diag-queue");
+  await queue.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal((await queue.locator("dt").innerText()).trim(), "Worker queue");
+  const queueValue = (await queue.locator("dd").innerText()).trim();
+  assert.match(queueValue, new RegExp(`^${h.session.name}: \\d+ sent from the queue, \\d+ queued(?:, .*)? \\((?:just now|\\d+[smh] ago|1 day ago|\\d+ days ago)\\)$`), `the Worker queue row names the selected session and its counts: ${JSON.stringify(queueValue)}`);
 });

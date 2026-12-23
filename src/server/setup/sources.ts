@@ -23,11 +23,10 @@ const teamSetupFiles = (): readonly string[] => [
   "herdr-team-full.sh",
   "herdr-team-small.sh",
   "lib/herdr-team-lib.sh",
-  "templates/coord/PROTOCOL.md",
   "templates/coord/board.md",
-  "templates/coord/global-constraints.md",
-  "templates/coord/lead-guidelines.md",
-  "templates/protocol.md",
+  "templates/coord/project.md",
+  "templates/lead.md",
+  "templates/team.md",
 ];
 
 export const SOURCES: Sources = {
@@ -39,6 +38,8 @@ export const SOURCES: Sources = {
     "deploy/quota-guard/quota-guard.ts",
     "deploy/pi-extension/usage-export.ts",
     "deploy/budget-guard/budget-guard.ts",
+    "src/shared/modellink.ts",
+    "deploy/model-switch/model-switch.ts",
   ],
   ideas: [
     "src/shared/ideas.ts",

@@ -297,12 +297,13 @@ test("order (f): the audit has settings_change {key, count} and never a session 
 
 // ---- g: a phone -----------------------------------------------------------------------------------------------------------------
 
-test("order (g): on a 390 px touch phone the entry is in the drawer, the buttons are 44 px and the focus follows the moved row", async () => {
+test("order (g): on a 390 px touch phone the entry is in More > Sessions, the buttons are 44 px and the focus follows the moved row", async () => {
   try {
     const { page } = await open({ phone: true });
     await page.goto(`${h.url}/#/s/${encodeURIComponent(A.name)}`);
     await page.getByTestId("drawer-toggle").waitFor({ timeout: 20_000 });
     await page.getByTestId("drawer-toggle").click();
+    await page.getByTestId("more-sessions").click(); // the phone: the session list is in the More sheet [lc85]
     await edit(page).waitFor({ state: "visible" });
     await edit(page).click();
     await done(page).waitFor({ state: "visible" });

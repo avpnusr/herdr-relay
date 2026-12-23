@@ -88,10 +88,10 @@ test("tile: paused: the chip says Paused, the footer the reset, the accessible n
 test("logo: its popover names provider, the complete id and the agent; unconfirmed shows '?' and no logo", () => {
   const v = tile();
   const pop = v.els.find((e) => e.name === "Popover")!;
-  assert.equal(pop.props.label, "Ada: Anthropic claude-sonnet-5-5. Model details");
+  assert.equal(pop.props.label, "Ada: claude-bridge claude-sonnet-5-5. Model details");
   const inPop = v.els.filter((e) => e.parents.includes(pop));
   const text = inPop.filter((e) => e.name === "p").map(textOf).join("|");
-  assert.match(text, /Anthropic/);
+  assert.match(text, /claude-bridge/);
   assert.match(text, /claude-sonnet-5-5/);
   assert.match(text, /Agent: Ada/);
   assert.ok(cls(byId(v, "tile-logo")!).includes("r-prov-claude"));
@@ -106,7 +106,17 @@ test("logo: its popover names provider, the complete id and the agent; unconfirm
 test("logo: a confirmed fallback carries a switch mark and says what is normal", () => {
   const v = tile({ facts: modelFacts({ pane: "p1", used: { provider: "radius", model: "claude-sonnet-5-5" }, home: { provider: "claude-bridge", model: "claude-sonnet-5-5", at: 1 } }, undefined) });
   assert.ok(v.els.some((e) => cls(e).includes("r-switch")));
-  assert.match(v.els.find((e) => e.name === "Popover")!.props.label, /Fallback, normally Sonnet 5\.5 \(Anthropic\)/);
+  assert.match(v.els.find((e) => e.name === "Popover")!.props.label, /Fallback, normally Sonnet 5\.5 \(claude-bridge\)/);
+});
+test("[lc89] a confirmed model that is not the configured one is marked on the card face; the same model, a fallback or nothing confirmed is not", () => {
+  const used = { pane: "p1", used: { provider: "claude-bridge", model: "claude-sonnet-5-5" } };
+  const mark = (v: ReturnType<typeof tile>) => v.els.some((e) => e.props["data-testid"] === "tile-differs");
+  const v = tile({ facts: modelFacts(used, "claude-bridge/claude-opus-5-5") });
+  assert.ok(mark(v));
+  assert.match(v.els.find((e) => e.name === "Popover")!.props.label, /Not the configured model/);
+  assert.ok(!mark(tile({ facts: modelFacts(used, "claude-bridge/claude-sonnet-5-5") })));
+  assert.ok(!mark(tile({ facts: modelFacts(undefined, "claude-bridge/claude-opus-5-5") })));
+  assert.ok(!mark(tile({ facts: modelFacts({ ...used, home: { provider: "radius", model: "claude-sonnet-5-5", at: 1 } }, "claude-bridge/claude-opus-5-5") })), "the switch mark already says it");
 });
 test("list: the same ids on rows; the model cell is always there; rows keep the order they are given", () => {
   const v = render(RosterList({ rows: [{ ...props }, { ...props, card: { ...card, paneId: "p2", label: "Kit" } }] }));
@@ -123,13 +133,21 @@ test("count line of the section heading", () => {
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
 const css = stripComments(read("room-roster.css"));
 
-test("room-roster.css: equal tiles: auto-fill columns, one shared fixed height, two columns on a phone", () => {
-  assert.match(css, /\.r-roster\.is-grid\s*{[^}]*--rc-h:\s*15\.5rem[^}]*grid-template-columns:\s*repeat\(auto-fill, minmax\(11\.5rem, 1fr\)\)/);
+test("room-roster.css: equal tiles: centred wrapping rows with a column class, one shared fixed height, two columns on a phone", () => {
+  assert.match(css, /\.r-roster\.is-grid\s*{[^}]*--rc-h:\s*15\.5rem[^}]*display:\s*flex;\s*flex-wrap:\s*wrap;\s*justify-content:\s*center/);
   assert.match(css, /\.r-roster\.is-grid\.is-models\s*{[^}]*--rc-h:\s*17rem/);
-  assert.match(css, /\.r-roster\.is-grid \.r-tile\s*{[^}]*block-size:\s*var\(--rc-h\)/);
-  assert.doesNotMatch(css, /auto-fit/);
-  assert.match(css, /@media \(max-width: 719px\)\s*{[^@]*\.r-roster\.is-grid\s*{[^}]*repeat\(2, minmax\(0, 1fr\)\)/);
+  for (const n of [1, 2, 3, 4, 5, 6]) assert.match(css, new RegExp(`\\.r-roster\\.is-grid\\.is-c${n}\\s*{\\s*--rg-n:\\s*${n};`));
+  assert.match(css, /\.r-roster\.is-grid \.r-tile\s*{[^}]*block-size:\s*var\(--rc-h\)[^}]*inline-size:\s*min\(16rem, calc\(\(100% - \(var\(--rg-n\) - 1\) \* 1rem\) \/ var\(--rg-n\)\)\)/);
+  assert.match(css, /@media \(max-width: 719px\)\s*{[^@]*\.r-roster\.is-grid \.r-tile\s*{\s*inline-size:\s*calc\(\(100% - 0\.75rem\) \/ 2\)/);
   assert.match(css, /grid-template-rows:\s*minmax\(0, 1fr\)/);
+});
+test("room-roster.css: compact cards have ONE height, with and without models; the model row only shows with Show models", () => {
+  assert.match(css, /\.r-mini\s*{[^}]*block-size:\s*6\.75rem/);
+  assert.doesNotMatch(css, /is-models[^{]*\.r-mini\s*{/);
+  assert.match(css, /\.r-roster\.is-compact:not\(\.is-models\) \.r-mline\s*{\s*display:\s*none/);
+  const v = render(RosterList({ rows: [{ ...props }], kind: "r-mini" }));
+  assert.equal(v.els.filter((e) => cls(e).includes("r-mini")).length, 1);
+  for (const id of ["tile-portrait", "tile-name", "tile-role", "tile-status", "tile-footer", "tile-logo", "room-card-message-p1"]) assert.ok(byId(v, id), id);
 });
 test("room-roster.css: the studio light in the persona tint; list rows 4rem without it; calm roster; 44 px corners", () => {
   assert.match(css, /\.r-card::before\s*{[^}]*pointer-events:\s*none[^}]*radial-gradient\(ellipse 75% 60% at 50% 32%, var\(--tint\) 0%, var\(--tint\) 25%, transparent 100%\)/);

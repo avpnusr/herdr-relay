@@ -8,6 +8,8 @@ import { DEFAULT_QUIET, DEFAULT_SNOOZE, validQuietHours, validSnooze, type Quiet
 import { DEFAULT_QUOTA_GUARD, FAILOVERS, validQuotaGuard, type Failover, type QuotaGuard } from "./quotaguard.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
 import { DEFAULT_BUDGETS, validBudgets, type Budgets } from "./budgets.ts";
+import { DEFAULT_TEAM_PRESETS, validTeamPresets, type TeamPreset } from "./teampresets.ts";
+import { DEFAULT_OWNER, validOwner, type Owner } from "./owner.ts";
 
 export const PALETTE_IDS = ["auto", "light", "dark", "contrast"] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
@@ -47,6 +49,8 @@ export interface PutValues {
   quotaFailover: Failover;
   backgrounds: Backgrounds;
   budgets: Budgets; // [lc55] monthly spend limits per herdr session
+  teamPresets: readonly TeamPreset[]; // [lc85-e2] saved team presets
+  owner: Owner; // [lc90-t3] owner name and avatar picture
 }
 export type PutKey = keyof PutValues;
 
@@ -106,6 +110,18 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     valid: (v, c) => validBudgets(v, c.nowMs, c.file === true), // a future `until` drops only itself when read from the file
     equal: (a, b) => JSON.stringify(canonBudgets(a)) === JSON.stringify(canonBudgets(b)),
     audit: (v) => ({ count: Object.keys(v.sessions).length }), // counts only, never names or amounts
+  },
+  teamPresets: {
+    default: DEFAULT_TEAM_PRESETS,
+    valid: (v) => validTeamPresets(v), // strict for file and wire; models keys are canonicalised
+    equal: (a, b) => JSON.stringify(a) === JSON.stringify(b), // order is part of the value
+    audit: (v) => ({ count: v.length }), // counts only, never names, roles or models
+  },
+  owner: {
+    default: DEFAULT_OWNER,
+    valid: (v) => validOwner(v),
+    equal: (a, b) => a.name === b.name && a.avatar === b.avatar,
+    audit: (v) => ({ name: v.name === "" ? 0 : 1, avatar: v.avatar === "" ? 0 : 1 }), // presence only, never the name or the v
   },
 };
 

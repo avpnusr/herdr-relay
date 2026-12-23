@@ -4,17 +4,20 @@
 // while the cookie session is still valid (spec: streams flow without client
 // messages, so a timer checks stillValid periodically). Errors reach the browser
 // only as {t:"error", code} (+ ref for term.*). Pings every pingMs.
-import { TEAM_ALLOWED_MODELS } from "../shared/team.ts";
 import { createHash } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
-import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import { ERROR_CODES, modelRef, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import { TEAM_MODEL_RE } from "../shared/team.ts";
+import type { LinkRef } from "../shared/modellink.ts";
+import type { ModelLinkService } from "./modellink.ts";
+import { createBudget, type Budget } from "./notify.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
 import type { TimelineAnswer, TimelineRange } from "../shared/timeline.ts";
 import type { BudgetAnswer } from "../shared/budgets.ts";
 import type { QueueAnswer } from "../shared/queueview.ts";
 import { isSessionName } from "./ids.ts";
-import { IDEA_NOTE_MAX, IDEA_TEXT_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
+import { IDEA_NOTE_MAX, IDEA_PRIORITIES, IDEA_TASK_RE, IDEA_TEXT_MAX, IDEA_TITLE_MAX, normalizeIdeaText, viewOf } from "../shared/ideas.ts";
 import type { Hub } from "./hub.ts";
 import type { Audit } from "./audit.ts";
 import type { Lifecycle, SessionProgress } from "./lifecycle.ts";
@@ -151,6 +154,59 @@ const ideaNote = (raw: string): string | "bad" => (raw.trim() === "" ? "" : norm
 const SETTING_SET_PER_SEC = 5; // settings.set per connection per second: a flood must not spam the journal or the disk
 const PUSH_MSG_PER_SEC = 5; // push.sub/add/remove/test share ONE fixed window per connection (view is exempt)
 const PUSH_TEST_COOLDOWN_MS = 10_000; // push.test once per 10 s per connection (a real send, unlike push.sub)
+// [lc90-t2] models.list: 1/s per login, keyed by the probe object (one budget per server)
+const modelsAskAt = new WeakMap<object, Map<string, number>>();
+// [lc90-t5b] model switch limits: per login (get 1/s + 4 in flight; set and cancel each 1/s + 10/min) and one
+// server-wide set budget; keyed on the link service so one budget serves a whole server.
+const MODEL_GET_PER_SEC = 1;
+const MODEL_GET_INFLIGHT = 4;
+const MODEL_SWITCH_PER_SEC = 1;
+const MODEL_SWITCH_PER_MIN = 10;
+const MODEL_SET_GLOBAL_PER_MIN = 30;
+const MODEL_LIMIT_AUDIT_PER_MIN_MS = 60_000;
+interface ModelBudgetState {
+  getLast: Map<string, number>;
+  getInflight: Map<string, number>;
+  setLast: Map<string, number>;
+  setMinute: Map<string, { start: number; count: number }>;
+  cancelLast: Map<string, number>;
+  cancelMinute: Map<string, { start: number; count: number }>;
+  globalSet: Budget;
+  lastLimitAuditAt: number;
+}
+const modelBudgetBy = new WeakMap<object, ModelBudgetState>();
+const modelBudgetsFor = (svc: object, now: () => number): ModelBudgetState => {
+  let b = modelBudgetBy.get(svc);
+  if (b === undefined) {
+    b = { getLast: new Map(), getInflight: new Map(), setLast: new Map(), setMinute: new Map(), cancelLast: new Map(), cancelMinute: new Map(), globalSet: createBudget({ now, max: MODEL_SET_GLOBAL_PER_MIN, windowMs: 60_000 }), lastLimitAuditAt: -Infinity };
+    modelBudgetBy.set(svc, b);
+  }
+  return b;
+};
+const takeLoginPerSec = (m: Map<string, number>, fp: string, t: number): boolean => {
+  pruneTimedMap(m, t, 120_000);
+  const last = m.get(fp);
+  if (last !== undefined && t - last < 1000) return false;
+  m.set(fp, t);
+  return true;
+};
+const pruneTimedMap = (m: Map<string, number>, t: number, idleMs: number): void => {
+  if (m.size <= 256) return;
+  for (const [k, at] of m) if (t - at >= idleMs) m.delete(k);
+};
+const takeLoginPerMin = (m: Map<string, { start: number; count: number }>, fp: string, t: number, max: number): boolean => {
+  if (m.size > 256) { for (const [k, v] of m) if (t - v.start >= 60_000) m.delete(k); }
+  let e = m.get(fp);
+  if (e === undefined || t - e.start >= 60_000) { e = { start: t, count: 0 }; m.set(fp, e); }
+  if (e.count >= max) return false;
+  e.count++;
+  return true;
+};
+const modelToField = (to?: LinkRef): string => {
+  if (to === undefined) return "other";
+  const v = `${to.provider}/${to.model}`;
+  return TEAM_MODEL_RE.test(v) ? v : "other";
+};
 // reply box: the once-per-minute prompt_limited gate, keyed by the limiter object so the
 // state is per SERVER (one limiter per server), never per connection and never per process-wide
 // for unrelated test servers
@@ -189,6 +245,10 @@ export function runConnection(ws: WebSocket, ctx: {
   push: PushService; // push notifications (push spec)
   views: ViewRegistry; // what the owner is looking at (view messages)
   team: TeamService; // the team start feature (start team spec)
+  /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
+  models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<import("./modelprobe.ts").ModelProbeReply> };
+  /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
+  modelLink?: ModelLinkService;
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
   /** Session-name prefixes left out of the session list sent to the browser (cfg.hideSessions); absent = none. */
   hideSessions?: readonly string[];
@@ -573,7 +633,7 @@ export function runConnection(ws: WebSocket, ctx: {
         const hit = thread.peek(path);
         if (hit !== undefined) {
           if (m.version !== undefined && m.version === hit.version) send(threadFrame(m.session, m.pane, { same: true, version: hit.version }));
-          else send(threadFrame(m.session, m.pane, { entries: hit.entries, more: hit.more, version: hit.version, used: hit.used, home: hit.home }));
+          else send(threadFrame(m.session, m.pane, { entries: hit.entries, more: hit.more, version: hit.version, used: hit.used, home: hit.home, switches: hit.switches, switchesPartial: hit.switchesPartial }));
           return;
         }
         if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: tref });
@@ -590,7 +650,7 @@ export function runConnection(ws: WebSocket, ctx: {
             doneThread();
             if (!r.ok) return send({ t: "error", code: "no_conversation", ref: tref }); // never any detail
             if (m.version !== undefined && m.version === r.version) send(threadFrame(m.session, m.pane, { same: true, version: r.version }));
-            else send(threadFrame(m.session, m.pane, { entries: r.entries, more: r.more, version: r.version, used: r.used, home: r.home }));
+            else send(threadFrame(m.session, m.pane, { entries: r.entries, more: r.more, version: r.version, used: r.used, home: r.home, switches: r.switches, switchesPartial: r.switchesPartial }));
           },
           () => {
             doneThread();
@@ -796,8 +856,124 @@ export function runConnection(ws: WebSocket, ctx: {
         const leadP = async (): Promise<string | undefined> => ctx.team.leadModel?.();
         void Promise.all([ctx.team.catalog(), leadP().catch(() => undefined)]).then(
           ([roles, lead]) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })),
-            ...(roles !== null ? { models: [...TEAM_ALLOWED_MODELS] } : {}), ...(roles !== null && lead !== undefined ? { lead } : {}) }),
+            ...(roles !== null && lead !== undefined ? { lead } : {}) }),
           () => send({ t: "team.catalog", roles: null }),
+        );
+        return;
+      }
+      case "models.list": {
+        if (ctx.models === undefined) return; // surface off: silent, like the other optional deps
+        const t = ctx.now();
+        let per = modelsAskAt.get(ctx.models);
+        if (per === undefined) { per = new Map(); modelsAskAt.set(ctx.models, per); }
+        if (per.size > 256) { for (const [k, at] of per) if (t - at >= 1000) per.delete(k); }
+        const last = per.get(ctx.browserFp);
+        if (last !== undefined && t - last < 1000) return send({ t: "error", code: "limit", ref: "models" });
+        per.set(ctx.browserFp, t);
+        const refresh = m.refresh === true;
+        void ctx.models.get(refresh).then(
+          (r) => r.state === "ok"
+            ? send({ t: "models.list", state: "ok", at: r.at, ...(r.stale ? { stale: true as const } : {}), ...r.list })
+            : send({ t: "models.list", state: "failed", at: r.at, providers: [], models: [] }),
+          () => send({ t: "models.list", state: "failed", at: ctx.now(), providers: [], models: [] }),
+        );
+        return;
+      }
+      case "model.get": {
+        // [lc90-t5b] read the running agent's registry and model; pending is visible to any login (t5f)
+        // [lc90-t5f] get is never audited, neither successes, failures nor limits
+        const svc = ctx.modelLink;
+        const t = ctx.now();
+        if (svc === undefined) return send({ t: "model.failed", session: m.session, pane: m.pane, op: "get", code: "not_loaded" });
+        const b = modelBudgetsFor(svc, ctx.now);
+        if (!takeLoginPerSec(b.getLast, ctx.browserFp, t) || (b.getInflight.get(ctx.browserFp) ?? 0) >= MODEL_GET_INFLIGHT) {
+          return send({ t: "model.failed", session: m.session, pane: m.pane, op: "get", code: "limit" });
+        }
+        b.getInflight.set(ctx.browserFp, (b.getInflight.get(ctx.browserFp) ?? 0) + 1);
+        const done = (): void => { b.getInflight.set(ctx.browserFp, Math.max(0, (b.getInflight.get(ctx.browserFp) ?? 1) - 1)); };
+        void svc.get(ctx.browserFp, { session: m.session, pane: m.pane, instance: m.instance, gen: m.gen }).then(
+          (r) => {
+            done();
+            if (!r.ok) return send({ t: "model.failed", session: m.session, pane: m.pane, op: "get", code: r.code });
+            send({
+              t: "model.state", session: m.session, pane: m.pane, current: r.state.current, thinking: r.state.thinking,
+              busy: r.state.busy, tokens: r.state.tokens, ...(r.pending !== undefined ? { pending: r.pending } : {}),
+              providers: r.state.list.providers, models: r.state.list.models, ...(r.state.list.dropped !== undefined ? { dropped: r.state.list.dropped } : {}),
+            });
+          },
+          () => {
+            done();
+            send({ t: "model.failed", session: m.session, pane: m.pane, op: "get", code: "failed" });
+          },
+        );
+        return;
+      }
+      case "model.set": {
+        // [lc90-t5b] request a switch; the final answer (applied/failed) goes to this browser, pending too
+        const svc = ctx.modelLink;
+        const t = ctx.now();
+        const to = modelToField(m.to);
+        const failed = (code: import("../shared/protocol.ts").ModelSwitchCode, current?: LinkRef | null): void => {
+          audit.log("model_switch", { session: m.session, pane: m.pane, to, when: m.when, result: code }, ctx.browserFp);
+          send({ t: "model.failed", session: m.session, pane: m.pane, op: "set", id: m.id, code, ...(current !== undefined ? { current } : {}) });
+        };
+        if (svc === undefined) return failed("not_loaded");
+        const b = modelBudgetsFor(svc, ctx.now);
+        const perSecOk = takeLoginPerSec(b.setLast, ctx.browserFp, t);
+        const perMinOk = perSecOk && takeLoginPerMin(b.setMinute, ctx.browserFp, t, MODEL_SWITCH_PER_MIN);
+        if (!perSecOk || !perMinOk || !b.globalSet.take()) {
+          if (t - b.lastLimitAuditAt >= MODEL_LIMIT_AUDIT_PER_MIN_MS) {
+            b.lastLimitAuditAt = t;
+            audit.log("model_switch", { session: m.session, pane: m.pane, to, when: m.when, result: "limit" }, ctx.browserFp);
+          }
+          return send({ t: "model.failed", session: m.session, pane: m.pane, op: "set", id: m.id, code: "limit" });
+        }
+        void svc.set(
+          { session: m.session, pane: m.pane, instance: m.instance, gen: m.gen, id: m.id, from: m.from, to: m.to, when: m.when },
+          {
+            fp: ctx.browserFp,
+            onEvent: (ev) => {
+              if (ev.kind === "pending") {
+                audit.log("model_switch", { session: m.session, pane: m.pane, to, when: m.when, result: "pending" }, ctx.browserFp);
+                send({ t: "model.pending", session: m.session, pane: m.pane, id: ev.id, to: ev.to, when: "settled", at: ev.at });
+              } else if (ev.kind === "applied") {
+                audit.log("model_switch", { session: m.session, pane: m.pane, to, when: m.when, result: "ok" }, ctx.browserFp);
+                send({ t: "model.applied", session: m.session, pane: m.pane, id: ev.id, current: ev.current, thinking: ev.thinking });
+              } else {
+                failed(ev.code, ev.current);
+              }
+            },
+          },
+        ).catch(() => failed("failed"));
+        return;
+      }
+      case "model.cancel": {
+        // [lc90-t5b] cancel one pending settled switch; success answers model.cancelled, failures model.failed op cancel
+        const svc = ctx.modelLink;
+        const t = ctx.now();
+        const failed = (code: import("../shared/protocol.ts").ModelSwitchCode): void => {
+          audit.log("model_switch", { session: m.session, pane: m.pane, to: "other", when: "settled", result: code }, ctx.browserFp);
+          send({ t: "model.failed", session: m.session, pane: m.pane, op: "cancel", id: m.id, code });
+        };
+        if (svc === undefined) return failed("not_loaded");
+        const b = modelBudgetsFor(svc, ctx.now);
+        const perSecOk = takeLoginPerSec(b.cancelLast, ctx.browserFp, t);
+        const perMinOk = perSecOk && takeLoginPerMin(b.cancelMinute, ctx.browserFp, t, MODEL_SWITCH_PER_MIN);
+        if (!perSecOk || !perMinOk) {
+          if (t - b.lastLimitAuditAt >= MODEL_LIMIT_AUDIT_PER_MIN_MS) {
+            b.lastLimitAuditAt = t;
+            audit.log("model_switch", { session: m.session, pane: m.pane, to: "other", when: "settled", result: "limit" }, ctx.browserFp);
+          }
+          return send({ t: "model.failed", session: m.session, pane: m.pane, op: "cancel", id: m.id, code: "limit" });
+        }
+        void svc.cancel({ session: m.session, pane: m.pane, instance: m.instance, gen: m.gen, id: m.id }, ctx.browserFp).then(
+          (code) => {
+            if (code === "cancelled") {
+              audit.log("model_switch", { session: m.session, pane: m.pane, to: "other", when: "settled", result: "cancelled" }, ctx.browserFp);
+              send({ t: "model.cancelled", session: m.session, pane: m.pane, id: m.id });
+            } else failed(code);
+          },
+          () => failed("failed"),
         );
         return;
       }
@@ -1037,9 +1213,18 @@ export function runConnection(ws: WebSocket, ctx: {
         if (m.t === "ideas.add") {
           const text = normalizeIdeaText(m.text, IDEA_TEXT_MAX);
           if (text === undefined) return send({ t: "error", code: "bad_request", ref });
-          input = { op: "add", kind: m.kind, text };
+          const title = m.title !== undefined ? normalizeIdeaText(m.title, IDEA_TITLE_MAX) : undefined;
+          if (m.title !== undefined && title === undefined) return send({ t: "error", code: "bad_request", ref });
+          if (m.priority !== undefined && !(IDEA_PRIORITIES as readonly string[]).includes(m.priority)) return send({ t: "error", code: "bad_request", ref });
+          if (m.task !== undefined && !IDEA_TASK_RE.test(m.task)) return send({ t: "error", code: "bad_request", ref });
+          input = {
+            op: "add", kind: m.kind, text,
+            ...(title !== undefined ? { title } : {}),
+            ...(m.priority !== undefined ? { priority: m.priority } : {}),
+            ...(m.task !== undefined ? { task: m.task } : {}),
+          };
           event = "idea_add";
-          fields = { session: m.session, kind: m.kind };
+          fields = { session: m.session, kind: m.kind, ...(m.priority !== undefined ? { priority: m.priority } : {}) };
         } else if (m.t === "ideas.set") {
           if (m.status !== undefined) {
             const note = m.note !== undefined ? ideaNote(m.note) : undefined;
@@ -1051,6 +1236,22 @@ export function runConnection(ws: WebSocket, ctx: {
             if (text === undefined) return send({ t: "error", code: "bad_request", ref });
             input = { op: "edit", id: m.id, text };
             fields = { session: m.session };
+          } else if (m.title !== undefined) {
+            const title = m.title === "" ? "" : normalizeIdeaText(m.title, IDEA_TITLE_MAX);
+            if (title === undefined) return send({ t: "error", code: "bad_request", ref });
+            input = { op: "meta", id: m.id, title };
+            fields = { session: m.session, change: "title" }; // never the title text
+          } else if (m.priority !== undefined) {
+            if (m.priority !== "" && !(IDEA_PRIORITIES as readonly string[]).includes(m.priority)) return send({ t: "error", code: "bad_request", ref });
+            input = { op: "meta", id: m.id, priority: m.priority === "" ? "" : m.priority };
+            fields = { session: m.session, change: "priority", priority: m.priority === "" ? "none" : m.priority };
+          } else if (m.task !== undefined) {
+            if (m.task !== "" && !IDEA_TASK_RE.test(m.task)) return send({ t: "error", code: "bad_request", ref });
+            input = { op: "meta", id: m.id, task: m.task === "" ? "" : m.task };
+            fields = { session: m.session, change: "task" };
+          } else if (m.archived !== undefined) {
+            input = { op: "meta", id: m.id, archived: m.archived };
+            fields = { session: m.session, change: "archived", archived: m.archived ? 1 : 0 };
           } else {
             const note = ideaNote(m.note!); // the parser guarantees exactly one field
             if (note === "bad") return send({ t: "error", code: "bad_request", ref });
@@ -1098,7 +1299,7 @@ export function runConnection(ws: WebSocket, ctx: {
         };
         const run = m.t === "session.new"
           ? ctx.lifecycle.newSession(
-              { name: m.name, cwd: (m as { cwd: string }).cwd, ...(m.team !== undefined ? { team: m.team } : {}), ...((m as { container?: true }).container === true ? { container: true } : {}) },
+              { name: m.name, cwd: (m as { cwd: string }).cwd, ...((m as { model?: string }).model !== undefined ? { model: (m as { model?: string }).model } : {}), ...(m.team !== undefined ? { team: m.team } : {}), ...((m as { container?: true }).container === true ? { container: true } : {}) },
               prog, ctx.browserFp,
             )
           : ctx.lifecycle.startSession(m.name, prog, ctx.browserFp);
@@ -1159,6 +1360,7 @@ export function runConnection(ws: WebSocket, ctx: {
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("push.")) ref = "push"; // routable to the notifications row, endpoints never echoed
         else if (raw && typeof raw === "object" && r.t === "pane.prompt") ref = promptRef(r.session, r.pane); // the pane when the ids are valid, else the bare prompt ref; the text is never read
         else if (raw && typeof raw === "object" && r.t === "tab.rename") ref = tabRef(r.session, r.tab); // the tab when the ids are valid, else the bare tab ref; the label is never read
+        else if (raw && typeof raw === "object" && typeof r.t === "string" && (r.t === "model.get" || r.t === "model.set" || r.t === "model.cancel")) ref = modelRef(r.session, r.pane); // [lc90-t5b] pane-attributed when valid, else bare model
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("ideas.")) ref = isSessionName(r.session) ? `ideas:${r.session}` : "ideas"; // the session when valid; the text is never read
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("activity.")) ref = "activity"; // activity.clear is the only write message: every other unknown activity.* is malformed
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("diag.")) ref = "diag"; // [lc49] diag.get is read-only: anything else malformed under diag.* is attributable too

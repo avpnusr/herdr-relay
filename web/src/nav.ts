@@ -9,7 +9,7 @@ export type Resolved =
   | { kind: "redirect"; hash: string } // apply once with location.replace
   | { kind: "view"; session: string; tab: string; pane?: string }
   | { kind: "ideas"; session: string } // the idea list of a running session: it needs no tree
-  | { kind: "room"; session: string; view?: "queue" | "messages" } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
+  | { kind: "room"; session: string; view?: "queue" | "messages" | "decisions" } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
   | { kind: "usage" } // Usage & budget [lc67 C2]: no session, no tree, never redirected
   | { kind: "timeline" } // the work timeline: no session, no tree, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions

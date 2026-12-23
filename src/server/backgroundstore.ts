@@ -9,10 +9,11 @@ import { closeSync, fstatSync, fsyncSync, futimesSync, lstatSync, openSync, read
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { BG_V_RE, bgReferenced, type Backgrounds } from "../shared/background.ts";
+import type { Owner } from "../shared/owner.ts";
 import { JPEG_MAX_BYTES } from "./jpegstrip.ts";
 import { ensureIdeasDir, ideasDir } from "./ideasfile.ts";
 
-export const BG_MAX_FILES = 66; // 66 x 512 KiB = 33 MiB: the whole store's worst case
+export const BG_MAX_FILES = 67; // 66 x 512 KiB + 1 owner avatar = 34 MiB: the whole store's worst case
 export const BG_GC_AGE_MS = 10 * 60_000; // a fresh upload not yet referenced is younger
 
 /** The one derivation of the backgrounds dir: the ideas dir's parent, so both stores share one canonical home. */
@@ -26,8 +27,17 @@ export interface BackgroundStore {
 }
 
 /** The ONE wiring both main.ts and http-fixture.ts use: the GC reads the LIVE settings value, so a wrong closure would delete the owner's in-use pictures. */
-export function backgroundStoreFor(settings: { get(): { backgrounds: Backgrounds } }, home: string, now?: () => number): BackgroundStore {
-  return createBackgroundStore({ home, now, referenced: () => bgReferenced(settings.get().backgrounds) });
+export function backgroundStoreFor(settings: { get(): { backgrounds: Backgrounds; owner: Owner } }, home: string, now?: () => number): BackgroundStore {
+  return createBackgroundStore({
+    home,
+    now,
+    referenced: () => {
+      const s = settings.get();
+      const out = new Set(bgReferenced(s.backgrounds));
+      if (s.owner.avatar !== "") out.add(s.owner.avatar); // [lc90-t3] the owner's avatar survives the GC
+      return out;
+    },
+  });
 }
 
 const FILE_RE = /^([0-9a-f]{16})\.jpg$/;

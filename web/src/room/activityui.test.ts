@@ -8,18 +8,22 @@ import { roomCssSource } from "../csssource.ts";
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
 const css = roomCssSource();
 
-test("RosterCard: the row keeps its caption; bars are aria-hidden CSS-class <i>; summary and count are text nodes; the status line stays", () => {
-  const src = read("RosterCard.tsx");
+test("ActivityStats (the drawer's Activity tab): caption; bars are aria-hidden CSS-class <i>; summary and counts are text nodes", () => {
+  const src = read("ActivityStats.tsx");
   assert.match(src, /import \{ cardActivity \} from "\.\/activityview\.ts";/);
-  assert.match(src, /<span class="r-act">\{\(a !== undefined \|\| working\) && <small class="r-act-cap">Recent activity<\/small>\}/, "[lc76 p1] one card shape: the row is always there, its caption only with something under it");
+  assert.match(src, /if \(a === undefined\) return null;/, "no data = nothing");
   assert.match(src, /<span class="r-abars" aria-hidden="true" data-testid="card-activity-bars">\{a\.bars\.map\(\(l, i\) => <i key=\{i\} class=\{`r-abar lv\$\{l\}`\} \/>\)\}<\/span>/);
   assert.match(src, /data-testid="card-activity-summary"/);
   assert.match(src, /data-testid="card-activity-count"/);
   assert.match(src, /<small data-testid="card-activity-day">\{a\.dayLine\}<\/small>/);
   assert.match(src, /<small data-testid="card-activity-since">\{a\.since\}<\/small>/);
-  assert.match(src, /working && <span class="r-act-st">\{status\}<\/span>/, "no data: only a working agent's status line (it carries the time) is the row's text");
-  assert.match(src, /\{working && <small class="r-act-st">\{status\}<\/small>\}/, "with data: the status line stays as the small last line, for working only (the chip says the other states)");
-  assert.match(src, /const label = card\.cs\?\.line === "needs" && line\.title === undefined && card\.state !== "input" \? "" : line\.label;/, "[lc76 p1] no task box for 'needs' without a title: the chip says it");
+  assert.doesNotMatch(src, /style=/);
+});
+
+test("RosterCard: the foot is the working status and one 'last seen' line; the status line stays", () => {
+  const src = read("RosterCard.tsx");
+  assert.match(src, /working && <span class="r-act-st">\{status\}<\/span>/, "only a working agent's status line (it carries the time); the chip says the other states");
+  assert.match(src, /const label = line\.label;/, "[lc85] a card that needs you says why, also without a title (was blanked, lc76 p1)");
   assert.doesNotMatch(src, /style=/);
   assert.match(src, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.role\)\}, \$\{status\}\. Open details\.`\}/, "the card's accessible name: name, role label, status");
 });

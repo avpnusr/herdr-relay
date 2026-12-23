@@ -7,7 +7,7 @@ import { shouldStick } from "./convview.ts";
 import type { DrawerTab } from "./DrawerHeader.tsx";
 import { newCount, restoreTop, rowKeys, type Anchor } from "./readingpos.ts";
 
-export interface ReadPos { stuck: boolean; anchor?: Anchor; lastSeen?: string; sentAt?: number; box?: string; pending?: boolean /* Activity shows a list without the conversation: not a place to keep */ }
+export interface ReadPos { stuck: boolean; anchor?: Anchor; lastSeen?: string; sentAt?: number; mark?: string /* a bookmark just opened: the view says it when that row is not loaded */; box?: string; pending?: boolean /* Activity shows a list without the conversation: not a place to keep */ }
 
 const boxOf = (el: HTMLElement): string => `${el.clientHeight}/${el.scrollHeight}`; // the layout the position was last judged in
 

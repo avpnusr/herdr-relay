@@ -13,7 +13,7 @@ import { ageOf, ageText } from "../age.ts";
 import { attentionItems, DONE_WINDOW_MS } from "../attention.ts";
 import { lastMessageOf, type LastMessage } from "../lastmessage.ts";
 import { isAgentPane } from "../panes.ts";
-import { PERSONAS, personaFor, type Persona } from "./personas.ts";
+import { PERSONAS, fixedIndex, personaFor, type Persona } from "./personas.ts";
 import { isWaitLive } from "./waitlive.ts";
 import { mdPlain } from "../md.ts";
 import type { AskView } from "../../../src/shared/queueview.ts";
@@ -69,7 +69,7 @@ function modelOf(t: TimelineAnswer | undefined, session: string, role: string): 
 
 /** The agent panes of a session in the room's order (the lead and the fixed roles first), each with its role. */
 function orderedAgents(tree: SessionTree): { p: PaneNode; role: string }[] {
-  const rank = (role: string): number => { const i = PERSONAS.findIndex((x) => x.file === personaFor(role).file); return i < 0 ? PERSONAS.length : i; };
+  const rank = (role: string): number => { const i = fixedIndex(role); return i < 0 ? PERSONAS.length : i; };
   return Object.values(tree.panes)
     .filter((p) => p.agent !== undefined)
     .map((p) => { const role = roleOf(p); return { p, role, rank: rank(role) }; })
@@ -111,7 +111,7 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
     const model = modelOf(timeline, a.tree.name, role);
     const reported = f?.reportedDone?.(p.paneId);
     const until = f?.pausedUntil?.(model);
-    const cs = cardState({
+    const truth = cardState({
       status: paneStatus(p), now: a.now, role: key, assigns,
       ...(task !== undefined ? { runningTask: task } : {}),
       ...(wait !== undefined ? { wait } : {}),
@@ -120,7 +120,9 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
       ...(reported !== undefined ? { reportedDone: reported } : {}),
       ...(until !== undefined ? { providerPausedUntil: until } : {}),
     });
-    const state: CardState = f?.asks?.(p.paneId) === true ? "input" : STATE_OF[cs.variant]; // a lead that waits for the owner's answer is `input` whatever herdr says (done or idle)
+    const asks = f?.asks?.(p.paneId) === true; // a lead that waits for the owner's answer is `input` whatever herdr says (done or idle) ...
+    const cs = asks ? { ...truth, bucket: "needs" as const } : truth; // ... and counts under "Needs me" [lc85]
+    const state: CardState = asks ? "input" : STATE_OF[cs.variant];
     const waiting = cs.variant === "waiting" && cs.waitingFor?.via === "wait" ? { on: cs.waitingFor.role, text: cs.waitingFor.text ?? "", since: cs.waitingFor.since } : undefined; // a declared wait only (the card's own words); a dependency shows through `cs`
     return {
       paneId: p.paneId, session: a.tree.name, persona, role, state, cs, label: persona.name,
@@ -146,7 +148,7 @@ export function statusLabel(c: Card, now: number): string {
     case "done": return mins === undefined ? "Finished" : `Finished ${mins} ago`;
     case "waiting": { const on = waitingOn(c); return on === undefined ? "Waiting" : `Waiting for ${roleLabel(on)}`; }
     case "blocked": return "Needs your approval";
-    case "input": return "Needs input";
+    case "input": return "Needs your answer";
     case "paused": return "Paused";
     case "idle": return "Idle";
     case "unknown": return "Unknown";

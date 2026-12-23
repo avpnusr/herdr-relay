@@ -1,7 +1,7 @@
 // lc64 F1a: pure pi-session thread parser (you / assistant / intercom msg-in). HOSTILE file
 // text: bad lines are skipped, never thrown; entries are built key by key, text stripped/capped.
-import type { ThreadEntry, ThreadHome, ThreadMarkers, ThreadUsed } from "../shared/teamfeed.ts";
-import { LINE_MAX, markerHome, markerUsed, THREAD_BLOCKS_MAX, THREAD_BUBBLE_MAX, THREAD_ENTRY_MAX } from "../shared/teamfeed.ts";
+import type { ThreadEntry, ThreadHome, ThreadMarkers, ThreadSwitch, ThreadUsed } from "../shared/teamfeed.ts";
+import { LINE_MAX, markerHome, markerUsed, THREAD_BLOCKS_MAX, THREAD_BUBBLE_MAX, THREAD_ENTRY_MAX, THREAD_SWITCHES_MAX } from "../shared/teamfeed.ts";
 import { TIMELINE_MSG_ID_RE, TIMELINE_NAME_RE } from "../shared/timeline.ts";
 import { cleanText } from "./threadclean.ts";
 import { toolEntry } from "./threadtool.ts";
@@ -23,8 +23,10 @@ const capText = (cleaned: string, max: number): { text: string; truncated: boole
   return { text: t, truncated: true };
 };
 
-// the OUTER line timestamp only: an epoch-ms digits string or a <= 40 char parsable date string
+// a timestamp: epoch-ms number (message.timestamp) or the outer line's epoch-ms digits string /
+// a <= 40 char parsable date string
 const parseAt = (v: unknown): number | undefined => {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : undefined;
   if (typeof v !== "string" || v.length > 40) return undefined;
   if (/^\d{1,15}$/.test(v)) return Number(v);
   const ms = Date.parse(v);
@@ -97,11 +99,16 @@ export function parseThread(lines: string[]): ThreadEntry[] {
           continue;
         }
         const assistant = assistantContent(field(message, "content"));
+        const isError = field(message, "stopReason") === "error"; // [lc89-s1] flag only; errorMessage is never read
         const capped = capText(cleanText(assistant.text), THREAD_BUBBLE_MAX);
         if (capped !== undefined) {
-          out.push(capped.truncated
+          const entry: Extract<ThreadEntry, { k: "assistant" }> = capped.truncated
             ? { k: "assistant", at, text: capped.text, truncated: true }
-            : { k: "assistant", at, text: capped.text });
+            : { k: "assistant", at, text: capped.text };
+          if (isError) entry.error = true;
+          out.push(entry);
+        } else if (isError) {
+          out.push({ k: "assistant", at, text: "", error: true }); // the reply ended in error and had no text
         }
         for (const te of assistant.tools) {
           out.push(te.gist !== undefined
@@ -157,28 +164,54 @@ export function parseThread(lines: string[]): ThreadEntry[] {
   return out;
 }
 
-/** What ONE session line says about the pane's model; null = an invalid or cleared marker (it clears the value),
- *  undefined = not a marker line. */
-export function markerDelta(line: string): { used: ThreadUsed | null } | { home: ThreadHome | null } | undefined {
+type MarkerEvent =
+  | { kind: "assistant"; used: ThreadUsed | null; startedAt?: number; change?: { at: number; provider: string; model: string } }
+  | { kind: "home"; home: ThreadHome | null; fallback?: { at: number; home: ThreadHome }; cleared?: true }
+  | { kind: "model"; target: ThreadUsed | null; at?: number; change?: { at: number; provider: string; model: string } }
+  | { kind: "switch"; pair: ThreadUsed | null }; // [lc90-t5a] herdr-model-switch custom entry (display only)
+
+/** One parsed line for markers and switch history; hostile lines are skipped, never thrown. */
+function markerEvent(line: string): MarkerEvent | undefined {
   try {
     if (typeof line !== "string" || line.length > LINE_MAX) return undefined;
     if (line.includes('"role":"toolResult"')) return undefined; // never JSON.parse a toolResult line
     const isMsg = line.includes('"type":"message"');
     const isHome = line.includes('"customType":"quota-guard-home"');
-    if (!isMsg && !isHome) return undefined;
+    const isModel = line.includes('"type":"model_change"');
+    const isSwitch = line.includes('"customType":"herdr-model-switch"');
+    if (!isMsg && !isHome && !isModel && !isSwitch) return undefined;
     const rec = asRec(JSON.parse(line));
     if (rec === undefined) return undefined;
     const type = field(rec, "type");
     if (type === "message" && isMsg) {
       const message = asRec(field(rec, "message"));
       if (message === undefined || field(message, "role") !== "assistant") return undefined;
-      return { used: markerUsed({ provider: field(message, "provider"), model: field(message, "model") }) ?? null };
+      const valid = markerUsed({ provider: field(message, "provider"), model: field(message, "model") }) ?? null;
+      const at = parseAt(field(rec, "timestamp"));
+      const startedAt = parseAt(field(message, "timestamp")); // [lc90-t1] request start (epoch ms)
+      const ev: MarkerEvent = { kind: "assistant", used: valid };
+      if (valid !== null && at !== undefined) ev.change = { at, provider: valid.provider, model: valid.model };
+      if (startedAt !== undefined) ev.startedAt = startedAt;
+      return ev;
     }
     if (type === "custom" && isHome && field(rec, "customType") === "quota-guard-home") {
       const data = asRec(field(rec, "data"));
       const at = parseAt(field(rec, "timestamp"));
-      if (data === undefined || Object.hasOwn(data, "cleared") || at === undefined) return { home: null };
-      return { home: markerHome({ provider: field(data, "provider"), model: field(data, "modelId"), at }) ?? null };
+      if (data === undefined || at === undefined) return { kind: "home", home: null };
+      if (Object.hasOwn(data, "cleared")) return data.cleared === true ? { kind: "home", home: null, cleared: true } : { kind: "home", home: null };
+      const home = markerHome({ provider: field(data, "provider"), model: field(data, "modelId"), at }) ?? null;
+      return home === null ? { kind: "home", home: null } : { kind: "home", home, fallback: { at, home } };
+    }
+    if (type === "model_change" && isModel) {
+      const target = markerUsed({ provider: field(rec, "provider"), model: field(rec, "modelId") }) ?? null;
+      if (target === null) return { kind: "model", target: null }; // [lc90-t5a] invalid marker CLEARS used
+      const at = parseAt(field(rec, "timestamp"));
+      return at === undefined
+        ? { kind: "model", target }
+        : { kind: "model", target, at, change: { at, provider: target.provider, model: target.model } };
+    }
+    if (type === "custom" && isSwitch && field(rec, "customType") === "herdr-model-switch") {
+      return { kind: "switch", pair: markerUsed(field(rec, "data")) ?? null };
     }
     return undefined;
   } catch {
@@ -186,11 +219,126 @@ export function markerDelta(line: string): { used: ThreadUsed | null } | { home:
   }
 }
 
+/** What ONE session line says about the pane's model; null = an invalid or cleared marker (it clears the value),
+ *  undefined = not a marker line. `changeAt`: the latest model_change so far; a reply whose request
+ *  started before it is stale and says nothing (the same rule as parseMarkers). */
+export function markerDelta(line: string, changeAt?: number): { used: ThreadUsed | null; changeAt?: number } | { home: ThreadHome | null } | undefined {
+  const ev = markerEvent(line);
+  if (ev === undefined) return undefined;
+  if (ev.kind === "assistant") return ev.startedAt !== undefined && changeAt !== undefined && ev.startedAt < changeAt ? undefined : { used: ev.used };
+  if (ev.kind === "model") return { used: ev.target, ...(ev.at !== undefined ? { changeAt: ev.at } : {}) };
+  if (ev.kind === "home") return { home: ev.home };
+  return undefined;
+}
+
 /** [lc74] display-only markers from the session tail: the LAST assistant message's provider/model
- *  and the LAST quota-guard-home custom entry. Hostile lines are skipped, never thrown; an invalid
- *  LAST marker means the field is absent (never an older marker). Own properties only. */
-export function parseMarkers(lines: string[]): ThreadMarkers {
-  const last = {};
-  for (const line of lines) Object.assign(last, markerDelta(line));
-  return Object.fromEntries(Object.entries(last).filter(([, v]) => v !== null));
+ *  and the LAST quota-guard-home custom entry. [lc89-s1] plus the newest 10 recorded model switches
+ *  (model_change entries, assistant provider+model changes and quota-guard markers), oldest first.
+ *  [lc89-f1] the first known model is the baseline; on a cut tail a first model_change stays a switch.
+ *  Hostile lines are skipped, never thrown; an invalid LAST marker means the field is absent (never
+ *  an older marker). Own properties only. */
+export function parseMarkers(lines: string[], cut = false): ThreadMarkers {
+  let used: ThreadUsed | null | undefined;
+  let home: ThreadHome | null | undefined;
+  const switches: ThreadSwitch[] = [];
+  let switchesPartial = false;
+  let lastModel: ThreadUsed | undefined; // the newest known target model (for change detection, never sent alone)
+  let lastHome: ThreadUsed | undefined; // the newest valid quota-guard home (for direction "home")
+  let pendingCleared = false;
+  // [lc90-t5a] the immediately preceding event, to mark an owner switch
+  let prevKind: MarkerEvent["kind"] | undefined;
+  let prevTarget: ThreadUsed | undefined;
+  let prevSwitch: ThreadSwitch | undefined;
+  let lastChangeAt: number | undefined; // [lc90-t1] the latest model_change entry timestamp
+
+  const pushSwitch = (sw: ThreadSwitch): void => {
+    switches.push(sw);
+    if (switches.length > THREAD_SWITCHES_MAX) {
+      switches.shift(); // newest 10 kept
+      switchesPartial = true;
+    }
+  };
+  const noteChange = (c: { at: number; provider: string; model: string }, alwaysSwitch: boolean): void => {
+    const target = { provider: c.provider, model: c.model };
+    const different = lastModel === undefined || lastModel.provider !== target.provider || lastModel.model !== target.model;
+    const baseline = lastModel === undefined && !alwaysSwitch && !pendingCleared; // first known model is the baseline
+    if (different && !baseline) {
+      let direction: "fallback" | "home" | undefined;
+      if (pendingCleared && lastHome !== undefined && lastHome.provider === target.provider && lastHome.model === target.model) direction = "home";
+      pushSwitch({ at: c.at, provider: target.provider, model: target.model, ...(direction !== undefined ? { direction } : {}) });
+    }
+    if (different) lastModel = target;
+    pendingCleared = false;
+  };
+
+  for (const line of lines) {
+    const ev = markerEvent(line);
+    if (ev === undefined) continue;
+    // [lc90-t1] a reply whose request started before the latest model_change is stale: ignored
+    if (ev.kind === "assistant" && ev.startedAt !== undefined && lastChangeAt !== undefined && ev.startedAt < lastChangeAt) continue;
+    const wasKind = prevKind;
+    const wasTarget = prevTarget;
+    const wasSwitch = prevSwitch;
+    prevKind = ev.kind;
+    prevTarget = undefined;
+    prevSwitch = undefined;
+    if (ev.kind === "assistant") {
+      used = ev.used;
+      if (ev.change !== undefined) noteChange(ev.change, false);
+      continue;
+    }
+    if (ev.kind === "model") {
+      used = ev.target; // [lc90-t5a] newer by file position; an invalid last marker clears
+      if (ev.at !== undefined) lastChangeAt = ev.at;
+      const before = switches[switches.length - 1];
+      if (ev.change !== undefined) noteChange(ev.change, cut || lastModel !== undefined); // a later model_change is a switch; a cut tail keeps its first
+      const after = switches[switches.length - 1];
+      if (ev.target !== null && after !== undefined && after !== before) {
+        prevTarget = ev.target;
+        prevSwitch = after;
+      }
+      continue;
+    }
+    if (ev.kind === "switch") {
+      // only a model_change to exactly this pair directly before the entry makes it an owner switch
+      if (ev.pair !== null && wasKind === "model" && wasTarget !== undefined && wasSwitch !== undefined
+        && wasTarget.provider === ev.pair.provider && wasTarget.model === ev.pair.model
+        && switches[switches.length - 1] === wasSwitch && wasSwitch.direction === undefined) {
+        wasSwitch.direction = "owner";
+      }
+      continue;
+    }
+    home = ev.home;
+    if (ev.fallback !== undefined) {
+      const h = ev.fallback.home;
+      lastHome = { provider: h.provider, model: h.model };
+      pendingCleared = false;
+      const newest = switches[switches.length - 1];
+      if (newest !== undefined && newest.model === h.model && newest.provider !== h.provider && newest.direction !== "home") {
+        if (newest.direction === undefined) newest.direction = "fallback";
+        lastModel = { provider: newest.provider, model: newest.model };
+      } else if (newest !== undefined && newest.provider === "radius" && newest.model === h.model && newest.direction === "fallback") {
+        lastModel = { provider: "radius", model: h.model }; // repeated marker, no second switch
+      } else {
+        pushSwitch({ at: ev.fallback.at, provider: "radius", model: h.model, direction: "fallback" });
+        lastModel = { provider: "radius", model: h.model };
+      }
+      continue;
+    }
+    if (ev.cleared === true) {
+      pendingCleared = true;
+      const newest = switches[switches.length - 1];
+      if (lastHome !== undefined && newest !== undefined && newest.provider === lastHome.provider && newest.model === lastHome.model) {
+        if (newest.direction === undefined) newest.direction = "home";
+        pendingCleared = false;
+      }
+    }
+  }
+
+  const out: ThreadMarkers = {};
+  if (used !== undefined && used !== null) out.used = used;
+  if (home !== undefined && home !== null) out.home = home;
+  if (switches.length > 0) out.switches = switches;
+  if (switchesPartial) out.switchesPartial = true;
+  return out;
 }

@@ -306,6 +306,7 @@ test("conversations-hostile (5): the phone: the conversation is reachable, the t
   // the Messages page at 390: no horizontal overflow (the message holds a 3 KB unbroken word)
   await page.goto(messagesUrl(s));
   await page.getByTestId("room-messages-view").waitFor({ state: "visible", timeout: 30_000 });
+  await page.getByTestId("msg-filter-all").click(); // a phone starts on the agent list [lc85 D4]
   await waitUntil("the row of the message", async () => await page.locator('[data-testid^="msg-row-"]').count() >= 1, 30_000);
   const over = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
   assert.ok(over.sw <= over.iw + 1, `no horizontal overflow on the Messages page: ${JSON.stringify(over)}`);

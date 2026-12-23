@@ -69,7 +69,17 @@ test("lastmessage (a): the block shows the END of the last message, above the ch
   const shown = await blockText(page).innerText();
   assert.ok(shown.includes("A1: l9"), `the last line is shown (${JSON.stringify(shown)})`);
   assert.ok(!shown.includes("A1: l1"), `the first line is cut away (${JSON.stringify(shown)})`);
-  assert.match(await page.getByTestId("reply-last-label").innerText(), /^Last message, (just now|\d+ min ago)$/, "the label carries the age");
+  // the age is a button with its exact time [lc85 §10]: innerText breaks a line around its flex item, so the words are read from textContent and "one line" is checked by place
+  const label = page.getByTestId("reply-last-label");
+  assert.match((await label.textContent()) ?? "", /^Last message, (just now|\d+ min ago)$/, "the label carries the age");
+  const line = await label.evaluate((el) => {
+    const words = document.createRange();
+    words.selectNodeContents(el.firstChild!);
+    const w = words.getBoundingClientRect(), t = el.querySelector("time")!.getBoundingClientRect();
+    return { words: (w.top + w.bottom) / 2, top: t.top, bottom: t.bottom };
+  });
+  assert.ok(line.words > line.top && line.words < line.bottom, `the age stands on the line of the words: ${JSON.stringify(line)}`);
+  assert.match((await label.locator("button").getAttribute("title")) ?? "", /\d/, "the exact time on hover");
   // the block is ABOVE the quick replies
   const chips = page.getByTestId("quick-reply-row");
   await chips.waitFor({ state: "visible", timeout: 20_000 });

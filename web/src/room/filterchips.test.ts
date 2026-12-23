@@ -69,13 +69,13 @@ test("RosterCard is memoised by content (class + shouldComponentUpdate), the pag
   const page = read("RoomPage.tsx");
   assert.match(page, /const messageCard = useCallback\(/);
   assert.match(page, /const closeDrawer = useCallback\(/);
-  assert.match(page, /onOpen=\{openCard\} onMessage=\{messageCard\} openId=\{open\} \/>/);
+  assert.match(page, /onOpen=\{openFromRoster\} onMessage=\{messageCard\} openId=\{open\} \/>/);
   assert.match(page, /<AgentDrawer [^>]*onClose=\{closeDrawer\} \/>/);
 });
-test("room-team.css: the chips are tokens, 44 px and one scrolling row on a phone, the pressed state beats the shared accent fill AND the shared hover", () => {
+test("room-team.css: the chips are tokens, 44 px and a two-row grid on a phone, the pressed state beats the shared accent fill AND the shared hover", () => {
   assert.equal(blockOf(css, '.r-fchip[aria-pressed="true"]').get("background"), "var(--fg)");
   assert.match(css, /@media \(hover: hover\)\s*{[^@]*\.r-fchip:hover:not\(:disabled\)[^}]*}\s*\.r-fchip\[aria-pressed="true"\]:hover:not\(:disabled\)\s*{[^}]*background:\s*var\(--fg\)/, "the shared hover would otherwise blank the selected chip");
-  assert.match(css, /@media \(max-width: 719px\)\s*{\s*\.r-filters\s*{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto/);
+  assert.doesNotMatch(css.slice(css.indexOf("@media (max-width: 719px) {\n.r-filters")), /\.r-filters\s*{[^}]*overflow-x/, "[lc85] nothing scrolls sideways on a phone");
   assert.match(css, /\.r-fchip\s*{\s*flex:\s*none;\s*min-height:\s*2\.75rem;/);
   assert.match(css, /\.r-updates button\s*{\s*min-height:\s*2\.75rem;/);
   assert.match(css, /\.r-now-grid\s*{[^}]*repeat\(auto-fit, minmax\(min\(18\.75rem, 100%\), 1fr\)\)/, "[lc76 p1] no empty columns at 2560");
@@ -85,4 +85,8 @@ test("room-team.css: the chips are tokens, 44 px and one scrolling row on a phon
   assert.match(css, /\.r-now-grid\s*{\s*grid-template-columns:\s*minmax\(0, 1fr\);/, "one column on a phone");
   assert.doesNotMatch(css, /touch-action|overscroll-behavior/, "the scrollhistory pin owns those");
   assert.deepEqual(colorLiterals(css), []);
+});
+test("room-team.css: from tablet up the chips stay on one line, scrolling if they must; a narrow desktop gives them their own row [lc85 e1]", () => {
+  assert.match(css, /@media \(min-width: 720px\) \{\n\.r-filters \{ flex-wrap: nowrap; overflow-x: auto;/);
+  assert.match(css, /@media \(min-width: 1181px\) and \(max-width: 1439px\) \{\n\.r-teamhead \.r-filters \{ grid-area: 2 \/ 1 \/ 3 \/ -1; \}/);
 });

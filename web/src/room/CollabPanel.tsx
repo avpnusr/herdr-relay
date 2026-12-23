@@ -3,6 +3,7 @@
 // The rows hold still while the pointer or focus is inside or `hold` is set (drawer/chat open); the text of a shown row stays live. Only a NEW assigned/result/reported row plays the packet once.
 import type { DrawerTab } from "./DrawerHeader.tsx";
 import { Component } from "preact";
+import { useState } from "preact/hooks";
 import { roomMessagesHref, timelineHref } from "../route.ts";
 import { actionsFor, liveRows } from "./collabview.ts";
 import { nameOf, rowView, stuckIdsOf, type RowView } from "./collabrow.ts";
@@ -22,11 +23,13 @@ interface RowProps {
   n: number; v: RowView; fresh: boolean; view?: string;
   message?: Card; messageName?: string; ask?: Card; askName?: string;
   onOpen: (c: Card, tab?: DrawerTab, latest?: boolean) => void; onMessage: (c: Card) => void;
+  expanded: boolean; onToggle: (id: string) => void;
 }
-const PLAIN: readonly (keyof RowView)[] = ["id", "key", "state", "sentence", "label", "icon", "when", "sub", "a", "b", "open", "stuck"];
+const PLAIN: readonly (keyof RowView)[] = ["id", "key", "state", "sentence", "label", "icon", "when", "sub", "a", "b", "open", "stuck", "changes", "older"];
 const sameRow = (x: RowProps, y: RowProps): boolean =>
   x.n === y.n && x.fresh === y.fresh && x.view === y.view && x.message === y.message && x.messageName === y.messageName && x.ask === y.ask && x.askName === y.askName
-  && x.onOpen === y.onOpen && x.onMessage === y.onMessage && PLAIN.every((k) => Object.is(x.v[k], y.v[k]));
+  && x.onOpen === y.onOpen && x.onMessage === y.onMessage && PLAIN.every((k) => Object.is(x.v[k], y.v[k]))
+  && x.expanded === y.expanded && x.onToggle === y.onToggle && x.v.history?.join("\n") === y.v.history?.join("\n");
 
 class CollabRow extends Component<RowProps> {
   shouldComponentUpdate(next: RowProps): boolean { return !sameRow(this.props, next); }
@@ -45,10 +48,19 @@ class CollabRow extends Component<RowProps> {
       </>
     );
     return (
-      <li class={`r-co-row is-${v.state}${v.stuck ? " is-late" : ""}${p.fresh ? " is-new" : ""}`} data-testid={`room-collab-${n}`}>
+      <li class={`r-co-row is-${v.state}${v.changes ? " is-changes" : ""}${v.stuck ? " is-late" : ""}${p.fresh ? " is-new" : ""}`} data-testid={`room-collab-${n}`}>
         {v.open !== undefined
           ? <button type="button" class="r-co-main" onClick={() => p.onOpen(v.open as Card, v.state === "message" ? "conversation" : "overview", true)}>{inner}</button>
           : <div class="r-co-main">{inner}</div>}
+        {v.history !== undefined && (
+          <button type="button" class="r-co-hist" data-testid={`room-collab-history-${n}`} aria-expanded={p.expanded} onClick={() => p.onToggle(v.id)}>{p.expanded ? "Hide history" : "History"}</button>
+        )}
+        {v.history !== undefined && p.expanded && (
+          <>
+            <ol class="r-co-steps">{v.history.map((line, i) => <li key={i} dir="auto">{line}</li>)}</ol>
+            {v.older && <p class="r-co-older">Older steps are not shown</p>}
+          </>
+        )}
         {v.stuck && p.view !== undefined && (
           <div class="r-co-acts">
             <a class="r-co-act" data-testid={`room-collab-view-${n}`} href={p.view}>View conversation</a>
@@ -69,6 +81,8 @@ export interface CollabPanelProps {
 }
 
 export function CollabPanel(p: CollabPanelProps) {
+  const [openId, setOpenId] = useState<string>();
+  const [toggle] = useState(() => (id: string) => setOpenId((o) => (o === id ? undefined : id))); // one identity: the rows compare it
   const stuck = stuckIdsOf(p.handoffs, p.cards, p.now);
   const full = liveRows(p.handoffs, p.now, stuck, ALL);
   const [ref, inside] = useInside<HTMLElement>(full.total > 0);
@@ -87,7 +101,7 @@ export function CollabPanel(p: CollabPanelProps) {
           const act = v.stuck ? actionsFor(h, p.cards, p.leadCard, p.canMessage) : undefined;
           return (
             <CollabRow
-              key={v.id} n={n} v={v} fresh={fresh.has(v.key)}
+              key={v.id} n={n} v={v} fresh={fresh.has(v.key)} expanded={openId === v.id} onToggle={toggle}
               {...(act !== undefined ? { view: roomMessagesHref(p.session) } : {})}
               {...(act?.message !== undefined ? { message: act.message, messageName: nameOf(act.message, act.message.role) } : {})}
               {...(act?.ask !== undefined ? { ask: act.ask, askName: nameOf(act.ask, act.ask.role) } : {})}

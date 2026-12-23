@@ -13,7 +13,7 @@ import {
   foldQueue, openEntries, type QueueBy, type QueueEvent, type QueueState,
 } from "../shared/queue.ts";
 import { appendIdeaLine, ensureIdeasDir, readLogText } from "./ideasfile.ts";
-import { isDepends, isKind, isSummary, isTitle } from "../shared/queueassign.ts";
+import { isDepends, isKind, isMission, isSummary, isTitle } from "../shared/queueassign.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
 
 const isTask = (s: unknown): s is string => typeof s === "string" && TASK_RE.test(s);
@@ -243,6 +243,7 @@ export interface AddEntryArgs {
   perSession?: number;
   title?: string;
   summary?: string;
+  mission?: string;
   kind?: "task" | "review";
   dependsOn?: string[];
 }
@@ -258,11 +259,12 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
   if (a.worker === "lead") return { ok: false, why: "lead cannot be queued", code: "refused" };
   if ((QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) return { ok: false, why: "read-only roles cannot run herdr-queue done", code: "refused" };
   if (!(QUEUE_WORKERS as readonly string[]).includes(a.worker)) return { ok: false, why: "unknown role", code: "refused" };
-  const hasExtras = a.title !== undefined || a.summary !== undefined || a.kind !== undefined || a.dependsOn !== undefined;
+  const hasExtras = a.title !== undefined || a.summary !== undefined || a.mission !== undefined || a.kind !== undefined || a.dependsOn !== undefined;
   if (hasExtras) {
     if (a.title === undefined) return { ok: false, why: "a title is required", code: "refused" };
     if (!isTitle(a.title)) return { ok: false, why: "bad title", code: "refused" };
     if (a.summary !== undefined && !isSummary(a.summary)) return { ok: false, why: "bad summary", code: "refused" };
+    if (a.mission !== undefined && !isMission(a.mission)) return { ok: false, why: "bad mission", code: "refused" };
     if (a.kind !== undefined && !isKind(a.kind)) return { ok: false, why: "bad kind", code: "refused" };
     if (a.dependsOn !== undefined && !isDepends(a.dependsOn, isTask)) return { ok: false, why: "bad dependencies", code: "refused" };
   }
@@ -286,6 +288,7 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
     t: "add", id, worker: a.worker, brief: a.briefPath, task: b.task, dir: b.dir, by: a.by, ts: a.now,
     ...(a.title !== undefined ? { title: a.title } : {}),
     ...(a.summary !== undefined ? { summary: a.summary } : {}),
+    ...(a.mission !== undefined ? { mission: a.mission } : {}),
     ...(a.kind !== undefined ? { kind: a.kind } : {}),
     ...(a.dependsOn !== undefined ? { dependsOn: [...a.dependsOn] } : {}),
   };

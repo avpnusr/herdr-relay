@@ -8,10 +8,10 @@ import { stepLayout } from "./layoutstate.ts";
 const card = (paneId: string, bucket: string = "idle", extra: Record<string, unknown> = {}): Card => ({ paneId, cs: { variant: "idle", line: "available", bucket }, ...extra }) as unknown as Card;
 const ids = (cs: Card[]): string[] => cs.map((c) => c.paneId);
 
-test("computeLayout: ids are section-tagged, the working-now group first (needs, working, waiting), then finished, idle; the mode follows ALL cards", () => {
+test("computeLayout: ids are section-tagged, the working-now group (working only [lc90]) first, then needs, waiting, finished, idle; the mode follows ALL cards", () => {
   const cards = [card("i", "idle"), card("w", "working"), card("f", "finished"), card("n", "needs"), card("q", "waiting")];
   const l = computeLayout(cards, "all");
-  assert.deepEqual(l.ids, ["n:n", "n:w", "n:q", "r:f", "r:i"]);
+  assert.deepEqual(l.ids, ["n:w", "r:n", "r:q", "r:f", "r:i"]);
   assert.equal(l.mode, "active");
   assert.deepEqual(computeLayout([card("i"), card("f", "finished")], "all").mode, "calm");
 });

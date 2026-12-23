@@ -12,6 +12,8 @@ import { CEILING, createLifecycle, STEP_BUDGETS, unixInodesFor, unitCgroupPath, 
 import type { CliSession } from "./herdr/cli.ts";
 import type { SessionState, SessionSummary, SessionTree } from "../shared/protocol.ts";
 import { isUnitName } from "./ids.ts";
+import { createTeamService, type TeamService } from "./team.ts";
+import type { ModelProbeReply } from "./modelprobe.ts";
 
 // --- fixture -----------------------------------------------------------------------------------
 
@@ -121,7 +123,7 @@ const bootSocketServer = async (state: Record<string, unknown>) => {
   throw new Error("socket server did not come up");
 };
 
-const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean } = {}) => {
+const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     sessionPath: "/usr/bin:/bin", sessionNamePrefix: o.prefix ?? "", teamAgentCap: 30,
@@ -142,6 +144,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
   const deleteCalls: string[] = [];
   const stopCalls: string[] = [];
   const agentCalls: [string, string][] = [];
+  const agentModels: Array<{ leadName?: string; model?: string }> = [];
   const workspaceCalls: [string, string, string][] = [];
   // behavior flags the tests flip mid-flight
   const fl = {
@@ -207,9 +210,10 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
       if (fl.workspaceFail) throw new Error("failed");
       return { workspaceId: "w1", rootPane: "w1:p1" };
     },
-    agentStart: async (_bin: string, session: string, pane: string) => {
+    agentStart: async (_bin: string, session: string, pane: string, _n?: string, _t?: number, leadName?: string, _reach?: unknown, model?: string) => {
       calls.push("agent");
       agentCalls.push([session, pane]);
+      agentModels.push({ ...(leadName !== undefined ? { leadName } : {}), ...(model !== undefined ? { model } : {}) });
       await fl.agentHold;
       if (fl.agentFail) throw new Error(fl.agentFail);
     },
@@ -227,6 +231,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
     env: o.env ?? { HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", PATH: "/x", LANG: "en_US.UTF-8", SECRET: "nope" },
     owns: async () => { calls.push("owns"); return fl.ownsResult; },
     cgroupV2: () => fl.cgroupV2,
+    ...(o.team !== undefined ? { team: o.team } : {}),
     ...(o.realPing ? {} : {
       ping: async () => {
         calls.push("ping");
@@ -243,7 +248,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
   const P = (x: SessionProgress) => { progress.push(x); };
   return {
     lc, cfg, dirs, files, enterable, links, sessions, calls, timers, clock, hub, progress,
-    auditLines, spawnCalls, stopUnitCalls, deleteCalls, stopCalls, agentCalls, workspaceCalls, fl, P,
+    auditLines, spawnCalls, stopUnitCalls, deleteCalls, stopCalls, agentCalls, agentModels, workspaceCalls, fl, P,
   };
 };
 
@@ -813,7 +818,7 @@ test("the worst-case step budgets stay under the ceiling", () => {
   // the cli/socket caps are IMPORTED, not literals; poll/ping include one straddling
   // attempt each (an in-flight unitState/list/ping can outlive its loop deadline)
   const worst = STEP_BUDGETS.list + STEP_BUDGETS.spawn + STEP_BUDGETS.poll
-    + STEP_BUDGETS.ping + STEP_BUDGETS.confirm + STEP_BUDGETS.workspace + STEP_BUDGETS.agent;
+    + STEP_BUDGETS.ping + STEP_BUDGETS.confirm + STEP_BUDGETS.workspace + STEP_BUDGETS.model + STEP_BUDGETS.agent;
   assert.ok(worst < CEILING, `worst case ${worst} must fit the ${CEILING} ceiling`);
 });
 
@@ -873,4 +878,99 @@ test("closing refuses new lifecycle ops with busy while an in-flight op drains",
   assert.ok(await f.lc.waitIdle(100), "drained");
   f.clock.t += 2001;
   await assert.rejects(f.lc.deleteSession("webui-test-2", "webui-test-2", "fp-3"), /busy/, "closing is one-way");
+});
+
+// --- [lc90-t2] solo model ------------------------------------------------------------------------
+// the real team service over a fake model probe: its list check is what a solo start uses
+const NOW = 1_000_000;
+const listed = (...refs: string[]): ModelProbeReply => ({
+  state: "ok", at: NOW,
+  list: { providers: [], models: refs.map((r) => ({ p: r.slice(0, r.indexOf("/")), id: r.slice(r.indexOf("/") + 1), name: r })) },
+});
+const withModels = (get?: () => Promise<ModelProbeReply>): TeamService => createTeamService({
+  cfg: { teamSetupDir: "", sessionPath: "", herdrBin: "" }, audit: { log: () => {} }, now: () => NOW,
+  ...(get !== undefined ? { models: { get } } : {}),
+});
+
+test("[lc90-t4f] a solo model is checked against pi's list before anything is spawned", async () => {
+  const want = "ollama-cloud/glm-5.3";
+  const cases: Array<[string, TeamService | undefined]> = [
+    ["unlisted id", withModels(async () => listed("ollama-cloud/glm-5.2"))],
+    ["case clash", withModels(async () => listed(want, "ollama-cloud/GLM-5.3"))],
+    ["failed probe", withModels(async () => ({ state: "failed", at: NOW }))],
+    ["probe throws", withModels(async () => { throw new Error("boom"); })],
+    ["only an old list", withModels(async () => ({ ...listed(want), at: NOW - 6 * 60_000 }))],
+    ["no probe", withModels()],
+    ["no team service", undefined],
+  ];
+  for (const [what, team] of cases) {
+    const f = mk(team !== undefined ? { team } : {});
+    const e = await f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: want }, f.P, "fp-1").then(() => undefined, (x: Error & { why?: string }) => x);
+    assert.deepEqual([e?.message, e?.why, f.spawnCalls.length, f.agentCalls.length], ["bad_request", "model", 0, 0], what);
+  }
+});
+
+test("[lc90-t5g] a stalled solo model check times out after 15 s and refuses with model", async () => {
+  let asked = 0;
+  const team = { ...withModels(), modelListed: () => { asked++; return new Promise<boolean>(() => {}); } } as TeamService;
+  const f = mk({ team });
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "ollama-cloud/glm-5.3" }, f.P, "fp-1");
+  const err = p.then(() => undefined, (e: Error & { why?: string }) => e);
+  await until(() => asked === 1, "the solo model check started");
+  f.timers.fire(15_000);
+  let raceTo: NodeJS.Timeout | undefined;
+  const red = new Promise<"no refusal">((r) => { raceTo = setTimeout(() => r("no refusal"), 100); });
+  const e = await Promise.race([err, red]);
+  if (raceTo !== undefined) clearTimeout(raceTo);
+  assert.notEqual(e, "no refusal", "the solo model check was time-limited");
+  const er = e as Error & { why?: string };
+  assert.deepEqual([er.message, er.why], ["bad_request", "model"]);
+  assert.equal(f.spawnCalls.length, 0);
+});
+
+test("[lc90-t4f] no chosen model asks no probe", async () => {
+  let asked = 0;
+  const f = mk({ team: withModels(async () => { asked++; return listed(); }) });
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p;
+  assert.equal(asked, 0);
+});
+
+test("[lc90-t2] solo session.new model reaches agentStart as the solo model with no lead name", async () => {
+  const f = mk({ team: withModels(async () => listed("ollama-cloud/deepseek-v4.1-flash:1214")) });
+  const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "ollama-cloud/deepseek-v4.1-flash:1214" }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p;
+  assert.deepEqual(f.agentModels, [{ model: "ollama-cloud/deepseek-v4.1-flash:1214" }], "solo model, no lead name, colon unchanged");
+  assert.ok(!("leadName" in f.agentModels[0]!), "no lead name for a solo start");
+  // no model = no flag, as before
+  const f2 = mk();
+  const p2 = f2.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev" }, f2.P, "fp-1");
+  await until(() => f2.hub.listCount() > 0, "the done wait subscribes");
+  f2.hub.emitList([summary("webui-test-1", "running")]);
+  f2.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p2;
+  assert.deepEqual(f2.agentModels, [{}], "no choice = no model passed");
+});
+
+test("[lc90-t2] lifecycle refuses a bad model, model with team, and model with container before any spawn", async () => {
+  const f = mk();
+  const badShape = await f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "a b" }, f.P, "fp-1").then(() => undefined, (e: Error & { why?: string; container?: true }) => e);
+  assert.equal(badShape?.message, "bad_request");
+  assert.equal(badShape?.why, "model");
+  const withTeam = await f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "ollama-cloud/glm-5.3", team: { roles: ["backend"] } }, f.P, "fp-1").then(() => undefined, (e: Error & { why?: string; container?: true }) => e);
+  assert.equal(withTeam?.message, "bad_request");
+  assert.equal(withTeam?.why, "model");
+  const withContainer = await f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "ollama-cloud/glm-5.3", container: true }, f.P, "fp-1").then(() => undefined, (e: Error & { why?: string; container?: true }) => e);
+  assert.equal(withContainer?.message, "bad_request");
+  assert.equal(withContainer?.why, "model");
+  assert.equal(withContainer?.container, true, "the container discriminator rides along");
+  assert.equal(f.spawnCalls.length, 0, "nothing spawned");
+  assert.equal(f.agentCalls.length, 0);
+  assert.ok(f.auditLines.some((l) => l.event === "session_new_refused" && l.fields.code === "bad_request"));
 });

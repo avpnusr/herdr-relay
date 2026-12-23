@@ -1,14 +1,14 @@
 // The team conversation of one pane [lc64 F4a]: a bounded Map keyed by session+pane (the drawer and the phone chat read it), polled every 2 s by counted users while the page is visible.
 // The text is the agent's private output: memory only, dropped on the last release and on logout. Nothing here ever reaches lastError or the page banner.
 import type { ErrorCode } from "../../src/shared/protocol.ts";
-import { isThreadEntry, markerHome, markerUsed, THREAD_ENTRIES, type ThreadEntry, type ThreadHome, type ThreadUsed } from "../../src/shared/teamfeed.ts";
+import { isThreadEntry, markerHome, markerUsed, validThreadSwitches, THREAD_ENTRIES, type ThreadEntry, type ThreadHome, type ThreadSwitch, type ThreadUsed } from "../../src/shared/teamfeed.ts";
 import { mergeWindow, THREAD_HELD_MAX } from "./threadmerge.ts";
 import { containersStatus, isContainerSession } from "./containers.ts";
 import { defaultView } from "./scrollhistory.ts";
 import { createPoller } from "./teampoll.ts";
 import { send, signal, threadHooks, trees } from "./store.ts";
 
-export interface ThreadState { key: string; status: "loading" | "ok" | "none"; entries: ThreadEntry[]; more: boolean; version?: string; older?: "loading" | "failed"; used?: ThreadUsed; home?: ThreadHome }
+export interface ThreadState { key: string; status: "loading" | "ok" | "none"; entries: ThreadEntry[]; more: boolean; version?: string; older?: "loading" | "failed"; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
 
 export const THREADS_MAX = 4;
 export const THREAD_POLL_MS = 2000;
@@ -25,6 +25,14 @@ function put(e: ThreadState): void {
   if (next.size > THREADS_MAX) next.delete(next.keys().next().value as string);
   threads.set(next);
 }
+/** [lc90-t9] The agent confirmed its model: the open drawer's header follows before the next poll. */
+export function patchThreadModel(session: string, pane: string, used: ThreadUsed): void {
+  const e = threads.get().get(threadKey(session, pane));
+  if (e === undefined) return;
+  const { home: _home, ...rest } = e;
+  put({ ...rest, used });
+}
+
 const none = (key: string): ThreadState => ({ key, status: "none", entries: [], more: false });
 const setNone = (key: string): void => { const c = threads.get().get(key); if (c === undefined || c.status !== "none" || c.entries.length > 0) put(none(key)); };
 
@@ -35,7 +43,7 @@ function ask(key: string): boolean {
   if (tree === undefined || tree.instance === "" || defaultView(tree.panes[pane]?.agent, isContainerSession(containersStatus.get(), session)) !== "conversation") { setNone(key); return false; }
   const cur = threads.get().get(key);
   const keep = cur?.status === "ok"; // a re-ask must not flicker
-  if (!keep && cur?.status !== "loading" && !(cur?.status === "none" && cur.entries.length === 0)) put({ key, status: "loading", entries: cur?.entries ?? [], more: cur?.more ?? false, ...(cur?.version !== undefined ? { version: cur.version } : {}), ...(cur?.older !== undefined ? { older: cur.older } : {}), ...(cur?.used !== undefined ? { used: cur.used } : {}), ...(cur?.home !== undefined ? { home: cur.home } : {}) });
+  if (!keep && cur?.status !== "loading" && !(cur?.status === "none" && cur.entries.length === 0)) put({ key, status: "loading", entries: cur?.entries ?? [], more: cur?.more ?? false, ...(cur?.version !== undefined ? { version: cur.version } : {}), ...(cur?.older !== undefined ? { older: cur.older } : {}), ...(cur?.used !== undefined ? { used: cur.used } : {}), ...(cur?.home !== undefined ? { home: cur.home } : {}), ...(cur?.switches !== undefined ? { switches: cur.switches } : {}), ...(cur?.switchesPartial === true ? { switchesPartial: true as const } : {}) });
   const sent = send({ t: "pane.thread", session, pane, instance: tree.instance, ...(cur?.version !== undefined ? { version: cur.version } : {}) });
   if (!sent && !keep) toNone(key);
   return sent;
@@ -69,7 +77,7 @@ threadHooks.answer = (m) => {
   if (!poller.holds(key)) return; // a late frame for a key nobody holds
   poller.settle(key);
   const cur = threads.get().get(key);
-  const raw = m as unknown as { same?: unknown; entries?: unknown; more?: unknown; version?: unknown; used?: unknown; home?: unknown };
+  const raw = m as unknown as { same?: unknown; entries?: unknown; more?: unknown; version?: unknown; used?: unknown; home?: unknown; switches?: unknown; switchesPartial?: unknown };
   const version = raw.version;
   if (typeof version !== "string" || version.length < 1 || version.length > 64) return;
   if (raw.same === true) { if (cur !== undefined) put({ ...cur, status: "ok", version }); return; }
@@ -82,6 +90,9 @@ threadHooks.answer = (m) => {
   const next: ThreadState = { key, status: "ok", entries: merged.entries, more, version, ...(cur?.older !== undefined ? { older: cur.older } : {}) };
   if (used !== undefined) next.used = used;
   if (home !== undefined) next.home = home;
+  const switches = validThreadSwitches(raw.switches);
+  if (switches !== undefined) next.switches = switches;
+  if (raw.switchesPartial === true) next.switchesPartial = true;
   put(next);
 };
 

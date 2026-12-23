@@ -14,8 +14,8 @@ const root = new URL("../../../", import.meta.url);
 test("every fixed role gives its row, and the role is the key asked for", () => {
   for (const [role, name, file, tint] of TABLE) assert.deepEqual(personaFor(role), { role, name, file, tint }, role);
 });
-test("PERSONAS holds the 11 distinct people (builder is an alias), SPARES the 4", () => {
-  assert.equal(PERSONAS.length, 11);
+test("PERSONAS holds the 12 distinct people (builder is an alias), SPARES the 4", () => {
+  assert.equal(PERSONAS.length, 12);
   assert.deepEqual(SPARES.map((s) => s.name), SPARE_NAMES);
   assert.ok(SPARES.every((s) => s.role === ""));
 });
@@ -67,7 +67,7 @@ test("hostile input never throws and gives clamped plain names", () => {
 });
 test("no duplicate file among the 15 distinct files, every file exists, every tint is #RRGGBB", () => {
   const all = [...PERSONAS, ...SPARES];
-  assert.equal(new Set(all.map((p) => p.file)).size, 15);
+  assert.equal(new Set(all.map((p) => p.file)).size, 15, "gate shares the lime robot");
   for (const p of all) {
     assert.ok(existsSync(new URL(`web/public/avatars/${p.file}.webp`, root)), p.file);
     assert.match(p.tint, /^#[0-9A-F]{6}$/, p.file);
@@ -92,4 +92,9 @@ test("two names with the same hash slot (alice and dave both 3) get different sp
   assert.equal(personaFor("dave", new Set(["rose"])).file, "coral");
   assert.equal(personaFor("dave", new Set(["rose", "coral", "sunny"])).file, "lime");
   assert.equal(personaFor("dave", new Set(["rose", "coral", "sunny", "lime"])).file, "rose", "all taken: the hash one");
+});
+
+test("[lc84] gate is Vera with the lime robot; the spares stay four", () => {
+  assert.deepEqual(personaFor("gate"), { role: "gate", name: "Vera", file: "lime", tint: "#EEF8D8" });
+  assert.ok(!SPARE_NAMES.includes("Vera"));
 });

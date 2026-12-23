@@ -2,10 +2,10 @@
 // cache keyed by FILE PATH, bounded entries/bytes and a hash version of the reader key.
 import { createHash } from "node:crypto";
 import { parseMarkers, parseThread } from "./threadparse.ts";
-import { THREAD_ANSWER_MAX, THREAD_ENTRIES, THREAD_PAGE_TAIL_BYTES, THREAD_PARSER_VERSION, THREAD_TAIL_BYTES, type ThreadEntry, type ThreadHome, type ThreadUsed } from "../shared/teamfeed.ts";
+import { THREAD_ANSWER_MAX, THREAD_ENTRIES, THREAD_PAGE_TAIL_BYTES, THREAD_PARSER_VERSION, THREAD_TAIL_BYTES, type ThreadEntry, type ThreadHome, type ThreadSwitch, type ThreadUsed } from "../shared/teamfeed.ts";
 import type { ThreadReader } from "./conversation.ts";
 
-export type ThreadResult = { ok: true; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome };
+export type ThreadResult = { ok: true; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true };
 export interface ThreadService {
   /** a cached result younger than THREAD_CACHE_MS for this path, else undefined. NO read, NO slot. */
   peek(path: string): ThreadResult | undefined;
@@ -57,7 +57,7 @@ export function createThreadService(o: { reader: ThreadReader; root: string; now
             return cached.result;
           }
           const parsed = parseThread(r.lines);
-          const markers = parseMarkers(r.lines);
+          const markers = parseMarkers(r.lines, r.cut);
           const kept: ThreadEntry[] = parsed.length > THREAD_ENTRIES ? parsed.slice(parsed.length - THREAD_ENTRIES) : parsed.slice();
           let total = 0;
           for (const e of kept) total += sizeOf(e);
@@ -66,11 +66,19 @@ export function createThreadService(o: { reader: ThreadReader; root: string; now
             total -= sizeOf(dropped);
           }
           const more = r.cut || parsed.length > kept.length;
-          const markerHash = JSON.stringify({ used: markers.used ?? null, home: markers.home ?? null });
+          const switchesPartial = markers.switchesPartial === true || r.cut === true;
+          const markerObj: { used: ThreadUsed | null; home: ThreadHome | null; switches?: ThreadSwitch[]; switchesPartial?: true } = {
+            used: markers.used ?? null, home: markers.home ?? null,
+          };
+          if (markers.switches !== undefined) markerObj.switches = markers.switches;
+          if (switchesPartial) markerObj.switchesPartial = true; // [lc89-s1] older history was not read or the 10 newest are a cut
+          const markerHash = JSON.stringify(markerObj);
           const version = createHash("sha256").update(`${THREAD_PARSER_VERSION}|${JSON.stringify(kept)}|${more}|${markerHash}`).digest("hex").slice(0, 32);
           const result: ThreadResult = { ok: true, entries: kept, more, version };
           if (markers.used !== undefined) result.used = markers.used;
           if (markers.home !== undefined) result.home = markers.home;
+          if (markers.switches !== undefined) result.switches = markers.switches;
+          if (switchesPartial) result.switchesPartial = true;
           store(path, r.key, result);
           return result;
         } catch {

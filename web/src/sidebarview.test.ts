@@ -20,7 +20,7 @@ test("showSpaces: hidden for no space, or one space named like the session; show
 
 test("Sidebar.tsx: spaces gated, the session rows and their menu stay; no agent rows or grouped toggle any more [lc67 T4b]", () => {
   const src = read("Sidebar.tsx");
-  assert.match(src, /showSpaces\(spaces, sname\)/);
+  assert.match(src, /showSpaces\(spaces, /);
   assert.ok(src.includes('data-testid="space-row"'));
   const list = read("SessionList.tsx"); // the session rows and their menu [lc63 T1a-1]
   for (const id of ["session-menu", "session-stop", "session-start", "session-delete", "order-edit", "session-new"]) assert.ok(list.includes(`data-testid="${id}"`), id);
@@ -53,6 +53,7 @@ test("navEntries: the current page follows the selection (room, a tab, Ideas); t
   assert.deepEqual(cur({ session: "a", tab: "w1:t1" }), ["nav-terminals"]);
   assert.deepEqual(cur({ session: "a", tab: "w1:t1", pane: "w1:p1" }), ["nav-terminals"], "a zoomed pane is still the terminals");
   assert.deepEqual(cur({ session: "a", room: true }), ["open-room"]);
+  assert.deepEqual(cur({ session: "a", room: true, roomDecisions: true }), [], "the decision inbox is not the team view: a click on an agent has to navigate");
   assert.deepEqual(cur({ session: "a", ideas: true }), ["nav-ideas"]);
   assert.deepEqual(cur({ session: "a" }), []);
   const withCount = navEntries({ session: "a", state: "running", sel: {}, ideasCount: "7 ▶2" });
@@ -78,7 +79,7 @@ test("SidebarNav.tsx: plain links only (no handler but the drawer closing), text
   const side = read("Sidebar.tsx");
   assert.match(side, /import \{ SidebarNav \} from "\.\/SidebarNav\.tsx";/);
   assert.match(side, /<SidebarNav\b[\s\S]*?onNavigate=\{p\.onNavigate\}/);
-  assert.match(read("Shell.tsx"), /ideasCount=\{chipCount\(/);
+  assert.match(read("Shell.tsx"), /ideasCount: chipCount\(/);
   assert.match(nav, /data-testid=\{`\$\{e\.testid\}-count`\}/);
   assert.match(side, /navInputOf\(\{ sessions: p\.sessions, sel: \{ \.\.\.p\.sel, session \}, ideasCount: p\.ideasCount, queue \}\)/);
 });

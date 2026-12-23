@@ -18,9 +18,9 @@ export function phoneNavItems(session: string, current: PhoneNavItem["id"] | und
 export const phoneCurrentOf = (sel: Selection): PhoneNavItem["id"] | undefined =>
   sel.ideas ? "ideas" : sel.roomQueue ? undefined : sel.roomMessages ? "chat" : sel.room ? "team" : undefined;
 
-/** The owner's open asks, shown on Team only above zero [lc67 p5 T7]. */
-export const teamBadge = (asks: number): number | undefined => (asks > 0 ? asks : undefined);
-export const teamLabel = (n: number): string => `Team, ${n} waiting for your answer`;
+/** What needs the owner (open asks + blocked agents), shown on Team only above zero [lc67 p5 T7, lc85]. */
+export const teamBadge = (needs: number): number | undefined => (needs > 0 ? needs : undefined);
+export const teamLabel = (n: number): string => `Team, ${n} waiting for you`;
 
 /** The queue's open count shown on More, only above zero. */
 export const moreBadge = (queueOpen: number | undefined): number | undefined => (queueOpen !== undefined && queueOpen > 0 ? queueOpen : undefined);

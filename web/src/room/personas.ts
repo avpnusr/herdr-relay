@@ -3,11 +3,12 @@ export interface Persona { role: string; name: string; file: string; tint: strin
 
 const p = (role: string, name: string, file: string, tint: string): Persona => ({ role, name, file, tint });
 
-/** The 11 distinct fixed people (the small team's `builder` is an alias of backend's Kit, see ALIAS). */
+/** The 12 distinct fixed people (the small team's `builder` is an alias of backend's Kit, see ALIAS). */
 export const PERSONAS: readonly Persona[] = [
   p("lead", "Milo", "milo", "#FFF0DF"), p("frontend", "Ada", "ada", "#EAF0FF"), p("backend", "Kit", "kit", "#F1EBFF"), p("tests", "Pip", "pip", "#E4F6EC"),
   p("architect", "Nova", "indigo", "#E7E6FA"), p("planner", "Wren", "peach", "#FFEEE4"), p("explorer", "Scout", "teal", "#E1F3F1"), p("reviewer", "Remy", "sky", "#E4F2FD"),
   p("secrev", "Sable", "slate", "#ECEEF1"), p("debugger", "Buzz", "ruby", "#FDE7E7"), p("senior", "Sage", "pearl", "#F6F1E4"),
+  p("gate", "Vera", "lime", "#EEF8D8"), // [lc84] the standing gate worker; shares the lime spare's art, `taken` keeps the two apart
 ];
 export const SPARES: readonly Persona[] = [p("", "Coral", "coral", "#FFF1E0"), p("", "Sunny", "sunny", "#FFF6D6"), p("", "Lime", "lime", "#EEF8D8"), p("", "Rose", "rose", "#FFE9EE")];
 
@@ -47,6 +48,12 @@ export function personaFor(agentName: string | undefined, taken?: ReadonlySet<st
     return { ...spareFor(key, taken), role: key };
   }
   return { ...spareFor(key, taken), role: clamp(key, MAX_ROLE) || "agent", name: clamp(key, MAX_NAME) || "Agent" };
+}
+
+/** The place of a role among the fixed people (builder = backend), -1 for anything else. By ROLE: two share a face, and an agent may be named like a person. */
+export function fixedIndex(role: string): number {
+  const key = role.trim();
+  return PERSONAS.findIndex((x) => x.role === (Object.hasOwn(ALIAS, key) ? ALIAS[key] : key));
 }
 
 export const avatarUrl = (x: Persona): string => `./avatars/${x.file}.webp`;

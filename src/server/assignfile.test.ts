@@ -165,3 +165,23 @@ test("newId avoids ids already in entries AND assignments", () => {
   const r = assignEntry(base(fx, { rand: () => { if (i >= seq.length) throw new Error("rand over"); return seq[i++]!; } }));
   assert.ok(r.ok && r.id === "bbbbbbbb", JSON.stringify(r));
 });
+
+test("lc85-f2 assignEntry: mission is stored on the assign line; bad mission refused not repaired", () => {
+  const fx = mk();
+  const ok = assignEntry(base(fx, { mission: "Ship release" }));
+  assert.ok(ok.ok, JSON.stringify(ok));
+  const r = readQueue(fx.qdir, "s1");
+  assert.equal(r?.state, "ok");
+  if (r === undefined || r.state !== "ok") throw new Error("queue unreadable");
+  assert.equal(r.q.assigns[0]!.mission, "Ship release");
+  const line = readFileSync(join(fx.qdir, "s1.jsonl"), "utf8").trimEnd();
+  const ev = parseQueueLine(line);
+  assert.equal(ev?.t === "assign" && ev.mission, "Ship release");
+  for (const bad of ["", "a".repeat(61), "<bad>"]) deny(fx, base(fx, { mission: bad }), "bad mission");
+  // no mission: old shape, key absent
+  const fx2 = mk();
+  const old = assignEntry(base(fx2));
+  assert.ok(old.ok);
+  const r2 = readQueue(fx2.qdir, "s1");
+  assert.equal(r2?.state === "ok" && "mission" in r2.q.assigns[0]!, false);
+});

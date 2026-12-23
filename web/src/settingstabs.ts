@@ -2,11 +2,11 @@
 export type TabId = "look" | "alerts" | "quota" | "replies" | "diagnostics";
 
 export const TABS: readonly { id: TabId; title: string; sections: readonly string[] }[] = [
-  { id: "look", title: "Look", sections: ["appearance", "text", "background"] },
+  { id: "look", title: "Appearance", sections: ["you", "appearance", "text", "background", "conversation"] },
   { id: "alerts", title: "Alerts", sections: ["notifications"] },
   { id: "quota", title: "Quota", sections: ["usage"] },
   { id: "replies", title: "Replies", sections: ["quickreplies"] },
-  { id: "diagnostics", title: "Diagnostics", sections: ["diagnostics"] },
+  { id: "diagnostics", title: "System health", sections: ["diagnostics"] },
 ];
 
 /** Rows that live in another tab than their section: the two quota settings sit next to the readouts. */

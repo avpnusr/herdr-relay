@@ -8,8 +8,8 @@ const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "u
 
 // T0b changes values ON PURPOSE (tokens, palettes), so the T0a byte-for-byte hash of the old app.css is retired. What still makes sense is pinned instead: the file ORDER
 // (it is the cascade) and that the palette blocks stay in the FIRST file, before every rule that reads them.
-test("the cascade order is base, ui, command, popover, shell, panes, chrome, settings, pages (ui before shell so the pages override the shared parts); the palettes are in base.css", () => {
-  assert.deepEqual([...CSS_FILES], ["base.css", "ui/ui.css", "command.css", "ui/popover.css", "shell.css", "panes.css", "chrome.css", "settings.css", "pages.css"]);
+test("the cascade order is base, ui, command, popover, menu, shell, panes, chrome, settings, pages (ui before shell so the pages override the shared parts); the palettes are in base.css", () => {
+  assert.deepEqual([...CSS_FILES], ["base.css", "ui/ui.css", "command.css", "ui/popover.css", "ui/menu.css", "shell.css", "panes.css", "chrome.css", "settings.css", "pages.css"]);
   assert.match(cssFile("base.css"), /\[data-palette="dark"\]\s*{/);
   for (const f of CSS_FILES.slice(1)) assert.doesNotMatch(cssFile(f), /\[data-palette="(?:light|dark|auto|contrast)"\]\s*{[^}]*--bg:/, f);
 });
@@ -38,7 +38,7 @@ test("the backgrounds block is in the LAST file, after the .main rules (it must 
   assert.ok(all.indexOf("/* backgrounds (") > all.indexOf("/* the stage:"));
 });
 
-test("main.tsx imports the nine files in cascade order, and only room/* imports another app stylesheet", () => {
+test("main.tsx imports the ten files in cascade order, and only room/* imports another app stylesheet", () => {
   const main = read("main.tsx");
   const imports = [...main.matchAll(/^import "\.\/([\w/-]+\.css)";$/gm)].map((m) => m[1]);
   assert.deepEqual(imports, [...CSS_FILES]);

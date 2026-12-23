@@ -23,7 +23,7 @@ export function createFeedScanner(o: {
     return parseThread([line]).filter((e) => e.k === "msg-in" || e.k === "msg-out");
   };
   // prefilter: only assistant and quota-guard lines are parsed for the pane's model [lc76]
-  const mark = (line: string) => (line.includes('"role":"assistant"') || line.includes('"quota-guard-home"') ? markerDelta(line) : undefined);
+  const mark = (line: string, seen: Readonly<Record<string, unknown>>) => (line.includes('"role":"assistant"') || line.includes('"quota-guard-home"') || line.includes('"type":"model_change"') ? markerDelta(line, seen.changeAt as number | undefined) : undefined);
   return createScanCore<ThreadEntry>({
     ...o,
     first: o.first ?? FEED_FIRST_READ_BYTES,

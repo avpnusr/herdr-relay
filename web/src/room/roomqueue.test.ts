@@ -62,7 +62,7 @@ test("source: held, running, queued, done and the two warnings are all rendered"
 test("source: the room page shows it for view=queue and the Shell passes the view; the nav items link to it", () => {
   assert.match(page, /view\?: "queue"/);
   assert.match(page, /view === "queue"/);
-  assert.match(page, /<RoomQueue session=\{session\} \/>/);
+  assert.match(page, /<RoomQueue session=\{session\} cards=\{cards\} \/>/);
   assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\}/);
   assert.match(readFileSync(new URL("../sidebarview.ts", import.meta.url), "utf8"), /href: roomQueueHref\(s\)/, "the sidebar's queue entry is the room's queue view, never the Classic page");
   assert.match(nav, /phoneNavItems\(session, current\)/);
@@ -101,4 +101,27 @@ test("source [lc76 fx5]: cardOf keeps a blocked status over waiting (a blocked w
   const cardOf = queue.slice(start, end);
   assert.match(cardOf, /w\.status === "blocked"\s*\?\s*"blocked"\s*:\s*w\.waiting !== undefined && w\.waiting\.length > 0 \? "waiting"/);
   assert.match(cardOf, /: w\.status === "working" \|\| w\.status === "done" \|\| w\.status === "idle" \? w\.status : "unknown"/);
+});
+
+const queueCss = read("room-queue.css").replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("source [lc85 §4]: the work overview comes from workGroups and the room's cards; a row opens its agent; read-only", () => {
+  assert.match(queue, /workGroups\(a, cards, now\)/);
+  assert.match(queue, /data-testid=\{`work-group-\$\{g\.key\}`\}/);
+  assert.match(queue, /data-testid=\{r\.id\}/);
+  assert.match(queue, /goToAgent\(session, r\.pane!?, false\)/);
+  assert.match(queue, /<Ago at=\{r\.at\}/);
+  assert.match(queue, /class="r-work-title" dir="auto"/);
+  assert.doesNotMatch(queue, /queueDrop|queueHold|method:|draggable=/, "no edit, cancel or reorder");
+});
+test("source [lc85 §4]: the worker blocks stay in one disclosure, open by itself on a hold or a warning", () => {
+  assert.match(queue, /<details class="r-q-workers" data-testid="room-queue-workers" open=\{/);
+  assert.match(queue, /w\.held \|\| w\.warnings\.length > 0/);
+  assert.match(queue, /<summary>Automatic queue, by worker<\/summary>/);
+});
+test("CSS [lc85]: readable rows - a finished entry is three lines (problem 18), the row's title button covers the row, 44px on a phone", () => {
+  assert.match(queueCss, /\.r-q-done > span\s*\{[^}]*display:\s*block/);
+  assert.match(queueCss, /\.r-work-open::after\s*\{[^}]*inset:\s*0/);
+  assert.match(queueCss, /\.r-work-row\s*\{[^}]*position:\s*relative/);
+  assert.match(queueCss, /@media \(max-width: 719px\)\s*\{[\s\S]*min-height:\s*2\.75rem/);
 });

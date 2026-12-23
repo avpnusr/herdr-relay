@@ -56,14 +56,15 @@ test("viewreport: the lead is not reported as watched under the messages view (n
   assert.deepEqual(m({ name: "room", session: "s" }), { t: "view", session: "s", tab: "w1:t1" });
 });
 test("RoomPage: the view type, the three skip texts and h1 words, EVERY room block gated by view === undefined, MessagesView under messages, the feed hold for all views", () => {
-  assert.match(page, /view\?: "queue" \| "messages"/);
+  assert.match(page, /view\?: "queue" \| "messages" \| "decisions"/);
   assert.doesNotMatch(page, /view !== "queue"/);
   assert.match(page, /Skip to the messages/);
   assert.match(page, /Skip to the queue/);
   assert.match(page, /Skip to team/);
   assert.match(page, /"Conversations"/);
-  assert.match(page, /view === "messages" && <MessagesView session=\{session\} tree=\{tree\} feed=\{feed\} \/>/);
-  assert.equal((page.match(/view === undefined && /g) ?? []).length, 6, "skeleton, empty states, briefing [lc67 D5], hero, roster, drawer [lc74]");
+  assert.match(page, /view === "messages" && <MessagesView session=\{session\} tree=\{tree\} feed=\{feed\} cards=\{cards\} attention=\{needsYou\} onMessage=\{messageFromFeed\} \/>/);
+  assert.equal((page.match(/view === undefined && /g) ?? []).length, 5, "skeleton, empty states, briefing [lc67 D5], hero, roster");
+  assert.match(page, /\(view === undefined \|\| view === "messages" \|\| view === "decisions"\) && state === "ready"[^\n]*drawer !== undefined/, "the drawer is on the room, the Conversations page [lc85 D4] and the decision inbox [lc85 F1], never on the queue");
   assert.match(page, /view === "queue" && <RoomQueue/);
   assert.match(page, /useEffect\(\(\) => holdFeed\(session\), \[session\]\);[^\n]*\n\s*useEffect\(\(\) => holdFeed\(session\), \[session, tree\?\.instance\]\)/);
 });

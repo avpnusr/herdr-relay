@@ -54,9 +54,9 @@ test("Roster: one RosterCard per working card; the brief is passed as `brief`", 
   assert.match(roster, /<RosterCard key=\{c\.paneId\} card=\{c\} now=\{now\} running=\{running\} leadName=\{leadName\}[^\n]*brief=\{taskFor\(c\)\}/);
   assert.doesNotMatch(roster, /density|is-dense/);
 });
-test("Sidebar: the same cards as the room: usage and guard go into cardsFor (no feed there)", () => {
+test("Sidebar: the same cards as the room: usage, guard and the room's feed go into cardsFor", () => {
   const side = read("../Sidebar.tsx");
-  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last \}\)/);
+  assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last, hidden, \.\.\.\(feed !== undefined \? \{ feed \} : \{\}\) \}\)/);
   assert.match(side, /useSignal\(usage\)/);
   assert.match(side, /useSignal\(quotaGuard\)/);
 });

@@ -8,6 +8,9 @@ import { trees } from "./store.ts";
 import {
   AXIS_H, barLabel, barRect, buildRows, chartWidth, fmtClock, GROUP_H, groupChoices, legendItems, linkPath, markX, nowX, pxPerMs, ROW_H, ticks, type Row,
 } from "./timelinelayout.ts";
+import { EVENT_KINDS, feedOf, feedText, fmtWhen, groupText, laneKey, oneLaneRows, sessionCountsText, skippedText, workedCount, type EventKind } from "./timelinefeed.ts";
+import { queueAnswer } from "./queueview.ts";
+import { Popover } from "./ui/Popover.tsx";
 import { cardOf, defaultZoom, fitZoom, groupOptions, linkTouches, noticesOf, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom, type Notice } from "./timelineview.ts";
 import { useMedia } from "./usemedia.ts";
 import { useNow } from "./useNow.ts";
@@ -49,6 +52,10 @@ export function TimelineView() {
   const [now] = useNow(30_000); // the Now marker moves with the clock, not with the polling
   const [zoom, setZoom] = useState(() => defaultZoom(timelineRange.get()));
   const [groupVal, setGroupVal] = useState("all");
+  const [agentVal, setAgentVal] = useState("all");
+  const [kind, setKind] = useState<EventKind>("all");
+  const qa = useSignal(queueAnswer); // read only: the Shell owns the loop, for the session the navigation shows
+  const [mode, setMode] = useState<"timeline" | "list">("timeline");
   const [sel, setSel] = useState<{ lane: number; s: number } | undefined>();
   const [vw, setVw] = useState(FALLBACK_VIEWPORT);
   const scroller = useRef<HTMLDivElement>(null);
@@ -66,13 +73,23 @@ export function TimelineView() {
     ro?.observe(el);
     addEventListener("resize", measure);
     return () => { ro?.disconnect(); removeEventListener("resize", measure); };
-  }, [snap !== undefined]);
+  }, [snap !== undefined, mode]);
 
   const answer = snap?.answer;
   const ppm = pxPerMs(zoom, vw);
   const choices = answer === undefined ? [] : groupChoices(answer);
   const picked = pickGroup(groupVal, choices, phone);
-  const rows: Row[] = answer === undefined ? [] : buildRows(answer, picked?.group, picked?.plain);
+  const groupRows: Row[] = answer === undefined ? [] : buildRows(answer, picked?.group, picked?.plain);
+  const agents = groupRows.flatMap((r) => { const l = r.kind === "lane" ? answer?.lanes[r.lane] : undefined; return r.kind === "lane" && l !== undefined ? [{ lane: r.lane, key: laneKey(l), group: l.group, plain: l.plain === true, name: laneLabel(l.role).name }] : []; });
+  const agent = agents.find((a) => a.key === agentVal); // gone with a group or range change: everyone again
+  const rows = agent === undefined ? groupRows : oneLaneRows(groupRows, agent.lane);
+  const nameOf = (lane: number): string => laneLabel(answer?.lanes[lane]?.role ?? "").name;
+  const shown = new Set(agent === undefined ? agents.map((a) => a.lane) : [agent.lane]);
+  const feed = mode === "list" && answer !== undefined ? feedOf(answer, shown, kind) : undefined;
+  const worked = answer === undefined ? 0 : workedCount(answer, shown);
+  const skipped = skippedText(answer?.skipped ?? 0);
+  const counts = qa === undefined ? undefined : sessionCountsText(qa.session, qa.a, now);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rowOf = new Map<number, Row>();
   for (const r of rows) if (r.kind === "lane") rowOf.set(r.lane, r);
   const last = rows[rows.length - 1];
@@ -92,7 +109,7 @@ export function TimelineView() {
     setZoom(z);
     setSel(undefined);
   }, [rangeKey]);
-  useEffect(() => { jumpToNow(); }, [rangeKey, answer !== undefined]);
+  useEffect(() => { jumpToNow(); }, [rangeKey, answer !== undefined, mode]);
   useEffect(() => { // the fitted zoom changes the chart width, so "now" is only reachable after that render
     if (refit.current) { refit.current = false; jumpToNow(); }
   }, [zoom]);
@@ -113,11 +130,16 @@ export function TimelineView() {
             <button key={c.range} type="button" data-testid={`timeline-range-${c.range}`} aria-pressed={range === c.range} onClick={() => setTimelineRange(c.range)}>{c.text}</button>
           ))}
         </div>
-        <div class="tl-zoom" role="group" aria-label="Zoom">
+        <div class="tl-ranges" role="group" aria-label="View">
+          {([{ id: "timeline", text: "Timeline" }, { id: "list", text: "List" }] as const).map((m) => (
+            <button key={m.id} type="button" data-testid={`timeline-mode-${m.id}`} aria-pressed={mode === m.id} onClick={() => setMode(m.id)}>{m.text}</button>
+          ))}
+        </div>
+        {mode === "timeline" && <div class="tl-zoom" role="group" aria-label="Zoom">
           <button type="button" data-testid="timeline-zoom-out" aria-label="Zoom out" onClick={() => setZoom(stepZoom(zoom, 1))}>−</button>
           <button type="button" data-testid="timeline-zoom-in" aria-label="Zoom in" onClick={() => setZoom(stepZoom(zoom, -1))}>+</button>
           <button type="button" data-testid="timeline-now" onClick={jumpToNow}>Now</button>
-        </div>
+        </div>}
         {choices.length > 0 && (
           <label class="tl-group">
             <span class="sr-only">Group</span>
@@ -126,15 +148,59 @@ export function TimelineView() {
             </select>
           </label>
         )}
+        <label class="tl-group">
+          <span class="sr-only">Event type</span>
+          <select data-testid="timeline-kind" value={kind} onChange={(e) => setKind((e.target as HTMLSelectElement).value as EventKind)}>
+            {EVENT_KINDS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+          </select>
+        </label>
+        {agents.length > 1 && (
+          <label class="tl-group">
+            <span class="sr-only">Agent</span>
+            <select data-testid="timeline-agent" value={agent?.key ?? "all"} onChange={(e) => setAgentVal((e.target as HTMLSelectElement).value)}>
+              <option value="all">All agents</option>
+              {agents.map((a) => <option key={a.key} value={a.key}>{choices.length > 1 ? `${a.name} (${groupText(a.group, a.plain)})` : a.name}</option>)}
+            </select>
+          </label>
+        )}
       </div>
-      <p class="tl-help" data-testid="timeline-help">Times are your browser's local time; Today starts at the server's midnight. A bar is a stretch of agent activity: a pause of up to 3 minutes after a finished reply, or up to 30 minutes while a tool or the model is running, stays in the bar.</p>
+      <div class="tl-summary">
+        <p data-testid="timeline-summary">{worked > 0 && `${worked} ${worked === 1 ? "agent" : "agents"} with recorded work · `}Times in {zone}</p>
+        <Popover class="tl-about" label="How activity is calculated" trigger="How activity is calculated">
+          <p data-testid="timeline-help">Times are your browser's local time ({zone}); Today starts at the server's midnight. A bar is a stretch of agent activity: a pause of up to 3 minutes after a finished reply, or up to 30 minutes while a tool or the model is running, stays in the bar.</p>
+        </Popover>
+      </div>
       {notices.map((n) => <p key={n} class="tl-notice" data-testid={NOTICE_TEXT[n].id} role="status">{NOTICE_TEXT[n].text}</p>)}
-      {answer !== undefined && rows.length > 0 && (
+      {skipped !== undefined && <p class="tl-notice" data-testid="timeline-skipped">{skipped}</p>}
+      {counts !== undefined && <p class="tl-notice" data-testid="timeline-counts">{counts}</p>}
+      {feed !== undefined && answer !== undefined && (
+        <div data-testid="timeline-feed">
+          {feed.total > feed.events.length && <p class="tl-notice" role="status">The newest {feed.events.length} of {feed.total} events.</p>}
+          {feed.total === 0 && kind !== "all" && <p class="tl-notice" role="status">No events of this type in this range.</p>}
+          <ul class="tl-feed">
+            {feed.events.map((e) => {
+              const l = answer.lanes[e.lane]!;
+              const href = openPaneHref(l, treeMap);
+              const label = laneLabel(l.role);
+              return (
+                <li key={`${e.kind}:${e.lane}:${e.to ?? ""}:${e.ts}`} class={`tl-event tl-event-${e.kind}`}>
+                  <span class="tl-lane-av" aria-hidden="true"><Avatar card={label.card} size={24} /></span>
+                  <span class="tl-event-who">{label.name}{choices.length > 1 && <span class="tl-lane-role"> {groupText(l.group, l.plain)}</span>}</span>
+                  <span class="tl-event-what">{feedText(e, nameOf)}</span>
+                  <span class="tl-event-when">{fmtWhen(e.ts, now)}</span>
+                  {href !== undefined && <a class="link" href={href}>Open pane</a>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {mode === "timeline" && answer !== undefined && rows.length > 0 && (
         <div class="tl-body">
           <div class="tl-labels" data-testid="timeline-labels">
             <div class="tl-label-axis" />
             {rows.map((r) => {
-              if (r.kind === "group") return <div key={`g${r.y}`} class="tl-label tl-label-group">{r.group}{r.plain ? " (plain)" : ""}</div>;
+              if (r.kind === "group") return <div key={`g${r.y}`} class="tl-label tl-label-group">{groupText(r.group, r.plain)}</div>;
               const l = laneLabel(answer.lanes[r.lane]?.role ?? "");
               return <div key={`l${r.lane}`} class="tl-label tl-label-lane" data-testid="timeline-lane"><span class="tl-lane-av" aria-hidden="true"><Avatar card={l.card} size={24} /></span><span class="tl-lane-name"><span class="tl-lane-person">{l.name}</span>{l.role !== undefined && <> <span class="tl-lane-role">{l.role}</span></>}</span></div>;
             })}
@@ -151,12 +217,12 @@ export function TimelineView() {
               </g>
               <g transform={`translate(0 ${AXIS_H})`}>
                 {rows.map((r, i) => <rect key={`b${i}`} class={r.kind === "group" ? "tl-band tl-band-group" : i % 2 === 0 ? "tl-band" : "tl-band tl-band-alt"} x={0} y={r.y} width={width} height={r.kind === "group" ? GROUP_H : ROW_H} />)}
-                {answer.links.map((l, i) => {
+                {(kind === "all" || kind === "handoff") && answer.links.map((l, i) => {
                   const d = linkPath(l, (n) => rowOf.get(n), answer.from, ppm);
                   const hot = sel !== undefined && selBar !== undefined && (linkTouches(l, sel.lane, selBar));
                   return d === undefined ? null : <path key={`k${i}`} class={hot ? "tl-link tl-link-hot" : "tl-link"} d={d} fill="none" data-testid="timeline-link" />;
                 })}
-                {rows.map((r) => r.kind === "lane" && (answer.lanes[r.lane]?.bars ?? []).map((b) => {
+                {(kind === "all" || kind === "work") && rows.map((r) => r.kind === "lane" && (answer.lanes[r.lane]?.bars ?? []).map((b) => {
                   const rc = barRect(b, answer.from, ppm, r);
                   const cls = `tl-bar${b.delegated ? " tl-bar-delegated" : ""}${b.cancelled ? " tl-bar-cancelled" : ""}${sel?.lane === r.lane && sel.s === b.s ? " tl-bar-selected" : ""}`;
                   return (
@@ -169,7 +235,7 @@ export function TimelineView() {
                     />
                   );
                 }))}
-                {rows.map((r) => r.kind === "lane" && (answer.lanes[r.lane]?.marks ?? []).map((m, i) => {
+                {rows.map((r) => r.kind === "lane" && (answer.lanes[r.lane]?.marks ?? []).filter((m) => kind === "all" || kind === m.kind).map((m, i) => {
                   const x = markX(m.ts, answer.from, ppm);
                   const y = r.y + ROW_H / 2;
                   return (
@@ -184,7 +250,7 @@ export function TimelineView() {
           </div>
         </div>
       )}
-      {card !== undefined && selLane !== undefined && (
+      {mode === "timeline" && card !== undefined && selLane !== undefined && (
         <section class="tl-card" data-testid="timeline-card" aria-label="Selected bar">
           <h3>{card.title}</h3>
           <p>{card.when} · {card.duration}</p>
@@ -197,10 +263,12 @@ export function TimelineView() {
           </div>
         </section>
       )}
-      <ul class="tl-legend" data-testid="timeline-legend">
-        {legendItems.map((i) => <li key={i.id}><span class={`tl-key tl-key-${i.id}`} aria-hidden="true" />{i.text}</li>)}
-      </ul>
-      {answer !== undefined && (
+      {mode === "timeline" && (
+        <ul class="tl-legend" data-testid="timeline-legend">
+          {legendItems.map((i) => <li key={i.id}><span class={`tl-key tl-key-${i.id}`} aria-hidden="true" />{i.text}</li>)}
+        </ul>
+      )}
+      {mode === "timeline" && answer !== undefined && (
         <ul class="sr-only" data-testid="timeline-sr">
           {answer.lanes.map((l, i) => <li key={i}>{`${l.group}.${l.role}: ${l.bars.length === 0 ? "no work" : l.bars.map(barLabel).join("; ")}`}</li>)}
         </ul>

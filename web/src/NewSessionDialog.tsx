@@ -1,20 +1,24 @@
 // New session: name + start directory, then live progress (server -> workspace -> pi) until done or failed. The server keeps working if the
 // dialog is closed; the sidebar's pending row and the list show the outcome.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { startable, type ModelRow } from "../../src/shared/models.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText } from "./containers.ts";
 import { codeText, confirmPath, formProblems, phase, stepText, suggestName, teamRefusalText } from "./lifecycle.ts";
+import { ModelButton, ModelPicker } from "./ModelPicker.tsx";
+import { refOf, splitRef, startReason } from "./modelpicker.ts";
 import { sessionHref } from "./route.ts";
-import { connection, dismissProgress, finished, progress, requestTeamCatalog, teamCatalog, teamMeta, teamResult } from "./store.ts";
-import { closeOnDone, confirmView, modelsView, pickedRoles, pickerInit, resendArgs, teamResultText, type PickerState } from "./team.ts";
+import { connection, dismissProgress, finished, modelsState, progress, requestModels, requestTeamCatalog, teamCatalog, teamMeta, teamResult } from "./store.ts";
+import { closeOnDone, confirmView, modelsToSend, pickedRoles, pickerInit, resendArgs, setModel, teamResultText, type PickerState } from "./team.ts";
+import { roleLabel } from "./room/rolelabel.ts";
 import { TeamPicker } from "./TeamPicker.tsx";
 import { useSignal } from "./useSignal.ts";
 
 export interface NewSessionDialogProps {
   existing: string[];
   dirs: string[];
-  /** False when nothing was sent (offline): the dialog stays on the form. `roles` = the owner's confirmed team (absent for Solo); `models` = only the deviations from the defaults (absent when none); `container` is the literal `true` only when the box was ticked and offered. */
-  onSubmit(name: string, cwd: string, roles?: string[], container?: true, models?: Record<string, string>): boolean | void;
+  /** False when nothing was sent (offline): the dialog stays on the form. `roles` = the owner's confirmed team (absent for Solo); `models` = only the deviations from the defaults (absent when none); `container` is the literal `true` only when the box was ticked and offered; `model` is a Solo session's chosen model (absent for pi's default). */
+  onSubmit(name: string, cwd: string, roles?: string[], container?: true, models?: Record<string, string>, model?: string): boolean | void;
   onCancel(): void;
 }
 
@@ -26,9 +30,13 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   const [dir, setDir] = useState(initialDir);
   const [name, setName] = useState(() => (initialDir === "" ? "" : suggestName(initialDir, existing)));
   const [nameEdited, setNameEdited] = useState(false);
-  const [submitted, setSubmitted] = useState<{ name: string; cwd: string; roles?: string[]; container?: true; models?: Record<string, string> } | undefined>();
+  const [submitted, setSubmitted] = useState<{ name: string; cwd: string; roles?: string[]; container?: true; models?: Record<string, string>; model?: string } | undefined>();
   const catalog = useSignal(teamCatalog);
   const meta = useSignal(teamMeta);
+  const mlist = useSignal(modelsState);
+  const [soloModel, setSoloModel] = useState<string | undefined>(); // undefined = pi's default, no flag on the wire
+  const [picking, setPicking] = useState<string | undefined>(); // the slot the picker view is open for: "solo", "all", "lead" or a role key
+  const pickedFrom = useRef<HTMLElement | null>(null); // the button that opened it: focus goes back there
   const cstatus = useSignal(containersStatus);
   const [container, setContainer] = useState(false);
   const result = useSignal(teamResult);
@@ -47,6 +55,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     first.current?.focus();
     requestTeamCatalog(); // the Team choice appears only when the server's script answered with a catalogue
     requestContainersStatus(); // the container choice appears only when the pre-flight passes
+    requestModels();
     return () => opener?.focus?.();
   }, []);
 
@@ -56,27 +65,56 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     if (ph === "done" && submitted !== undefined && closeOnDone(submitted.roles)) { location.hash = sessionHref(submitted.name); onCancel(); }
   }, [ph]);
 
+  useEffect(() => {
+    if (picking !== undefined) return;
+    pickedFrom.current?.focus?.();
+    pickedFrom.current = null;
+  }, [picking]);
+
   const teamOn = mode === "team" && Array.isArray(catalog);
   const roles = teamOn ? pickedRoles(picker, catalog) : []; // zero picked roles = Solo
   const team = roles.length > 0;
-  const listed = teamOn && (meta?.models.length ?? 0) > 0; // an old server (no model list): no menus, no models on the wire
   const problems = formProblems(name, dir, existing, team);
   const choice = containerChoice(cstatus);
   const wantContainer = containerFlag(container, cstatus) === true; // the same rule Shell applies
-  const { menus, models, hint } = modelsView(listed, wantContainer, team, picker, catalog ?? []); // a container team: no menus, no models
-  const send = (n: string, d: string, r?: string[], c?: true, m?: Record<string, string>) => {
-    if ((m !== undefined ? onSubmit(n, d, r, c === true ? true : undefined, m) : c === true ? onSubmit(n, d, r, true) : onSubmit(n, d, r)) === false) { setUnsent(true); setSubmitted(undefined); setConfirming(false); return; } // without the tick the call is today's, byte for byte
+  const models = team && !wantContainer ? modelsToSend(picker, catalog ?? []) : undefined; // a container cannot change models: nothing on the wire, a choice stays in the picker
+  const solo = !teamOn && !wantContainer ? soloModel : undefined;
+  const list = mlist?.list;
+  const piDefault = list?.default !== undefined ? refOf(list.default) : undefined;
+  const slotName = (slot: string): string => (slot === "solo" ? "pi" : slot === "lead" ? "the lead" : slot === "all" ? `all ${roles.length + (meta?.lead !== undefined ? 1 : 0)} agents` : roleLabel(slot));
+  const slotDefault = (slot: string): string | undefined => (slot === "solo" ? piDefault : slot === "lead" ? meta?.lead : catalog?.find((r) => r.key === slot)?.model);
+  const slotValue = (slot: string): string | undefined => (slot === "solo" ? (soloModel ?? piDefault) : Object.hasOwn(picker.models, slot) ? picker.models[slot] : slotDefault(slot));
+  const chosenModels: [string, string][] = solo !== undefined ? [["solo", solo]] : Object.entries(models ?? {});
+  const unusable = list === undefined ? [] : chosenModels.filter(([, ref]) => !startable(list, ref)); // no list = nothing to check against, the server decides
+  const openPicker = (slot: string, from: EventTarget | null) => { pickedFrom.current = from as HTMLElement | null; setPicking(slot); };
+  const closePicker = () => setPicking(undefined);
+  const pick = (m: ModelRow) => {
+    const ref = refOf(m);
+    if (picking === "solo") setSoloModel(ref); // sent even when it equals the reported default: only "Use the default" sends none
+    else {
+      const slots = picking === "all" ? [...(meta?.lead !== undefined ? ["lead"] : []), ...roles] : [picking!];
+      setPicker(slots.reduce((s, key) => setModel(s, key, ref, { roles: catalog ?? [], lead: meta?.lead }), picker));
+    }
+    closePicker();
+  };
+  const useDefault = () => {
+    if (picking === "solo") setSoloModel(undefined);
+    else setPicker({ ...picker, models: picking === "all" ? {} : Object.fromEntries(Object.entries(picker.models).filter(([key]) => key !== picking)) });
+    closePicker();
+  };
+  const send = (n: string, d: string, r?: string[], c?: true, m?: Record<string, string>, one?: string) => {
+    if ((one !== undefined ? onSubmit(n, d, undefined, undefined, undefined, one) : m !== undefined ? onSubmit(n, d, r, c === true ? true : undefined, m) : c === true ? onSubmit(n, d, r, true) : onSubmit(n, d, r)) === false) { setUnsent(true); setSubmitted(undefined); setConfirming(false); return; } // without the tick the call is today's, byte for byte
     setUnsent(false);
     setConfirming(false);
-    setSubmitted({ name: n, cwd: d, ...(r !== undefined && r.length > 0 ? { roles: r } : {}), ...(c === true ? { container: true as const } : {}), ...(m !== undefined ? { models: m } : {}) });
+    setSubmitted({ name: n, cwd: d, ...(r !== undefined && r.length > 0 ? { roles: r } : {}), ...(c === true ? { container: true as const } : {}), ...(m !== undefined ? { models: m } : {}), ...(one !== undefined ? { model: one } : {}) });
   };
   const submit = (ev: Event) => {
     ev.preventDefault();
     if (!up) return;
     setShown(true);
-    if (problems.name !== undefined || problems.dir !== undefined) return;
+    if (problems.name !== undefined || problems.dir !== undefined || unusable.length > 0) return;
     if (team) setConfirming(true); // nothing is started before the owner confirms the count
-    else send(name, dir, undefined, wantContainer ? true : undefined);
+    else send(name, dir, undefined, wantContainer ? true : undefined, undefined, solo);
   };
   const close = () => { if (submitted !== undefined && (entry?.step === "failed" || ph === "done")) dismissProgress(submitted.name); onCancel(); };
   const applyResolved = (to: string) => { // the same request on the resolved path, roles kept; a problem there sends the owner back to the form
@@ -84,20 +122,20 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
     dismissProgress(submitted!.name);
     setDir(to);
     if (!r.ok) { setSubmitted(undefined); setShown(true); return; }
-    send(r.name, r.cwd, r.roles, submitted!.container, r.models);
+    send(r.name, r.cwd, r.roles, submitted!.container, r.models, submitted!.model);
   };
   const back = () => { if (submitted !== undefined) dismissProgress(submitted.name); setSubmitted(undefined); };
   const resolved = submitted !== undefined ? confirmPath(entry, submitted.cwd) : undefined;
   const onDir = (v: string) => { setDir(v); if (!nameEdited) setName(v === "" ? "" : suggestName(v, existing)); };
   const steps: readonly string[] = submitted?.roles !== undefined ? TEAM_STEPS : STEPS;
   const current = entry !== undefined && entry.step !== "failed" ? steps.indexOf(entry.step) : -1;
-  const view = confirming && team ? confirmView(roles, models, catalog ?? [], listed ? meta?.lead : undefined) : undefined;
+  const view = confirming && team ? confirmView(roles, models, catalog ?? [], meta?.lead) : undefined;
   const teamDone = ph === "done" && submitted !== undefined && !closeOnDone(submitted.roles);
 
   return (
-    <div class="backdrop" onKeyDown={(e: KeyboardEvent) => { if (e.key === "Escape") close(); }}>
+    <div class="backdrop" onKeyDown={(e: KeyboardEvent) => { if (e.key === "Escape") { if (picking !== undefined) closePicker(); else close(); } }}>
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="new-title" aria-describedby={ph === "form" ? "new-hint" : "new-status"} data-testid="new-session-dialog">
-        <h2 id="new-title">New session</h2>
+        <h2 id="new-title">{ph === "form" && picking !== undefined ? `Model for ${slotName(picking)}` : "New session"}</h2>
         {ph === "form" && view !== undefined ? (
           <div class="dialog-body" data-testid="team-confirm">
             <p role="alert">{view.text}</p>
@@ -109,44 +147,62 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
             </div>
           </div>
         ) : ph === "form" ? (
-          <form onSubmit={submit} noValidate>
-            <label for="new-dir">Start directory</label>
-            <input
-              id="new-dir" ref={first} value={dir} list="new-dirs" autocomplete="off" autocapitalize="off" spellcheck={false} placeholder="/home/you/project"
-              aria-invalid={shown && problems.dir !== undefined} aria-describedby={shown && problems.dir !== undefined ? "new-dir-err" : undefined}
-              onInput={(e) => onDir((e.target as HTMLInputElement).value)}
-            />
-            <datalist id="new-dirs">{dirs.map((d) => <option key={d} value={d} />)}</datalist>
-            {shown && problems.dir !== undefined && <p id="new-dir-err" class="error" role="alert">{problems.dir}</p>}
-            <label for="new-name">Session name</label>
-            <input
-              id="new-name" value={name} autocomplete="off" autocapitalize="off" spellcheck={false}
-              aria-invalid={shown && problems.name !== undefined} aria-describedby={shown && problems.name !== undefined ? "new-name-err" : undefined}
-              onInput={(e) => { setNameEdited(true); setName((e.target as HTMLInputElement).value); }}
-            />
-            {shown && problems.name !== undefined && <p id="new-name-err" class="error" role="alert">{problems.name}</p>}
-            {Array.isArray(catalog) && (
-              <fieldset class="team-group team-mode">
-                <legend>Team</legend>
-                <label class="team-choice"><input type="radio" name="team-mode" data-testid="team-mode-solo" checked={mode === "solo"} onChange={() => setMode("solo")} /> Solo</label>
-                <label class="team-choice"><input type="radio" name="team-mode" data-testid="team-mode-team" checked={mode === "team"} onChange={() => setMode("team")} /> Team</label>
-              </fieldset>
+          <>
+            {picking !== undefined && (
+              <div class="dialog-body">
+                <ModelPicker list={list} state={mlist} current={splitRef(picking === "all" ? undefined : slotValue(picking))} default={splitRef(picking === "all" ? undefined : slotDefault(picking))} blocked={startReason} onPick={pick} onClose={closePicker} />
+                <div class="dialog-actions">
+                  <button type="button" data-testid="model-picker-close" onClick={closePicker}>Cancel</button>
+                  <button type="button" data-testid="model-use-default" onClick={useDefault}>Use the default</button>
+                </div>
+              </div>
             )}
-            {teamOn && <TeamPicker catalog={catalog} state={picker} onChange={setPicker} models={menus ? meta!.models : undefined} lead={menus ? meta!.lead : undefined} />}
-            {hint && <p class="hint" data-testid="team-container-models-hint">{CONTAINER_MODEL_TEXT}</p>}
-            {choice.show && (
-              <label class="container-choice" data-testid="new-container-row">
-                <input type="checkbox" data-testid="new-container" checked={wantContainer} aria-describedby={choice.text !== undefined ? "container-hint" : undefined} onChange={(e) => setContainer((e.target as HTMLInputElement).checked)} /> Run in a container
-              </label>
-            )}
-            {choice.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">{choice.text}</p>}
-            <p id="new-hint" class="hint">{team ? "Opens one workspace in this directory, starts pi in it and then the team you picked." : "Opens one workspace in this directory and starts pi in it."}</p>
-            {(!up || unsent) && <p class="error" role="alert">Not connected: the request was not sent.</p>}
-            <div class="dialog-actions">
-              <button type="button" onClick={close}>Cancel</button>
-              <button type="submit" class="primary" data-testid="new-session-submit" disabled={!up}>{team ? "Review team" : "Create session"}</button>
-            </div>
-          </form>
+            <form onSubmit={submit} noValidate hidden={picking !== undefined}>
+              <label for="new-dir">Start directory</label>
+              <input
+                id="new-dir" ref={first} value={dir} list="new-dirs" autocomplete="off" autocapitalize="off" spellcheck={false} placeholder="/home/you/project"
+                aria-invalid={shown && problems.dir !== undefined} aria-describedby={shown && problems.dir !== undefined ? "new-dir-err" : undefined}
+                onInput={(e) => onDir((e.target as HTMLInputElement).value)}
+              />
+              <datalist id="new-dirs">{dirs.map((d) => <option key={d} value={d} />)}</datalist>
+              {shown && problems.dir !== undefined && <p id="new-dir-err" class="error" role="alert">{problems.dir}</p>}
+              <label for="new-name">Session name</label>
+              <input
+                id="new-name" value={name} autocomplete="off" autocapitalize="off" spellcheck={false}
+                aria-invalid={shown && problems.name !== undefined} aria-describedby={shown && problems.name !== undefined ? "new-name-err" : undefined}
+                onInput={(e) => { setNameEdited(true); setName((e.target as HTMLInputElement).value); }}
+              />
+              {shown && problems.name !== undefined && <p id="new-name-err" class="error" role="alert">{problems.name}</p>}
+              {Array.isArray(catalog) && (
+                <fieldset class="team-group team-mode">
+                  <legend>Team</legend>
+                  <label class="team-choice"><input type="radio" name="team-mode" data-testid="team-mode-solo" checked={mode === "solo"} onChange={() => setMode("solo")} /> Solo</label>
+                  <label class="team-choice"><input type="radio" name="team-mode" data-testid="team-mode-team" checked={mode === "team"} onChange={() => setMode("team")} /> Team</label>
+                </fieldset>
+              )}
+              {teamOn && <TeamPicker catalog={catalog} state={picker} onChange={setPicker} list={list} lead={meta?.lead} onModel={wantContainer ? undefined : openPicker} />}
+              {!teamOn && !wantContainer && (
+                <div class="mp-field">
+                  <span class="mp-field-label" aria-hidden="true">Model</span>
+                  <ModelButton testid="solo-model" label="pi" value={soloModel} usually={piDefault} isDefault={soloModel === undefined} list={list} onClick={(e) => openPicker("solo", e.currentTarget)} />
+                </div>
+              )}
+              {wantContainer && <p class="hint" data-testid="team-container-models-hint">{CONTAINER_MODEL_TEXT}</p>}
+              {choice.show && (
+                <label class="container-choice" data-testid="new-container-row">
+                  <input type="checkbox" data-testid="new-container" checked={wantContainer} aria-describedby={choice.text !== undefined ? "container-hint" : undefined} onChange={(e) => setContainer((e.target as HTMLInputElement).checked)} /> Run in a container
+                </label>
+              )}
+              {choice.text !== undefined && <p class="hint container-hint" id="container-hint" data-testid="container-hint">{choice.text}</p>}
+              <p id="new-hint" class="hint">{team ? "Opens one workspace in this directory, starts pi in it and then the team you picked." : "Opens one workspace in this directory and starts pi in it."}</p>
+              {unusable.map(([slot, ref]) => <p key={slot} class="error" role="alert">Choose another model for {slotName(slot)}: {ref} cannot be used here.</p>)}
+              {(!up || unsent) && <p class="error" role="alert">Not connected: the request was not sent.</p>}
+              <div class="dialog-actions">
+                <button type="button" onClick={close}>Cancel</button>
+                <button type="submit" class="primary" data-testid="new-session-submit" disabled={!up || (teamOn && !team)}>{team ? "Review team" : "Create session"}</button>
+              </div>
+            </form>
+          </>
         ) : (
           <div id="new-status" class="dialog-body">
             <ol class="steps" aria-live="polite" data-testid="new-session-steps">

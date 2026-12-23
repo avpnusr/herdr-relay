@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { isSessionName } from "./ids.ts";
 import {
   IDEAS_ADD_CAP, IDEAS_HARD_CAP, IDEAS_READ_CAP, IDEA_ITEMS_MAX, encodeEvent, foldIdeas, newId,
-  viewOf, type Idea, type IdeaBy, type IdeaEvent, type IdeaKind, type IdeaStatus,
+  viewOf, type Idea, type IdeaBy, type IdeaEvent, type IdeaKind, type IdeaPriority, type IdeaStatus,
 } from "../shared/ideas.ts";
 
 export interface IdeasRead {
@@ -36,9 +36,10 @@ export const addAllowed = (r: IdeasRead): boolean => r.items.length < IDEA_ITEMS
 
 /** One write, already normalised by the caller: exactly what the wire parser or the CLI produced. */
 export type IdeaInput =
-  | { op: "add"; kind: IdeaKind; text: string }
+  | { op: "add"; kind: IdeaKind; text: string; title?: string; priority?: IdeaPriority; task?: string }
   | { op: "status"; id: string; status?: IdeaStatus; note?: string } // at least one of status/note
   | { op: "edit"; id: string; text: string }
+  | { op: "meta"; id: string; title?: string; priority?: "" | IdeaPriority; task?: string; archived?: boolean } // [lc85-e3] at least one field
   | { op: "drop"; id: string };
 
 /** Build the ONE event for an input against the current fold - the store AND the CLI share it
@@ -48,13 +49,27 @@ export function eventFor(r: IdeasRead, input: IdeaInput, by: IdeaBy, ts: number,
   if (input.op === "add") {
     if (!addAllowed(r)) return "full";
     const id = newId([...r.items.map((x) => x.id), ...r.dropped], rand);
-    return { op: "add", v: 1, id, kind: input.kind, text: input.text, by, ts };
+    return {
+      op: "add", v: 1, id, kind: input.kind, text: input.text, by, ts,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.task !== undefined ? { task: input.task } : {}),
+    };
   }
   if (!r.items.some((x) => x.id === input.id)) return "not_found";
   if (input.op === "status") {
     return { op: "status", v: 1, id: input.id, ...(input.status !== undefined ? { status: input.status } : {}), ...(input.note !== undefined ? { note: input.note } : {}), by, ts };
   }
   if (input.op === "edit") return { op: "edit", v: 1, id: input.id, text: input.text, by, ts };
+  if (input.op === "meta") {
+    return {
+      op: "meta", v: 1, id: input.id, by, ts,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.task !== undefined ? { task: input.task } : {}),
+      ...(input.archived !== undefined ? { archived: input.archived } : {}),
+    };
+  }
   return { op: "drop", v: 1, id: input.id, by, ts };
 }
 
@@ -190,11 +205,13 @@ export function appendIdeaLine(
 }
 
 /**
- * The atomic compact: fold, keep every non-done item plus the newest 30 done, re-encode
- * each as ONE add line (ts = createdAt) plus ONE status line (status, note when present,
- * ts = updatedAt, by = the last writer), write a 0600 'wx' temp in the same dir, fsync
- * and rename over the file. Any failure removes the temp. Over 64 MiB: too_large (the
- * size is taken from fstat BEFORE the read).
+ * The atomic compact: fold, keep every non-done item, every archived done item and the
+ * newest 30 non-archived done, re-encode each as ONE add line (ts = createdAt) plus ONE
+ * status line (status, note when present, ts = updatedAt, by = the last writer) and, for
+ * an archived item, ONE meta line (archived: true), write a 0600 'wx' temp in the same
+ * dir, fsync and rename over the file. Archived items are kept; remove them to free slots.
+ * Any failure removes the temp. Over 64 MiB: too_large (the size is taken from fstat
+ * BEFORE the read).
  */
 export function compactIdeas(
   dir: string, session: string,
@@ -235,10 +252,16 @@ export function compactIdeas(
     }
     let out = "";
     for (const it of kept) {
-      const add = encodeEvent({ op: "add", v: 1, id: it.id, kind: it.kind, text: it.text, by: it.by, ts: it.createdAt });
+      const add = encodeEvent({
+        op: "add", v: 1, id: it.id, kind: it.kind, text: it.text, by: it.by, ts: it.createdAt,
+        ...(it.title !== undefined ? { title: it.title } : {}),
+        ...(it.priority !== undefined ? { priority: it.priority } : {}),
+        ...(it.task !== undefined ? { task: it.task } : {}),
+      });
       const status = encodeEvent({ op: "status", v: 1, id: it.id, status: it.status, ...(it.note !== undefined ? { note: it.note } : {}), by: it.by, ts: it.updatedAt });
-      if (add === undefined || status === undefined) return { result: "failed" }; // cannot happen: the values came from a 2 KiB-capped file
-      out += add + status;
+      const meta = it.archived === true ? encodeEvent({ op: "meta", v: 1, id: it.id, archived: true, by: it.by, ts: it.updatedAt }) : "";
+      if (add === undefined || status === undefined || meta === undefined) return { result: "failed" }; // cannot happen: the values came from a 2 KiB-capped file
+      out += add + status + meta;
     }
     const temp = `${dir}/.${session}.${newId([])}.tmp`; // 'wx': never over an existing temp
     let tfd: number | undefined;

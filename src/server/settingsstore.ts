@@ -162,9 +162,16 @@ export function createSettingsStore(o: {
     retryMs = Math.min(retryMs * 2, MAX_RETRY_MS); // each retry backs off: 1 s, 2 s, 4 s ... capped
   };
 
-  // the one apply path of set() and setOrder(): persist-first outside the spacing window,
-  // coalesce inside it, roll back and answer failed when the disk fails, then broadcast
+  // [lc85-e2f] the file is `${JSON.stringify(current)}\n`: a value whose serialised form
+  // would exceed the 64 KiB file cap is refused BEFORE any state changes (otherwise the
+  // write succeeds but the next read falls back to defaults)
+  const fitsFile = (next: Settings): boolean => Buffer.byteLength(JSON.stringify(next)) + 1 <= MAX_FILE_BYTES;
+
+  // the one apply path of set(), setOrder() and put(): over the 64 KiB file cap is refused
+  // before any state changes; then persist-first outside the spacing window, coalesce
+  // inside it, roll back and answer failed when the disk fails, then broadcast
   const apply = (next: Settings): "ok" | "failed" => {
+    if (!fitsFile(next)) return "failed"; // [lc85-e2f/r1f] nothing changes in memory, file or subscribers
     const t = now();
     if (t - lastWriteAt >= MIN_WRITE_SPACING_MS) {
       // window clear: persist FIRST - a failing disk then keeps the old value and answers failed

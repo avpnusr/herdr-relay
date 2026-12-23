@@ -7,7 +7,7 @@ import { PERSONAS } from "./personas.ts";
 test("every real persona role has a label, and they are the closed map", () => {
   const want: Record<string, string> = {
     lead: "Lead", frontend: "Frontend developer", backend: "Backend developer", tests: "Tester", secrev: "Security reviewer", reviewer: "Reviewer",
-    architect: "Architect", planner: "Planner", explorer: "Explorer", debugger: "Debugger", senior: "Senior developer", builder: "Builder",
+    architect: "Architect", planner: "Planner", explorer: "Explorer", debugger: "Debugger", senior: "Senior developer", gate: "Gate runner", builder: "Builder",
   };
   for (const p of PERSONAS) assert.equal(roleLabel(p.role), want[p.role], p.role);
   for (const [k, v] of Object.entries(want)) assert.equal(roleLabel(k), v, k);

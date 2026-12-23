@@ -25,7 +25,10 @@ test("[lc74] used comes from the last assistant message, key by key", () => {
     assistant({ provider: "claude-bridge", model: "claude-sonnet-5-5" }),
     JSON.stringify({ type: "message", timestamp: TS, message: { role: "user", content: "model claude-sonnet-5-5", provider: "evil", model: "evil" } }),
   ];
-  assert.deepEqual(parseMarkers(lines), { used: { provider: "claude-bridge", model: "claude-sonnet-5-5" } });
+  assert.deepEqual(parseMarkers(lines), {
+    used: { provider: "claude-bridge", model: "claude-sonnet-5-5" },
+    switches: [{ at: AT, provider: "claude-bridge", model: "claude-sonnet-5-5" }],
+  });
 });
 
 test("[lc74] used: a user message that carries model/provider never counts", () => {
@@ -34,7 +37,7 @@ test("[lc74] used: a user message that carries model/provider never counts", () 
 });
 
 test("[lc74] used: invalid LAST assistant means absent, no fallback to an earlier valid one", () => {
-  assert.deepEqual(parseMarkers([assistant({ provider: "radius", model: "glm-5.3" }), assistant({ provider: "RADIUS", model: "glm-5.3" })]), {});
+  assert.deepEqual(parseMarkers([assistant({ provider: "radius", model: "glm-5.3" }), assistant({ provider: "Bad Provider", model: "glm-5.3" })]), {});
   assert.deepEqual(parseMarkers([assistant({ provider: "radius", model: "glm-5.3" }), assistant({ provider: "radius", model: "x".repeat(500) })]), {});
   assert.deepEqual(parseMarkers([assistant({ provider: "radius", model: "glm-5.3" }), assistant({ provider: "a".repeat(41), model: "glm-5.3" })]), {});
   assert.deepEqual(parseMarkers([assistant({ provider: "radius", model: "glm-5.3" }), assistant({ provider: "radius", model: "bad model" })]), {});
@@ -53,28 +56,33 @@ test("[lc74] used: __proto__ and inherited fields are not own fields", () => {
 
 test("[lc74] home comes from the LAST quota-guard-home marker; data { cleared: true } removes it", () => {
   const set = setMarker("radius", "glm-5.3-flash");
-  assert.deepEqual(parseMarkers([set]), { home: { provider: "radius", model: "glm-5.3-flash", at: AT } });
-  assert.deepEqual(parseMarkers([set, homeLine({ cleared: true })]), {}, "cleared after set -> no home, no fallback");
-  assert.deepEqual(parseMarkers([homeLine({ cleared: true }), set]), { home: { provider: "radius", model: "glm-5.3-flash", at: AT } }, "set after cleared");
+  const fallback = [{ at: AT, provider: "radius", model: "glm-5.3-flash", direction: "fallback" }];
+  assert.deepEqual(parseMarkers([set]), { home: { provider: "radius", model: "glm-5.3-flash", at: AT }, switches: fallback });
+  assert.deepEqual(parseMarkers([set, homeLine({ cleared: true })]), { switches: fallback }, "cleared after set -> no home; the recorded switch stays in the history");
+  assert.deepEqual(parseMarkers([homeLine({ cleared: true }), set]), { home: { provider: "radius", model: "glm-5.3-flash", at: AT }, switches: fallback }, "set after cleared");
 });
 
 test("[lc74] home: one invalid LAST marker means no home, no fallback to an older valid marker", () => {
   const set = setMarker("radius", "glm-5.3-flash");
-  assert.deepEqual(parseMarkers([set, setMarker("Radius", "glm-5.3")]), {});
-  assert.deepEqual(parseMarkers([set, setMarker("radius", "x".repeat(500))]), {});
-  assert.deepEqual(parseMarkers([set, homeLine({ provider: "radius" })]), {});
-  assert.deepEqual(parseMarkers([set, homeLine({ modelId: "glm-5.3" })]), {});
-  assert.deepEqual(parseMarkers([set, homeLine("a string")]), {});
-  assert.deepEqual(parseMarkers([set, homeLine(null)]), {});
-  assert.deepEqual(parseMarkers([set, homeLine(["a"])]), {});
-  assert.deepEqual(parseMarkers([set, homeLine({ cleared: "yes", provider: "radius", modelId: "glm-5.3" })]), {});
+  const history = { switches: [{ at: AT, provider: "radius", model: "glm-5.3-flash", direction: "fallback" as const }] };
+  assert.deepEqual(parseMarkers([set, setMarker("Bad Provider", "glm-5.3")]), history);
+  assert.deepEqual(parseMarkers([set, setMarker("radius", "x".repeat(500))]), history);
+  assert.deepEqual(parseMarkers([set, homeLine({ provider: "radius" })]), history);
+  assert.deepEqual(parseMarkers([set, homeLine({ modelId: "glm-5.3" })]), history);
+  assert.deepEqual(parseMarkers([set, homeLine("a string")]), history);
+  assert.deepEqual(parseMarkers([set, homeLine(null)]), history);
+  assert.deepEqual(parseMarkers([set, homeLine(["a"])]), history);
+  assert.deepEqual(parseMarkers([set, homeLine({ cleared: "yes", provider: "radius", modelId: "glm-5.3" })]), history);
 });
 
 test("[lc74] home: hostile data, __proto__ keys and outer timestamp", () => {
   const protoOnly = '{"type":"custom","timestamp":"' + TS + '","customType":"quota-guard-home","data":{"__proto__":{"provider":"radius","modelId":"glm-5.3"}}}';
   assert.deepEqual(parseMarkers([protoOnly]), {});
   const ownProto = '{"type":"custom","timestamp":"' + TS + '","customType":"quota-guard-home","data":{"provider":"radius","modelId":"glm-5.3","__proto__":{"modelId":"evil"}}}';
-  assert.deepEqual(parseMarkers([ownProto]), { home: { provider: "radius", model: "glm-5.3", at: AT } });
+  assert.deepEqual(parseMarkers([ownProto]), {
+    home: { provider: "radius", model: "glm-5.3", at: AT },
+    switches: [{ at: AT, provider: "radius", model: "glm-5.3", direction: "fallback" }],
+  });
   assert.deepEqual(parseMarkers([homeLine({ provider: "radius", modelId: "glm-5.3" }, null)]), {});
   assert.deepEqual(parseMarkers([JSON.stringify({ type: "custom", customType: "quota-guard-home", data: { provider: "radius", modelId: "glm-5.3" } })]), {}, "no timestamp");
   assert.deepEqual(parseMarkers([homeLine({ provider: "radius", modelId: "glm-5.3" }, "not a date")]), {});
@@ -96,7 +104,10 @@ test("[lc74] toolResult lines are never JSON.parsed; oversized and malformed lin
   assert.deepEqual(parseMarkers([huge]), {});
   assert.deepEqual(parseMarkers(["not json", "{\"type\":\"message\"", "null", "42", "[]", ""]), {});
   // the earlier valid marker survives a malformed line after it (the bad line is skipped, not fatal)
-  assert.deepEqual(parseMarkers([setMarker("radius", "glm-5.3"), "not json"]), { home: { provider: "radius", model: "glm-5.3", at: AT } });
+  assert.deepEqual(parseMarkers([setMarker("radius", "glm-5.3"), "not json"]), {
+    home: { provider: "radius", model: "glm-5.3", at: AT },
+    switches: [{ at: AT, provider: "radius", model: "glm-5.3", direction: "fallback" }],
+  });
 });
 
 test("[lc74] used and home are read independently from the same tail", () => {
@@ -107,5 +118,6 @@ test("[lc74] used and home are read independently from the same tail", () => {
   assert.deepEqual(out, {
     used: { provider: "claude-bridge", model: "claude-sonnet-5-5" },
     home: { provider: "radius", model: "glm-5.3", at: AT },
+    switches: [{ at: AT, provider: "radius", model: "glm-5.3", direction: "fallback" }],
   });
 });

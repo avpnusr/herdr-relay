@@ -140,6 +140,7 @@ export function createIdeasStore(o: {
       if (r === undefined) return "failed";
       if (r.state === "too_large") return "full";
       if (input.op === "status" && input.status === undefined && input.note === undefined) return "failed"; // never reaches the log
+      if (input.op === "meta" && input.title === undefined && input.priority === undefined && input.task === undefined && input.archived === undefined) return "failed"; // [lc85-e3]
       const ev = eventFor(r, input, "web", now(), o.rand); // the ONE builder shared with the CLI
       if (ev === "full" || ev === "not_found") return ev;
       const lineStr = encodeEvent(ev);

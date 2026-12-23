@@ -13,9 +13,11 @@ import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
 import { ChipGroup } from "./ChipGroup.tsx";
 import { DiagnosticsTab } from "./DiagnosticsTab.tsx";
+import { OwnerControl } from "./OwnerControl.tsx";
+import { ANIM_LABELS, ANIM_LEVELS, animLevel, DRAWER_TAB_LABELS, DRAWER_TABS, drawerTabPref, LONG_MESSAGES, LONG_MESSAGES_LABELS, longMessages, READ_MODE_LABELS, READ_MODES, readMode, setAnimLevel, setDrawerTabPref, setLongMessages, setReadMode } from "./room/convprefs.ts";
 import { QuickRepliesEditor } from "./QuickRepliesEditor.tsx";
 import { flushQuick } from "./quickreplies.ts";
-import { QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
+import { AlertPreview, QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
 import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
@@ -121,6 +123,40 @@ function TerminalTextControl() {
   );
 }
 
+/** How an agent's drawer opens and how much of its conversation shows: this DEVICE only [lc85 D7]. */
+function DrawerTabControl() {
+  const tab = useSignal(drawerTabPref);
+  return <ChipGroup ids={DRAWER_TABS} labels={DRAWER_TAB_LABELS} current={tab} onChoose={setDrawerTabPref} label="Agent drawer opens on" testPrefix="pref-drawer-tab" />;
+}
+function ReadModeControl() {
+  const mode = useSignal(readMode);
+  return (
+    <div class="delay-control">
+      <ChipGroup ids={READ_MODES} labels={READ_MODE_LABELS} current={mode} onChoose={setReadMode} label="Conversation detail" testPrefix="pref-read-mode" />
+      <p class="delay-note">Clean counts tool calls, Detailed also names them, Technical opens everything. Messages are never hidden.</p>
+    </div>
+  );
+}
+
+function LongMessagesControl() {
+  const long = useSignal(longMessages);
+  return (
+    <div class="delay-control">
+      <ChipGroup ids={LONG_MESSAGES} labels={LONG_MESSAGES_LABELS} current={long} onChoose={setLongMessages} label="Long messages start" testPrefix="pref-long" />
+      <p class="delay-note">Whether a long message opens in full. Show all and Show less still work.</p>
+    </div>
+  );
+}
+function AnimControl() {
+  const anim = useSignal(animLevel);
+  return (
+    <div class="delay-control">
+      <ChipGroup ids={ANIM_LEVELS} labels={ANIM_LABELS} current={anim} onChoose={setAnimLevel} label="Robot animation" testPrefix="pref-anim" />
+      <p class="delay-note">Calm: only robots that work or wait for you move. Your system's reduced motion setting always wins. This device only.</p>
+    </div>
+  );
+}
+
 /** Alerts for the lead agent on THIS device. The handlers call push.enable()/disable() directly: iOS only shows the permission prompt inside the tap itself. */
 function NotificationsControl() {
   const ui = useSignal(push.ui);
@@ -140,13 +176,15 @@ function NotificationsControl() {
 
 /** One row per setting, grouped in sections: adding a setting adds a row here. */
 const SECTIONS: { id: string; title: string; rows: { id: string; title: string; Control(): preact.JSX.Element }[] }[] = [
-  { id: "appearance", title: "Appearance", rows: [{ id: "palette", title: "Color palette", Control: PaletteControl }] },
+  { id: "you", title: "Your profile", rows: [{ id: "owner", title: "Name and picture", Control: OwnerControl }] },
+  { id: "appearance", title: "Appearance", rows: [{ id: "palette", title: "Color palette", Control: PaletteControl }, { id: "anim", title: "Robot animation", Control: AnimControl }] },
   { id: "text", title: "Text size", rows: [{ id: "ui", title: "Interface text", Control: InterfaceTextControl }, { id: "term", title: "Terminal text (single and zoom view)", Control: TerminalTextControl }] },
-  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }] },
+  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }, { id: "preview", title: "What happens next", Control: AlertPreview }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
+  { id: "conversation", title: "Agent drawer", rows: [{ id: "drawer-tab", title: "Opens on", Control: DrawerTabControl }, { id: "read-mode", title: "Conversation detail", Control: ReadModeControl }, { id: "long", title: "Long messages", Control: LongMessagesControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
   { id: "usage", title: "Usage", rows: [{ id: "page", title: "Quotas, today and limits", Control: UsagePageLink }] }, // the guard and the alert rows join this tab through ROW_TAB (settingstabs.ts)
-  { id: "diagnostics", title: "Diagnostics", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
+  { id: "diagnostics", title: "System health", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 
 export function SettingsPanel() {
@@ -158,7 +196,8 @@ export function SettingsPanel() {
   const pick = (id: TabId) => { setTab(id); tabBtns.current.get(id)?.focus(); };
   useLayoutEffect(() => { // focus moves into the panel (the tab button when the active tab has no radio); a usage chip asked for its section: scroll there (the focus must not scroll away again)
     const want = first.want;
-    (root.current?.querySelector<HTMLElement>('[role="tabpanel"] [role="radio"][aria-checked="true"]') ?? tabBtns.current.get(first.tab))?.focus({ preventScroll: want !== undefined });
+    const asked = want === undefined ? null : root.current?.querySelector<HTMLElement>(`[data-section="${want}"] [data-first-focus]`); // e.g. Edit profile: the avatar, not the palette
+    (asked ?? root.current?.querySelector<HTMLElement>('[role="tabpanel"] [role="radio"][aria-checked="true"]') ?? tabBtns.current.get(first.tab))?.focus({ preventScroll: want !== undefined });
     if (want !== undefined) root.current?.querySelector<HTMLElement>(`[data-section="${want}"]`)?.scrollIntoView({ block: "start" });
   }, []);
   useLayoutEffect(() => () => flushQuick(), []); // the panel closing (Esc, Close, navigation alike) sends a pending quick-reply change at once

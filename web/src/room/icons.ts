@@ -1,6 +1,6 @@
 // The room's icons [lc62 A5d]: hand-written stroke paths on a 24x24 grid (no library, no remote asset). Icon.tsx draws them.
 export type IconName = "session" | "ideas" | "queue" | "timeline" | "menu" | "settings" | "team" | "plus" | "terminal" | "chevron" | "paperclip" | "send" | "chat"
-  | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore";
+  | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore" | "bookmark" | "sliders" | "info" | "filter" | "camera" | "user";
 
 export const ICON_PATHS: Record<IconName, string> = {
   session: "M8 7l-5 5l5 5M16 7l5 5l-5 5",
@@ -30,8 +30,15 @@ export const ICON_PATHS: Record<IconName, string> = {
   bolt: "M13 2L3 14h9l-1 8l10-12h-9z",
   circle: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z",
   logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5l-5-5M21 12H9",
+  bookmark: "M6 3h12v18l-6-4.5L6 21z",
   search: "M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16M21 21l-4.35-4.35",
   "chevron-right": "M9 18l6-6l-6-6",
   "chevron-left": "M15 18l-6-6l6-6",
   "chevron-down": "M6 9l6 6l6-6", // the same shape as `chevron`, under the sidebar's name
+  // lc91-a: the drawer menu, the search filters, the profile picture and Edit profile
+  sliders: "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4",
+  info: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8h.01",
+  filter: "M3 5h18l-7 8v5l-4 2v-7z",
+  camera: "M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 10.5a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
+  user: "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M4 21c0-4 3.6-6 8-6s8 2 8 6",
 };

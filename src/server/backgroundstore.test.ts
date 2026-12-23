@@ -10,7 +10,7 @@ import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { BG_GC_AGE_MS, BG_MAX_FILES, backgroundsDir, createBackgroundStore, type BackgroundStore } from "./backgroundstore.ts";
+import { BG_GC_AGE_MS, BG_MAX_FILES, backgroundStoreFor, backgroundsDir, createBackgroundStore, type BackgroundStore } from "./backgroundstore.ts";
 import { JPEG_MAX_BYTES } from "./jpegstrip.ts";
 import { jpeg } from "./jpegfixture.ts";
 
@@ -206,4 +206,32 @@ test("put is ONE synchronous section: no await, no async fs anywhere in the modu
   assert.ok(!/\basync\b/.test(code), "no async");
   assert.ok(!/fs\/promises/.test(code), "no promise fs");
   assert.ok(code.includes("fsyncSync"), "the write is fsynced before the rename");
+});
+
+test("lc90-t3: the wired store keeps the owner avatar and still collects an unreferenced file; the cap is 67", () => {
+  assert.equal(BG_MAX_FILES, 67, "66 pictures + 1 owner avatar");
+  const h = home();
+  const t = { v: 1_000_000 };
+  const state = {
+    backgrounds: { default: { kind: "none" as const }, sessions: {} },
+    owner: { name: "Milo", avatar: "aaaabbbbccccdddd" },
+  };
+  const s = backgroundStoreFor({ get: () => state }, h, () => t.v);
+  const oldUnref = jpeg({ sof: { w: 64, h: 64 } });
+  const vOld = vOf(oldUnref);
+  const ownerPic = jpeg({ sof: { w: 65, h: 65 } });
+  assert.equal(s.put(oldUnref, vOld), "ok");
+  assert.equal(s.put(ownerPic, "aaaabbbbccccdddd"), "ok");
+  const elevenMin = (t.v - 11 * 60_000) / 1000;
+  utimesSync(fileOf(h, vOld), elevenMin, elevenMin);
+  utimesSync(fileOf(h, "aaaabbbbccccdddd"), elevenMin, elevenMin);
+  const fresh = jpeg({ sof: { w: 300, h: 200 } });
+  assert.equal(s.put(fresh, vOf(fresh)), "ok", "the write triggers GC first");
+  assert.ok(!existsSync(fileOf(h, vOld)), "the unreferenced orphan was collected");
+  assert.ok(existsSync(fileOf(h, "aaaabbbbccccdddd")), "the owner avatar is referenced and stays");
+  // clearing the owner avatar makes the old file collectable again
+  state.owner = { name: "Milo", avatar: "" };
+  const fresh2 = jpeg({ sof: { w: 301, h: 200 } });
+  assert.equal(s.put(fresh2, vOf(fresh2)), "ok");
+  assert.ok(!existsSync(fileOf(h, "aaaabbbbccccdddd")), "an unreferenced avatar is collected as before");
 });

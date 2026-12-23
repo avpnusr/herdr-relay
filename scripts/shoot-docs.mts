@@ -418,7 +418,9 @@ try {
   const tabHash = (s: string, tab: string, pane?: string) => `${url}/#/s/${s}/t/${encodeURIComponent(tab)}${pane ? `/p/${encodeURIComponent(pane)}` : ""}`;
   const openSettings = async (page: Page, tab?: "look" | "alerts" | "quota" | "replies" | "diagnostics") => { // the panel opens on Look; the push, snooze and quiet rows are on Alerts
     if (await page.getByTestId("drawer-toggle").isVisible()) await page.getByTestId("drawer-toggle").click();
-    await page.getByTestId("settings-open").click();
+    // a phone on a room route opens the More sheet; the tab routes open the sidebar drawer [lc85]
+    const more = page.getByTestId("more-settings");
+    if (await more.count() > 0) await more.click(); else await page.getByTestId("settings-open").click();
     await page.getByTestId("settings-panel").waitFor();
     if (tab !== undefined) await openSettingsTab(page, tab);
   };
@@ -493,6 +495,7 @@ try {
   for (const [id] of PALETTES) {
     await q.page.getByTestId(`palette-${id}`).click();
     await waitUntil(`palette ${id}`, async () => (await q.page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === id);
+    await q.page.getByTestId(`palette-${id}`).evaluate((e) => e.closest("[data-section]")!.scrollIntoView({ block: "start" })); // the profile card above would push the cards off a 640 px phone
     await q.page.mouse.move(2, 2);
     await sleep(1500);
     shots.push((await q.page.screenshot()).toString("base64"));

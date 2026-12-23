@@ -1,5 +1,6 @@
 // The reply composer: ONE dialog (the composer slot), built on the .backdrop/.dialog pattern (a bottom sheet on a phone, centred from 700 px).
 // The draft text is a controlled <textarea> value and every message is a text node; it is deliberately not inside a form element (no form history, no accidental submit).
+import { Ago } from "./Ago.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
 import { attachAppended, attachState, attachView, clampSel, startAttach } from "./attach.ts";
@@ -92,7 +93,7 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
         <h2 id="reply-title">Reply to {label}</h2>
         {last !== undefined && lastView !== undefined && (
           <section class="reply-last" data-testid="reply-last" aria-label="Last message of the agent">
-            <p class="reply-last-label" data-testid="reply-last-label">Last message{lastAge !== undefined ? `, ${lastAge}` : ""}</p>
+            <p class="reply-last-label" data-testid="reply-last-label">Last message{lastAge !== undefined && <>, <Ago at={last!.at} text={lastAge} /></>}</p>
             {expanded
               ? <div class="reply-last-text expanded" id="reply-last-text" data-testid="reply-last-text" dir="auto" tabindex={0} role="region" aria-label="Full last message"><Markdown text={lastView.full} links={false} /></div>
               : <div class="reply-last-text" id="reply-last-text" data-testid="reply-last-text" dir="auto" tabindex={0} role="region" aria-label="Last message, scrollable"><Markdown text={lastView.text} links={false} /></div>}

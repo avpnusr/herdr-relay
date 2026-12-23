@@ -8,13 +8,13 @@ Up to four small **rings** sit at the right of the top bar: one for **Claude**, 
 
 A ring shows the shortest window of its provider, unless another window is at 80 % or more and higher. Point at a ring, focus it or tap it for a **popover** with every window, the reset times and a link **View usage & budget**. **On a narrow phone** whose rings do not fit, one ring (the most critical provider) opens a sheet with all of them.
 
-The page **Usage & budget** has three parts: **Right now** (one card per meter), **Today by session** and **Monthly limits** (see [Spend limits](Spend-limits.md)). The two switches of the quota guard and the usage alert are in **Settings > Quota**, next to a link to the page.
+The page **Usage & budget** opens with a summary row (**Estimated today**, **This month, estimated** and **Monthly limits**) and then has the parts **Provider health** (one card per meter), **Today by session**, **Spending by agent** and **Monthly limits** (see [Spend limits](Spend-limits.md)). Inside **Spending by agent** there is also a **Trend** and the two lists **By provider** and **By model**, from the same range and the same estimate. Every bar of every meter says the same thing: **% used**. The raw readings of a meter sit in the **Details** of its card, below the tick note. The two switches of the quota guard and the usage alert are in **Settings > Quota**, next to a link to the page.
 
 The **Radius** card on the page shows the plan credit you used and what is left, in dollars, and when the billing period ends; its ring shows the share of the plan credit used. With that key the guard can also **move an agent to Radius** when its provider is used up (see **Provider failover** below).
 
 Two extras build on the meters: the **quota guard** makes agents wait when a window is nearly used up, and **usage alerts** send a push when a limit passes 90 %.
 
-![The Usage & budget page: the four usage rings in the top bar, the Claude, Ollama, Radius and OpenAI cards of Right now with their pace ticks and reset times, the Today by session card with the total and one bar per session, and the start of the Monthly limits block](../screenshots/usage-limits-desktop.png)
+![The Usage & budget page: the four usage rings in the top bar, the summary cards Estimated today, This month, estimated and Monthly limits, and the Provider health cards for Claude, Ollama, Radius and OpenAI with their bars, pace notes and reset times](../screenshots/usage-limits-desktop.png)
 
 ## How to use it
 
@@ -25,13 +25,22 @@ Two extras build on the meters: the **quota guard** makes agents wait when a win
 3. The **Ollama** ring shows the percent used of the session limit on a legacy plan. On a credits plan it shows the share of the included credits used; the popover shows the dollars left.
 4. The **Radius** ring shows the percent of the monthly plan credit used (for example 19 % for 21.64 of 114 USD). It is dimmed when its reading is older than 15 minutes; when the poll has a problem it shows **–** and the popover says "radius key rejected", "radius busy" or "radius unavailable". It and is hidden while no Radius key is configured.
 5. The **OpenAI** ring shows the 5-hour window as a percent used (the week as well when the plan has one). It is dimmed when its reading is older than 15 minutes; when the poll has a problem it shows **–** and the popover says "openai login rejected", "openai busy" or "openai unavailable". It and is hidden while no OpenAI login is configured.
-6. Tap a ring and then **View usage & budget** (today's spend beside the rings opens the same page): the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, the Ollama session and week bars (percent left) or the included credits, the Radius credit and the OpenAI windows. Each block has its own title.
+6. Tap a ring and then **View usage & budget** (today's spend beside the rings opens the same page): the Claude 5-hour and 7-day bars with reset countdowns and the pace in words, the Ollama session and week bars (percent used) or the included credits, the Radius credit and the OpenAI windows. Each block has its own title. The raw reading of a window is in the **Details** of its card.
 
 **See which session used today's quota**
 
 1. Open **Usage & budget** and find **Today by session**. It shows the dollar total since midnight and one bar per herdr session with its share in whole percent. The shares always add up to exactly 100 %. A share that is not any running session's folder is listed as **Other**, always last.
 2. The numbers refresh on their own every 30 seconds while the page is open, and stop when you leave it or hide the page. Nothing is asked while it is closed.
 3. A word **incomplete** next to the total means the scan had to skip something (a very large file, too many files, an unreadable folder). The shares are then a lower bound.
+
+**See what each agent spent**
+
+1. On the same page, below **Today by session**, the block **Spending by agent** lists every agent that worked in the range with its estimated dollars, the most expensive first.
+2. The range buttons **Today**, **7 days** and **30 days** are the same as on the [Activity page](Work-timeline.md): the choice is shared, so picking 7 days here shows 7 days there too.
+3. The numbers are **estimated, from recorded agent activity**; the line says **incomplete** when the reading is partial or still running. Work that began before the range counts in full. A lane with no cost recorded says **no cost recorded** instead of 0 dollars.
+4. The block is **not part of the totals above**: the two count differently (this one sums the recorded work stretches, the other scans the session files since midnight), so they are never added up.
+5. Inside the block, **Trend** shows the same estimated dollars as **Daily** or **Weekly** bars. A stretch of work counts on the day it started (local time); weeks start on Monday. A day or week that is only partly in the range, or still running, is marked **part**. **Estimated** and **incomplete** stay shown.
+6. Below it, **By provider** and **By model** group the same estimated dollars two ways, from the same answer and range; no new ask is sent. A reply enters these lists only when it recorded both a provider and a model. The same model used through two providers is one row under **By model**; provider and model ids are shown as written. The named rows and **Unattributed** ("no provider and model recorded") make up the bar totals: work without both a provider and a model, any part the bar did not split, and rounding stay in Unattributed and are never scaled onto the named rows. A remainder under a fraction of a cent is rounding noise and is not shown as a row. The line under the lists says "The same estimated amounts, grouped two ways." with **Estimated** and, when it applies, **incomplete**.
 
 **Install the pi extensions (once, for Claude meter and guard)**
 

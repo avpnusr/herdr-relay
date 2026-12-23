@@ -188,3 +188,31 @@ test("a quotaFailover put pushes settings to all clients and writes ONE audit li
   // a file without the key loads the default return through the same store
   assert.equal(f.settings.get().quotaFailover, "stay");
 });
+
+test("lc85-e2 a teamPresets put pushes settings, audits key and count only, refuses duplicates", async () => {
+  const f = await start();
+  const a = await sub(f);
+  const aFrames = a.frames.filter(isSettings).length;
+  const value = [
+    { name: "Everyday development", roles: ["frontend", "backend"], models: { lead: "radius/kimi-k3.1-pro", backend: "ollama-cloud/deepseek-v4.1-flash" } },
+    { name: "Release verification", roles: ["tests"] },
+  ];
+  a.send(JSON.stringify({ t: "settings.put", key: "teamPresets", value }));
+  await until(() => a.frames.filter(isSettings).length === aFrames + 1, "the client got the push");
+  assert.deepEqual(JSON.parse(JSON.stringify(a.frames.filter(isSettings).at(-1)!.settings.teamPresets)), value, "the pushed value round trips");
+  const lines = changeLines(f).filter((l) => l.includes("teamPresets"));
+  assert.equal(lines.length, 1, "exactly one audit line");
+  assert.ok(lines[0].includes('"key":"teamPresets"') && lines[0].includes('"count":2'), "key and count");
+  assert.ok(!lines[0].includes("Everyday") && !lines[0].includes("radius/") && !lines[0].includes("backend"), "no names, roles or models in the audit line");
+  // the same value again: no second push, no second audit line
+  a.send(JSON.stringify({ t: "settings.put", key: "teamPresets", value }));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(a.frames.filter(isSettings).length, aFrames + 1, "no second push");
+  assert.equal(changeLines(f).filter((l) => l.includes("teamPresets")).length, 1, "no second audit line");
+  // duplicate names: refused with the per-key ref, the store unchanged
+  const c = await wsOpen(f);
+  c.send(JSON.stringify({ t: "settings.put", key: "teamPresets", value: [value[0], value[0]] }));
+  await c.waitFor((x: Frame) => x.t === "error" && x.ref === "settings:teamPresets" && x.code === "bad_request");
+  assert.deepEqual(JSON.parse(JSON.stringify(f.settings.get().teamPresets)), value, "the store is unchanged");
+  assert.equal(changeLines(f).filter((l) => l.includes("teamPresets")).length, 1, "never audited");
+});

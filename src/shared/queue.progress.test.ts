@@ -1,7 +1,7 @@
 // lc76-progress: progress label validator, progress event parse/encode/fold and AssignmentView progress.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isProgressLabel } from "./queueassign.ts";
+import { isProgressLabel, type ProgressStage } from "./queueassign.ts";
 import { encodeQueueEvent, foldQueue, parseQueueLine, type QueueEvent } from "./queue.ts";
 import { buildAssignments, parseAssignments, type AssignmentView } from "./assignview.ts";
 
@@ -149,3 +149,126 @@ const validAssign = (): AssignmentView => ({
   progress: { done: 1, total: 2, label: "Tests", at: 1500 },
 });
 const base = (v: AssignmentView): Record<string, unknown> => JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
+
+// ---------------------------------------------------------------- lc85-a1: structured progress
+import { parseProgressBody } from "./queueassign.ts";
+
+const body = (over: Record<string, unknown> = {}) => ({ label: "Tests", ...over });
+const stages = (...list: Array<[string, string]>) => list.map(([name, state]) => ({ name, state }));
+
+test("lc85 parseProgressBody: old counts report unchanged; count-less, stages, failed, next, by accepted", () => {
+  assert.deepEqual(parseProgressBody(body({ done: 1, total: 10 }), "backend"), { label: "Tests", done: 1, total: 10 });
+  assert.deepEqual(parseProgressBody(body(), "backend"), { label: "Tests" });
+  const st = stages(["Build", "ok"], ["Unit tests", "now"], ["Report", "todo"]);
+  assert.deepEqual(parseProgressBody(body({ done: 2, total: 5, failed: 1, stages: st, next: "Fix one test" }), "backend"),
+    { label: "Tests", done: 2, total: 5, failed: 1, stages: st, next: "Fix one test" });
+  assert.deepEqual(parseProgressBody(body({ by: "lead", stages: stages(["Build", "fail"], ["Fix", "todo"]) }), "backend"),
+    { label: "Tests", stages: stages(["Build", "fail"], ["Fix", "todo"]), by: "lead" });
+  // stages without counts need no now; with counts exactly one now
+  assert.deepEqual(parseProgressBody(body({ stages: stages(["A", "ok"], ["B", "todo"]) }), "backend")?.stages?.length, 2);
+  assert.deepEqual(parseProgressBody(body({ done: 0, total: 1, stages: stages(["A", "now"], ["B", "todo"]) }), "backend")?.done, 0);
+});
+
+test("lc85 parseProgressBody: refusals are wholesale", () => {
+  const twoNow = stages(["A", "now"], ["B", "now"]);
+  const noNow = stages(["A", "ok"], ["B", "todo"]);
+  const thirteen = Array.from({ length: 13 }, (_, i) => ({ name: `S${i}`, state: "todo" }));
+  const bad: Array<[string, Record<string, unknown>, string?]> = [
+    ["done-only", { done: 1 }], ["total-only", { total: 2 }], ["failed-no-counts", { failed: 0 }],
+    ["failed-over-done", { done: 1, total: 2, failed: 2 }], ["failed-neg", { done: 1, total: 2, failed: -1 }],
+    ["failed-float", { done: 1, total: 2, failed: 0.5 }], ["failed-str", { done: 1, total: 2, failed: "0" }],
+    ["stages-one", { stages: stages(["A", "todo"]) }], ["stages-13", { stages: thirteen }],
+    ["stages-dup", { stages: stages(["A", "ok"], ["A", "todo"]) }],
+    ["stages-comma", { stages: stages(["A,b", "ok"], ["C", "todo"]) }],
+    ["stages-bidi", { stages: stages(["A\u202Eb", "ok"], ["C", "todo"]) }],
+    ["stages-empty-name", { stages: stages(["", "ok"], ["C", "todo"]) }],
+    ["stages-space-name", { stages: stages([" A", "ok"], ["C", "todo"]) }],
+    ["stages-symbol-name", { stages: stages(["!!!", "ok"], ["C", "todo"]) }],
+    ["stages-long-name", { stages: stages(["a".repeat(41), "ok"], ["C", "todo"]) }],
+    ["stages-bad-state", { stages: stages(["A", "done"], ["C", "todo"]) }],
+    ["counts-stages-no-now", { done: 1, total: 2, stages: noNow }],
+    ["two-now", { stages: twoNow }],
+    ["two-now-counts", { done: 1, total: 2, stages: twoNow }],
+    ["next-bad", { next: "x".repeat(61) }], ["next-empty", { next: "" }],
+    ["by-worker", { by: "backend" }], ["by-lead-for-lead", { by: "lead" }, "lead"],
+    ["extra-key", { junk: 1 }],
+  ];
+  for (const [name, over, worker] of bad) {
+    assert.equal(parseProgressBody(body(over), worker ?? "backend"), undefined, name);
+  }
+  for (const raw of [null, undefined, [], "x", 5]) assert.equal(parseProgressBody(raw, "backend"), undefined);
+  assert.equal(raw({ ...progress(), by: "lead", worker: "lead" }), undefined, "by lead on the lead's own task refused");
+  assert.equal(raw({ ...progress(), stages: stages(["A", "ok"], ["B", "todo"]) }), undefined, "counts + stages without now refused");
+  assert.equal(raw({ ...progress(), failed: 2, done: 1 }), undefined, "failed > done refused");
+});
+
+test("lc85 progress event: new fields encode/parse round-trip, old call byte-identical", () => {
+  const old = progress();
+  assert.equal(encodeQueueEvent(old), '{"t":"progress","task":"t1","worker":"backend","done":1,"total":10,"label":"Tests","ts":2000}\n');
+  const full: Progress = {
+    t: "progress", task: "t1", worker: "backend", label: "Tests", ts: 3000,
+    done: 2, total: 5, failed: 1, stages: stages(["Build", "ok"], ["Unit tests", "now"], ["Report", "todo"]) as ProgressStage[],
+    next: "Fix one test", by: "lead",
+  };
+  assert.deepEqual(parseQueueLine(encodeQueueEvent(full)), full);
+  const noCounts: Progress = { t: "progress", task: "t1", worker: "backend", label: "Implementing the phone sheet", ts: 3000 };
+  assert.deepEqual(parseQueueLine(encodeQueueEvent(noCounts)), noCounts);
+  const junk = raw({ ...noCounts, junk: 1 });
+  assert.deepEqual(junk, noCounts);
+});
+
+test("lc85 fold: full snapshot replaces the old report; count-less report clears counts and stages; done==total trap", () => {
+  const withStages = progress({ done: 2, total: 5, failed: 1, stages: stages(["A", "ok"], ["B", "now"]) as ProgressStage[], next: "Next thing", ts: 2000 });
+  const s1 = fold(assign(), withStages);
+  assert.deepEqual(s1.assigns[0]!.progress, {
+    label: "Tests", done: 2, total: 5, failed: 1, stages: stages(["A", "ok"], ["B", "now"]), next: "Next thing", at: 2000,
+  });
+  // a later report without stages clears the earlier stages
+  const s2 = fold(assign(), withStages, progress({ done: 3, total: 5, label: "Tests", ts: 3000 }));
+  assert.deepEqual(s2.assigns[0]!.progress, { done: 3, total: 5, label: "Tests", at: 3000 });
+  // a count-less report: done/total undefined must NOT set progressComplete (was true by undefined === undefined)
+  const s3 = fold(assign(), progress({ done: undefined, total: undefined, label: "Implementing", ts: 2000 } as unknown as Progress));
+  assert.equal(s3.assigns[0]!.progressComplete, undefined);
+  assert.equal("done" in (s3.assigns[0]!.progress ?? {}), false);
+  // by:"lead" recorded when the lead reported for a worker
+  const s4 = fold(assign(), progress({ by: "lead", ts: 2000 }));
+  assert.equal(s4.assigns[0]!.progress?.by, "lead");
+  // stored stages are fresh objects (mutating the event does not change the fold)
+});
+
+test("lc85 buildAssignments -> parseAssignments round-trips structured progress; bad shapes refused", () => {
+  const st = stages(["Build", "ok"], ["Unit tests", "now"]) as ProgressStage[];
+  const s = fold(assign(), progress({ done: 2, total: 5, failed: 1, stages: st, next: "Fix one", by: "lead", ts: 2000 }));
+  const built = buildAssignments(s);
+  assert.deepEqual(built[0]!.progress, { label: "Tests", at: 2000, done: 2, total: 5, failed: 1, stages: st, next: "Fix one", by: "lead" });
+  const copy = JSON.parse(JSON.stringify(built)) as AssignmentView[];
+  assert.deepEqual(parseAssignments(copy), built);
+  assert.notEqual(parseAssignments(copy)![0]!.progress!.stages, copy[0]!.progress!.stages, "fresh stages array");
+  // count-less round-trip
+  const bare = fold(assign(), progress({ done: undefined, total: undefined, label: "Implementing", ts: 2000 } as unknown as Progress));
+  const b2 = buildAssignments(bare);
+  assert.deepEqual(parseAssignments(JSON.parse(JSON.stringify(b2))), b2);
+  // refusals: allowed-key + parseProgressBody
+  const okP = validAssign();
+  const bad: Array<[string, Record<string, unknown>]> = [
+    ["extra", { progress: { label: "x", at: 1000, extra: 1 } }],
+    ["done-only", { progress: { label: "x", at: 1000, done: 1 } }],
+    ["total-only", { progress: { label: "x", at: 1000, total: 2 } }],
+    ["failed-no-counts", { progress: { label: "x", at: 1000, failed: 0 } }],
+    ["stages-13", { progress: { label: "x", at: 1000, stages: Array.from({ length: 13 }, (_, i) => ({ name: `S${i}`, state: "todo" })) } }],
+    ["comma-name", { progress: { label: "x", at: 1000, stages: [{ name: "A,b", state: "ok" }, { name: "C", state: "todo" }] } }],
+    ["no-now", { progress: { label: "x", at: 1000, done: 1, total: 2, stages: [{ name: "A", state: "ok" }, { name: "B", state: "todo" }] } }],
+    ["by-lead-lead-worker", { worker: "lead", from: "lead", by: "lead", recordedFor: false, progress: { label: "x", at: 1000, by: "lead" } }],
+    ["missing-at", { progress: { label: "x" } }],
+  ];
+  for (const [name, over] of bad) assert.equal(parseAssignments([{ ...base(okP), ...over }]), undefined, name);
+});
+
+test("lc85: the parser stays at 4096, so an encoded progress line just over 1024 still parses", () => {
+  const names = Array.from({ length: 12 }, (_, i) => "é".repeat(39) + "abcdefghijkl"[i]);
+  const long: Progress = { t: "progress", task: "t1", worker: "backend", label: "Big", ts: 2000, stages: names.map((name) => ({ name, state: "todo" as const })) };
+  const line = encodeQueueEvent(long).trimEnd();
+  assert.ok(new TextEncoder().encode(line).length > 1024);
+  assert.ok(new TextEncoder().encode(line).length <= 4096);
+  assert.deepEqual(parseQueueLine(line), long);
+});

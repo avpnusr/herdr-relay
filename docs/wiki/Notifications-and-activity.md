@@ -10,9 +10,9 @@ Only the [lead agent](Home.md#agent-lead-and-worker) alerts. A lead [pane](Home.
 
 There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). Every alert, and every one that was held back, is written to a small **activity log**. The log is not a screen of its own any more: its alerts show as markers on the lead's row of the [Activity](Work-timeline.md) page (the work timeline).
 
-The alerts themselves are switched on in the settings panel: on a phone it is a sheet with the five tabs **Look**, **Alerts**, **Quota**, **Replies** and **Diagnostics**, and the **Alerts** tab holds the switch for the lead agent.
+The alerts themselves are switched on in the settings panel: on a phone it is a sheet with the five tabs **Appearance**, **Alerts**, **Quota**, **Replies** and **System health**, and the **Alerts** tab holds the switch for the lead agent.
 
-![The settings panel on a phone with the five tabs Look, Alerts, Quota, Replies and Diagnostics: the Alerts tab is open, with the row Alerts for the lead agent, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
+![The settings panel on a phone with the five tabs Appearance, Alerts, Quota, Replies and System health: the Alerts tab is open, with the row Alerts for the lead agent, the snooze buttons, the wait before alerting chips and the quiet hours row](../screenshots/phone-settings.png)
 
 ## How to use it
 
@@ -34,6 +34,7 @@ The alerts themselves are switched on in the settings panel: on a phone it is a 
 
 1. On the same **Alerts** tab, row **Wait before alerting**, pick **Right away**, **1 min**, **2 min** (default), **5 min**, **10 min** or **15 min**.
 2. This is one server setting for all your devices.
+3. Row **What happens next** shows two lines for right now: what the server would do if the lead asked for input now, and if it finished now with no worker working. They come from the snooze, quiet hours and wait chosen above: each line says **an alert right away**, **an alert after N min**, **no alert, alerts are snoozed** or **no alert, that is inside quiet hours** (snooze and quiet hours are judged at the time the alert would be sent). If alerts are not on for this device it says so above them. The note below says nothing is sent while you are looking at that tab, or right after the same alert.
 
 **Snooze alerts**
 
@@ -86,7 +87,7 @@ The alerts themselves are switched on in the settings panel: on a phone it is a 
 ## The activity log
 
 - **What it lists.** The decisions of the alert paths: a lead that **needs input**, one that **finished**, and **usage alerts**. A row is either **pushed** (handed to the push service; it does not prove a device got it) or **held back: snooze** / **held back: quiet hours**.
-- **Where you see it.** Only the **blocked** and **finished** rows of the last 500 events, as markers on the [Activity](Work-timeline.md) page. The Activity screen, its unread count, its **clear all** chip and the dot on the phone's menu button were removed. Usage rows are not shown anywhere in the app now; they stay in the file. The container `.git` warnings are on the [Diagnostics](Diagnostics.md) tab.
+- **Where you see it.** Only the **blocked** and **finished** rows of the last 500 events, as markers on the [Activity](Work-timeline.md) page. The Activity screen, its unread count, its **clear all** chip and the dot on the phone's menu button were removed. Usage rows are not shown anywhere in the app now; they stay in the file. The container `.git` warnings are on the [System health](Diagnostics.md) tab.
 - **No log without push.** The alert paths exist only when push is configured; without it there are no markers.
 - **A bridge for later.** The server still answers `activity.list` and `activity.clear` over the websocket, but no screen in the app sends them. To empty the log, stop the service and remove the file (see the operator notes below).
 - A marker of a session you deleted simply stays on its row until it leaves the window.

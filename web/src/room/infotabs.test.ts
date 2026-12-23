@@ -9,6 +9,7 @@ import type { Card } from "./roomview.ts";
 
 registerHooks({
   resolve(spec, context, next) { // ActivityTab keeps the reader's place with hooks: inert here (readingkeep.test.ts runs them)
+    if (spec === "preact/hooks" && context.parentURL?.endsWith("/Ago.tsx") === true) return { url: "data:text/javascript,export const useState=(v)=>[v,()=>{}];", shortCircuit: true };
     return spec === "preact/hooks" && context.parentURL?.endsWith("/ActivityTab.tsx") === true ? { url: "data:text/javascript,export const useRef=(v)=>({current:v});export const useLayoutEffect=()=>{};", shortCircuit: true } : next(spec, context);
   },
   load(url, context, next) {
@@ -29,7 +30,7 @@ function render(node: unknown, out: Seen = { els: [], text: "" }): Seen {
   else if (typeof node === "string" || typeof node === "number") out.text += `${node} `;
   else if (node !== null && typeof node === "object") {
     const { type, props } = node as { type: unknown; props: Record<string, unknown> };
-    if (typeof type === "function" && type.name !== "AssignRow") render(type(props), out);
+    if (typeof type === "function" && type.name !== "AssignRow" && type.name !== "ActivityStats" && type.name !== "OwnerAvatar") render(type(props), out);
     else { out.els.push({ type: typeof type === "function" ? type.name : String(type), props }); render(props.children, out); }
   }
   return out;
@@ -59,7 +60,7 @@ test("OverviewTab: each section with data has its heading and ids", () => {
     msgs: { from: { label: "Latest message from Milo", line: "a", full: "a", truncated: false }, to: { label: "Last message to Milo", line: "b", full: "b", truncated: false } },
     handoffs: [{ id: "h", from: "lead", to: "frontend", subject: "Next step", state: "assigned", at: 1, ref: { t: "assign", worker: "frontend", task: "t2", review: false } }],
   }));
-  assert.deepEqual(heads(s), ["Waiting for your answer", "Current task", "Latest messages", "Collaborating with", "Dependencies", "Queued work", "Recent accomplishments"]);
+  assert.deepEqual(heads(s), ["Needs your answer", "Current task", "Latest messages", "Collaborating with", "Dependencies", "Queued work", "Recent accomplishments"]);
   for (const id of ["drawer-task-src", "drawer-assignment", "drawer-from-lead", "drawer-to-lead", "room-drawer-terminal"]) assert.ok(ids(s).includes(id), id);
   for (const t of ["Fix the drawer", "Ship it?", "Depends on The API", "t4", "Old work", "shipped", "Report: r.md"]) assert.ok(s.text.includes(t), t);
   assert.equal(s.els.find((e) => e.type === "details")!.props.open, true);

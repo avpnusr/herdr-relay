@@ -7,12 +7,12 @@ import * as cliModule from "./herdr/cli.ts";
 import { SPAWN_TIMEOUT_MS, TIMEOUT_MS as CLI_TIMEOUT_MS } from "./herdr/cli.ts";
 import { herdrConfigRoot, requestOnce } from "./herdr/socket.ts";
 import { childEnv } from "./herdr/env.ts";
-import { isSessionName } from "./ids.ts";
+import { isPaneId, isSessionName } from "./ids.ts";
 import type { Audit } from "./audit.ts";
 import type { Config } from "./config.ts";
 import { ERROR_CODES, PROTOCOL, isCwd, type ErrorCode, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import {
-  OP_CEILING_MS, TEAM_CEILING, TEAM_GRACE_MS, TEAM_POST_RUN_MS,
+  OP_CEILING_MS, TEAM_CEILING, TEAM_GRACE_MS, TEAM_MODEL_RE, TEAM_POST_RUN_MS,
   type TeamRequest, type TeamResult, type TeamWhy,
 } from "../shared/team.ts";
 import type { TeamService } from "./team.ts";
@@ -60,7 +60,7 @@ type Cli = Pick<typeof cliModule,
   | "agentStart" | "deleteSession" | "stopSession" | "unitNameFor">;
 
 export interface Lifecycle {
-  newSession(req: { name: string; cwd: string; team?: TeamRequest; container?: true }, onProgress: ProgressFn, browserFp: string): Promise<void>;
+  newSession(req: { name: string; cwd: string; team?: TeamRequest; container?: true; model?: string }, onProgress: ProgressFn, browserFp: string): Promise<void>;
   startSession(name: string, onProgress: ProgressFn, browserFp: string): Promise<void>;
   deleteSession(name: string, typedName: string, browserFp: string): Promise<void>;
   stopSession(name: string, typedName: string, browserFp: string): Promise<void>;
@@ -105,6 +105,7 @@ const LIST_ATTEMPT_MS = 2_000; // one list lookup inside the ping loop
 const PING_ATTEMPT_MS = 3_000; // one ping attempt inside the loop
 const CONFIRM_UNITSTATE_MS = 2_000; // the post-ping unit re-check
 const WORKSPACE_MS = 15_000;
+const SOLO_MODEL_MS = 15_000; // [lc90-t5g] the solo model list check must not hold the op forever
 const AGENT_MS = 75_000; // herdr waits for the agent's readiness (its own --timeout matches)
 const STOP_UNIT_MS = 20_000;
 const DONE_WAIT_MS = 30_000; // the hub must show the session running with a tree
@@ -120,6 +121,7 @@ export const STEP_BUDGETS = {
   ping: PING_DEADLINE_MS + LIST_ATTEMPT_MS + PING_ATTEMPT_MS, // deadline + one straddling iteration
   confirm: CONFIRM_UNITSTATE_MS,
   workspace: WORKSPACE_MS,
+  model: SOLO_MODEL_MS, // [lc90-t5g] the solo model list check
   agent: AGENT_MS,
 } as const;
 export const CEILING = CEILING_MS;
@@ -549,15 +551,20 @@ export function createLifecycle(deps: {
 
   return {
     async newSession(req, onProgress, fp) {
+      // a fixed-token refusal: the code reaches the ws layer, the why reaches the client (B5)
+      const refuse = (code: ErrorCode, why: TeamWhy | ContainerWhy, container?: true): never => { throw Object.assign(new Error(code), { why, ...(container !== undefined ? { container } : {}) }); }; // [lc35] the container refusals share the fixed-token why channel
       try {
         checkName(req.name);
         if (!isCwd(req.cwd)) throw new Error("bad_request"); // shared validator (final wave dedup)
+        // [lc90-t2] a solo model is trusted again here: shape only, never with a team or container
+        if (req.model !== undefined) {
+          if (req.team !== undefined || req.container === true) refuse("bad_request", "model", req.container === true ? true : undefined);
+          if (typeof req.model !== "string" || !TEAM_MODEL_RE.test(req.model)) refuse("bad_request", "model");
+        }
       } catch (err) {
         refusalAudit("session_new", req.name, codeOf(err), fp);
         throw err;
       }
-      // a fixed-token refusal: the code reaches the ws layer, the why reaches the client (B5)
-      const refuse = (code: ErrorCode, why: TeamWhy | ContainerWhy, container?: true): never => { throw Object.assign(new Error(code), { why, ...(container !== undefined ? { container } : {}) }); }; // [lc35] the container refusals share the fixed-token why channel
       const teamSvcRef = teamSvc;
       return track(runLocked("session_new", req.name, fp, onProgress, async (h) => {
       const guard = () => { if (h.aborted()) throw new Error("timeout"); }; // the ceiling fired: stop
@@ -622,6 +629,7 @@ export function createLifecycle(deps: {
         // exists (spec 4.1, Review Focus 1: a throwing lstat/git seam proves the skip)
         let teamReq: TeamRequest | undefined;
         let teamLead: string | undefined; // [lc51 t4b] the lead model resolved ONCE by prepare
+        let leadPane: string | undefined; // [lc90-t13] the lead's root pane, for the host team `up` child
         if (req.team !== undefined) {
           teamReq = req.team;
           if (teamSvcRef === undefined || !teamSvcRef.enabled()) refuse("bad_request", "off");
@@ -641,6 +649,19 @@ export function createLifecycle(deps: {
           // [lc51 t4b] a CONTAINER team runs the presets' defaults only: the check reads the
           // canonical deviations (defaults already stripped), still BEFORE take/begin
           if (req.container === true && teamReq.models !== undefined && Object.keys(teamReq.models).length > 0) refuse("bad_request", "model", true);
+        }
+
+        // a solo model gets the team start's list check: pi would fuzzy-match an unknown id to
+        // another model and start that one without a word
+        if (req.model !== undefined) {
+          let listed: boolean | undefined;
+          try {
+            listed = await withTimeout(Promise.resolve(teamSvcRef?.modelListed?.(req.model)), SOLO_MODEL_MS);
+          } catch {
+            listed = undefined; // [lc90-t5g] a timeout or failed check refuses the model, never starts blind
+          }
+          guard();
+          if (listed !== true) refuse("bad_request", "model");
         }
 
         // the ownership proof needs unified cgroup v2: without it nothing may spawn
@@ -703,12 +724,16 @@ export function createLifecycle(deps: {
           h.emit({ step: "workspace", path: resolved });
           const ws = await withTimeout(cli.workspaceCreate(cfg.herdrBin, req.name, resolved, req.name, reach), WORKSPACE_MS);
           guard();
+          if (!isPaneId(ws.rootPane)) throw new Error("failed");
+          leadPane = ws.rootPane;
           h.step("agent");
           h.emit({ step: "agent" });
           try {
             // [lc51 t4b] the lead's model was resolved ONCE by prepare (the request's override
-            // else the catalogue default); a solo start passes none
-            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach, teamLead), AGENT_MS);
+            // else the catalogue default); [lc90-t2] a solo start passes its chosen model
+            // [lc90-t13] a team lead's herdr agent is named `lead` (recognised by teamnames/queue)
+            const modelArg = teamReq !== undefined ? teamLead : req.model;
+            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, teamReq !== undefined ? "lead" : "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach, modelArg), AGENT_MS);
           } catch (err) {
             throw codeOf(err) === "timeout" ? err : new Error("agent_unavailable");
           }
@@ -802,7 +827,7 @@ export function createLifecycle(deps: {
                 // [lc40] T6] a CONTAINER session hands the run to the exec runner (spec 4.1:
                 // a missing execTeam = the runner answering undefined = script_failed; the
                 // late marker and the prep are TeamService's own, unchanged)
-                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(teamReq.models !== undefined ? { models: teamReq.models } : {}), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
+                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(teamReq.models !== undefined ? { models: teamReq.models } : {}), ...(req.container !== true && leadPane !== undefined ? { leadPane } : {}), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
               } finally {
                 theRun = run !== undefined && "late" in run ? undefined : run; // (only a real Run is abortable)
                 teamAbort.delete(req.name); // (the pending entry hands over to the run entry below)

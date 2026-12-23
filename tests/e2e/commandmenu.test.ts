@@ -3,9 +3,14 @@
 // The fixtures are throwaway herdr sessions of the harness (never the owner's) with planted pi agents; the hostile agent name is invented markup.
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { cspViolations, openPage, openPane, rawClient, startHarness, waitUntil, type Harness, type Problems, type RawClient, type Throwaway } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
+import { queueDir } from "./roomteamfixture.ts";
+import { appendConversation, bodyMax, bodyScrollTo, longConversation, marker, offsetOfText, waitConversation } from "./drawerfixture.ts";
+import { asstLine, userLine } from "./convlines.ts";
 
 let h: Harness;
 let fx: PiFixture;
@@ -181,5 +186,130 @@ test("command menu (8): Ctrl+K with the focus inside a terminal is left to the s
   await page.getByTestId("cmd").waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
   await page.getByTestId("cmd").waitFor({ state: "detached" });
+  await clean(page, problems);
+});
+
+test("command menu (9): model assignments, the Reports entries and 'Open latest review' with the verdict first", async () => {
+  const s = await h.newSession();
+  await fx.namedPlantedPane("backend", "idle", undefined, s);
+  const now = Date.now();
+  const dir = realpathSync(s.cwd);
+  const lines: Record<string, unknown>[] = [
+    { t: "assign", id: "aaa00001", task: "rev-old", worker: "backend", from: "lead", by: "lead", kind: "review", title: "Check the checkout flow", dir, ts: now - 300_000 },
+    { t: "done", task: "rev-old", worker: "backend", by: "worker", ts: now - 200_000, summary: "Looks good", report: "rev-old.md", verdict: "approved" },
+    { t: "assign", id: "aaa00002", task: "rev-new", worker: "backend", from: "lead", by: "lead", kind: "review", title: "Review the payment retries", dir, ts: now - 100_000 },
+    { t: "done", task: "rev-new", worker: "backend", by: "worker", ts: now - 50_000, summary: "Needs one fix", report: "rev-new.md", verdict: "changes" },
+    { t: "assign", id: "aaa00003", task: "task-one", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Wire the form", dir, ts: now - 250_000 },
+    { t: "done", task: "task-one", worker: "backend", by: "worker", ts: now - 150_000, summary: "Done", report: "task-one.md" },
+  ];
+  writeFileSync(join(queueDir(h), `${s.name}.jsonl`), lines.map((l) => `${JSON.stringify(l)}\n`).join(""), { mode: 0o600 });
+  const { page, problems } = await open();
+  await openRoom(page, s);
+  const input = page.getByTestId("cmd-input");
+  // Show model assignments opens the model overview on the room
+  await page.keyboard.press("Control+K");
+  await input.fill("Show model assignments");
+  const models = page.locator('[data-testid="cmd-row"]', { hasText: "Show model assignments" });
+  await models.waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal(await models.getAttribute("data-group"), "Actions");
+  await models.click();
+  await page.getByTestId("model-center").waitFor({ state: "visible", timeout: 20_000 });
+  // Open latest review leads with the newest verdict
+  await page.keyboard.press("Control+K");
+  await input.fill("Open latest review");
+  const latest = page.locator('[data-testid="cmd-row"]', { hasText: "Open latest review" });
+  await latest.waitFor({ state: "visible", timeout: 30_000 });
+  const hint = (await latest.locator(".cmd-hint").innerText()).trim();
+  assert.match(hint, /^Changes requested · Review the payment retries$/, `the verdict comes first: ${hint}`);
+  await latest.click();
+  await page.getByTestId("queue-reports").waitFor({ state: "visible", timeout: 20_000 });
+  assert.match(await hashOf(page), /\/room\/queue$/, "the queue page with the report list");
+  // the Reports group lists every finished report with its verdict first
+  await page.keyboard.press("Control+K");
+  await input.fill("report");
+  const reportRows = page.locator('[data-testid="cmd-row"][data-group="Reports"]');
+  await waitUntil("the report entries", async () => (await reportRows.count()) === 3, 30_000);
+  const labels = (await reportRows.locator(".cmd-label").allInnerTexts()).map((t) => t.trim());
+  assert.ok(labels.includes("Changes requested · Review the payment retries"), `the newest review leads with its verdict: ${JSON.stringify(labels)}`);
+  assert.ok(labels.includes("Approved · Check the checkout flow"), `an approved report shows its verdict: ${JSON.stringify(labels)}`);
+  assert.ok(labels.includes("No verdict · Wire the form"), `a task without a verdict says so: ${JSON.stringify(labels)}`);
+  await reportRows.filter({ hasText: "Check the checkout flow" }).click();
+  await page.getByTestId("cmd").waitFor({ state: "detached" });
+  await page.getByTestId("queue-reports").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("queue-reports").innerText()).includes("rev-old.md"), "the report list is shown");
+  await clean(page, problems);
+});
+
+test("command menu (10): a bookmarked row opens at the top when picked in the palette", async () => {
+  const s = await h.newSession();
+  const file = fx.sessionFile("cmd-bookmark.jsonl", longConversation(60));
+  const worker = await fx.namedPlantedPane("backend", "working", file, s);
+  const { page, problems } = await open();
+  await openRoom(page, s);
+  await page.getByTestId(`room-card-${worker.pane}`).locator(".r-card-name").click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  await waitConversation(page, 50);
+  const target = page.locator('[data-testid^="conv-bubble-"]').filter({ hasText: marker(20) });
+  const key = await target.getAttribute("data-row");
+  assert.ok(key !== null && key !== "", "the row carries a stable key");
+  await target.locator('[data-testid^="conv-mark-"]').click();
+  await waitUntil("the row to be bookmarked", async () => (await target.locator('[data-testid^="conv-mark-"]').getAttribute("aria-pressed")) === "true", 10_000);
+  assert.equal(await target.locator('[data-testid^="conv-mark-"]').getAttribute("aria-label"), "Remove bookmark");
+  const saved = await page.evaluate((session) => localStorage.getItem(`hw.marks.${session}`), s.name);
+  assert.ok(saved !== null && saved.includes(key!), "the mark is stored on the device");
+  // away from the bookmarked row
+  await bodyScrollTo(page, await bodyMax(page));
+  const height = await page.getByTestId("room-drawer-body").evaluate((el) => el.clientHeight);
+  const away = await offsetOfText(page, marker(20));
+  assert.ok(away === null || away < 0 || away > height, `the row is out of view after scrolling: ${away}`);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("room-drawer").waitFor({ state: "detached" });
+  // pick the bookmark in the command menu
+  await page.keyboard.press("Control+K");
+  await page.getByTestId("cmd-input").fill("Bookmarked");
+  const row = page.locator('[data-testid="cmd-row"][data-group="Bookmarks"]');
+  await row.waitFor({ state: "visible", timeout: 30_000 });
+  assert.match((await row.locator(".cmd-label").innerText()).trim(), /^Bookmarked message: /);
+  await row.click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  await waitConversation(page, 50);
+  await waitUntil("the bookmarked row at the top of the conversation", async () => {
+    const off = await offsetOfText(page, marker(20));
+    return off !== null && off >= -2 && off <= 8;
+  }, 20_000);
+  assert.ok((await page.evaluate((session) => localStorage.getItem(`hw.marks.${session}`), s.name))?.includes(key!), "the mark stays after the jump");
+  await clean(page, problems);
+});
+
+test("command menu (11): a bookmarked row that is not loaded says so and offers the older messages", async () => {
+  const s = await h.newSession();
+  const file = fx.sessionFile("cmd-bookmark-old.jsonl", longConversation(60));
+  const worker = await fx.namedPlantedPane("backend", "working", file, s);
+  const { page, problems } = await open();
+  await openRoom(page, s);
+  await page.getByTestId(`room-card-${worker.pane}`).locator(".r-card-name").click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  await waitConversation(page, 50);
+  const target = page.locator('[data-testid^="conv-bubble-"]').filter({ hasText: marker(0) });
+  await target.locator('[data-testid^="conv-mark-"]').click();
+  await waitUntil("the oldest loaded row to be bookmarked", async () => (await target.locator('[data-testid^="conv-mark-"]').getAttribute("aria-pressed")) === "true", 10_000);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("room-drawer").waitFor({ state: "detached" });
+  // newer messages push the bookmarked one out of the loaded window
+  const at = Date.now();
+  const fresh = Array.from({ length: 70 }, (_, i) => i % 2 === 0
+    ? asstLine(`fresh note ${String(i).padStart(4, "0")}`, at + i * 1000)
+    : userLine(`fresh ask ${String(i).padStart(4, "0")}`, at + i * 1000)).join("");
+  appendConversation(file, fresh);
+  await page.keyboard.press("Control+K");
+  await page.getByTestId("cmd-input").fill("Bookmarked");
+  const row = page.locator('[data-testid="cmd-row"][data-group="Bookmarks"]');
+  await row.waitFor({ state: "visible", timeout: 30_000 });
+  await row.click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  const note = page.getByTestId("conv-mark-lost");
+  await note.waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal((await note.innerText()).trim(), "The bookmarked message is not loaded. Load earlier messages to find it.");
+  assert.equal(await page.locator('[data-testid^="conv-bubble-"]').filter({ hasText: marker(0) }).count(), 0, "the bookmarked row is not in the loaded messages");
   await clean(page, problems);
 });

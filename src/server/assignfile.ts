@@ -2,10 +2,11 @@
 import { statSync } from "node:fs";
 import { newId } from "../shared/ideas.ts";
 import {
-  PROGRESS_LOG_MAX, PROGRESS_MIN_MS, ROLE_RE, TASK_RE, type Assign, type QueueBy, type QueueEvent, type QueueState,
+  PROGRESS_LINE_MAX, PROGRESS_LOG_MAX, PROGRESS_MIN_MS, ROLE_RE, TASK_RE, encodeQueueEvent, type Assign, type QueueBy, type QueueEvent, type QueueState,
 } from "../shared/queue.ts";
 import {
-  ASSIGN_OPEN_PER_WORKER, isAssignFrom, isBriefName, isDepends, isKind, isProgressLabel, isSummary, isTitle, isVerdict,
+  ASSIGN_OPEN_PER_WORKER, isAssignFrom, isBriefName, isDepends, isKind, isMission, isProgressLabel, isSummary, isTitle, isVerdict, parseProgressBody,
+  type ProgressStage,
 } from "../shared/queueassign.ts";
 import { isSessionName } from "./ids.ts";
 import {
@@ -23,6 +24,7 @@ export interface AssignArgs {
   task: string;
   title: string;
   summary?: string;
+  mission?: string;
   kind?: "task" | "review";
   brief?: string; // NAME only
   dependsOn?: string[];
@@ -65,6 +67,7 @@ export function assignEntry(a: AssignArgs): { ok: true; id: string } | { ok: fal
   if (!isTask(a.task)) return refused("bad task id");
   if (!isTitle(a.title)) return refused("bad title");
   if (a.summary !== undefined && !isSummary(a.summary)) return refused("bad summary");
+  if (a.mission !== undefined && !isMission(a.mission)) return refused("bad mission");
   const kind = a.kind ?? "task";
   if (!isKind(kind)) return refused("bad kind");
   if (a.dependsOn !== undefined) {
@@ -90,6 +93,7 @@ export function assignEntry(a: AssignArgs): { ok: true; id: string } | { ok: fal
   const ev: Extract<QueueEvent, { t: "assign" }> = {
     t: "assign", id, task: a.task, worker: a.worker, from, by, kind, title: a.title,
     ...(a.summary !== undefined ? { summary: a.summary } : {}),
+    ...(a.mission !== undefined ? { mission: a.mission } : {}),
     ...(a.brief !== undefined ? { brief: a.brief } : {}),
     ...(a.dependsOn !== undefined ? { dependsOn: [...a.dependsOn] } : {}),
     dir: a.projectDir, ts: a.now,
@@ -170,8 +174,11 @@ export interface ProgressArgs {
   pane: string;
   forRole?: string;
   task: string;
-  done: number;
-  total: number;
+  done?: number;
+  total?: number;
+  failed?: number;
+  stages?: ProgressStage[];
+  next?: string;
   label: string;
   now: number;
   uid?: number;
@@ -195,10 +202,21 @@ export function progressEntry(a: ProgressArgs): ProgressResult {
   }
   if (!isSessionName(a.session)) return { ok: false, why: "bad session", code: "failed" };
   if (!isTask(a.task)) return refused("bad task id");
-  if (!Number.isSafeInteger(a.done) || a.done < 0 || !Number.isSafeInteger(a.total) || a.total < 1 || a.total > 1_000_000 || a.done > a.total) {
+  if ((a.done !== undefined || a.total !== undefined)
+    && (a.done === undefined || a.total === undefined
+      || !Number.isSafeInteger(a.done) || a.done < 0
+      || !Number.isSafeInteger(a.total) || a.total < 1 || a.total > 1_000_000 || a.done > a.total)) {
     return refused("progress must be done/total with 0 <= done <= total <= 1000000");
   }
   if (!isProgressLabel(a.label)) return refused("label must be 1 to 60 plain characters");
+  const body = parseProgressBody({
+    label: a.label,
+    ...(a.done !== undefined && a.total !== undefined ? { done: a.done, total: a.total } : {}),
+    ...(a.failed !== undefined ? { failed: a.failed } : {}),
+    ...(a.stages !== undefined ? { stages: a.stages } : {}),
+    ...(a.next !== undefined ? { next: a.next } : {}),
+  }, "");
+  if (body === undefined) return refused("bad progress report");
   if (ensureQueueDir(a.dir, a.uid) !== "ok") return { ok: false, why: "bad queue dir", code: "failed" };
   let size = 0;
   try { size = statSync(`${a.dir}/${a.session}.jsonl`).size; } catch { /* no log yet: nothing to fold */ }
@@ -214,13 +232,24 @@ export function progressEntry(a: ProgressArgs): ProgressResult {
   if (a.now < assign.ts || (prev !== undefined && a.now < prev.at)) {
     return { ok: true, wrote: false, why: "skipped" };
   }
-  const firstComplete = a.done === a.total && assign.progressComplete !== true;
+  // done === total is also true when both are undefined: only real counts complete
+  const firstComplete = a.done !== undefined && a.total !== undefined && a.done === a.total && assign.progressComplete !== true;
   if (prev !== undefined && a.now - prev.at < PROGRESS_MIN_MS && !firstComplete) {
     return { ok: true, wrote: false, why: "skipped" };
   }
-  const w = appendQueue(a.dir, a.session, {
-    t: "progress", task: a.task, worker: assign.worker, done: a.done, total: a.total, label: a.label, ts: a.now,
-  });
+  // by:"lead" is written only when the lead reported for another role
+  const by: "lead" | undefined = caller.who === "lead" && assign.worker !== "lead" ? "lead" : undefined;
+  const ev: Extract<QueueEvent, { t: "progress" }> = {
+    t: "progress", task: a.task, worker: assign.worker, label: body.label,
+    ...(body.done !== undefined ? { done: body.done, total: body.total } : {}),
+    ...(body.failed !== undefined ? { failed: body.failed } : {}),
+    ...(body.stages !== undefined ? { stages: body.stages } : {}),
+    ...(body.next !== undefined ? { next: body.next } : {}),
+    ...(by !== undefined ? { by } : {}),
+    ts: a.now,
+  };
+  if (new TextEncoder().encode(encodeQueueEvent(ev)).length > PROGRESS_LINE_MAX) return refused("progress line is too long");
+  const w = appendQueue(a.dir, a.session, ev);
   if (w === "full") return { ok: false, why: "queue log is full", code: "full" };
   if (w === "failed") return { ok: false, why: "queue write failed", code: "failed" };
   return { ok: true, wrote: true, worker: assign.worker };

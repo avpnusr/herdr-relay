@@ -3,7 +3,7 @@ export const ACTIVITY_WINDOW_MS = 24 * 60 * 60_000;
 export const ACTIVITY_MAX_TICKS = 4000;
 
 export interface ActivityCounts { tools: number; replies: number; prompts: number; msgIn: number; msgOut: number }
-export interface ActivityItem { pane: string; at?: number; since?: number; recent: number[]; hourly: number[]; counts: ActivityCounts; last?: { at: number; summary: string } }
+export interface ActivityItem { pane: string; at?: number; since?: number; recent: number[]; hourly: number[]; counts: ActivityCounts; last?: { at: number; summary: string; newest?: string } }
 export const ACTIVITY_RECENT_BUCKETS = 12;
 export const ACTIVITY_RECENT_BUCKET_MS = 10 * 60_000;
 export const ACTIVITY_HOURLY_BUCKETS = 24;
@@ -27,7 +27,7 @@ const isBucketArray = (v: unknown, len: number): v is number[] => {
 const KEYS_ITEM = new Set(["pane", "at", "since", "recent", "hourly", "counts", "last"]);
 const KEYS_COUNTS = new Set(["tools", "replies", "prompts", "msgIn", "msgOut"]);
 const COUNT_KEYS = ["tools", "replies", "prompts", "msgIn", "msgOut"] as const;
-const KEYS_LAST = new Set(["at", "summary"]);
+const KEYS_LAST = new Set(["at", "summary", "newest"]);
 
 /** Closed shape guard for an activity item: exact keys, bounded bucket arrays, finite counts; never throws. */
 export function isActivityItem(v: unknown): v is ActivityItem {
@@ -45,6 +45,7 @@ export function isActivityItem(v: unknown): v is ActivityItem {
       if (!isRec(last) || !onlyKeys(last, KEYS_LAST)) return false;
       if (!own(last, "at") || !own(last, "summary")) return false;
       if (!isNum(last.at) || !isStr(last.summary)) return false;
+      if (own(last, "newest") && !isStr(last.newest)) return false;
     }
     return true;
   } catch {

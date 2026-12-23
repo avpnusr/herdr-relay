@@ -69,12 +69,12 @@
 .r-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .r-ico { flex: none; width: 20px; height: 20px; }
 .r-bdg { min-width: 26px; height: 26px; padding: 0 6px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font-weight: 700; font-size: 0.875rem; display: grid; place-items: center; }
-.r-grow { flex: 1; }
 .r-main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 22px 40px 120px; }
 .r-main[inert] { overflow: hidden; } /* a modal is open [lc74]: the position is kept, no second scrollbar beside the drawer; the gutter keeps the width */
-.r-hdr { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.r-hdr h1 { margin: 0; font-size: 2.125rem; font-weight: 700; letter-spacing: -.025em; overflow-wrap: anywhere; }
-.r-sw { display: inline-flex; align-items: center; color: inherit; text-decoration: none; gap: 12px; height: 48px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); font-weight: 600; font-size: 1rem; white-space: nowrap; }
+.r-hdr { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.r-hdr h1 { margin: 0; font-size: 1.5rem; font-weight: 700; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.r-hdr.is-bare { margin: 0; }
+.r-hdr.is-bare .r-hdr-tools { margin-bottom: 12px; } /* the inbox button keeps clear of the banner [lc90-t14] */
 .r-sec { display: flex; align-items: baseline; gap: 12px; margin: 6px 0 14px; }
 .r-sec h2 { margin: 0; font-size: 1.75rem; font-weight: 720; letter-spacing: -.025em; }
 .r-skel { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 18px; }
@@ -133,7 +133,6 @@
   .r-main { padding: 16px 16px 96px; }
   .r-hdr { flex-wrap: wrap; row-gap: 8px; }
   .r-hdr h1 { font-size: 1.5rem; flex: 0 1 auto; min-width: 0; }
-  .r-hdr .r-sw, .r-hdr .r-grow { display: none; } /* the bottom nav has Terminals: the header keeps the title */
 }
 
 /* the agent drawer [lc62 B1]: a modal panel on the right, a scrim behind it; its body and foot are in room-drawer.css [lc74] */
@@ -190,6 +189,13 @@
 .r-hero-quick { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px; }
 .r-hero-quick .r-btn { min-height: 48px; font-size: 1.0625rem; padding: 0 22px; border-radius: 14px; max-width: 100%; overflow-wrap: anywhere; }
 .r-hero .r-btn { text-decoration: none; }
+.r-hero-all { min-height: 44px; margin-top: 10px; }
+.r-hero-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.r-hero-item { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; column-gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--surface); color: var(--fg); text-align: start; cursor: pointer; }
+.r-hero-item:hover { background: var(--hover); }
+.r-hero-item .r-av { grid-row: 1 / span 3; width: 40px; height: 40px; }
+.r-hero-item > span:not(.r-av), .r-hero-item > small { /* a layered avatar's root is a span too */ grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
+.r-hero-item > small { color: var(--muted); }
 /* [lc76] while the lead's own answers are looked up: three ghost chips where the chips will be; then the chips pop in one after the other */
 .r-hero-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
 .r-hero-ghosts { display: flex; gap: 10px; flex-basis: 100%; }
@@ -207,16 +213,15 @@
   .r-hero:has(.r-s-blocked) { grid-template-columns: 136px minmax(0, 1fr); }
   .r-hero:has(.r-s-blocked) .r-hero-art .r-av { width: 112px; height: 112px; }
 }
-.r-pager { position: absolute; right: 22px; top: 18px; display: flex; align-items: center; gap: 10px; font-size: 0.875rem; color: var(--banner-fg); }
+.r-pager { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 0.875rem; color: var(--banner-fg); }
 .r-pager button { min-width: 44px; height: 44px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--banner-line); background: var(--glass); font-weight: 600; color: var(--banner-fg); }
 @media (max-width: 719px) {
-  .r-hero { grid-template-columns: 88px minmax(0, 1fr); gap: 6px 12px; padding: 12px 14px; align-items: start; }
-  .r-hero-art { grid-row: 1 / 3; grid-column: 1; }
-  .r-hero-art .r-av { width: 88px; height: 88px; }
-  .r-hero-body { display: contents; } /* the headline sits beside the avatar, everything else takes the full width below */
+  .r-hero { grid-template-columns: 48px minmax(0, 1fr); gap: 6px 12px; padding: 12px 14px; align-items: start; }
+  .r-hero-art { grid-row: 1; grid-column: 1; }
+  .r-hero-art .r-av { width: 48px; height: 48px; }
+  .r-hero-body { display: contents; } /* the avatar sits beside the who row only; the headline and the rest take the full width below */
   .r-hero-body > * { grid-column: 1 / -1; }
   .r-hero-body > .r-hero-who { grid-column: 2; grid-row: 1; font-size: 1rem; }
-  .r-hero-body > .r-hero-head { grid-column: 2; grid-row: 2; }
   .r-hero-body > .r-btn { justify-self: start; }
   .r-hero h2 { margin: 0; font-size: clamp(1.125rem, 4.9vw, 1.375rem); }
   .r-hero-ctx { margin: 0; font-size: 1rem; }
@@ -224,7 +229,7 @@
   .r-hero-rest.is-open { -webkit-line-clamp: unset; }
   .r-hero .r-hero-reply { margin: 0; min-height: 48px; font-size: 1.0625rem; }
   .r-hero-head + .r-btn { margin-top: 4px; }
-  .r-pager { position: static; margin-left: auto; font-size: 0.8125rem; gap: 6px; }
+  .r-pager { font-size: 0.8125rem; gap: 6px; }
 }
 
 /* the inline composer and the delivery toast [lc62 C3b] */
@@ -318,6 +323,11 @@
 .r-conv-note { margin: 0; color: var(--muted); font-size: 0.75rem; }
 .r-conv-who { display: block; font-size: 0.8125rem; font-weight: 650; }
 .r-conv-av { width: 28px; height: 28px; margin-right: 8px; border-radius: 999px; vertical-align: middle; }
+/* the owner's picture [lc90 t7] */
+.r-conv-who .owner-av { margin-right: 8px; vertical-align: middle; }
+.r-bar .owner-av { margin: 0 0 0.5rem 0.25rem; } /* centred on the 44 px buttons of the one row */
+.r-dec-to { display: inline-flex; align-items: center; gap: 4px; }
+.r-ag-body .owner-av { margin-right: 6px; vertical-align: middle; }
 .r-conv-clamp { max-height: 17em; max-height: 12lh; overflow: hidden; } /* "Show all" below it: never a silent cut */
 .r-conv-more, .r-conv-older { min-height: 44px; }
 .r-conv-top, .r-conv-older { align-self: center; }
@@ -344,3 +354,24 @@
 .r-mv-t.is-open { max-height: 50dvh; overflow-y: auto; }
 .r-mv-b .r-link { min-height: 44px; }
 .r-hand-top .r-link + .r-link { margin-left: 16px; }
+
+/* ---- header tools, the decision inbox and Focus Mode [lc85 F1, F5] ---- */
+.r-hdr-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.r-hdr-tools:empty { display: none; }
+.r-hdr-tools .r-dec-link { text-decoration: none; }
+.r-dec { max-width: 48rem; }
+.r-dec-note { margin: 0 0 12px; font-weight: 600; }
+.r-dec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.r-dec-item { display: flex; align-items: flex-start; gap: 12px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-ctl); }
+.r-dec-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.r-dec-body p { margin: 0 0 4px; }
+.r-dec-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.r-dec-q { margin: 4px 0; }
+.r-dec-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.r-dec-act .r-link { min-height: 44px; }
+.r-away-foot .r-link { min-height: 2.75rem; }
+.r-main[data-focus] .r-hdr { position: sticky; top: 0; z-index: 5; margin: 0 0 12px; padding: 4px 0; background: var(--bg); }
+.r-focus-mission { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-main[data-focus] :is(.r-rest, .r-away) { display: none; }
+.r-main[data-focus] .r-teamhead:has([data-testid="room-filter-all"][aria-pressed="true"]) :is(h2, .r-filters) { display: none; } /* "All" picked: the chips only filter; another pick stays visible */
+

@@ -2,10 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  ASSIGN_KINDS, BRIEF_NAME_RE as ASSIGN_BRIEF_RE, DEPENDS_MAX, SUMMARY_RE, TITLE_RE, VERDICTS,
-  isBriefName, isDepends, isKind, isSummary, isTitle, isVerdict,
+  ASSIGN_KINDS, BRIEF_NAME_RE as ASSIGN_BRIEF_RE, DEPENDS_MAX, MISSION_RE, SUMMARY_RE, TITLE_RE, VERDICTS,
+  isBriefName, isDepends, isKind, isMission, isSummary, isTitle, isVerdict,
 } from "./queueassign.ts";
-import { BRIEF_NAME_RE, QUEUE_LINE_MAX, encodeQueueEvent, parseQueueLine, type QueueEvent } from "./queue.ts";
+import { BRIEF_NAME_RE, QUEUE_LINE_MAX, encodeQueueEvent, foldQueue, parseQueueLine, type QueueEvent } from "./queue.ts";
 
 type Assign = Extract<QueueEvent, { t: "assign" }>;
 const assign = (over: Partial<Assign> = {}): Assign => ({
@@ -144,4 +144,45 @@ test("assign lead: the lead records its own task (worker lead, from lead, by lea
 
 test("unknown event type still refused", () => {
   assert.equal(parseQueueLine('{"t":"assignx","id":"aaaaaa01"}'), undefined);
+});
+
+// --- lc85-f2: mission label on assignments (1-60 plain chars, same class as a title) ----------------
+
+test("lc85-f2 mission validator: 1-60 plain characters, title character class", () => {
+  assert.ok(MISSION_RE.test("Ship release"));
+  assert.ok(MISSION_RE.test("Fix café & über! #2: (ok)/x+y_z%?;.,'@-"));
+  assert.ok(isMission("a".repeat(60)));
+  for (const bad of [" ", " a", "a ", "a  b", "--", "", "a".repeat(61), "a\nb", "a\tb", "a\0b", "<x>", "x`y", "$x", "a=b", 5, null, undefined]) {
+    assert.equal(isMission(bad), false, `mission ${JSON.stringify(bad)}`);
+  }
+});
+
+test("lc85-f2 assign event: mission round-trips; old calls stay byte-identical without it; bad mission refused", () => {
+  const withMission = assign({ mission: "Ship release" });
+  const line = encodeQueueEvent(withMission);
+  assert.ok(line.includes('"mission":"Ship release"'));
+  assert.deepEqual(parseQueueLine(line), withMission);
+  const oldLine = encodeQueueEvent(assign());
+  assert.equal(oldLine.includes("mission"), false, "old calls carry no mission key");
+  assert.deepEqual(parseQueueLine(oldLine), assign());
+  for (const bad of ["", "a".repeat(61), "<bad>", 5]) assert.equal(raw({ mission: bad }), undefined, `mission ${JSON.stringify(bad)}`);
+  assert.equal(raw({ mission: null }), undefined);
+});
+
+test("lc85-f2 add event carries mission; fold stores it on the assignment; assign merges it into an existing open one", () => {
+  const addEv = { t: "add" as const, id: "0b000011", worker: "backend", brief: "/p/.herdr-team/briefs/b.md", task: "tq", dir: "/p", by: "lead" as const, ts: 1000, title: "Queued", mission: "Ship release" };
+  const addLine = encodeQueueEvent(addEv);
+  assert.deepEqual(parseQueueLine(addLine), addEv);
+  const q = foldQueue(addLine);
+  assert.equal(q.assigns[0]!.mission, "Ship release");
+  const open = foldQueue(addLine + encodeQueueEvent(assign({ task: "tq", mission: "Ship release" })));
+  assert.equal(open.assigns.length, 1);
+  assert.equal(open.assigns[0]!.mission, "Ship release");
+  // an add without mission, then an explicit assign with one: the merge fills it
+  const oldAdd = encodeQueueEvent({ ...addEv, mission: undefined });
+  const merged = foldQueue(oldAdd + encodeQueueEvent(assign({ task: "tq", mission: "Ship release" })));
+  assert.equal(merged.assigns[0]!.mission, "Ship release");
+  // an old add with a bad mission is refused (not repaired)
+  const badAdd = JSON.stringify({ ...addEv, mission: "a".repeat(61) }) + "\n";
+  assert.equal(parseQueueLine(badAdd), undefined);
 });

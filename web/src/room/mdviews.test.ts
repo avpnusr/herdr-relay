@@ -10,7 +10,7 @@ const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "u
 
 const SITES: ReadonlyArray<[string, string, RegExp]> = [
   ["MessagesView.tsx", "the message body", /id=\{`r-mv-t-\$\{i\}`\}[^>]*><Markdown text=\{r\.text\} truncated=\{r\.truncated\} links=\{open\} \/><\/div>/],
-  ["ConversationView.tsx", "the bubble", /<Markdown text=\{it\.text\} copy truncated=\{it\.truncated\} \/>\s*\n\s*\{it\.truncated && <small class="r-conv-note">… \(cut\)<\/small>\}/],
+  ["ConversationView.tsx", "the bubble", /\{it\.text !== "" && <Markdown text=\{it\.text\} copy truncated=\{it\.truncated\} \/>\}\s*\n\s*\{it\.truncated && <small class="r-conv-note">… \(cut\)<\/small>\}/],
   ["ConversationView.tsx", "the message body between agents", /<Markdown text=\{text\} copy=\{!long \|\| open\} truncated=\{truncated\} links=\{!long \|\| open\} \/>/],
   ["ConversationView.tsx", "the echo of a sent prompt", /<Markdown text=\{e\.text\} \/>/],
   ["AgentDrawer.tsx", "the last message", /id="r-drawer-last"><Markdown text=\{open \? lastView\.full : lastView\.text\} links=\{open \|\| lastView\.fits\} \/><\/div>/],

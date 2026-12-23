@@ -31,17 +31,16 @@
 .r-ds-toggle { flex: none; min-height: 44px; padding: 0 6px; white-space: nowrap; }
 .r-ag-body .r-link { margin-top: 4px; min-height: 44px; }
 
-/* [lc74 T8] the header: the model button, the menu and their popovers. A popover hangs below the header, over the body. */
-.r-dh { position: relative; z-index: 2; }
+/* [lc74 T8] the header: the model button and its popover. The menu is the shared one (ui/menu.css). */
 .r-dh-id { flex: 1; }
 .r-dh-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
 @media (max-width: 719px) { .r-dh-line { flex-wrap: nowrap; } .r-dh-line > .r-chip { flex: none; } } /* one row: the model name is what gets cut */
+@media (max-width: 719px) { .r-dh-line .ui-mark-letter { display: none; } } /* the "?" beside "Not confirmed" says nothing: its room goes to the words [lc85] */
 .r-dh-model { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-pill); background: none; color: inherit; cursor: pointer; }
 .r-dh-acts { flex: none; align-self: flex-start; display: flex; gap: 6px; margin-left: auto; }
-.r-dh-pop { position: absolute; top: calc(100% - 4px); border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-drawer); text-align: left; }
-.r-dh-menu { right: 14px; display: flex; flex-direction: column; width: min(16rem, calc(100% - 28px)); padding: 4px; }
-.r-dh-menu [role="menuitem"] { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--fg); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
-.r-dh-menu [role="menuitem"]:hover { background: var(--surface-2); }
+.r-dh-acts [aria-haspopup="menu"] .r-ico { stroke-width: 3; } /* three thin dots were the faintest sign in the header */
+.r-dx[aria-expanded="true"] { background: var(--hover); } /* also the filter button */
 .r-dh-fb { padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--muted); font-size: 0.75rem; }
 @media (pointer: coarse) { .r-dh-model { min-height: 44px; min-width: 44px; } }
+.r-drawer[data-short] .r-dh-model { min-height: 0; } /* a low view: the label's ::after is the 44 px target (room-drawer.css), the header stays low */
 .r-dh-line > div { min-width: 0; max-width: 100%; }

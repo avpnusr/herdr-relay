@@ -1,0 +1,75 @@
+/* The briefing and "While you were away" of the Team room [lc85 B0: moved out of room-team.css]. Tokens only, every selector starts with .r-, type in rem. */
+/* The briefing [lc67 D5]: "Team summary" = the lead's portrait, the template sentences (briefing.ts), the lead's own quoted message, two actions.
+   The tone only tints the box (attention, waiting, result, work, calm); the box fades its colour when the tone changes (the blanket reduced-motion rule switches it off). */
+.r-brief { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-5); margin-bottom: var(--space-5); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-hero); background: var(--surface); box-shadow: var(--shadow-card); transition: background-color .25s var(--ease), border-color .25s var(--ease); }
+.r-brief.is-calm { background: var(--calm-bg); border-color: var(--calm-line); }
+.r-brief.is-work { background: var(--task-blue); }
+.r-brief.is-wait { background: var(--task-lav); }
+.r-brief.is-done { background: var(--task-mint); }
+.r-brief.is-attn { background: var(--attn-bg); border-color: var(--attn-line); }
+.r-brief-av { display: grid; place-items: center; }
+.r-brief-av .r-av { width: 72px; height: 72px; }
+.r-brief.is-calm .r-brief-av .r-av { width: 104px; height: 104px; }
+.r-brief-stack { display: flex; }
+.r-brief-stack .r-av { width: 56px; height: 56px; margin-left: calc(-1 * var(--space-2)); }
+.r-brief-stack .r-av:first-child { margin-left: 0; }
+.r-brief-body { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.r-brief-head { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.r-brief-eyebrow { font-size: var(--fs-xs); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.r-brief-t { margin: 0; font-size: var(--fs-xl); font-weight: 700; line-height: 1.25; letter-spacing: -.015em; }
+.r-brief.is-calm .r-brief-t { font-size: var(--fs-2xl); }
+.r-brief-l, .r-brief-q { margin: 0; font-size: var(--fs-md); color: var(--fg); }
+.r-brief-q { color: var(--muted); font-size: var(--fs-sm); padding-inline-start: var(--space-3); border-inline-start: 3px solid var(--line-strong); }
+.r-brief-q b { color: var(--fg); font-weight: 600; }
+.r-brief-t, .r-brief-l, .r-brief-q { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-brief-t { -webkit-line-clamp: 3; }
+.r-brief-l { -webkit-line-clamp: 4; }
+.r-brief-q { -webkit-line-clamp: 6; } /* never cut: briefing.ts ends it at a full sentence */
+.r-brief.is-attn .r-brief-q, .r-brief.is-attn .r-brief-eyebrow { color: var(--fg); }
+.r-brief-act { display: flex; flex-direction: column; gap: var(--space-2); align-items: stretch; }
+.r-brief-act .r-btn { white-space: nowrap; text-decoration: none; } /* the links are anchors that look like buttons */
+.r-brief-more { display: none; } /* a phone only */
+/* beside the banner with nothing else to say: one line [lc90] */
+.r-brief.is-min { display: block; padding: var(--space-3) var(--space-4); }
+.r-brief.is-min .r-brief-t { font-size: var(--fs-md); font-weight: 600; }
+@media (max-width: 1180px) {
+  .r-brief { grid-template-columns: auto minmax(0, 1fr); }
+  .r-brief-act { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; }
+  .r-brief-act .r-btn { flex: 1 1 auto; }
+  .r-brief { gap: var(--space-4); }
+  .r-brief-av .r-av { width: 72px; height: 72px; } /* the wide portrait left a 240 px text column at 768 and cut the result title */
+  .r-brief.is-calm .r-brief-av .r-av { width: 72px; height: 72px; }
+  .r-brief-t { -webkit-line-clamp: 4; }
+}
+@media (max-width: 719px) {
+  .r-brief { grid-template-columns: 48px minmax(0, 1fr); gap: var(--space-2) var(--space-3); padding: var(--space-4); }
+  .r-brief-body { display: contents; } /* the portrait sits beside the headline only, everything else takes the full width */
+  .r-brief.is-min .r-brief-body { display: flex; }
+  .r-brief-body > * { grid-column: 1 / -1; min-width: 0; }
+  .r-brief-body > .r-brief-head { grid-column: 2; grid-row: 1; }
+  .r-brief-av { grid-column: 1; grid-row: 1; align-self: start; }
+  .r-brief .r-brief-av .r-av, .r-brief.is-calm .r-brief-av .r-av { width: 48px; height: 48px; }
+  .r-brief .r-brief-t { font-size: var(--fs-lg); }
+  .r-brief-kicker { display: none; } /* beside the portrait the counts need the whole line [lc90] */
+  .r-brief.has-more .r-brief-head { padding-inline-end: 2.5rem; }
+  .r-brief.has-more:not(.is-open) .r-brief-l ~ .r-brief-l, .r-brief.has-more:not(.is-open) .r-brief-q { display: none; }
+  .r-brief-more { display: grid; place-items: center; position: absolute; top: var(--space-2); inset-inline-end: var(--space-2); width: 2.75rem; height: 2.75rem; padding: 0; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--fg); }
+  .r-brief.is-open .r-brief-more .r-ico { transform: rotate(180deg); }
+  .r-brief-act { flex-wrap: nowrap; }
+  .r-brief-act .r-btn { flex: 1 1 0; min-width: 0; justify-content: center; padding: 0 var(--space-2); font-size: var(--fs-md); } /* two buttons, one row */
+}
+
+/* "While you were away" [lc76]: in the briefing's body, opened in place */
+.r-away { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); min-width: 0; margin-top: var(--space-2); }
+.r-away > div { align-self: stretch; }
+.r-away-btn { min-height: 2.75rem; padding: var(--space-1) var(--space-3); text-align: start; overflow-wrap: anywhere; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); background: var(--surface); color: var(--fg); font-size: var(--fs-md); font-weight: 600; }
+.r-away-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.r-away-line { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
+.r-away-line .r-av { flex: none; width: 28px; height: 28px; }
+.r-away-open { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-height: 2.75rem; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--fg); text-align: start; cursor: pointer; }
+.r-away-open:hover { background: var(--hover); }
+.r-away-text { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: var(--fs-md); }
+.r-away-more { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.r-away-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
+.r-away-foot .r-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.r-away-done { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-sm); }

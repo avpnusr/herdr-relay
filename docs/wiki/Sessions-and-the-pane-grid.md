@@ -12,25 +12,26 @@ The sidebar on the left lists all of this. A session opens on its [Team room](Te
 
 The **⋯** menu of a session row opens over the list instead of pushing it down; a running session offers **Stop**.
 
-![The sidebar with the ⋯ menu of the session docs open and its red Stop docs… button on it, and the Terminals page of the same session with two panes: the lead working and the writer finished](../screenshots/sessions-desktop.png)
+![The sidebar with the ⋯ menu of the session docs open, showing its red Stop docs… button and working directory, and the Terminals page of the same session with two panes: the lead working and the writer finished](../screenshots/sessions-desktop.png)
 
 ## How to use it
 
 **Pick a session, a space and a tab**
 
-1. In the sidebar, tap a session under **sessions**. The app opens its [Team room](Team-room.md). Tap **Terminals** (at the foot of the sidebar, in the drawer on a phone, or on the button at the top right of the room) to open the **lead tab**, the tab with the [lead agent](Home.md#agent-lead-and-worker). A session without a lead follows the tab herdr has in focus.
+1. In the sidebar, tap a session under **sessions**. The app opens its [Team room](Team-room.md). Tap **Terminals** (at the foot of the sidebar, in the drawer on a phone) to open the **lead tab**, the tab with the [lead agent](Home.md#agent-lead-and-worker). A session without a lead follows the tab herdr has in focus.
 2. Under **spaces** pick a space. Each row says how many tabs it has. The section is hidden while the session has exactly one space, named like the session: there is nothing to choose then.
 3. Use the tab strip above the terminals to switch tabs.
 4. Under **My team** every agent of the session gets **one line**: its face, its name, its role and its state. The arrow at the right of the section head folds the list away.
 5. Tap an agent row to open that agent in the [Team room](Team-room.md).
+6. Open the **⋯** menu of a session row for its actions (**Stop**, **Start** or **Delete**) and, when its panes recorded working directories, **Working directory**: the distinct recorded directories, the lead's first, at most three and then **+N more**. A long path is cut from the front so the end that names the project stays visible. It is read-only.
 
 **Find a session or a page without the sidebar**
 
 1. Press **Ctrl** (or **Cmd**) with **K**, or tap the **search** button in the top bar. A search field opens with the hint "Search or jump to…".
-2. Type a few letters. The menu offers the actions (**New session**, **Settings**, **Usage & budget**, **Diagnostics**, **Sign out**) and the pages (**Team room**, **Conversations**, **Worker queue**, **Ideas**, **Activity**); further down it lists the sessions, the agents of the open session, the settings tabs and the ideas of that session.
+2. Type a few letters. The menu offers the actions (**New session**, **Settings**, **Usage & budget**, **Diagnostics**, **Sign out**, and when the selected session has them **Open latest review** and **Show model assignments**), the pages (**Team room**, **Conversations**, **Worker queue**, **Ideas**, **Activity**) and further down the sessions, the agents of the open session, its recorded **Assignments**, its **Reports**, its **Bookmarks**, the settings tabs and the ideas of that session. **Open latest review** opens the **Reports** list of the Worker queue when that review has a report file, otherwise the Worker queue. **Show model assignments** opens **Model overview** in the Team room and leaves Focus Mode. **Bookmarked message: <agent>** opens that agent's drawer at the saved row.
 3. The arrow keys move, **Enter** opens the chosen entry, **Esc** closes the menu.
 
-![The command menu: the search field "Search or jump to…" above the two groups ACTIONS (New session, Settings, Usage & budget, Diagnostics, Sign out) and PAGES (Team room, Conversations, Worker queue, Ideas, Activity), with the Team room behind it](../screenshots/command-menu.png)
+![The command menu: the search field "Search or jump to…" above the two groups ACTIONS (New session, Settings, Usage & budget, Diagnostics, Open latest review, Show model assignments, Sign out) and PAGES (Team room, Conversations, Worker queue), with the Team room behind it](../screenshots/command-menu.png)
 
 **Read the state dots**
 
@@ -76,8 +77,9 @@ The **needs you** list is the hero of the [Team room](Team-room.md): a question 
 - **Renaming** changes herdr's own tab label: it shows on the herdr screen, in the agents and in every browser. Names are at most 40 characters; invisible and control characters are removed and runs of spaces become one. Two tabs of the **same session** cannot share a name (case is ignored); other sessions may reuse it.
 - **The field stays open until herdr answers.** A refusal shows its reason next to the field. If nothing comes back within 12 seconds you see "Not confirmed: check the tab". The tab may have been renamed anyway, so look at it before you try again.
 - **Scripts that find tabs by name break** when you rename such a tab. Rename those tabs on purpose only.
-- **A session row has a state too**: `running`, `stopped`, `incompatible` or `disconnected`. Only a running session opens; the `⋯` menu of a row offers Stop, Start or Delete and opens over the list instead of pushing it down (see [New sessions and teams](New-sessions-and-teams.md)).
-- **The foot of the sidebar** holds **Usage & budget**, **Settings**, **Diagnostics**, **Terminals**, the connection and your account menu (**Log out**, **Log out all browsers**). They stay there while the list above scrolls; on a phone drawer they are always on screen. The **Activity** page (the work timeline) is one of the workspace entries above them.
+- **A session row has a state too**: `running`, `stopped`, `incompatible` or `disconnected`. Only a running session opens; the `⋯` menu of a row offers Stop, Start or Delete, plus **Working directory** when known, and opens over the list instead of pushing it down (see [New sessions and teams](New-sessions-and-teams.md)).
+- **Working directory** is read-only text from the session tree: the distinct current working directories of its panes, cleaned and shown as written. An agent controls its own working directory, so a changed directory shows what the pane reported, not a folder the web UI checked. A path longer than 160 characters is cut at the front and keeps its end.
+- **The foot of the sidebar** holds **Usage & budget**, **Settings**, **Diagnostics**, **Terminals**, the connection and your account with your avatar (**Edit profile**, **Log out**, **Log out all browsers**). They stay there while the list above scrolls; on a phone drawer they are always on screen. The **Activity** page (the work timeline) is one of the workspace entries above them.
 
 ## Settings
 

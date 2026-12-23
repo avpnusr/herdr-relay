@@ -25,7 +25,7 @@ test("the loop starts on mount and its disposer runs on unmount", () => {
 });
 
 test("the age text comes from diag.ts ageText (not formatAsOf, which prints 0m for 45 to 59 s)", () => {
-  assert.match(tab, /`Updated \$\{ageText\(now, snap\.at\)\}`/);
+  assert.match(tab, /Updated <Ago at=\{snap\.at\} text=\{ageText\(now, snap\.at\)\} \/>/);
   assert.doesNotMatch(tab, /formatAsOf/);
 });
 
@@ -63,7 +63,7 @@ test("the live signals are read in render and the clock ticks every 5 s (so 'Rea
 
 test("SettingsPanel: ONE diagnostics section with the status row", () => {
   assert.match(panel, /import \{ DiagnosticsTab \} from "\.\/DiagnosticsTab\.tsx"/);
-  assert.match(panel, /\{ id: "diagnostics", title: "Diagnostics", rows: \[\{ id: "status", title: "Status", Control: DiagnosticsTab \}\] \}/);
+  assert.match(panel, /\{ id: "diagnostics", title: "System health", rows: \[\{ id: "status", title: "Status", Control: DiagnosticsTab \}\] \}/);
   assert.equal((panel.match(/id: "diagnostics"/g) ?? []).length, 1);
 });
 

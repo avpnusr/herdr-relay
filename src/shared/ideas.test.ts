@@ -320,3 +320,104 @@ test("constants: the pinned numbers of the spec", () => {
   const ev: IdeaEvent = { op: "add", v: 1, id: "a1b2c3d4", kind: "idea", text: "x", by: "web", ts: 1 };
   assert.equal(ev.op, "add");
 });
+
+// --- [lc85-e3] optional title, priority, task, archived ---------------------------------------------
+import { IDEA_PRIORITIES, IDEA_TASK_RE, IDEA_TITLE_MAX, IDEA_RAW_TITLE_MAX } from "./ideas.ts";
+import { TASK_RE } from "./queue.ts";
+
+const meta = (id: string, o: Partial<Record<string, unknown>> = {}): string =>
+  JSON.stringify({ v: 1, op: "meta", id, by: o.by ?? "web", ts: o.ts ?? 5_000, ...Object.fromEntries(Object.entries(o).filter(([k]) => k !== "by" && k !== "ts")) }) + "\n";
+const addFull = (id: string, text: string, o: Record<string, unknown> = {}): string =>
+  JSON.stringify({ v: 1, op: "add", id, kind: "task", text, title: "Ship presets", priority: "high", task: "lc85-e3", by: "cli", ts: 1_000, ...o }) + "\n";
+
+test("lc85-e3 constants: limits and the task id pattern matches the queue TASK_RE", () => {
+  assert.equal(IDEA_TITLE_MAX, 100);
+  assert.equal(IDEA_RAW_TITLE_MAX, 400);
+  assert.deepEqual([...IDEA_PRIORITIES], ["high", "normal", "low"]);
+  assert.equal(IDEA_TASK_RE.source, TASK_RE.source, "same task-id rule as the queue");
+});
+
+test("lc85-e3 fold: add with title/priority/task; old add lines unchanged; meta sets and clears; archive", () => {
+  const log = add("aaaa0001", "old line") + addFull("bbbb0002", "new line")
+    + meta("bbbb0002", { title: "Renamed title", priority: "low", ts: 2_000, by: "cli" })
+    + meta("bbbb0002", { task: "lc85-e4", archived: true, ts: 3_000 })
+    + meta("bbbb0002", { priority: "", ts: 4_000, by: "cli" });
+  const r = foldIdeas(log);
+  assert.equal(r.skipped, 0);
+  assert.deepEqual(r.items[0], { id: "aaaa0001", kind: "idea", text: "old line", status: "open", by: "web", createdAt: 1_000, updatedAt: 1_000 });
+  assert.deepEqual(r.items[1], {
+    id: "bbbb0002", kind: "task", text: "new line", status: "open", title: "Renamed title", task: "lc85-e4", archived: true,
+    by: "cli", createdAt: 1_000, updatedAt: 4_000,
+  });
+  // meta clear: title "" and task "" delete the field; archived false unarchives
+  const cleared = foldIdeas(addFull("cccc0003", "x", { title: "", priority: "" } as Record<string, unknown>).replace(',"title":""', "").replace(',"priority":""', "")).items[0]!;
+  assert.equal("title" in cleared, false);
+  const c2 = foldIdeas(addFull("dddd0004", "x").replace('"title":"Ship presets",', "") + meta("dddd0004", { title: "", task: "", archived: false, priority: "" })).items[0]!;
+  // title "" on meta clears; add required no title here (replaced away), priority "normal" still present then cleared
+  assert.equal("title" in c2, false);
+  assert.equal("task" in c2, false);
+  assert.equal("priority" in c2, false);
+  assert.equal("archived" in c2, false);
+  const archivedThen = foldIdeas(addFull("eeee0005", "x") + meta("eeee0005", { archived: true }) + meta("eeee0005", { archived: false })).items[0]!;
+  assert.equal("archived" in archivedThen, false, "unarchive removes the flag");
+  // meta before add for an unknown id: ignored; after drop: ignored
+  assert.deepEqual(foldIdeas(meta("ffff0006", { priority: "high" })).items, []);
+});
+
+test("lc85-e3 parseLine refuses bad new fields whole (line skipped, counted)", () => {
+  const bads: Array<[string, string]> = [
+    ["add title too long", addFull("aaaa0001", "x", { title: "a".repeat(101) })],
+    ["add title blank", addFull("aaaa0001", "x", { title: "   " })],
+    ["add title empty", addFull("aaaa0001", "x", { title: "" })],
+    ["add title wrong type", addFull("aaaa0001", "x", { title: 5 })],
+    ["add priority bad", addFull("aaaa0001", "x", { priority: "urgent" })],
+    ["add priority empty", addFull("aaaa0001", "x", { priority: "" })],
+    ["add task bad", addFull("aaaa0001", "x", { task: "-x" })],
+    ["add task 61", addFull("aaaa0001", "x", { task: "a".repeat(61) })],
+    ["add task empty", addFull("aaaa0001", "x", { task: "" })],
+    ["add archived", addFull("aaaa0001", "x", { archived: true })],
+    ["add unknown key", addFull("aaaa0001", "x", { icon: "x" })],
+    ["meta no fields", meta("aaaa0001")],
+    ["meta title blank", meta("aaaa0001", { title: "   " })],
+    ["meta title long", meta("aaaa0001", { title: "a".repeat(101) })],
+    ["meta priority bad", meta("aaaa0001", { priority: "urgent" })],
+    ["meta priority null", meta("aaaa0001", { priority: null })],
+    ["meta task bad", meta("aaaa0001", { task: "a b" })],
+    ["meta archived str", meta("aaaa0001", { archived: "yes" })],
+    ["meta unknown key", meta("aaaa0001", { priority: "high", icon: 1 })],
+  ];
+  for (const [name, line] of bads) {
+    const r = foldIdeas(add("aaaa0009", "base") + line);
+    assert.equal(r.skipped, 1, name);
+    assert.equal(r.items.length, 1, `${name}: base stands`);
+  }
+  // valid boundaries
+  const ok = foldIdeas(add("bbbb0001", "base") + meta("bbbb0001", { title: "t".repeat(100), task: "a".repeat(60), priority: "normal" }));
+  assert.equal(ok.skipped, 0);
+  assert.equal(ok.items[0]!.title!.length, 100);
+  assert.equal(ok.items[0]!.task!.length, 60);
+});
+
+test("lc85-e3 encodeEvent: a meta event round-trips and an oversized line is refused", () => {
+  const e: IdeaEvent = { op: "meta", v: 1, id: "aaaa0001", title: "x".repeat(100), priority: "high", task: "lc85-e3", archived: true, by: "web", ts: 900 };
+  const line = encodeEvent(e)!;
+  assert.deepEqual(foldIdeas(add("aaaa0001", "base") + line).items[0]!.title, "x".repeat(100));
+  assert.equal(encodeEvent({ op: "meta", v: 1, id: "aaaa0001", title: "x".repeat(IDEA_TITLE_MAX), priority: "high", by: "web", ts: 900 }) !== undefined, true);
+  assert.ok(encodeEvent({ op: "add", v: 1, id: "aaaa0002", kind: "idea", text: "x".repeat(500), title: "y".repeat(100), task: "z".repeat(60), priority: "normal", by: "cli", ts: 1 }) !== undefined, "a maximum valid add still encodes");
+  assert.equal(encodeEvent({ op: "add", v: 1, id: "aaaa0003", kind: "idea", text: "x".repeat(3000), by: "cli", ts: 1 }), undefined, "over IDEA_LINE_MAX refused");
+});
+
+test("lc85-e3f viewOf: archived done items stay live and never count as done; 31 done + 30 archived keeps the newest 30 other done", () => {
+  const items: Idea[] = [];
+  for (let i = 0; i < 31; i++) items.push({ id: (0x100 + i).toString(16).padStart(8, "0"), kind: "task", text: `d${i}`, status: "done", by: "web", createdAt: i, updatedAt: 5000 + i });
+  for (let i = 0; i < 30; i++) items.push({ id: (0x200 + i).toString(16).padStart(8, "0"), kind: "task", text: `a${i}`, status: "done", archived: true, by: "web", createdAt: 100 + i, updatedAt: 100 + i });
+  const v = viewOf(items);
+  const archived = items.filter((x) => x.archived === true);
+  const plainDone = items.filter((x) => x.status === "done" && x.archived !== true);
+  assert.equal(v.doneTotal, 31, "doneTotal counts non-archived done only");
+  assert.equal(v.items.length, 30 + 30, "all 30 archived + the newest 30 non-archived done");
+  for (const a of archived) assert.ok(v.items.some((x) => x.id === a.id), `archived ${a.id} kept`);
+  const shownDone = v.items.filter((x) => x.status === "done" && x.archived !== true);
+  assert.deepEqual(shownDone.map((x) => x.id).sort(), plainDone.slice(1).map((x) => x.id).sort(), "newest 30 of the 31 kept, the oldest dropped");
+  assert.ok(!v.items.some((x) => x.id === (0x100).toString(16).padStart(8, "0")), "oldest done dropped");
+});

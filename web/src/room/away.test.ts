@@ -48,6 +48,8 @@ test("only events after `from` and up to the return; decisions, blockers, result
     ],
   });
   assert.equal(u.count, 5);
+  assert.equal(u.summary, "1 assignment finished, 2 new tasks, 1 new question for you, 1 agent waiting");
+  assert.deepEqual(u.lines.map((l) => l.ask), [true, undefined, undefined, undefined], "the lead's question line opens the conversation");
   assert.equal(u.hidden, 0);
   assert.deepEqual(u.lines.map((l) => [l.role, l.text, l.more]), [
     ["lead", "asks you: “\u2068Keep both layouts?\u2069”", 0],
@@ -71,9 +73,19 @@ test("review verdicts, a queued task, a result without a summary; more than six 
   assert.deepEqual(u.lines.map((l) => l.text).slice(0, 4), ["approved “\u2068Run the tests\u2069”", "asked for changes on “\u2068Run the tests\u2069”", "finished “\u2068Run the tests\u2069”", "has a new task waiting: “\u2068Run the tests\u2069”"]);
   assert.equal(u.lines.length, 6);
   assert.equal(u.hidden, 2);
+  assert.equal(u.summary, "1 assignment finished, 1 review approved, 1 review asked for changes, 5 new tasks");
 });
 
-test("nothing recorded: no updates", () => assert.deepEqual(awayUpdates(base), { count: 0, lines: [], hidden: 0 }));
+test("lc85: 'at least' when every done record the server shows falls inside the absence", () => {
+  const list = (n: number, verdict?: "approved") => Array.from({ length: n }, (_, k) => asg({ task: `t${k}`, state: "done", doneAt: NOW - (k + 1) * 1000, ...(verdict !== undefined ? { verdict } : {}) }));
+  assert.equal(awayUpdates({ ...base, assignments: list(20) }).summary, "at least 20 assignments finished");
+  assert.equal(awayUpdates({ ...base, assignments: list(20, "approved") }).summary, "at least 20 reviews approved");
+  assert.equal(awayUpdates({ ...base, assignments: list(19) }).summary, "19 assignments finished");
+  assert.equal(awayUpdates({ ...base, assignments: [...list(19), asg({ task: "old", state: "done", doneAt: NOW - 45 * MIN })] }).summary, "19 assignments finished", "an older record is in view: nothing is missing");
+  assert.doesNotMatch(JSON.stringify(awayUpdates({ ...base, assignments: list(20) })), /finding|resolved/i);
+});
+
+test("nothing recorded: no updates", () => assert.deepEqual(awayUpdates(base), { count: 0, results: 0, summary: "", lines: [], hidden: 0 }));
 
 test("'nothing happened' is proven only by a readable answer that came after the return", () => {
   assert.equal(provenEmpty(0, "ok", NOW, NOW), true);
@@ -83,4 +95,10 @@ test("'nothing happened' is proven only by a readable answer that came after the
   assert.equal(provenEmpty(0, "ok", undefined, NOW), false);
   assert.equal(provenEmpty(2, "ok", NOW + 1, NOW), false);
   assert.equal(provenEmpty(undefined, "ok", NOW + 1, NOW), false);
+});
+
+test("lc85 F4: `results` counts the finished records of the absence", () => {
+  const base = { from: 0, to: 100, nameOf: String };
+  assert.equal(awayUpdates(base).results, 0);
+  assert.equal(awayUpdates({ ...base, assignments: [{ task: "t", worker: "w", from: "lead", title: "x", state: "done", at: 1, doneAt: 5 }, { task: "u", worker: "w", from: "lead", title: "y", state: "running", at: 6 }] as never }).results, 1);
 });

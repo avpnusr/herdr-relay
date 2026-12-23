@@ -7,6 +7,7 @@ import { nameOf } from "./collabrow.ts";
 import { cardOf } from "./collabview.ts";
 import { handoffSentence } from "./handoffsentence.ts";
 import type { Handoff } from "./handoffmodel.ts";
+import { countText } from "./progressview.ts";
 import { modelChip } from "./modelview.ts";
 import type { Card } from "./roomview.ts";
 import type { ThreadItem } from "./threadview.ts";
@@ -56,7 +57,7 @@ export function agentEvents(a: AgentEventsInput): AgentEvent[] {
       const detail = [x.doneSummary, x.report !== undefined ? `Report: ${x.report}` : undefined].filter((s) => s !== undefined).join(" · ");
       add(`d:${id}`, x.doneAt, "done", `${what}: ${x.title}`, detail === "" ? {} : { detail });
     }
-    if (x.progress !== undefined) add(`p:${id}`, x.progress.at, "progress", `Progress: ${x.title}`, { detail: `${x.progress.label} · ${x.progress.done} of ${x.progress.total}` });
+    if (x.progress !== undefined) add(`p:${id}`, x.progress.at, "progress", `Progress: ${x.title}`, { detail: [`\u2068${x.progress.label}\u2069`, countText(x.progress), x.progress.by === "lead" ? `Reported by ${name("lead")}` : undefined].filter((s) => s !== undefined).join(" · ") });
   }
 
   for (const h of a.handoffs ?? []) {

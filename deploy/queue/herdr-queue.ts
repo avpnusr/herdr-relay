@@ -9,11 +9,11 @@ import { addEntry, appendQueue, callerOf, ensureQueueDir, readQueue, readTeam, t
 import { assignEntry, doneExtras, pickAssign, progressEntry } from "../../src/server/assignfile.ts";
 import { isSessionName } from "../../src/server/ids.ts";
 import { ENTRY_ID_RE, PROJECT_DIR_RE, ROLE_RE, TASK_RE, WAIT_TEXT_RE, type QueueEntry, type QueueEvent, type QueueState } from "../../src/shared/queue.ts";
-import { briefLine, isAskOptions, isProgressLabel, isSummary, parseFlags } from "../../src/shared/queueassign.ts";
+import { briefLine, isAskOptions, isProgressLabel, isSummary, parseFlags, parseProgressBody, PROGRESS_STAGE_STATES, type ProgressStage } from "../../src/shared/queueassign.ts";
 import { newId } from "../../src/shared/ideas.ts";
 import { QUEUE_DIR } from "./dir.ts";
 
-const USAGE = "usage: herdr-queue [--session NAME] add <role> <brief-path> [--title T] [--summary S] [--kind task|review] [--depends-on t1,t2] | assign [--for <role>] <worker> <task> --title T [--summary S] [--kind task|review] [--brief NAME] [--depends-on t1,t2] (lead: assign lead <task> --title T records your own work; done <task> closes it) | ask \"<question>\" [--option \"A\"]... [--id <task>] | ask --clear [--id <task>] | list [--all] | drop <id> | hold [role] | release [role] | done <task> [--summary S] [--report NAME] [--verdict approved|changes] [--for <role>] | progress <task> <done>/<total> \"<label>\" [--for <role>] | waiting-for [--for <role>] <on> \"<text>\" | resume [--for <role>]";
+const USAGE = "usage: herdr-queue [--session NAME] add <role> <brief-path> [--title T] [--summary S] [--mission M] [--kind task|review] [--depends-on t1,t2] | assign [--for <role>] <worker> <task> --title T [--summary S] [--mission M] [--kind task|review] [--brief NAME] [--depends-on t1,t2] (lead: assign lead <task> --title T records your own work; done <task> closes it) | ask \"<question>\" [--option \"A\"]... [--id <task>] | ask --clear [--id <task>] | list [--all] | drop <id> | hold [role] | release [role] | done <task> [--summary S] [--report NAME] [--verdict approved|changes] [--for <role>] | progress <task> <done>/<total>|- \"<label>\" [--failed N] [--stages \"A=ok,B=now\"] [--next TEXT] [--for <role>] | waiting-for [--for <role>] <on> \"<text>\" | resume [--for <role>]";
 // the add cap is 1 MiB: the size note appears over 75 % of it
 const LOG_MAX = 1048576;
 const LOG_NOTE_AT = Math.floor(LOG_MAX * 0.75);
@@ -236,7 +236,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
     switch (cmd) {
       case "add": {
         if (pane === undefined) return fail(1, "run this inside a herdr pane");
-        const p = parseFlags(args, ["title", "summary", "kind", "depends-on"]);
+        const p = parseFlags(args, ["title", "summary", "mission", "kind", "depends-on"]);
         if (p === undefined || p.rest.length !== 2) return fail(1, USAGE);
         const depRaw = p.flags.get("depends-on");
         let dependsOn: string[] | undefined;
@@ -246,11 +246,13 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         }
         const title = p.flags.get("title");
         const summary = p.flags.get("summary");
+        const mission = p.flags.get("mission");
         const kind = p.flags.get("kind");
         const r = addEntry({
           dir, session, worker: p.rest[0]!, briefPath: resolve(c.cwd, p.rest[1]!), pane, by: "lead", now: c.now, uid: c.uid, rand: o?.rand,
           ...(title !== undefined ? { title } : {}),
           ...(summary !== undefined ? { summary } : {}),
+          ...(mission !== undefined ? { mission } : {}),
           ...(kind !== undefined ? { kind: kind as "task" | "review" } : {}),
           ...(dependsOn !== undefined ? { dependsOn } : {}),
         });
@@ -261,7 +263,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
       }
       case "assign": {
         if (pane === undefined) return fail(1, "run this inside a herdr pane");
-        const p = parseFlags(args, ["for", "title", "summary", "kind", "brief", "depends-on"]);
+        const p = parseFlags(args, ["for", "title", "summary", "mission", "kind", "brief", "depends-on"]);
         if (p === undefined || p.rest.length !== 2) return fail(1, USAGE);
         const title = p.flags.get("title");
         if (title === undefined) return fail(1, USAGE);
@@ -276,6 +278,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         const worker = p.rest[0]!;
         const task = p.rest[1]!;
         const summary = p.flags.get("summary");
+        const mission = p.flags.get("mission");
         const kind = p.flags.get("kind");
         const brief = p.flags.get("brief");
         const forRole = p.flags.get("for");
@@ -284,6 +287,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
           ...(forRole !== undefined ? { forRole } : {}),
           worker, task, title,
           ...(summary !== undefined ? { summary } : {}),
+          ...(mission !== undefined ? { mission } : {}),
           ...(kind !== undefined ? { kind: kind as "task" | "review" } : {}),
           ...(brief !== undefined ? { brief } : {}),
           ...(dependsOn !== undefined ? { dependsOn } : {}),
@@ -380,17 +384,56 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         return { out: `ok ${cmd} ${role}\n`, code: 0, err: "" };
       }
       case "progress": {
-        const p = parseFlags(args, ["for"]);
+        const p = parseFlags(args, ["for", "failed", "stages", "next"]);
         if (p === undefined || p.rest.length !== 3) return fail(1, USAGE);
         const [task, frac, label] = p.rest as [string, string, string];
         if (!TASK_RE.test(task)) return fail(1, USAGE);
-        const m = /^([0-9]{1,7})\/([0-9]{1,7})$/.exec(frac);
-        if (m === null) return fail(1, "progress must be done/total (e.g. 3/10)");
-        const done = Number(m[1]), total = Number(m[2]);
-        if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done > total || total < 1 || total > 1_000_000) {
-          return fail(1, "progress must be done/total with 0 <= done <= total <= 1000000");
+        let done: number | undefined;
+        let total: number | undefined;
+        if (frac !== "-") {
+          const m = /^([0-9]{1,7})\/([0-9]{1,7})$/.exec(frac);
+          if (m === null) return fail(1, "progress must be done/total (e.g. 3/10)");
+          done = Number(m[1]);
+          total = Number(m[2]);
+          if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done > total || total < 1 || total > 1_000_000) {
+            return fail(1, "progress must be done/total with 0 <= done <= total <= 1000000");
+          }
         }
         if (!isProgressLabel(label)) return fail(1, "label must be 1 to 60 plain characters");
+        const failedRaw = p.flags.get("failed");
+        let failed: number | undefined;
+        if (failedRaw !== undefined) {
+          if (done === undefined || !/^[0-9]{1,7}$/.test(failedRaw)) return fail(1, "failed must be a whole number 0 to done (with counts)");
+          failed = Number(failedRaw);
+          if (!Number.isSafeInteger(failed) || failed < 0 || failed > done) return fail(1, "failed must be a whole number 0 to done (with counts)");
+        }
+        const stagesRaw = p.flags.get("stages");
+        let stages: ProgressStage[] | undefined;
+        if (stagesRaw !== undefined) {
+          const parts = stagesRaw.split(",");
+          stages = [];
+          for (const part of parts) {
+            const eq = part.lastIndexOf("=");
+            const name = eq === -1 ? part : part.slice(0, eq);
+            const state = eq === -1 ? "todo" : part.slice(eq + 1);
+            if (!(PROGRESS_STAGE_STATES as readonly string[]).includes(state)) {
+              return fail(1, "stages must be 2 to 12 unique names=ok|fail|now|todo, at most one now, exactly one now with counts");
+            }
+            stages.push({ name, state: state as ProgressStage["state"] });
+          }
+        }
+        const next = p.flags.get("next");
+        if (next !== undefined && !isProgressLabel(next)) return fail(1, "next must be 1 to 60 plain characters");
+        const body = parseProgressBody({
+          label,
+          ...(done !== undefined && total !== undefined ? { done, total } : {}),
+          ...(failed !== undefined ? { failed } : {}),
+          ...(stages !== undefined ? { stages } : {}),
+          ...(next !== undefined ? { next } : {}),
+        }, "");
+        if (body === undefined) {
+          return fail(1, "stages must be 2 to 12 unique names=ok|fail|now|todo, at most one now, exactly one now with counts");
+        }
         if (pane === undefined) return fail(1, "run this inside a herdr pane");
         const who = teamOfCaller(c, session, pane);
         if (who === undefined) return fail(1, "not allowed: this pane is not part of the team of this session");
@@ -398,11 +441,17 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         const r = progressEntry({
           dir, session, team: who.team, projectDir: who.dir, pane,
           ...(forRole !== undefined ? { forRole } : {}),
-          task, done, total, label, now: c.now, uid: c.uid,
+          task, label: body.label,
+          ...(body.done !== undefined && body.total !== undefined ? { done: body.done, total: body.total } : {}),
+          ...(body.failed !== undefined ? { failed: body.failed } : {}),
+          ...(body.stages !== undefined ? { stages: body.stages } : {}),
+          ...(body.next !== undefined ? { next: body.next } : {}),
+          now: c.now, uid: c.uid,
         });
         if (r.ok) {
           if (!r.wrote) return { out: `${r.why}\n`, code: 0, err: "" };
-          return { out: `ok ${task} ${done}/${total} ${r.worker}\n`, code: 0, err: "" };
+          if (body.done !== undefined && body.total !== undefined) return { out: `ok ${task} ${body.done}/${body.total} ${r.worker}\n`, code: 0, err: "" };
+          return { out: `ok ${task} ${r.worker}\n`, code: 0, err: "" };
         }
         if (r.code === "refused") return fail(1, r.why);
         if (r.code === "full") return fail(3, r.why);

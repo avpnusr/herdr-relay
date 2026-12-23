@@ -234,9 +234,9 @@ test("phone (1): the bottom nav is shown, its items are 44 px, no horizontal ove
   assert.ok(lastRect.bottom <= navRect.top + 1, `the last card is above the nav (${lastRect.bottom} <= ${navRect.top})`);
 });
 
-// ---- 2: the one sidebar (the drawer) ---------------------------------------------------------------------------------------------
+// ---- 2: More (the phone's sheet) ------------------------------------------------------------------------------------------------
 
-test("phone (2): the Menu opens the one sidebar: it lists the sessions and the Team room entry", async () => {
+test("phone (2): More opens a sheet, not the sidebar: it lists the sessions; the Team room is on the bottom bar", async () => {
   const first = await h.newSession();
   const second = await h.newSession();
   const { page } = await openWith();
@@ -244,24 +244,27 @@ test("phone (2): the Menu opens the one sidebar: it lists the sessions and the T
   assert.equal(await page.getByTestId("room-session-picker").count(), 0, "the old session picker is gone");
   const menu = page.getByTestId("drawer-toggle");
   await menu.waitFor({ state: "visible", timeout: 20_000 });
-  const sidebar = page.getByTestId("sidebar");
-  assert.equal(await sidebar.evaluate((el) => el.classList.contains("open")), false, "the sidebar starts closed on a phone");
+  const sheet = page.getByTestId("more-sheet");
+  assert.equal(await sheet.count(), 0, "More starts closed");
+  assert.equal(await page.getByTestId("sidebar").evaluate((el) => el.classList.contains("open")), false, "the sidebar starts closed on a phone");
+  await page.getByTestId("room-pnav-team").waitFor({ state: "visible", timeout: 10_000 });
   await menu.click();
-  await waitUntil("the sidebar to be open", async () => await sidebar.evaluate((el) => el.classList.contains("open")), 15_000);
-  const rows = () => page.locator('[data-testid="session-row"]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.session));
-  await waitUntil("both sessions in the sidebar", async () => {
+  await sheet.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await page.getByTestId("sidebar").count(), 0, "the sidebar is not mounted under the sheet (no duplicate ids)");
+  await page.getByTestId("more-sessions").click();
+  const rows = () => sheet.locator('[data-testid="session-row"]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.session));
+  await waitUntil("both sessions in the sheet", async () => {
     const names = await rows();
     return names.includes(first.name) && names.includes(second.name);
   }, 20_000);
   const names = await rows();
-  assert.ok(names.includes(first.name) && names.includes(second.name), `both sessions in the sidebar (${names.join(", ")})`);
-  // the Team room entry is in the same sidebar
-  await page.getByTestId("open-room").waitFor({ state: "visible", timeout: 10_000 });
+  assert.ok(names.includes(first.name) && names.includes(second.name), `both sessions in the sheet (${names.join(", ")})`);
   // and the other session can be chosen there: its room is its home now [lc63 T6]
-  await page.locator(`[data-testid="session-row"][data-session="${second.name}"]`).click();
+  await sheet.locator(`[data-testid="session-row"][data-session="${second.name}"]`).click();
   await waitUntil("the other session", async () => (await hash(page)) === `#/s/${encodeURIComponent(second.name)}/room`, 15_000);
   await waitUntil("the room of the other session", async () => (await page.getByTestId("room-page").count()) === 1, 15_000);
   assert.equal(await page.getByTestId("room-page").count(), 1, "the other session shows its room");
+  await sheet.waitFor({ state: "detached", timeout: 10_000 });
 });
 
 // ---- 3: the conversation sheet --------------------------------------------------------------------------------------------------
@@ -317,17 +320,17 @@ test("phone (3): a done lead opens the drawer: the composer is focused, the keyb
 
 // ---- 4: the nav goes to the terminals (the room is the home) --------------------------------------------------------------------
 
-test("phone (4): the drawer takes the phone to the terminals (the room is the home)", async () => {
+test("phone (4): the More sheet takes the phone to the terminals (the room is the home)", async () => {
   const t = await h.newSession();
   await agentPane(t, "p4", "lead", "working", "P4: hello");
   const { page } = await openWith();
   await page.goto(roomUrl(t));
   await page.getByTestId("room-phone-nav").waitFor({ state: "visible", timeout: 20_000 });
-  // [lc67 C1-T6] Terminals left the bottom bar: it is in the drawer, next to More
+  // [lc67 C1-T6, lc85] Terminals left the bottom bar: it is in the More sheet
   assert.equal(await page.getByTestId("room-pnav-terminals").count(), 0, "the terminals entry left the bottom bar");
   await page.getByTestId("drawer-toggle").click();
-  await waitUntil("the sidebar to be open", async () => await page.getByTestId("sidebar").evaluate((el) => el.classList.contains("open")), 15_000);
-  await page.getByTestId("nav-terminals").click();
+  await page.getByTestId("more-sheet").waitFor({ state: "visible", timeout: 15_000 });
+  await page.getByTestId("more-terminals").click();
   // the terminals route resolves to the session's default tab, so only the prefix is fixed
   await waitUntil("the terminals route", async () => (await hash(page)).startsWith(`#/s/${encodeURIComponent(t.name)}`) && !(await hash(page)).endsWith("/room"), 15_000);
   assert.equal(await page.evaluate(() => localStorage.getItem("hw.ui")), null, "the link stores no preference");

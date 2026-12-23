@@ -6,6 +6,7 @@ import type { TimelineAnswer } from "../../../src/shared/timeline.ts";
 import { relaunchStarted } from "../../../src/shared/cardstate.ts";
 import { reportedDoneOf } from "./reporteddone.ts";
 import { isWaitLive, WAIT_FUTURE_SLACK_MS } from "./waitlive.ts";
+import type { Life } from "./lifecycle.ts";
 import { isNum, isStr, list, rec } from "./loose.ts";
 
 export const HANDOFF_MAX = 20;
@@ -30,6 +31,7 @@ export interface Handoff {
   state: HandoffState;
   at: number;
   ref: HandoffRef;
+  /** the lifecycle this row speaks for [lc85 d1] */ life?: Life;
 }
 export interface HandoffModelArgs {
   session: string;
@@ -42,6 +44,8 @@ export interface HandoffModelArgs {
   leadPane?: string;
   paneOf?: ReadonlyMap<string, unknown>;
   roles?: readonly RoleFact[];
+  /** row ids another row speaks for: no row and no cap slot, but still there as dependencies [lc85 d1] */
+  hide?: ReadonlySet<string>;
 }
 
 const isAt = (v: unknown): v is number => isNum(v) && v >= 0 && v <= MAX_AT;
@@ -92,6 +96,18 @@ const validAssignment = (raw: unknown): Record<string, unknown> | undefined => {
   return r;
 };
 
+/** When each role was relaunched: an open assignment older than that is gone (same rule as cardstate, a future start is ignored). */
+export function startedByRole(roles: unknown, now: number): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const raw of list(roles)) {
+    const rr = rec(raw);
+    if (rr === undefined || !isStr(rr.role)) continue;
+    const st = relaunchStarted(rr.started, now);
+    if (st !== undefined) out.set(rr.role, st);
+  }
+  return out;
+}
+
 /** Build the Handoff rows for the room (assignments, queue-log fallback, declared waits). */
 export function buildHandoffModel(a: HandoffModelArgs): Handoff[] {
   try {
@@ -111,13 +127,7 @@ export function buildHandoffModel(a: HandoffModelArgs): Handoff[] {
     const results: Array<{ row: Handoff; worker: string }> = [];
     const feed = list(a.feed) as unknown as FeedEntry[];
     const leadPane = isStr(a.leadPane) ? a.leadPane : undefined;
-    const startedByRole = new Map<string, number>();
-    for (const raw of list(a.roles)) {
-      const rr = rec(raw);
-      if (rr === undefined || !isStr(rr.role)) continue;
-      const st = relaunchStarted(rr.started, now);
-      if (st !== undefined) startedByRole.set(rr.role, st);
-    }
+    const startedAt = startedByRole(a.roles, now);
 
     for (const r of validAsgs) {
       const worker = r.worker as string;
@@ -128,13 +138,14 @@ export function buildHandoffModel(a: HandoffModelArgs): Handoff[] {
       if (worker === "lead" && from === "lead") continue; // the lead's own task is not a handoff
       if (state === "queued") continue; // row 2: nothing handed over
       if (state === "open") { // S3: role started hides old open assigns (same rule as cardstate, future started ignored)
-        const started = startedByRole.get(worker);
+        const started = startedAt.get(worker);
         if (started !== undefined && started > at) continue;
       }
       const review = r.kind === "review";
       const verdict = verdictOf(r, review);
       const ref = assignRef(worker, task, review, verdict);
       const id = `a|${worker}|${task}|${at}`;
+      if (a.hide?.has(id) === true) continue;
       const subject = titleOf(r, task);
       if (state === "done") {
         const doneAt = r.doneAt;
@@ -235,7 +246,7 @@ export function buildHandoffModel(a: HandoffModelArgs): Handoff[] {
     const capped: Handoff[] = [];
     for (const listW of byWorker.values()) {
       listW.sort((x, y) => y.at - x.at);
-      capped.push(...listW.slice(0, DONE_PER_WORKER));
+      capped.push(...listW.filter((h, i) => i < DONE_PER_WORKER || (h.ref.t === "assign" && h.ref.verdict === "changes"))); // requested changes are never capped away
     }
     const all = [...rows.filter(keep), ...capped];
     all.sort(compareHandoffs);

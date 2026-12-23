@@ -9,15 +9,6 @@ export const TEAM_NAME_MAX = 41; // HT_NAME_RE's cap is 40 chars + the first cha
 export const TEAM_PATH_RE = /^\/[A-Za-z0-9._/@+:=,-]*$/; // the script's HT_PATH_RE
 export const TEAM_LANE_MAX = 200;
 export const TEAM_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$/;
-// [lc51] the built-in allowlist (Global Constraints): pattern alone is not enough, a model id must be on this list
-// before it reaches an argv (the catalogue's own defaults are always allowed too)
-export const TEAM_ALLOWED_MODELS: readonly string[] = [
-  "claude-bridge/claude-sonnet-5-6", "claude-bridge/claude-opus-5-6", "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
-  "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
-  "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214",
-  "ollama-cloud/kimi-k3.1-pro",
-  "radius/glm-5.3-flash", "radius/glm-5.3", "radius/deepseek-v4.1-flash", "radius/kimi-k3.1-pro",
-];
 export const OP_CEILING_MS = 150_000;
 export const TEAM_EXTRA_MS = 180_000; // team ops run under OP_CEILING_MS + TEAM_EXTRA_MS (330 s)
 // the TEAM_* timing constants (ONE place, browser-safe): team.ts and lifecycle.ts both use them

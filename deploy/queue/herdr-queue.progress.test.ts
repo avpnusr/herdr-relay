@@ -242,3 +242,86 @@ test("project check: two projects, same role and task id; progress from the othe
   assert.equal(ok.code, 0, ok.err);
   assert.equal(q(f.dir).assigns[0]!.progress?.done, 1);
 });
+
+// ---------------------------------------------------------------- lc85-a1: structured progress CLI
+test("lc85: count-less '-' report, stages, failed and next are stored; by=lead only when lead reports for a worker", () => {
+  const f = mk();
+  seed(f, { task: "s1", worker: "backend" });
+  const r = runQ(["progress", "s1", "-", "Implementing the phone sheet"], f, "w1:p5");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, "ok s1 backend\n");
+  assert.deepEqual(lastEvent(f.dir), { t: "progress", task: "s1", worker: "backend", label: "Implementing the phone sheet", ts: NOW });
+  assert.equal("done" in q(f.dir).assigns[0]!.progress!, false);
+
+  const st = runQ(["progress", "s1", "2/5", "Unit tests", "--failed", "1", "--stages", "Build=ok,Unit tests=now,Report", "--next", "Fix one test"], f, "w1:p5", NOW + 31_000);
+  assert.equal(st.code, 0, st.err);
+  assert.deepEqual(lastEvent(f.dir), {
+    t: "progress", task: "s1", worker: "backend", label: "Unit tests", ts: NOW + 31_000,
+    done: 2, total: 5, failed: 1,
+    stages: [{ name: "Build", state: "ok" }, { name: "Unit tests", state: "now" }, { name: "Report", state: "todo" }],
+    next: "Fix one test",
+  });
+  // lead reports for a worker: by "lead"
+  const lead = runQ(["progress", "s1", "-", "Checking", "--for", "backend"], f, "w1:p1", NOW + 62_000);
+  assert.equal(lead.code, 0, lead.err);
+  assert.equal((lastEvent(f.dir) as Extract<QueueEvent, { t: "progress" }>).by, "lead");
+  // worker itself: no by
+  assert.equal("by" in (lastEvent(f.dir) as Extract<QueueEvent, { t: "progress" }>), true, "precondition");
+  const own = runQ(["progress", "s1", "-", "Checking again"], f, "w1:p5", NOW + 93_000);
+  assert.equal(own.code, 0, own.err);
+  assert.equal("by" in (lastEvent(f.dir) as Extract<QueueEvent, { t: "progress" }>), false);
+  // lead's own task: never by
+  const f2 = mk();
+  seed(f2, { task: "lead1", worker: "lead", from: "lead", by: "lead" });
+  const self = runQ(["progress", "lead1", "-", "Reading"], f2, "w1:p1");
+  assert.equal(self.code, 0, self.err);
+  assert.equal("by" in (lastEvent(f2.dir) as Extract<QueueEvent, { t: "progress" }>), false);
+});
+
+test("lc85: a count-less report inside 30 s is skipped (undefined === undefined is not done == total); a stage change does not bypass", () => {
+  const f = mk();
+  seed(f, { task: "r1", ts: NOW - 1000 });
+  const first = runQ(["progress", "r1", "-", "Start"], f, "w1:p5", NOW);
+  assert.equal(first.code, 0, first.err);
+  const n = lines(f.dir).length;
+  const quick = runQ(["progress", "r1", "-", "Next thing"], f, "w1:p5", NOW + 1000);
+  assert.deepEqual(quick, { out: "skipped\n", code: 0, err: "" });
+  assert.equal(lines(f.dir).length, n, "count-less report inside 30 s skipped");
+  const st1 = runQ(["progress", "r1", "-", "Build", "--stages", "Build=now,Tests"], f, "w1:p5", NOW + 31_000);
+  assert.equal(st1.code, 0, st1.err);
+  const st2 = runQ(["progress", "r1", "-", "Tests", "--stages", "Build=ok,Tests=now"], f, "w1:p5", NOW + 32_000);
+  assert.deepEqual(st2, { out: "skipped\n", code: 0, err: "" }, "a stage change does not bypass the 30 s");
+  // first done==total still passes inside 30 s
+  const c = runQ(["progress", "r1", "2/2", "Done"], f, "w1:p5", NOW + 33_000);
+  assert.equal(c.code, 0, c.err);
+});
+
+test("lc85: bad stages/failed/next refused, no write", () => {
+  const f = mk();
+  seed(f, { task: "v1" });
+  const long = (n: number) => (Array.from({ length: 13 }, (_, i) => `S${i}=todo`).slice(0, n).join(","));
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", long(1)], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", long(13)], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "-", "x", "--stages", "A=now,B=now"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", "A=ok,B=todo"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", "A=ok,A=now"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", "A,b=ok,C=todo"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", "A\u202Eb=ok,C=todo"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--stages", "A=done,C=todo"], "w1:p5", /stages/);
+  deny(f, ["progress", "v1", "1/2", "x", "--failed", "3"], "w1:p5", /failed/);
+  deny(f, ["progress", "v1", "1/2", "x", "--failed", "-1"], "w1:p5", /failed/);
+  deny(f, ["progress", "v1", "-", "x", "--failed", "0"], "w1:p5", /failed/);
+  deny(f, ["progress", "v1", "1/2", "x", "--next", "x".repeat(61)], "w1:p5", /next/);
+});
+
+test("lc85: a progress line over 1024 bytes is refused by the CLI, log unchanged", () => {
+  const f = mk();
+  seed(f, { task: "sz" });
+  const names = Array.from({ length: 12 }, (_, i) => "é".repeat(39) + "abcdefghijkl"[i]);
+  const list = names.map((n) => `${n}=todo`).join(",");
+  const before = readFileSync(join(f.dir, "s1.jsonl"));
+  const r = runQ(["progress", "sz", "-", "Big", "--stages", list], f, "w1:p5");
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /too long/);
+  assert.deepEqual(readFileSync(join(f.dir, "s1.jsonl")), before, "log unchanged");
+});

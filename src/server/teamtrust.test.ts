@@ -47,7 +47,7 @@ const GOOD: Record<string, Entry> = {
   "/opt/team/lib": { uid: UID, mode: 0o755, kind: "dir" },
   "/opt/team/lib/herdr-team-lib.sh": { uid: UID, mode: 0o644 },
   "/opt/team/templates": { uid: UID, mode: 0o755, kind: "dir" },
-  "/opt/team/templates/protocol.md": { uid: UID, mode: 0o600 },
+  "/opt/team/templates/team.md": { uid: UID, mode: 0o600 },
   "/opt/team/templates/coord": { uid: UID, mode: 0o700, kind: "dir" },
 };
 const BASE = { dir: "/opt/team", pathDirs: [], uid: UID };

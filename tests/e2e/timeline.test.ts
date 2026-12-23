@@ -333,6 +333,11 @@ test("timeline (f): a 390 px phone: the group select is there and the page does 
   assert.ok(!options.includes("All"), "a phone shows one group at a time, never All");
   const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, vw: window.innerWidth }));
   assert.ok(m.sw <= m.cw, `the page overflows horizontally: ${JSON.stringify(m)}`);
+  // A short screen: the page scrolls, the chart is never squeezed (its rows would be cut off with no way to reach them).
+  await page.setViewportSize({ width: 360, height: 420 });
+  const cut = await page.locator(".tl-body").evaluate((e) => e.scrollHeight - e.clientHeight);
+  assert.ok(cut <= 1, `the chart cuts off ${cut} px of its rows`);
+  await page.setViewportSize(PHONE);
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
   await page.screenshot({ path: `${OUT}/timeline-phone.png` });
 });
@@ -358,4 +363,79 @@ test("timeline (g): a blocked lead puts a marker on its lane", async () => {
   await openTimeline(page);
   await page.getByTestId("timeline-mark").first().waitFor({ timeout: 30_000 });
   assert.equal(await page.locator('[data-testid="timeline-mark"].tl-mark-blocked').count(), 1, "the blocked marker is not drawn");
+});
+
+test("timeline (h): usage page: the spend trend shows daily and weekly buckets for the same money", async () => {
+  const t = plantedTimes();
+  plant("trend", "lc89-trend.jsonl", [header("/tmp/lc89-trend", t[0]), info("trend.lead", t[0]), user(t[0]), reply("stop", t[1], 0.3, "claude-sonnet-5-5"), reply("stop", t[2], 0.2, "claude-sonnet-5-5")]);
+  await sleep(6500); // the scanner caches its result for 5 s
+
+  const { page, problems } = await open();
+  await page.goto(`${h.url}/#/usage`);
+  await page.getByTestId("usage-page").waitFor({ state: "visible", timeout: 30_000 });
+  const card = page.getByTestId("usage-agents");
+  await card.waitFor({ state: "visible", timeout: 30_000 });
+  if (plantRange() === "7d") {
+    await card.getByTestId("usage-agents-7d").click();
+    await waitUntil("the 7 days range", async () => (await card.getByTestId("usage-agents-7d").getAttribute("aria-pressed")) === "true", 10_000);
+  }
+  const trend = card.getByTestId("usage-trend");
+  await trend.waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal(await trend.getByTestId("usage-trend-day").getAttribute("aria-pressed"), "true", "daily is the first view");
+  assert.equal(await trend.getByTestId("usage-trend-week").getAttribute("aria-pressed"), "false", "weekly is not pressed yet");
+  const rows = trend.locator(".usage-trend > li");
+  const labels = async (): Promise<string[]> => rows.evaluateAll((els) => els.map((e) => (e.querySelector("span")?.textContent ?? "").trim()));
+  const amounts = async (): Promise<string[]> => (await trend.locator(".usage-agent-usd").allTextContents()).map((s) => s.trim());
+  const total = (usds: string[]): number => usds.reduce((n, s) => { const m = /^\$(\d+\.\d{2})$/.exec(s); return n + (m === null ? 0 : Number(m[1])); }, 0);
+  const dayLabels = await labels();
+  assert.ok(dayLabels.length > 0, "daily rows");
+  for (const l of dayLabels) assert.match(l, /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}( part)?$/, `a daily label: ${l}`);
+  const dayAmounts = await amounts();
+  assert.ok(total(dayAmounts) >= 0.5, `the daily total carries the planted money: ${JSON.stringify(dayAmounts)}`);
+
+  await trend.getByTestId("usage-trend-week").click();
+  await waitUntil("the weekly view", async () => (await trend.getByTestId("usage-trend-week").getAttribute("aria-pressed")) === "true", 10_000);
+  assert.equal(await trend.getByTestId("usage-trend-day").getAttribute("aria-pressed"), "false", "daily is no longer pressed");
+  const weekLabels = await labels();
+  assert.ok(weekLabels.length > 0, "weekly rows");
+  for (const l of weekLabels) assert.match(l, /^Week of \d{1,2} [A-Z][a-z]{2}( part)?$/, `a weekly label: ${l}`);
+  const weekAmounts = await amounts();
+  assert.ok(Math.abs(total(weekAmounts) - total(dayAmounts)) < 0.001, `the weekly view shows the same money: day ${JSON.stringify(dayAmounts)}, week ${JSON.stringify(weekAmounts)}`);
+  assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
+});
+
+test("timeline (i): usage page: the spend split lists the planted provider and model, and unnamed spend is Unattributed", async () => {
+  const t = plantedTimes();
+  const attributed = (at: number, usd: number): string => JSON.stringify({ type: "message", timestamp: iso(at), message: { role: "assistant", stopReason: "stop", provider: "claude-bridge", model: "claude-sonnet-5-5", usage: { cost: { total: usd } } } });
+  plant("splitp", "lc89-split-provider.jsonl", [header("/tmp/lc89-split", t[0]), info("splitp.lead", t[0]), user(t[0]), attributed(t[1], 0.3)]);
+  // a model without a provider: none of its money is attributed
+  plant("splitn", "lc89-split-none.jsonl", [header("/tmp/lc89-split-none", t[0]), info("splitn.lead", t[0]), user(t[0]), reply("stop", t[1], 0.25, "vendor/m")]);
+  await sleep(6500); // the scanner caches its result for 5 s
+
+  const { page, problems } = await open();
+  await page.goto(`${h.url}/#/usage`);
+  await page.getByTestId("usage-page").waitFor({ state: "visible", timeout: 30_000 });
+  const card = page.getByTestId("usage-agents");
+  await card.waitFor({ state: "visible", timeout: 30_000 });
+  if (plantRange() === "7d") {
+    await card.getByTestId("usage-agents-7d").click();
+    await waitUntil("the 7 days range", async () => (await card.getByTestId("usage-agents-7d").getAttribute("aria-pressed")) === "true", 10_000);
+  }
+  const split = card.getByTestId("usage-split");
+  await split.waitFor({ state: "visible", timeout: 30_000 });
+  const prov = split.getByTestId("usage-split-provider");
+  const model = split.getByTestId("usage-split-model");
+  await prov.waitFor({ state: "visible", timeout: 10_000 });
+  const provText = (await prov.innerText()).replace(/\s+/g, " ");
+  assert.match(provText, /claude-bridge \$0\.30/, `the planted provider is listed with its money: ${provText}`);
+  const modelText = (await model.innerText()).replace(/\s+/g, " ");
+  assert.match(modelText, /claude-sonnet-5-5 \$0\.30/, `the planted model is listed with its money: ${modelText}`);
+  for (const [name, group] of [["provider", prov], ["model", model]] as const) {
+    const row = group.locator("li", { hasText: "Unattributed" });
+    assert.equal(await row.count(), 1, `the ${name} group has one Unattributed row`);
+    const text = (await row.innerText()).replace(/\s+/g, " ");
+    assert.match(text, /Unattributed no provider and model recorded \$(\d+\.\d{2})/, `the ${name} Unattributed row names its reason and money: ${text}`);
+    assert.ok(Number(/ \$(\d+\.\d{2})$/.exec(text)![1]) >= 0.25, `the ${name} Unattributed row includes the planted unnamed spend: ${text}`);
+  }
+  assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
 });

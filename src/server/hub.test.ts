@@ -418,6 +418,51 @@ test("agentSessionPath: host pi pane with a path session; refusals per rule; con
   assert.equal(chub.agentSessionPath("c-conv", "w1:p1", cinst), undefined, "a container session is refused before the snapshot is read");
 });
 
+
+test("[lc90-t5b] modelGate: existence + gen, no blocked/status refusal, host pi only; containers refused", async () => {
+  const piAgent = (pane: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
+    agent: "pi", agent_status: "idle", pane_id: pane, tab_id: "w1:t1", workspace_id: "w1",
+    terminal_id: `term_${pane}`, cwd: "/x", foreground_cwd: "/x", focused: false, revision: 1,
+    state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a", ...o,
+  });
+  await startServer({
+    snapshot: snap({
+      panes: [P("w1:p1"), P("w1:p2"), P("w1:p3"), P("w1:p4"), P("w1:p5")],
+      agents: [
+        piAgent("w1:p1"),
+        piAgent("w1:p2", { agent: "claude" }),
+        piAgent("w1:p3", { agent_status: "blocked" }),
+        piAgent("w1:p4", { agent_status: "done" }),
+        // p5 has no agent entry (shell)
+      ],
+    }),
+  });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1") !== undefined, 3000, "tree");
+  const inst = hub.instanceOf("webui-test-1")!;
+  const gen = paneGen("term_w1:p1")!;
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p1", inst, gen), { ok: true });
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p3", inst, paneGen("term_w1:p3")!), { ok: true }, "blocked is allowed (no status refusal)");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p4", inst, paneGen("term_w1:p4")!), { ok: true }, "done is allowed");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p1", inst, "deadbeef"), { ok: false, code: "gone" }, "wrong gen");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p1", "stale", gen), { ok: false, code: "gone" }, "stale instance");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:pZ", inst, gen), { ok: false, code: "gone" }, "unknown pane");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p2", inst, paneGen("term_w1:p2")!), { ok: false, code: "not_pi" }, "claude is not pi");
+  assert.deepEqual(hub.modelGate("webui-test-1", "w1:p5", inst, gen), { ok: false, code: "not_pi" }, "shell pane");
+  // a container session with a valid pi pane is refused
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "beef0002");
+  const cSock = join(reachRoot, "herdr", "sessions", "c-conv2", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  await startServer({ snapshot: snap({ agents: [piAgent("w1:p1")] }) }, cSock);
+  writeState({ sessions: [{ ...listed("c-conv2", true), socket_path: cSock }], snapshot: snap({ agents: [piAgent("w1:p1")] }), reqLog: reqLogPath() });
+  const chub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c-conv2" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(chub);
+  await until(() => chub.tree("c-conv2") !== undefined, 3000, "container tree");
+  const cinst = chub.instanceOf("c-conv2")!;
+  assert.deepEqual(chub.modelGate("c-conv2", "w1:p1", cinst, gen), { ok: false, code: "container" });
+});
+
 test("paneExists is false during the reconnect window before the fresh snapshot (H1)", async () => {
   await startServer({ snapshot: snap() });
   const hub = newHub([listed("webui-test-1", true)]);

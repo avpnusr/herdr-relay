@@ -11,8 +11,9 @@
 .r-card-nm { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; } /* name over role on every card */
 .r-cell .r-card-nm { padding-inline-end: 2.5rem; } /* clear of the logo corner */
 .r-cell > .r-logo-wrap { position: absolute; top: var(--space-2); right: var(--space-2); }
-.r-card-name { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; unicode-bidi: isolate; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.r-card-role { color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; min-width: 0; max-width: 100%; unicode-bidi: isolate; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r-card-name { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; unicode-bidi: isolate; max-width: 100%; min-width: 0; }
+.r-card-role { color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; min-width: 0; max-width: 100%; unicode-bidi: isolate; }
+.r-card-name, .r-card-role { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } /* two lines, not one cut one [lc85] */
 .r-card-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .r-card-tags .r-chip { max-width: 100%; min-width: 0; height: auto; min-height: 1.625rem; padding-block: var(--space-1); white-space: normal; overflow-wrap: anywhere; line-height: 1.2; } /* "Waiting for <a long role>" wraps inside the card instead of running to its edge */
 .r-card-tags .r-chip i { flex: none; }
@@ -40,56 +41,6 @@
   .r-card .r-av { width: 96px; height: 96px; }
 }
 
-/* The briefing [lc67 D5]: "Team summary" = the lead's portrait, the template sentences (briefing.ts), the lead's own quoted message, the real counts, three actions.
-   The tone only tints the box (attention, waiting, result, work, calm); the box fades its colour when the tone changes (the blanket reduced-motion rule switches it off). */
-.r-brief { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-6); margin-bottom: var(--space-5); padding: var(--space-5) var(--space-6); border: 1px solid var(--line); border-radius: var(--radius-hero); background: var(--surface); box-shadow: var(--shadow-card); transition: background-color .25s var(--ease), border-color .25s var(--ease); }
-.r-brief.is-calm { background: var(--calm-bg); border-color: var(--calm-line); }
-.r-brief.is-work { background: var(--task-blue); }
-.r-brief.is-wait { background: var(--task-lav); }
-.r-brief.is-done { background: var(--task-mint); }
-.r-brief.is-attn { background: var(--attn-bg); border-color: var(--attn-line); }
-.r-brief-av { display: grid; place-items: center; }
-.r-brief-av .r-av { width: 104px; height: 104px; }
-.r-brief.is-compact .r-brief-av .r-av { width: 56px; height: 56px; }
-.r-brief-stack { display: flex; }
-.r-brief-stack .r-av { width: 56px; height: 56px; margin-left: calc(-1 * var(--space-2)); }
-.r-brief-stack .r-av:first-child { margin-left: 0; }
-.r-brief-body { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.r-brief-eyebrow { font-size: var(--fs-xs); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.r-brief-t { margin: 0; font-size: var(--fs-2xl); font-weight: 700; line-height: 1.25; letter-spacing: -.015em; }
-.r-brief.is-compact .r-brief-t { font-size: var(--fs-xl); }
-.r-brief-l, .r-brief-q { margin: 0; font-size: var(--fs-md); color: var(--fg); }
-.r-brief-q { color: var(--muted); font-size: var(--fs-sm); padding-inline-start: var(--space-3); border-inline-start: 3px solid var(--line-strong); }
-.r-brief-q b { color: var(--fg); font-weight: 600; }
-.r-brief-t, .r-brief-l, .r-brief-q { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; unicode-bidi: isolate; }
-.r-brief-t { -webkit-line-clamp: 3; }
-.r-brief-l { -webkit-line-clamp: 4; }
-.r-brief-q { -webkit-line-clamp: 2; }
-.r-brief.is-attn .r-brief-q, .r-brief.is-attn .r-brief-eyebrow { color: var(--fg); }
-.r-brief-stats { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
-.r-stat { display: inline-flex; align-items: center; gap: var(--space-2); height: 1.75rem; padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--fg); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
-.r-stat::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--idle); }
-.r-stat.is-working::before { background: var(--work); }
-.r-stat.is-needs::before { background: var(--attn); }
-.r-stat.is-waiting::before { background: var(--warn); }
-.r-stat.is-finished::before { background: var(--done); }
-.r-brief-act { display: flex; flex-direction: column; gap: var(--space-2); align-items: stretch; }
-.r-brief-act .r-btn { white-space: nowrap; text-decoration: none; } /* the two links are anchors that look like buttons */
-@media (max-width: 1180px) {
-  .r-brief { grid-template-columns: auto minmax(0, 1fr); }
-  .r-brief-act { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; }
-  .r-brief-act .r-btn { flex: 1 1 auto; }
-  .r-brief { gap: var(--space-4); }
-  .r-brief-av .r-av { width: 72px; height: 72px; } /* the wide portrait left a 240 px text column at 768 and cut the result title */
-  .r-brief-t { -webkit-line-clamp: 4; }
-}
-@media (max-width: 719px) {
-  .r-brief { gap: var(--space-3); padding: var(--space-4); }
-  .r-brief-t { font-size: var(--fs-xl); }
-  .r-brief-act .r-btn { padding: 0 var(--space-3); font-size: var(--fs-md); } /* the two links share one row, the Message button fills the first */
-  .r-brief-act .r-btn.is-primary { flex-basis: 100%; }
-}
-
 /* The team [lc67 D7]: the filter chips, the two sections (Working now = these cards, Team roster = .r-roster in room-roster.css) and the "N updates" pill.
    Chips use the pressed state of the button, so the shared accent fill and the shared hover (a fill) are overridden for both states. */
 .r-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-4); }
@@ -113,33 +64,57 @@
 .r-progress-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; font-size: var(--fs-sm); font-weight: 600; }
 .r-progress .r-prog { --r-lv: var(--accent); }
 .r-progress.is-old .r-prog { --r-lv: var(--line-strong); }
-/* "While you were away" [lc76]: in the briefing's body, opened in place */
-.r-away { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); min-width: 0; margin-top: var(--space-2); }
-.r-away > div { align-self: stretch; }
-.r-away-btn { min-height: 2.75rem; padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface); color: var(--fg); font-size: var(--fs-md); font-weight: 600; }
-.r-away-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.r-away-line { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
-.r-away-line .r-av { flex: none; width: 28px; height: 28px; }
-.r-away-text { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: var(--fs-md); }
-.r-away-more { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-sm); }
-.r-away-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
-.r-away-foot .r-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
-.r-away-done { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.r-progress small { overflow-wrap: anywhere; color: var(--muted); font-size: var(--fs-sm); }
+.r-progress-next span { unicode-bidi: isolate; }
+/* reported stages [lc85]: icon, name, state word (spoken; "failed" is also seen, never colour alone); only the stage in progress has a live dot */
+.r-stages { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.r-stage { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--muted); font-size: var(--fs-sm); }
+.r-stage .r-ico { flex: none; width: 16px; height: 16px; }
+.r-stage-nm { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-stage.is-ok .r-ico { color: var(--ok); }
+.r-stage.is-now { color: var(--fg); font-weight: 650; }
+.r-stage.is-fail { color: var(--attn); }
+.r-stage-word { font-weight: 650; }
+.r-stage-live { flex: none; width: .5rem; height: .5rem; margin: 0 .25rem; border-radius: 50%; background: var(--accent); animation: r-stage-pulse 1.6s ease-in-out infinite; } /* off under the blanket reduced-motion rule */
+@keyframes r-stage-pulse { 50% { opacity: .35; } }
 .r-none { margin: 0; color: var(--muted); }
 .r-updates { margin-left: auto; }
 .r-updates button { min-height: 2.25rem; padding: 0 var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); font-size: var(--fs-md); font-weight: 650; white-space: nowrap; }
 @media (hover: hover) { .r-updates button:hover:not(:disabled) { background: var(--accent-strong); } }
+/* one working agent [lc85]: from a tablet on, the portrait stands left of name, task and footer */
+@media (min-width: 720px) {
+  .r-now-body.is-one .r-card { grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); }
+  .r-now-body.is-one .r-card > .r-av { grid-row: 1 / span 3; align-self: start; }
+  .r-now-body.is-one .r-card .r-task, .r-now-body.is-one .r-card > .r-act { grid-column: 2; }
+}
+.r-updates-slot { display: contents; }
+@media (min-width: 1181px) {
+  /* the team head in one row [lc85]: heading, filters (they may wrap) and the updates pill, whose place is kept so nothing jumps */
+  .r-teamhead { display: grid; grid-template-columns: auto minmax(0, 1fr) 13rem; align-items: center; column-gap: var(--space-4); margin-bottom: var(--space-4); }
+  .r-teamhead > .r-sec { display: contents; }
+  .r-teamhead h2 { grid-area: 1 / 1; margin: 0; font-size: 1.75rem; font-weight: 720; letter-spacing: -.025em; }
+  .r-teamhead .r-filters { grid-area: 1 / 2; margin: 0; }
+  .r-teamhead .r-updates-slot { grid-area: 1 / 3; justify-self: end; }
+}
+@media (min-width: 720px) {
+  .r-filters { flex-wrap: nowrap; overflow-x: auto; min-width: 0; padding-block: var(--space-1); } /* [lc85 e1] one line, sideways if it must; the padding keeps a focus ring whole */
+  .r-filters .r-fchip { flex: none; }
+}
+@media (min-width: 1181px) and (max-width: 1439px) {
+  .r-teamhead .r-filters { grid-area: 2 / 1 / 3 / -1; } /* no room beside the heading and the pill's kept place */
+}
 @media (max-width: 719px) {
-  .r-filters { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * var(--space-4)); padding-inline: var(--space-4); padding-bottom: var(--space-1); } /* one scrollable row */
+  .r-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); } /* [lc85] two rows of three: every filter on screen, nothing scrolls sideways */
   .r-fchip { flex: none; min-height: 2.75rem; }
+  .r-filters .r-fchip { justify-content: center; padding-inline: var(--space-1); }
   .r-updates button { min-height: 2.75rem; }
-  .r-now-grid { grid-template-columns: minmax(0, 1fr); }
+  .r-now-grid { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; } /* one column: equal heights would only pad the short cards [lc85] */
   .r-sec { flex-wrap: wrap; min-height: 2.75rem; align-items: center; } /* the pill (44 px) joins the heading's row; the row is that tall already, so nothing moves when it appears */
 }
 
 /* the owner's asks [lc67 p5 T6]: the lead's question with ITS options (hero, and the phone sheet); same chip colours as "Needs your input" */
 .r-s-ask { --c-bg: var(--attn-strong); --c-fg: var(--on-attn); }
-.r-hero-ask-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-hero-ask-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; unicode-bidi: isolate; }
 .r-hero-ask { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: 0 0 var(--space-3); }
 .r-hero-ask .r-btn { min-height: max(var(--tap), 3rem); max-width: 100%; padding: 0 var(--space-5); border-radius: var(--radius-ctl); font-size: 1.0625rem; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .r-hero-ask-note { margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; }

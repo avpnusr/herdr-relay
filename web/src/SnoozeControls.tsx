@@ -1,7 +1,11 @@
 // Settings > Notifications: the snooze buttons and the quiet-hours row (two server settings every device shares). Texts are text nodes; each row has its own status line. The state sentence
 // comes from the shown value (the server's value once confirmed); a save outcome has its own line.
 import { useEffect, useState } from "preact/hooks";
-import { cancelSnooze, minutesToTime, msUntilSnoozeEnds, quietForm, quietHours, quietProblemText, quietState, quietStatus, setQuietOn, setQuietTime, snooze, snoozeHour, snoozeKind, snoozeMorning, snoozeState, snoozeStatus } from "./snooze.ts";
+import { alertPreview, cancelSnooze, minutesToTime, msUntilSnoozeEnds, quietForm, quietHours, quietProblemText, quietState, quietStatus, setQuietOn, setQuietTime, snooze, snoozeHour, snoozeKind, snoozeMorning, snoozeState, snoozeStatus } from "./snooze.ts";
+import { push } from "./pushstore.ts";
+import { settingsLoaded } from "./sessionorder.ts";
+import { alertDelay } from "./settingsstore.ts";
+import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
 const statusText = (s: { kind: string; text?: string }): string => (s.kind === "saving" ? "Saving…" : s.text ?? "");
@@ -50,6 +54,24 @@ export function QuietHoursControl() {
       <p class="quiet-state" role="status" data-testid="quiet-status">{quietState(q)}</p>
       <p class="quiet-save" data-testid="quiet-save-status" data-kind={st.kind}>{statusText(st)}</p>
       <p class="quiet-note">Applies to all your devices; the time zone is that of the device that saved it. Stored time zone: {q.tz}</p>
+    </div>
+  );
+}
+
+/** The next alert, worked out from the snooze, quiet hours and delay shown above. */
+export function AlertPreview() {
+  const s = useSignal(snooze);
+  const q = useSignal(quietHours);
+  const delay = useSignal(alertDelay);
+  const ui = useSignal(push.ui);
+  const loaded = useSignal(settingsLoaded);
+  const [now] = useNow(15_000);
+  if (!loaded) return <p class="delay-note" role="status">Loading</p>;
+  return (
+    <div class="delay-control" data-testid="alert-preview">
+      {ui !== "on" && <p class="delay-note">Alerts are not on for this device.</p>}
+      <ul class="alert-preview">{alertPreview({ snooze: s, quietHours: q }, delay, now).map((l) => <li key={l}>{l}</li>)}</ul>
+      <p class="delay-note">Nothing is sent while you are looking at that tab, or right after the same alert.</p>
     </div>
   );
 }

@@ -4,7 +4,7 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
-import { FEED_ANSWER_MAX, FEED_MAX_ENTRIES, FEED_WINDOW_MS, isThreadEntry, validPaneModels, type FeedEntry, type PaneModel, type ThreadEntry } from "../shared/teamfeed.ts";
+import { FEED_ANSWER_MAX, FEED_MAX_ENTRIES, FEED_WINDOW_MS, isThreadEntry, validPaneModels, type FeedEntry, type PaneModel, type ThreadEntry, type ThreadPending } from "../shared/teamfeed.ts";
 import { leadPaneOf, paneOfName } from "../shared/teamnames.ts";
 
 export interface FeedFile { pane: string; fileKey: string; entries: ThreadEntry[]; marks?: Record<string, unknown> } // entries oldest first
@@ -23,6 +23,19 @@ const paneNodeOf = (tree: SessionTree | undefined, session: string, pane: string
   if (!Object.hasOwn(panes, pane)) return undefined;
   const p = (panes as Record<string, unknown>)[pane];
   return p !== null && typeof p === "object" ? (p as PaneNode) : undefined;
+};
+
+// agent panes of this session's tree; the pending switch row only belongs to an agent pane
+const agentPanesOf = (tree: SessionTree | undefined, session: string): string[] => {
+  if (tree === undefined || tree === null || typeof tree !== "object" || tree.name !== session) return [];
+  const panes = (tree as { panes?: unknown }).panes;
+  if (panes === null || typeof panes !== "object" || Array.isArray(panes)) return [];
+  const out: string[] = [];
+  for (const pane of Object.keys(panes as Record<string, unknown>)) {
+    const p = (panes as Record<string, unknown>)[pane];
+    if (p !== null && typeof p === "object" && (p as PaneNode).agent !== undefined) out.push(pane);
+  }
+  return out;
 };
 
 // build the FeedEntry literal key by key; optional keys are only added when set
@@ -56,7 +69,7 @@ export function feedVersion(
   return createHash("sha256").update(versionLines.join("\n")).digest("hex").slice(0, 32);
 }
 
-export function mergeFeed(files: FeedFile[], tree: SessionTree | undefined, session: string, now: number): MergedFeed {
+export function mergeFeed(files: FeedFile[], tree: SessionTree | undefined, session: string, now: number, pending?: (pane: string) => ThreadPending | undefined): MergedFeed {
   // 1. a fileKey claimed by 2+ different panes: ALL those files contribute nothing
   const panesByKey = new Map<string, Set<string>>();
   for (const f of files) {
@@ -208,9 +221,21 @@ export function mergeFeed(files: FeedFile[], tree: SessionTree | undefined, sess
 
   // 8-9. lead pane and stable version (input files sorted by pane; entries in output order)
   const leadPane = leadPaneOf(tree, session);
-  const models = validPaneModels(active
-    .filter((f) => paneNodeOf(tree, session, f.pane) !== undefined)
-    .map((f) => ({ pane: f.pane, used: f.marks?.used, home: f.marks?.home })));
+  // [lc90-t15] an agent pane without an active file still shows its pending switch (no used marker)
+  const activePanes = new Set(active.map((f) => f.pane));
+  const missingPending = agentPanesOf(tree, session)
+    .filter((pane) => !activePanes.has(pane))
+    .sort(strCmp)
+    .flatMap((pane) => {
+      const p = pending?.(pane);
+      return p !== undefined ? [{ pane, pending: p }] : [];
+    });
+  const models = validPaneModels([
+    ...active
+      .filter((f) => paneNodeOf(tree, session, f.pane) !== undefined)
+      .map((f) => ({ pane: f.pane, used: f.marks?.used, home: f.marks?.home, pending: pending?.(f.pane) ?? f.marks?.pending })),
+    ...missingPending,
+  ].sort((a, b) => strCmp(a.pane, b.pane)));
   const version = feedVersion(files, tree, session, leadPane, kept, models);
   return { entries: kept, ...(leadPane !== undefined ? { leadPane } : {}), ...(models.length > 0 ? { models } : {}), version };
 }

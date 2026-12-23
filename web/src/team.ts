@@ -1,6 +1,7 @@
 // The team picker's state machine [lc51]: pure functions over a plain state object, no DOM, no signals, nothing stored. The dialog keeps one `PickerState` in memory and
 // clears it when it closes. A preset sets the roles and resets every model; after that the owner changes roles and models independently. `models` holds DEVIATIONS from
 // the catalogue default only (that is also exactly what goes on the wire).
+import { roleLabel } from "./room/rolelabel.ts";
 import { TEAM_MODEL_RE, type TeamResult, type TeamRole } from "../../src/shared/team.ts";
 import { formProblems } from "./lifecycle.ts";
 
@@ -12,14 +13,17 @@ export const PRESETS: Record<Preset, readonly string[]> = {
   full: ["architect", "planner", "explorer", "backend", "frontend", "tests", "reviewer", "secrev", "debugger"],
 };
 const PRESET_ORDER: readonly Preset[] = ["small", "medium", "full"];
+/** The three preset cards [lc90]: `face` = the role whose person stands for the size. */
+export const PRESET_CARDS: readonly { id: Preset; name: string; face: string; use: string }[] = [
+  { id: "small", name: "Small", face: "tests", use: "Build, test and review one change." },
+  { id: "medium", name: "Medium", face: "backend", use: "Adds frontend work and a security review." },
+  { id: "full", name: "Full", face: "architect", use: "Large jobs: design, planning, debugging." },
+];
 
 export interface PickerState { selected: string[]; models: Record<string, string> } // models: key = role or "lead", value = a model id that differs from the default
 
 export const pickerInit = (): PickerState => ({ selected: [], models: {} });
 
-const LABELS: Readonly<Record<string, string>> = { backend: "Main developer", tests: "Tester", senior: "Senior developer", reviewer: "Reviewer", secrev: "Security reviewer", frontend: "Frontend developer" };
-/** The dialog's friendly name of a role key; other keys show themselves. Own-property lookup: `__proto__` and `constructor` are plain keys. */
-export const roleLabel = (key: string): string => (Object.hasOwn(LABELS, key) ? LABELS[key]! : key);
 
 const usable = (key: string, catalog: readonly TeamRole[]): boolean => catalog.some((r) => r.key === key && r.available);
 
@@ -28,6 +32,9 @@ const offered = (p: Preset, catalog: readonly TeamRole[]): string[] => PRESETS[p
 
 /** The preset's roles that the server cannot offer; the dialog says what a preset skipped. */
 export const skippedByPreset = (p: Preset, catalog: readonly TeamRole[]): string[] => PRESETS[p].filter((k) => !usable(k, catalog));
+
+/** How many agents the preset would really start: the lead plus its available roles. */
+export const presetMembers = (p: Preset, catalog: readonly TeamRole[]): number => offered(p, catalog).length + 1;
 
 /** A preset sets the checkboxes and resets every model to its default. */
 export const applyPreset = (p: Preset, catalog: readonly TeamRole[]): PickerState => ({ selected: offered(p, catalog), models: {} });
@@ -62,18 +69,6 @@ export function setModel(s: PickerState, key: string, model: string, defaults: {
   return { ...s, models: model === def ? rest : { ...rest, [key]: model } };
 }
 
-/** The options of a model menu: the default FIRST (and once, also when it is on the list), then the rest; a default off the list is added. */
-export const modelOptions = (def: string | undefined, list: readonly string[]): readonly string[] => (def === undefined ? list : [def, ...list.filter((m) => m !== def)]);
-
-/**
- * What the dialog shows and sends about models. `listed` = the server offered a model list. A container team cannot change models (the server refuses it), so then: no menus, no models
- * on the wire (a choice made before ticking the box stays in the picker, unsent) and one hint; unticked again everything is back.
- */
-export function modelsView(listed: boolean, container: boolean, team: boolean, s: PickerState, catalog: readonly TeamRole[]): { menus: boolean; models: Record<string, string> | undefined; hint: boolean } {
-  const menus = listed && !container;
-  return { menus, models: team && menus ? modelsToSend(s, catalog) : undefined, hint: listed && container };
-}
-
 /** The roles to start: catalogue order, available only (a key the catalogue no longer has is dropped); empty = Solo. */
 export const pickedRoles = (s: PickerState, catalog: readonly TeamRole[]): string[] =>
   catalog.filter((r) => r.available && s.selected.includes(r.key)).map((r) => r.key);
@@ -104,13 +99,14 @@ export function confirmView(roles: readonly string[], models: Readonly<Record<st
   const chosen = (key: string): string => (models !== undefined && Object.hasOwn(models, key) ? models[key]! : catalog.find((r) => r.key === key)?.model ?? "");
   const tally = { opus: 0, sonnet: 0, other: 0 };
   for (const key of roles) tally[modelFamily(chosen(key))] += 1;
+  const counts = ([["Opus", tally.opus], ["Sonnet", tally.sonnet], ["other", tally.other]] as const).filter(([, n]) => n > 0).map(([k, n]) => `${k} x${n}`).join(", ");
   const agents = roles.length + 1;
   const leadModel = models !== undefined && Object.hasOwn(models, "lead") ? models.lead : lead;
   const lines = [...(leadModel === undefined ? [] : [`Lead: ${leadModel}`]), ...roles.map((key) => `${roleLabel(key)}: ${chosen(key)}`)];
-  return { agents, lines, text: `Start ${agents} agents (the lead + ${roles.length} ${roles.length === 1 ? "worker" : "workers"})? Models: Opus x${tally.opus}, Sonnet x${tally.sonnet}, other x${tally.other} (+ the lead). They cost money while they work.` };
+  return { agents, lines, text: `Start ${agents} agents (the lead + ${roles.length} ${roles.length === 1 ? "worker" : "workers"})? Models: ${counts} (+ the lead). They cost money while they work.` };
 }
 
-export const GUIDELINES_LINE = "Ask the lead to read .herdr-team/lead-guidelines.md.";
+export const GUIDELINES_LINE = "Ask the lead to read .herdr-team/lead.md.";
 
 /** The result panel's lines (plain strings, rendered as text nodes). The guidelines line is last and only when workers started (`up` writes the file only then). */
 export function teamResultText(r: TeamResult): { lines: string[] } {

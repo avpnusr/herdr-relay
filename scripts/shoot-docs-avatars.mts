@@ -36,7 +36,7 @@ ${[who("lead"), who("backend"), who("frontend")].map((p) => STATES.map((s) => `<
 // everybody once, in a mix of states, so the picture looks like a team at work
 const MIX = [1, 1, 2, 1, 0, 3, 1, 0, 2, 1, 3, 0, 1, 2, 3];
 const teamBody = `<main class="grid" style="grid-template-columns: repeat(5, 180px)">
-${[...PERSONAS, ...SPARES].map((p, i) => { const s = STATES[MIX[i]]; return `<div>${avatar(p, s.state, s.look, s.extra)}<b>${p.name}</b><small>${p.role || "spare"}</small></div>`; }).join("")}
+${[...PERSONAS.filter((p) => p.role !== "gate"), ...SPARES].map((p, i) => { const s = STATES[MIX[i]]; return `<div>${avatar(p, s.state, s.look, s.extra)}<b>${p.name}</b><small>${p.role || "spare"}</small></div>`; }).join("")}
 </main>`;
 
 const page = (body: string): string => `<!doctype html><html data-palette="light"><head><meta charset="utf-8">

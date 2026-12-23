@@ -9,7 +9,12 @@ import { checkTeamTrust, TEAM_SCRIPT, type TrustFail, type TrustFs } from "./tea
 import { runScript, type Run } from "./teamrun.ts";
 import { TEAM_MIN_MS, TEAM_POST_RUN_MS } from "../shared/team.ts"; // the ONE timing constants module (no lifecycle import: it imports us)
 import { childEnv } from "./herdr/env.ts";
-import { TEAM_ALLOWED_MODELS, TEAM_MAX_ROLES, TEAM_MODEL_RE, validCatalogRoles, type TeamRole } from "../shared/team.ts";
+import { isPaneId, isSessionName } from "./ids.ts";
+import { TEAM_MAX_ROLES, TEAM_MODEL_RE, validCatalogRoles, type TeamRole } from "../shared/team.ts";
+import { startable, type ModelList } from "../shared/models.ts";
+import type { ModelProbeReply } from "./modelprobe.ts";
+
+export const TEAM_MODEL_LIST_MAX_AGE_MS = 5 * 60_000;
 
 export interface CatalogRole extends TeamRole { persona: string; thinking: string; tab: string }
 
@@ -64,9 +69,16 @@ export function parseRolesJson(stdout: string): { roles: CatalogRole[]; lead?: s
   return leadOut === undefined ? { roles: out } : { roles: out, lead: leadOut };
 }
 
-/** The child environment: the childEnv allowlist plus PATH (the config's) and HERDR_BIN. */
-export function teamEnv(env: NodeJS.ProcessEnv, cfg: Pick<Config, "sessionPath" | "herdrBin">): NodeJS.ProcessEnv {
-  return { ...childEnv(env), PATH: cfg.sessionPath, HERDR_BIN: cfg.herdrBin };
+/** The child environment: the childEnv allowlist plus PATH (the config's) and HERDR_BIN.
+ *  [lc90-t13] Only the host `up` child gets exactly HERDR_SESSION and HERDR_PANE_ID (the
+ *  lead's root pane); catalogue runs get no HERDR_* at all. */
+export function teamEnv(env: NodeJS.ProcessEnv, cfg: Pick<Config, "sessionPath" | "herdrBin">, up?: { session: string; pane: string }): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...childEnv(env), PATH: cfg.sessionPath, HERDR_BIN: cfg.herdrBin };
+  if (up !== undefined && isSessionName(up.session) && isPaneId(up.pane)) {
+    out.HERDR_SESSION = up.session;
+    out.HERDR_PANE_ID = up.pane;
+  }
+  return out;
 }
 
 /** [secrev m4] the take TOKEN: refund removes exactly THIS entry (by identity) once
@@ -85,6 +97,9 @@ export interface TeamService {
   leadModel(): Promise<string | undefined>;
   prepare(roles: readonly string[], models?: Record<string, string>):
     Promise<{ ok: true; roles: string[]; models?: Record<string, string>; lead?: string } | { ok: false; why: "off" | "roles" | "model" }>; // [lc51 t4b] lead resolved HERE once
+  /** [lc90-t2] a solo start's model check, the team gate's own: startable in a list at most 5 min
+   *  old. Absent or false = refuse. */
+  modelListed?(model: string): Promise<boolean>;
   /** [secrev m4] the start budget: 3 per hour per login AND 6 per hour overall; nothing
    *  consumed on a refusal. Returns a TOKEN on success, undefined when refused. */
   take(fp: string): TakeToken | undefined;
@@ -95,7 +110,7 @@ export interface TeamService {
    *  [lc40] T5] `runner`: a CONTAINER session's exec runner - with it the prep (catalogue,
    *  persona trust, the late marker, the deadline arithmetic) runs the same and the run
    *  itself is the runner's; the host `up` spawn is never made. */
-  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number; models?: Record<string, string>; runner?: (o: { roles: readonly string[]; deadlineMs: number; models?: Record<string, string> }) => Promise<Run | undefined> }): Promise<Run | { late: true } | undefined>;
+  start(o: { name: string; dir: string; roles: readonly string[]; endsAt: number; models?: Record<string, string>; leadPane?: string; runner?: (o: { roles: readonly string[]; deadlineMs: number; models?: Record<string, string> }) => Promise<Run | undefined> }): Promise<Run | { late: true } | undefined>;
 }
 
 // a PATH lookup without exec: pi and jq must be findable, else the catalogue is null
@@ -123,6 +138,8 @@ export function createTeamService(d: {
    *  depth - a HOST run on an overlapping dir answers undefined, like the lifecycle's
    *  own refusal). */
   overlaps?: (dir: string) => boolean;
+  /** [lc90-t2] the server-wide model probe (one createModelProbe); absent = no list. */
+  models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> };
 }): TeamService {
   const now = d.now ?? Date.now;
   const env = d.env ?? process.env;
@@ -147,11 +164,11 @@ export function createTeamService(d: {
       ...(d.fs !== undefined ? { fs: d.fs } : {}),
     });
 
-  const run = (args: readonly string[], deadlineMs: number, keepStdout?: number): Run | undefined =>
+  const run = (args: readonly string[], deadlineMs: number, keepStdout?: number, up?: { session: string; pane: string }): Run | undefined =>
     script === undefined ? undefined : runScript({
       script,
       args,
-      env: teamEnv(env, d.cfg),
+      env: teamEnv(env, d.cfg, up),
       deadlineMs,
       ...(keepStdout !== undefined ? { keepStdout } : {}),
       ...(d.spawn !== undefined ? { spawn: d.spawn } : {}),
@@ -238,6 +255,15 @@ export function createTeamService(d: {
     };
   })();
 
+  /** [lc90-t2] the list a chosen model is checked against: at most 5 min old; undefined = none usable */
+  const freshList = async (): Promise<ModelList | undefined> => {
+    try {
+      const r = await d.models?.get(false, TEAM_MODEL_LIST_MAX_AGE_MS);
+      if (r?.state === "ok" && now() - r.at <= TEAM_MODEL_LIST_MAX_AGE_MS) return r.list;
+    } catch { /* no list */ }
+    return undefined;
+  };
+
   return {
     enabled: () => script !== undefined,
     catalog,
@@ -257,15 +283,26 @@ export function createTeamService(d: {
       }
       if (picked.length === 0) return { ok: false, why: "roles" };
       // [lc51] the model contract BEFORE the persona trust: an unknown model never starts a
-      // trust walk. value ∈ TEAM_ALLOWED_MODELS or equals that role's (or the lead's) own
-      // catalogue default; the returned models keep only the deviations. Shape re-checked
-      // here: prepare is a trust boundary, the ws parse (validTeamModels) is not the only caller.
+      // [lc90-t2] value equals that role's (or the lead's) own catalogue default, or is
+      // startable in the probed list (at most 5 min old, else the probe is asked again);
+      // no list (or only an old one after a failed probe) = only the defaults pass.
+      // Shape re-checked here: prepare is a trust boundary, the ws parse is not the only caller.
       let outModels: Record<string, string> | undefined;
       if (models !== undefined) {
         const leadDefault = cached?.lead;
+        let list: ModelList | undefined;
+        let asked = false;
         for (const [k, v] of Object.entries(models)) {
           const def = k === "lead" ? leadDefault : byKey.get(k)?.model;
-          const allowed = typeof v === "string" && TEAM_MODEL_RE.test(v) && (v === def || TEAM_ALLOWED_MODELS.includes(v));
+          const shaped = typeof v === "string" && TEAM_MODEL_RE.test(v);
+          let allowed = shaped && v === def;
+          if (!allowed && shaped) {
+            if (!asked) {
+              asked = true;
+              list = await freshList(); // no list: only the defaults pass
+            }
+            allowed = list !== undefined && startable(list, v);
+          }
           if (!allowed || (k !== "lead" && !picked.includes(k))) return { ok: false, why: "model" };
           if (v !== def) (outModels = outModels ?? {})[k] = v;
         }
@@ -282,6 +319,10 @@ export function createTeamService(d: {
       const lead = models?.lead ?? cached?.lead;
       if (lead !== undefined) out.lead = lead;
       return out;
+    },
+    async modelListed(model) {
+      const list = await freshList();
+      return list !== undefined && startable(list, model);
     },
     take: (fp: string) => perLoginBudget.takeLogin(fp),
     refund: (token: TakeToken) => perLoginBudget.refundLogin(token),
@@ -322,7 +363,7 @@ export function createTeamService(d: {
         if (o.runner !== undefined) {
           return o.runner({ roles: o.roles, deadlineMs, models: o.models });
         }
-        return run(["up", "--session", o.name, "--dir", o.dir, "--roles", o.roles.join(","), ...overrides], deadlineMs);
+        return run(["up", "--session", o.name, "--dir", o.dir, "--roles", o.roles.join(","), ...overrides], deadlineMs, undefined, o.leadPane !== undefined ? { session: o.name, pane: o.leadPane } : undefined);
       };
       return make();
     },

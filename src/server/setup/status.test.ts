@@ -68,7 +68,7 @@ test("stale vs ok vs missing artifact vs staged", async () => {
   assert.ok(r2.warnings.some((w) => w.includes("missing artifact")), "the missing marker is reported");
   // an adopted (null) fingerprint: reinstall once
   const quotaSources: Record<string, FakeEntry> = Object.fromEntries([
-    "src/shared/quotaguard.ts", "src/shared/usage.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts", "deploy/budget-guard/budget-guard.ts",
+    "src/shared/quotaguard.ts", "src/shared/usage.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts", "deploy/budget-guard/budget-guard.ts", "src/shared/modellink.ts", "deploy/model-switch/model-switch.ts",
   ].map((rel) => [`/home/u/dev/herdr-webui/${rel}`, { kind: "file", mode: 0o644, uid: 1000, content: "src" }]));
   const { ctx: c3 } = mkCtx({ entries: {
     "/home/u/.config/herdr-webui/install.json": installJson({ quota: { installedAt: "2026-12-11T19:00:00Z", fingerprint: { sources: null } } }),

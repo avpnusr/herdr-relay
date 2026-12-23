@@ -1,0 +1,31 @@
+/* [lc90-t8] model picker and model button. The picker has no scroll area of its own: the dialog scrolls. */
+.dialog form[hidden] { display: none; } /* base.css gives every form `display: flex`, which would beat `hidden` */
+.mp { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.mp-hint { margin: 0; font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.mp-title { margin: 0; font-size: var(--fs-md); overflow-wrap: anywhere; unicode-bidi: isolate; }
+.mp .mp-search { width: 100%; min-height: var(--tap); margin: 0; font-size: max(16px, var(--fs-md)); } /* 16px keeps iOS from zooming */
+.mp-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); }
+.mp-status button, .mp-back, .mp-more { align-self: flex-start; min-height: var(--tap); margin: 0; }
+.mp-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--space-2); }
+.mp-rows { display: flex; flex-direction: column; gap: var(--space-2); }
+.mp-tile, .mp-row, .mp-button { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); min-width: 0; min-height: var(--tap); margin: 0; padding: var(--space-1) var(--space-3); text-align: left; white-space: normal; --mark-size: 1.25rem; }
+.mp-tile[aria-selected="true"], .mp-row[aria-selected="true"], .mp-tile[aria-selected="true"]:hover, .mp-row[aria-selected="true"]:hover { /* :hover too, or the generic hover drops the tint */
+  border-color: var(--accent); background: var(--accent-bg); }
+.mp-row[aria-disabled="true"] { border-style: dashed; color: var(--muted); cursor: default; }
+.mp-check { flex: none; visibility: hidden; color: var(--accent); font-weight: 700; }
+[aria-selected="true"] > .mp-check { visibility: visible; }
+.mp-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.mp-name { font-weight: 600; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.mp-id, .mp-facts, .mp-count, .mp-note { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+.mp-id { font-family: var(--font-mono); unicode-bidi: isolate; }
+.mp-note { color: var(--fg); }
+.mp-tag { flex: none; padding: 0 var(--space-1); font-size: var(--fs-xs); color: var(--muted); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.team-row .mp-button { flex: 0 1 18rem; max-width: 100%; } /* drops under the name when the row is narrow */
+.mp-field { display: flex; flex-direction: column; gap: var(--space-1); }
+.mp-field-label { font-size: var(--fs-sm); color: var(--muted); }
+.mp-all { align-self: flex-start; min-height: var(--tap); margin: 0; }
+@media (max-width: 719px) {
+  .mp-tiles { grid-template-columns: 1fr; }
+  .mp-tile, .mp-row, .mp-button, .mp-back, .mp-more, .mp-all, .mp-status button, .mp .mp-search { min-height: 2.75rem; }
+  .team-row .mp-button { flex: 1 1 100%; }
+}

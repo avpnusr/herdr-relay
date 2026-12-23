@@ -35,7 +35,7 @@ export const fakeDiag = (): Diag => ({
   memTotalB: 4096,
 });
 
-import type { Hub, PromptGate, TabGate } from "./hub.ts";
+import type { Hub, ModelGate, PromptGate, TabGate } from "./hub.ts";
 import { createSettingsStore, type SettingsStore } from "./settingsstore.ts";
 import { createUsageService, type UsageService } from "./usage.ts"; // SPIKE usage meters
 import { writePrivateFile } from "./privatefile.ts";
@@ -48,6 +48,8 @@ import type { ActivityStore } from "./activitystore.ts";
 import { createPushService, type PushService } from "./pushservice.ts";
 import { createViewRegistry, type ViewRegistry } from "./views.ts";
 import type { TeamService } from "./team.ts";
+import type { ModelProbeReply } from "./modelprobe.ts";
+import type { ModelLinkService } from "./modellink.ts";
 import { createBudget } from "./notify.ts";
 import type { PushSender, SendOptions, SendOutcome, PushTarget } from "./pushsender.ts";
 import type { Lifecycle, SessionProgress } from "./lifecycle.ts";
@@ -94,6 +96,8 @@ export interface FakeHub {
   agentSessionPath?: string; // what hub.agentSessionPath reports; undefined = no session file for the pane
   agentSessionPaths?: Record<string, string>; // [lc64 F3c] per-pane paths; undefined = use agentSessionPath
   agentSessionPathCalls: Array<[string, string, string]>; // every agentSessionPath(name, pane, instance) call, in order
+  modelGateCalls: Array<[string, string, string, string]>; // [lc90-t5b] every modelGate(session, pane, instance, gen) call
+  modelGateResult?: ModelGate; // default { ok: true }
   historyCalls: Array<{ name: string; pane: string; instance: string; opts: { ansi?: boolean } | undefined }>; // scroll spike: what the handler asked for
   /** reply-box T4: every promptGate/prompt call, args included (the text too, so tests can assert what arrived) */
   calls: { gate: Array<[string, string, string, string]>; prompt: Array<{ name: string; pane: string; instance: string; gen: string; text: string }> };
@@ -120,6 +124,7 @@ export function fakeHub(): FakeHub {
     trees: { "webui-test-1": TREE },
     historyCalls: [],
     agentSessionPathCalls: [],
+    modelGateCalls: [],
     calls: { gate: [], prompt: [] },
     tabCalls: { gate: [], rename: [] },
     fireList() {
@@ -181,6 +186,10 @@ export function fakeHub(): FakeHub {
         if (f.agentSessionPaths !== undefined && Object.hasOwn(f.agentSessionPaths, pane)) return f.agentSessionPaths[pane];
         return f.agentSessionPath;
       },
+      modelGate: (name: string, pane: string, instance: string, gen: string) => {
+        f.modelGateCalls.push([name, pane, instance, gen]);
+        return f.modelGateResult ?? { ok: true };
+      },
       close: () => {},
     } as unknown as Hub,
   };
@@ -235,6 +244,7 @@ export function fakeStreams(getHub: () => Hub): FakeStreams {
 
 export interface FakeLifecycle {
   calls: Array<[string, ...unknown[]]>;
+  newModels: Array<{ name: string; model: string }>; // [lc90-t2] solo model values that reached newSession
   newScript: SessionProgress[]; // progress steps the fake emits for new/start
   err?: Error; // when set, every op rejects with it AFTER the hold
   hold?: Promise<void>; // when set, every op waits for it first
@@ -246,7 +256,7 @@ export interface FakeLifecycle {
 
 export function fakeLifecycle(now?: () => number): FakeLifecycle {
   const cancelCalls: number[] = [];
-  const f: FakeLifecycle = { calls: [], newScript: [], lifecycle: null as unknown as Lifecycle, cancelTeams: async () => { cancelCalls.push(1); }, cancelCalls: () => cancelCalls.length };
+  const f: FakeLifecycle = { calls: [], newScript: [], newModels: [], lifecycle: null as unknown as Lifecycle, cancelTeams: async () => { cancelCalls.push(1); }, cancelCalls: () => cancelCalls.length };
   let stopInFlight = false;
   let newInFlight = false;
   let lastStopAt = -Infinity; // mimics the real global cooldown for stop (answers limit)
@@ -257,6 +267,7 @@ export function fakeLifecycle(now?: () => number): FakeLifecycle {
       newInFlight = true;
       try {
         f.calls.push(["new", req.name, req.cwd, fp, ...("team" in req && req.team !== undefined ? [req.team] : [])]);
+        if (req.model !== undefined) f.newModels.push({ name: req.name, model: req.model });
         await f.hold;
         for (const p of f.newScript) onProgress(p);
         if (f.err) throw f.err;
@@ -309,7 +320,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
+export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -371,6 +382,16 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
   const uploads = over.uploads ?? uploadStoreFor(dir, () => clock.t);
   // the team service: a disabled fake unless a test injects one
   const team: TeamService = over.team ?? { enabled: () => false, catalog: async () => null, leadModel: async () => undefined, prepare: async () => ({ ok: false as const, why: "off" as const }), take: () => undefined, refund: () => {}, start: async () => undefined };
+  // [lc90-t2] the model probe: always a fake here; NO test runs the real pi or systemd-run
+  const models = over.models ?? { get: async (): Promise<ModelProbeReply> => ({ state: "failed", at: clock.t }) };
+  // [lc90-t5b] the model-switch link: a fake here; NO test opens a real agent socket unless it injects one
+  const modelLink: ModelLinkService = over.modelLink ?? {
+    get: async () => ({ ok: false as const, code: "not_loaded" as const }),
+    set: async (input, cb) => { cb.onEvent({ kind: "failed", id: input.id, code: "not_loaded" }); },
+    cancel: async () => "not_loaded",
+    pendingOf: () => undefined,
+    close: () => {},
+  };
   const push = over.push ?? createPushService({
     store: pushStore,
     sender: fakePushSender,
@@ -382,7 +403,7 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
     hub: hubF.hub, streams: streamsF.mgr, lifecycle: lifecycleF.lifecycle, audit, settings, usage, authDir,
     allowedHosts: [HOST], allowedOrigins: [ORIGIN], staticDir,
     cookieSecure: over.cookieSecure, limits: over.limits, now: () => clock.t,
-    push, views, team, ideas, backgrounds, activity, uploads,
+    push, views, team, models, modelLink, ideas, backgrounds, activity, uploads,
     ...(over.containers !== undefined ? { containers: over.containers } : {}), // [T17] the pass-through
     ...(over.conversation !== undefined ? { conversation: over.conversation } : {}), // [lc44] the pane.conversation pass-through
     ...(over.diag !== undefined ? { diag: over.diag } : {}), // [lc49] the diag.get pass-through
@@ -406,7 +427,7 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
   return {
     dir, authDir, token, staticDir, hubF, streamsF, lifecycleF, clock, auditLines, settings, usage,
     server: server as Server & { closeWebSockets(): void }, port,
-    pushF, views, push, ideas, backgrounds, activity, record, uploads,
+    pushF, views, push, ideas, backgrounds, activity, record, uploads, modelLink,
     uploadsInFlight: () => server.uploadsInFlight(),
   };
 }

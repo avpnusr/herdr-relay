@@ -11,7 +11,7 @@ const dismiss = read("../useDismiss.ts");
 const latest = read("../useLatest.ts");
 
 test("Roster: ONE zone holds the heading with the pill, the chips and the grid: a pointer going from the grid to the pill never leaves it", () => {
-  assert.match(roster, /<div class="r-zone" ref=\{zone\}>[\s\S]*<div class="r-sec">[\s\S]*room-updates[\s\S]*<FilterChips [^>]*\/>\s*<div class="r-team">[\s\S]*<\/div>\s*<\/div>\s*<\/>/);
+  assert.match(roster, /<div class="r-zone" ref=\{zone\}>[\s\S]*<div class="r-sec">[\s\S]*room-updates[\s\S]*<FilterChips [^>]*\/>\s*<\/div>\s*<div class="r-team">[\s\S]*<\/div>\s*<\/div>\s*<\/>/);
   assert.match(roster, /useStableLayout\(\{ cards, filter, scope: session, hold, zoneRef: zone \}\)/);
   assert.doesNotMatch(roster, /ref=\{grid\}/);
 });

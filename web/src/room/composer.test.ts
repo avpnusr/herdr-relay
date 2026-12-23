@@ -67,3 +67,7 @@ test("source: the hero mounts the composer only for a reply item whose owner is 
 test("the Classic dialog is not imported by the room", () => {
   for (const s of [comp, toast, card, page]) assert.doesNotMatch(s, /ReplyDialog/);
 });
+test("[lc90-t9] source: a confirmed model change shows in the same toast", () => {
+  assert.match(toast, /useSignal\(modelApplied\)/);
+  assert.match(toast, /appliedToast\(applied, /); // [t14] the sentence, or none beside an open drawer that says it
+});

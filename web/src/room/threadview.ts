@@ -8,7 +8,7 @@ import type { FeedState } from "../feedstore.ts";
 import { personasOf } from "./roomview.ts";
 
 export type ThreadItem =
-  | { kind: "bubble"; who: "you" | "assistant"; at: number; text: string; truncated: boolean }
+  | { kind: "bubble"; who: "you" | "assistant"; at: number; text: string; truncated: boolean; error?: true }
   | { kind: "tools"; at: number; count: number; summary: string; items: { name: string; gist?: string }[] }
   | { kind: "msg"; dir: "in" | "out"; at: number; id: string; name: string; text: string; truncated: boolean; persona?: string; pane?: string; unconfirmed: boolean; unchecked?: true };
 
@@ -45,7 +45,7 @@ export function threadItems(entries: readonly ThreadEntry[], feed: FeedState | u
         ...(incoming && f === undefined && (ok || feed?.status === "none") ? { unchecked: true as const } : {}),
       });
     } else {
-      out.push({ kind: "bubble", who: x.k, at: x.at, text: x.text, truncated: x.truncated === true });
+      out.push({ kind: "bubble", who: x.k, at: x.at, text: x.text, truncated: x.truncated === true, ...(x.k === "assistant" && x.error === true ? { error: true as const } : {}) });
     }
   }
   return out;

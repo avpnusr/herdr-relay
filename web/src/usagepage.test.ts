@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Meter, MeterState } from "./meters.ts";
-import { NO_DATA, stateWord, usageCards } from "./usagepage.ts";
+import { NO_DATA, stateWord, summaryStats, usageCards, usedView } from "./usagepage.ts";
 import { levelOf } from "./usageformat.ts";
 import { cssFile } from "./csssource.ts";
 
@@ -20,6 +20,57 @@ test("usageCards: one card per meter in the given order, an ok meter has a row p
   assert.equal(cards[0]!.stateWord, undefined);
   assert.equal(cards[0]!.noData, false);
   assert.equal(cards[0]!.title, "Claude");
+});
+
+test("usedView [lc85 d1]: one convention, % used; a bare '% left' is dropped, an amount stays as a second line, a reset window says Reset", () => {
+  const row = (text: string, percent = 20) => ({ label: "w", percent, level: levelOf(percent), text });
+  assert.deepEqual(usedView(row("20% used")), { head: "20% used" });
+  assert.deepEqual(usedView(row("80% left")), { head: "20% used" });
+  assert.deepEqual(usedView(row("20% used, 80% left")), { head: "20% used" });
+  assert.deepEqual(usedView(row("$8.00 of $10 left")), { head: "20% used", amount: "$8.00 of $10 left" });
+  assert.deepEqual(usedView(row("2.00 / 10.00 USD (stale)")), { head: "20% used", amount: "2.00 / 10.00 USD (stale)" });
+  assert.deepEqual(usedView(row("Reset", 0)), { head: "Reset" });
+});
+
+test("cards [lc85 d1]: the raw readings and whether a bar has a tick are kept for the card's details", () => {
+  const [a, b] = usageCards([meter("claude", "ok", [{ ...win("5h", 42), raw: "0.42" }, win("7d", 1)]), meter("ollama", "ok", [win("x", 1)])], NOW);
+  assert.deepEqual(a!.raws, ["5h window: 0.42"]);
+  assert.deepEqual(b!.raws, []);
+});
+
+test("summaryStats [lc85 d1]: today, this month, limits; unknown is a dash with the reason, incomplete is said", () => {
+  const day = { totalUsd: 3.5, otherUsd: 0, rows: [], partial: true };
+  const month = { month: "2026-12", reading: false, partial: false, rows: [
+    { session: "shop", spent: 10, limit: 20, state: "paused" as const }, { session: "docs", spent: 2.25, state: "ok" as const },
+  ] };
+  const saved = { sessions: { shop: { limit: 20 }, docs: { limit: 5.5 } } };
+  const [t, m, l] = summaryStats(day, month, saved, false, false);
+  assert.deepEqual([t!.id, t!.label, t!.value, t!.note], ["today", "Estimated today", "$3.50", "Since midnight · incomplete"]);
+  assert.deepEqual([m!.id, m!.label, m!.value, m!.note], ["month", "This month, estimated", "$12.25", "Since the 1st, sessions the budget guard counts"]);
+  assert.deepEqual([l!.id, l!.label, l!.value, l!.note], ["limits", "Monthly limits", "$25.50", "Sum of 2 session limits · 1 paused"]);
+});
+
+test("summaryStats [lc85 d1]: no answer yet is Loading, no answer at all says so, an empty incomplete month is not $0, no limit is said", () => {
+  const empty = { sessions: {} };
+  const load = summaryStats(undefined, undefined, empty, false, false);
+  assert.deepEqual(load.map((s) => [s.value, s.note]), [["—", "Loading"], ["—", "Loading"], ["No limit set", "Set one under Monthly limits below"]]);
+  const dead = summaryStats(undefined, undefined, empty, true, true);
+  assert.deepEqual([dead[0]!.note, dead[1]!.note], ["No answer from the server", "No answer from the server"]);
+  const [, broken] = summaryStats(undefined, { month: "2026-12", reading: false, partial: true, rows: [] }, empty, false, false);
+  assert.deepEqual([broken!.value, broken!.note], ["—", "Not available"]);
+  const [, reading] = summaryStats(undefined, { month: "2026-12", reading: true, partial: false, rows: [{ session: "a", spent: 1, state: "ok" }] }, empty, false, false);
+  assert.match(reading!.note, /incomplete/);
+  const [, zero] = summaryStats(undefined, { month: "2026-12", reading: true, partial: false, rows: [{ session: "a", spent: 0, state: "ok" }] }, empty, false, false);
+  assert.deepEqual([zero!.value, zero!.note], ["—", "Not available"], "still reading and nothing spent yet is unknown, not $0.00");
+  const [, partialZero] = summaryStats(undefined, { month: "2026-12", reading: false, partial: true, rows: [{ session: "a", spent: 0, state: "ok" }] }, empty, false, false);
+  assert.equal(partialZero!.value, "—");
+  const [, trueZero] = summaryStats(undefined, { month: "2026-12", reading: false, partial: false, rows: [] }, empty, false, false);
+  assert.equal(trueZero!.value, "$0.00");
+  const [, , unread] = summaryStats(undefined, undefined, undefined, false, false);
+  assert.deepEqual([unread!.value, unread!.note], ["—", "Loading"], "settings not read yet");
+  assert.match(code("UsagePage.tsx"), /useSignal\(settingsLoaded\)/);
+  const [, , one] = summaryStats(undefined, undefined, { sessions: { a: { limit: 3 } } }, false, false);
+  assert.deepEqual([one!.value, one!.note], ["$3.00", "Sum of 1 session limit"]);
 });
 
 test("state words: stale, unconfigured, unauthorized, rate limited, unavailable each say it in words; ok says nothing", () => {
@@ -68,14 +119,19 @@ test("UsageBar.tsx holds the bar helper (moved out of Settings); the page import
   const bar = code("UsageBar.tsx");
   assert.match(bar, /export function UsageBar\(\{ row \}: \{ row: Row \}\)/);
   assert.match(bar, /<progress class=\{`usage-progress level-\$\{row\.level\}`\}/);
+  assert.match(bar, /usedView\(row\)/);
+  assert.doesNotMatch(bar, /row\.raw/, "raw numbers live in the page's details [lc85 d1]");
   assert.match(code("UsagePage.tsx"), /import \{ UsageBar \} from "\.\/UsageBar\.tsx"/);
   assert.doesNotMatch(code("SettingsPanel.tsx"), /UsageBar/);
 });
 
-test("UsagePage.tsx: the three blocks in order, existing controls reused, marks next to NAMES as text, no style / innerHTML, no drawer toggle of its own", () => {
+test("UsagePage.tsx: the summary and the three blocks in order, existing controls reused, marks next to NAMES as text, no style / innerHTML, no drawer toggle of its own", () => {
   const src = code("UsagePage.tsx");
   const i = (s: string): number => { const n = src.indexOf(s); assert.ok(n >= 0, s); return n; };
-  assert.ok(i(">Right now<") < i(">Today by session<") && i(">Today by session<") < i(">Monthly limits<"));
+  assert.ok(i('data-testid="usage-summary"') < i(">Provider health<") && i(">Provider health<") < i(">Today by session<") && i(">Today by session<") < i(">Monthly limits<"));
+  assert.match(src, /<details class="usage-details">/);
+  assert.match(src, /not a bill/);
+  assert.doesNotMatch(src, /startDay|startBudgets/, "the summary reads the loops the two controls below already run: no poll of its own");
   assert.ok(i("<TodayUsageControl />") < i("<BudgetLimitsControl />"));
   assert.match(src, /<ProviderMark provider=\{c\.id\} \/>/);
   assert.match(src, /<h4 class="usage-card-title" dir="auto">\{c\.title\}<\/h4>/);
@@ -108,7 +164,8 @@ test("pages.css: the usage block is above the backgrounds block, tokens only, re
   for (const s of sels) assert.match(s, /^\.usage-/, s);
   assert.match(block, /@media \(max-width: 719px\)/);
   assert.match(block.slice(block.indexOf("@media")), /min-height:\s*2\.75rem/);
-  assert.match(block.slice(block.indexOf("@media")), /\.usage-cards\s*{\s*grid-template-columns:\s*1fr;/, "one column on a phone");
+  assert.match(block, /\.usage-cards\s*{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/, "one provider per row, so no card sits alone or stretched [lc85 d1]");
+  assert.match(block, /\.usage-summary\s*{/);
   assert.match(block, /\.usage-page\s*{[^}]*overflow-y:\s*auto/);
   assert.match(block, /\.usage-card-title\s*{[^}]*overflow-wrap:\s*anywhere/);
   assert.doesNotMatch(block, /safe-area-inset|56px/, "the bar and the notch are .work's padding on a phone (chrome.css)");

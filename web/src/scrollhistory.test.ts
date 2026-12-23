@@ -117,7 +117,7 @@ test("the live window is untouched: PaneTerminal registers no wheel, touch or sc
 test("the live window is untouched: no gesture, selection or pointer rule on the live area, only the overlay carries them; the overlay has no gesture exit", () => {
   const css = cssSource().replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/(?:^|\n)([^{}\n@][^{}]*){([^}]*)}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
-  for (const r of rules.filter((x) => /touch-action|overscroll-behavior/.test(x.body))) assert.ok(/(?:^|[ ,])\.scroll-|^\.sidebar-handle|handle/.test(r.sel) || r.sel.includes("scroll-"), `touch-action/overscroll outside the overlay: ${r.sel}`);
+  for (const r of rules.filter((x) => /touch-action|overscroll-behavior/.test(x.body))) assert.ok(/(?:^|[ ,])\.scroll-|^\.sidebar-handle|handle/.test(r.sel) || r.sel.includes("scroll-") || r.sel === ".owner-stage canvas", `touch-action/overscroll outside the overlay: ${r.sel}`);
   const area = rules.find((r) => r.sel === ".term-area");
   assert.ok(area !== undefined);
   assert.doesNotMatch(area.body, /touch-action|overscroll|user-select|pointer-events|overflow|cursor/);

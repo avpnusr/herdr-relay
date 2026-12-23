@@ -40,6 +40,8 @@ export const feature: Feature = {
     const qg = await ctx.fs.lstat(join(ext, "quota-guard", MARKER)).then(() => true, () => false);
     const ue = await ctx.fs.lstat(join(ext, "usage-export", MARKER)).then(() => true, () => false);
     const bg = await ctx.fs.lstat(join(ext, "budget-guard", MARKER)).then(() => true, () => false); // [lc55] the third stage: an install that predates it is re-run
+    // [lc90-t4] the model-switch marker is NOT required: update never re-runs a feature with a missing marker
+    // (update.ts M1a), so an older install must stay "present" and read as stale through the changed SOURCES
     return { present: qg && ue && bg, markerOk: qg && ue && bg };
   },
   // [secrev review 3, M1b] the update's artifact re-run: only the installer, no answers

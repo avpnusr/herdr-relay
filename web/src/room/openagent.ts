@@ -3,14 +3,14 @@
 // A request nobody took within PENDING_MS is dropped: a navigation that never finished must not open a drawer later.
 import { roomHref } from "../route.ts";
 
-export interface OpenAgentRequest { session: string; pane: string; at: number }
+export interface OpenAgentRequest { session: string; pane: string; at: number; /** the row of a bookmarked message [lc89] */ key?: string }
 export const PENDING_MS = 10_000;
 
 let pending: OpenAgentRequest | undefined;
 const subs = new Set<(r: OpenAgentRequest) => void>();
 
-export function openAgent(session: string, pane: string, now: number = Date.now()): void {
-  const r = { session, pane, at: now };
+export function openAgent(session: string, pane: string, now: number = Date.now(), key?: string): void {
+  const r = { session, pane, at: now, ...(key !== undefined ? { key } : {}) };
   pending = r;
   for (const cb of [...subs]) { try { cb(r); } catch { /* one broken subscriber must not stop the others */ } }
 }

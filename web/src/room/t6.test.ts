@@ -32,11 +32,6 @@ test("a session row opens the session HOME (sessionHref = `#/s/<s>`), which reso
   assert.match(read("../sidebarview.ts"), /terminalsHref\(/);
 });
 
-test("the room's header link is just Terminals: id room-open-terminals, href terminalsHref (the preference toggle is gone)", () => {
-  assert.match(read("./RoomPage.tsx"), /<a class="r-sw" data-testid="room-open-terminals" href=\{terminalsHref\(session\)\}><Icon name="terminal" \/>Terminals<\/a>/);
-  assert.doesNotMatch(read("./RoomPage.tsx"), /room-switch-classic/);
-});
-
 test("PWA: the manifest colours are the light page ground; the icons keep their glyph on the new dark ground #0f1218", () => {
   const m = JSON.parse(readFileSync(web("public/manifest.webmanifest"), "utf8"));
   assert.equal(m.background_color, "#fffcfa");

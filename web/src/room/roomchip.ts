@@ -5,8 +5,7 @@ import { waitingOn, type Card } from "./roomview.ts";
 export function chipText(c: Card): string {
   switch (c.state) {
     case "working": return "Working";
-    case "blocked": return "Needs you";
-    case "input": return "Needs input";
+    case "blocked": case "input": return "Needs you"; // one word for both; the status line says which [lc85]
     case "idle": return "Idle";
     case "done": return "Finished";
     case "waiting": { const on = waitingOn(c); return on === undefined ? "Waiting" : `Waiting for ${roleLabel(on)}`; }

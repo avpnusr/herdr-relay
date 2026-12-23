@@ -417,3 +417,64 @@ test("m5: a subscription ends when the session stops (the hub list drives the re
   await sleep(80);
   assert.equal(own.pending(), 0, "the poll ended with the session");
 });
+
+// --- [lc85-e3] wire fields title, priority, task, archived -----------------------------------------------
+test("lc85-e3 ws: add and set carry title/priority/task/archived; clears; old calls unchanged; bad refused", async () => {
+  const f = await start();
+  const c = await wsOpen(f);
+  c.send({ t: "ideas.sub", session: "webui-test-1" });
+  await c.waitFor((x) => x.t === "ideas");
+  const latest = (): Array<{ id: string; text: string; status: string; title?: string; priority?: string; task?: string; archived?: boolean; note?: string }> =>
+    (ideasOf(c, "webui-test-1").at(-1) as { items: Array<{ id: string; text: string; status: string; title?: string; priority?: string; task?: string; archived?: boolean; note?: string }> }).items;
+  const step = async (msg: unknown): Promise<void> => {
+    const n = ideasOf(c, "webui-test-1").length;
+    nextSec(f);
+    c.send(msg);
+    await c.waitFor((x) => ideasOf(c, "webui-test-1").length >= n + 1);
+    await sleep(40);
+    assert.equal(ideasOf(c, "webui-test-1").length, n + 1, `one push: ${JSON.stringify(msg)}`);
+  };
+  c.send({ t: "ideas.add", session: "webui-test-1", kind: "task", text: "Ship presets", title: "  Ship   presets  ", priority: "high", task: "lc85-e3" });
+  await c.waitFor((x) => ideasOf(c, "webui-test-1").length >= 2);
+  let it = latest()[0]!;
+  assert.equal(it.title, "Ship presets", "normalised like the text");
+  assert.equal(it.priority, "high");
+  assert.equal(it.task, "lc85-e3");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, title: "New title" });
+  assert.equal(latest()[0]!.title, "New title");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, priority: "low" });
+  assert.equal(latest()[0]!.priority, "low");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, task: "lc85-e4" });
+  assert.equal(latest()[0]!.task, "lc85-e4");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, archived: true });
+  assert.equal(latest()[0]!.archived, true);
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, priority: "" });
+  assert.equal("priority" in latest()[0]!, false, "empty clears priority");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, title: "" });
+  assert.equal("title" in latest()[0]!, false, "empty clears title");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, task: "" });
+  assert.equal("task" in latest()[0]!, false, "empty clears task");
+  await step({ t: "ideas.set", session: "webui-test-1", id: it.id, archived: false });
+  assert.equal("archived" in latest()[0]!, false, "false unarchives");
+  // old call unchanged (no new fields in the push)
+  await step({ t: "ideas.add", session: "webui-test-1", kind: "idea", text: "old call" });
+  const old = latest()[0]!;
+  assert.deepEqual(Object.keys(old).sort(), ["by", "createdAt", "id", "kind", "status", "text", "updatedAt"], "old items carry no new keys");
+  // refusals: bad_request with ideas:<session>, nothing written, no audit line
+  const errs = errCount(c);
+  const auditBefore = f.auditLines.filter((l) => l.includes("idea_add") || l.includes("idea_set")).length;
+  for (const msg of [
+    { t: "ideas.add", session: "webui-test-1", kind: "idea", text: "x", title: "   " },
+    { t: "ideas.add", session: "webui-test-1", kind: "idea", text: "x", priority: "high", task: "bad id" },
+    { t: "ideas.set", session: "webui-test-1", id: old.id, title: "   " },
+    { t: "ideas.set", session: "webui-test-1", id: old.id, task: "-x" },
+  ]) {
+    nextSec(f);
+    c.send(msg);
+    await sleep(40);
+  }
+  assert.equal(errCount(c), errs + 4, "four bad_requests");
+  assert.equal(errOf(c)!.ref, "ideas:webui-test-1");
+  assert.equal(errOf(c)!.code, "bad_request");
+  assert.equal(f.auditLines.filter((l) => l.includes("idea_add") || l.includes("idea_set")).length, auditBefore, "bad values never audited");
+});

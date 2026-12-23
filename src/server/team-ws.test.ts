@@ -2,7 +2,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { start, until, wsOpen, type F, type Frame } from "./http-fixture.ts";
-import { TEAM_ALLOWED_MODELS } from "../shared/team.ts";
 
 const ROLES = [
   { key: "architect", model: "claude-bridge/claude-opus-5-5", lane: "designs", available: true },
@@ -35,17 +34,17 @@ test("the disabled service answers null; a throwing service answers null; an ext
   await c2.waitFor((x: Frame) => x.t === "error" && x.code === "bad_request" && x.ref === undefined);
 });
 
-test("[lc51] the catalogue answer carries the allowlist and the lead only when known", async () => {
+test("[lc51] the catalogue answer carries the lead only when known", async () => {
   const f = await start({ team: { enabled: () => true, catalog: async () => ROLES as never, leadModel: async () => "claude-bridge/claude-opus-5-5" } as never });
   const c = await wsOpen(f);
   c.send({ t: "team.catalog" });
   const fr = await c.waitFor((x: Frame) => x.t === "team.catalog");
-  assert.deepEqual(fr.models, [...TEAM_ALLOWED_MODELS]);
+  assert.ok(!("models" in fr), "the old allowlist is gone");
   assert.equal(fr.lead, "claude-bridge/claude-opus-5-5");
   const f2 = await start({ team: { enabled: () => true, catalog: async () => ROLES as never, leadModel: async () => undefined } as never });
   const c2 = await wsOpen(f2);
   c2.send({ t: "team.catalog" });
   const fr2 = await c2.waitFor((x: Frame) => x.t === "team.catalog");
-  assert.deepEqual(fr2.models, [...TEAM_ALLOWED_MODELS], "the allowlist rides with any live catalogue");
   assert.ok(!("lead" in fr2), "an old script: no lead key");
+  assert.ok(!("models" in fr2), "no allowlist either");
 });

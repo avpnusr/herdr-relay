@@ -2,12 +2,14 @@
 // panel closes: never per keystroke. Every text is a controlled input value or a text node; the counter and the problem lines come from quickreplies.ts. Its status line is its own.
 import { QUICK_REPLY_CHARS, QUICK_REPLY_MAX } from "../../src/shared/quickreplies.ts";
 import { addRow, beginQuickEdit, commitRow, deleteRow, duplicateIds, editRow, moveRow, quickDraft, quickReplies, quickStatus, replyChars, replyProblem, DUPLICATE_TEXT } from "./quickreplies.ts";
+import { settingsLoaded } from "./sessionorder.ts";
 import { useSignal } from "./useSignal.ts";
 
 export function QuickRepliesEditor() {
   const draft = useSignal(quickDraft);
   const list = useSignal(quickReplies);
   const st = useSignal(quickStatus);
+  const ready = useSignal(settingsLoaded); // before the first `settings` push the list is the starters: no preview of them
   const rows = draft ?? list.map((text, id) => ({ id, text })); // ids = positions: the inputs keep their identity when a draft opens
   const dups = duplicateIds(rows);
   return (
@@ -39,6 +41,12 @@ export function QuickRepliesEditor() {
       })}
       <button type="button" class="quick-add" data-testid="quick-add" disabled={rows.length >= QUICK_REPLY_MAX} onClick={addRow}>Add reply</button>
       <p class="quick-status" role="status" data-testid="quick-status" data-kind={st.kind}>{st.kind === "saving" ? "Saving…" : st.text ?? ""}</p>
+      {ready && list.length > 0 && (
+        <div class="quick-preview" data-testid="quick-preview">
+          <p class="quick-note">Preview: the chips as the reply box shows them.</p>
+          <div class="quick-row">{list.map((t) => <span key={t} class="quick-chip" dir="auto">{t}</span>)}</div>
+        </div>
+      )}
       <p class="quick-note">Up to {QUICK_REPLY_MAX} replies of {QUICK_REPLY_CHARS} characters, shared by all your devices. A tap in the reply box sends the text at once.</p>
     </div>
   );

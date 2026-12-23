@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Idea } from "../../src/shared/ideas.ts";
-import { addConfirmed, addOutcome, chipCount, chipText, draftState, editConfirmed, editOutcome, groupIdeas, provenance } from "./ideasview.ts";
+import { addConfirmed, addOutcome, chipCount, chipText, discussDraft, draftState, editConfirmed, editOutcome, filterIdeas, groupIdeas, provenance, taskFacts } from "./ideasview.ts";
+import type { AssignmentView } from "../../src/shared/assignview.ts";
 import { cssSource } from "./csssource.ts";
 
 const dir = new URL("./", import.meta.url);
@@ -18,7 +19,7 @@ test("groupIdeas keeps the list order per group, passes done through, empty grou
   assert.deepEqual(g.open.map((i) => i.id), ["a", "d"]);
   assert.deepEqual(g.done.map((i) => i.id), ["e", "g"]);
   assert.equal(g.doneTotal, 12);
-  assert.deepEqual(groupIdeas([], 0), { doing: [], planned: [], open: [], done: [], doneTotal: 0 });
+  assert.deepEqual(groupIdeas([], 0), { doing: [], planned: [], open: [], done: [], archived: [], doneTotal: 0 });
 });
 
 test("provenance: web is you, cli is agent", () => {
@@ -177,10 +178,75 @@ test("outcomes: a foreign push between send and answer waits, the matching push 
 
 test("[lc76 3c] the state is visible on every row; meta text is unchanged; state colours match the status chips", () => {
   assert.match(view, /<span class="idea-state" data-status=\{i\.status\}/);
-  assert.match(view, /<span class="idea-meta">\{i\.kind\} · \{provenance\(i\.by\)\}<\/span>/);
+  assert.match(view, /<span class="idea-meta">\{i\.kind\} · \{i\.by === "web" && <OwnerAvatar size=\{20\} \/>\}\{provenance\(i\.by\)\}<\/span>/); // the owner's picture beside "you" only [lc91 D]
   const rules = ideasCss();
   assert.match(rules, /\.idea-state\s*{[^}]*background:\s*var\(--c-bg/);
   assert.match(rules, /\.idea-state\[data-status="doing"\]\s*{[^}]*--c-fg:\s*var\(--chip-input-fg\)/);
   assert.match(rules, /\.idea-state\[data-status="done"\]\s*{[^}]*--c-fg:\s*var\(--chip-ok-fg\)/);
   assert.doesNotMatch(rules, /\.idea-state[^{]*{[^}]*text-overflow/);
+});
+
+test("[lc85 E3] archived items leave every status group and keep their own; doneTotal is the server's", () => {
+  const g = groupIdeas([idea("a", "open", { archived: true }), idea("b", "done", { archived: true }), idea("c", "done"), idea("d", "doing")], 1);
+  assert.deepEqual([g.doing, g.planned, g.open, g.done, g.archived].map((l) => l.map((i) => i.id)), [["d"], [], [], ["c"], ["a", "b"]]);
+  assert.equal(g.doneTotal, 1);
+});
+
+test("[lc85 E3] filterIdeas: text, title, note and task id, without case; priority; who changed it last", () => {
+  const items = [idea("a", "open", { title: "Discount Codes" }), idea("b", "open", { note: "ask about VAT", priority: "high" }), idea("c", "open", { task: "lc85-e3", by: "cli" }), idea("d", "open", { text: "plain" })];
+  const ids = (f: Parameters<typeof filterIdeas>[1]): string[] => filterIdeas(items, f).map((i) => i.id);
+  const none = { query: "", priority: "", from: "" } as const;
+  assert.deepEqual(ids(none), ["a", "b", "c", "d"]);
+  assert.deepEqual(ids({ ...none, query: "  discount " }), ["a"]);
+  assert.deepEqual(ids({ ...none, query: "vat" }), ["b"]);
+  assert.deepEqual(ids({ ...none, query: "LC85" }), ["c"]);
+  assert.deepEqual(ids({ ...none, query: "plain" }), ["d"]);
+  assert.deepEqual(ids({ ...none, priority: "high" }), ["b"]);
+  assert.deepEqual(ids({ ...none, from: "agent" }), ["c"]);
+  assert.deepEqual(ids({ ...none, from: "you", query: "lc85" }), []);
+});
+
+test("[lc85 E3] taskFacts: only the recorded assignments of that id, never a claim that work runs", () => {
+  const a = (over: Partial<AssignmentView>): AssignmentView => ({ task: "lc85-e3", worker: "backend", from: "lead", by: "lead", kind: "task", title: "x", dependsOn: [], at: 1, state: "open", recordedFor: true, ...over });
+  const list = [a({}), a({ worker: "reviewer", kind: "review", state: "done", verdict: "changes" }), a({ worker: "tests", state: "queued" }), a({ task: "other" })];
+  assert.deepEqual(taskFacts("lc85-e3", list), ["backend: assigned", "reviewer (review): done, changes requested", "tests: queued"]);
+  assert.deepEqual(taskFacts("lc85-e3", [a({ state: "done", report: "lc85-e3.md" })]), ["backend: done, report lc85-e3.md"]);
+  assert.deepEqual(taskFacts("lc85-e3", [a({ state: "done", at: 1 }), a({ state: "done", at: 3, report: "r2.md" }), a({ state: "queued", at: 4 })]), ["backend: queued"], "rounds: the newest per worker and kind, whatever its state");
+  assert.deepEqual(taskFacts("lc85-e3", [a({ worker: "reviewer", kind: "review", state: "done", verdict: "approved", at: 9 }), a({ worker: "reviewer", kind: "review", state: "done", verdict: "changes", at: 2 })]), ["reviewer (review): done, approved"]);
+  assert.deepEqual(taskFacts(undefined, list), []);
+  assert.deepEqual(taskFacts("lc85-e3", undefined), []);
+});
+
+test("[lc85 E3] discussDraft: one line naming the idea by id and title, else text", () => {
+  assert.equal(discussDraft(idea("0a1b2c3d", "open", { title: "Codes" })), "Let's discuss idea 0a1b2c3d: Codes");
+  assert.equal(discussDraft(idea("0a1b2c3d", "open")), "Let's discuss idea 0a1b2c3d: t 0a1b2c3d");
+});
+
+test("[lc85 E3] editConfirmed knows title and task; an emptied field is confirmed by its absence", () => {
+  assert.equal(editConfirmed([idea("a", "open", { title: "New" })], "a", " New ", "title"), true);
+  assert.equal(editConfirmed([idea("a", "open", { title: "Old" })], "a", "New", "title"), false);
+  assert.equal(editConfirmed([idea("a", "open")], "a", "", "title"), true);
+  assert.equal(editConfirmed([idea("a", "open", { task: "x-1" })], "a", "x-1", "task"), true);
+  assert.equal(editConfirmed([idea("a", "open")], "a", "", "task"), true);
+  assert.equal(editConfirmed([], "a", "", "task"), false);
+});
+
+test("[lc85 E3] the view: discuss only drafts, never sends; every text is a text node; the new CSS is token-only with phone tap targets", () => {
+  for (const id of ["ideas-search", "ideas-priority", "ideas-origin", "ideas-archived", "idea-archive", "idea-discuss", "idea-edit-title", "idea-link-task"]) assert.ok(view.includes(`"${id}"`), id);
+  for (const id of ["idea-title", "idea-priority", "idea-task"]) assert.ok(dialog.includes(`"${id}"`), id);
+  assert.match(view, /setDraft\(session, lead,/);
+  assert.match(view, /goToAgent\(session, lead, false\)/);
+  assert.doesNotMatch(view, /sendPrompt|sendQuick/);
+  assert.match(view, /<span class="idea-title" dir="auto">\{i\.title\}<\/span>/);
+  assert.doesNotMatch(view, /(?:title|aria-label|placeholder)=\{i\./);
+  const css = read("ideas.css");
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|[^-]font-size:\s*[\d.]+px/i);
+  assert.match(css, /\.idea-head\[aria-expanded="false"\] \.idea-text\s*{[^}]*line-clamp:\s*3/);
+  assert.match(css, /@media \(max-width: 719px\)\s*{[^@]*min-height:\s*2\.75rem/);
+});
+
+test("[lc85 e2f] `by` is the LAST writer: the filter says so and never claims an author", () => {
+  assert.match(view, /aria-label="Last changed by"/);
+  for (const text of ["Changed by anyone", "Changed by you", "Changed by agents"]) assert.ok(view.includes(`>${text}</option>`), text);
+  assert.doesNotMatch(view, /Added by|>By (?:anyone|you|agents)</);
 });

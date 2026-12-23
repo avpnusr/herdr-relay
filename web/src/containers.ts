@@ -43,7 +43,7 @@ export const WHY_TEXT: Record<ContainerWhy, string> = {
 };
 
 /** A container team cannot change models yet (the server refuses it with team why "model"); NOT a WHY_TEXT token, that table mirrors the container tokens exactly. */
-export const CONTAINER_MODEL_TEXT = "Models can't be changed for container teams yet.";
+export const CONTAINER_MODEL_TEXT = "Models can't be chosen for containers yet.";
 
 /** The text of a refusal `why` (a failed session.progress), or undefined for a token that is not a container one. */
 export const containerRefusalText = (why: string | undefined): string | undefined => (why !== undefined && Object.hasOwn(WHY_TEXT, why) ? WHY_TEXT[why as ContainerWhy] : undefined);

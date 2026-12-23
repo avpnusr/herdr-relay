@@ -43,3 +43,42 @@ test("a model the caller rejects makes the answer undefined", () => {
   assert.equal(parseTimelineAnswer(good(), () => false), undefined);
   assert.ok(parseTimelineAnswer(good(), (m) => m.length > 0));
 });
+
+test("[lc89-s1] bar split: a bounded provider/model/usd list parses; old answers without split still parse", async () => {
+  const { TIMELINE_SPLIT_MAX } = await import("./timeline.ts");
+  assert.equal("split" in parseTimelineAnswer(good())!.lanes[0]!.bars[0]!, false, "absent split stays absent");
+  const withSplit = good();
+  (withSplit.lanes[0].bars[0] as Record<string, unknown>).split = [
+    { provider: "claude-bridge", model: "claude-sonnet-5-5", usd: 0.25 },
+    { provider: "radius", model: "glm-5.3", usd: 0 },
+  ];
+  const a = parseTimelineAnswer(withSplit, (m) => /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$/.test(m))!;
+  assert.deepEqual((a.lanes[0]!.bars[0] as { split?: unknown }).split, [
+    { provider: "claude-bridge", model: "claude-sonnet-5-5", usd: 0.25 },
+    { provider: "radius", model: "glm-5.3", usd: 0 },
+  ]);
+  const mut = (f: (s: any[]) => void) => {
+    const raw = good();
+    const s: any[] = [];
+    (raw.lanes[0].bars[0] as Record<string, unknown>).split = s;
+    f(s);
+    return parseTimelineAnswer(raw, (m) => m.length > 0);
+  };
+  assert.notEqual(mut((s) => s.push({ provider: "LocalAI", model: "m", usd: 1 })), undefined, "a valid split passes (uppercase accepted, lc90-t5a)");
+  assert.equal(mut((s) => s.push({ provider: "a b", model: "m", usd: 1 })), undefined, "space provider");
+  assert.equal(mut((s) => s.push({ provider: "a".repeat(41), model: "m", usd: 1 })), undefined, "provider over 40");
+  assert.equal(mut((s) => s.push({ provider: "", model: "m", usd: 1 })), undefined, "empty provider");
+  assert.equal(mut((s) => s.push({ provider: 5, model: "m", usd: 1 })), undefined, "non-string provider");
+  assert.equal(mut((s) => s.push({ provider: "radius", model: "x".repeat(101), usd: 1 })), undefined, "model over 100");
+  assert.equal(mut((s) => s.push({ provider: "radius", model: 5, usd: 1 })), undefined, "non-string model");
+  assert.equal(mut((s) => s.push({ provider: "radius", model: "m", usd: -1 })), undefined, "negative usd");
+  assert.equal(mut((s) => s.push({ provider: "radius", model: "m", usd: NaN })), undefined, "NaN usd");
+  assert.equal(mut((s) => s.push({ provider: "radius", model: "m", usd: Infinity })), undefined, "Infinity usd");
+  const extraRaw = good();
+  (extraRaw.lanes[0].bars[0] as Record<string, unknown>).split = [{ provider: "radius", model: "m", usd: 1, extra: 1 }];
+  const extraOut = parseTimelineAnswer(extraRaw)!.lanes[0]!.bars[0] as { split?: unknown[] };
+  assert.deepEqual(extraOut.split, [{ provider: "radius", model: "m", usd: 1 }], "extra keys are dropped from the fresh literal");
+  assert.equal(mut(() => {}), undefined, "empty split is refused when present");
+  assert.equal(parseTimelineAnswer({ ...good(), lanes: [{ ...good().lanes[0], bars: [{ ...good().lanes[0]!.bars[0], split: [{ provider: "radius", model: "m", usd: 1 }] }] }, good().lanes[1]] }, () => false), undefined, "modelOk rejects a split model");
+  assert.equal(mut((s) => { for (let i = 0; i <= TIMELINE_SPLIT_MAX; i++) s.push({ provider: "radius", model: `m${i}`, usd: 0.01 }); }), undefined, "over the split cap");
+});

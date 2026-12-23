@@ -21,7 +21,18 @@ export const MIN_BAR_MS = 2_000; // a shorter period is drawn at a minimum width
 export const TIMELINE_MAX_LANES = 60;
 export const TIMELINE_MAX_BARS = 40_000; // in total; the oldest bars are dropped first
 export const TIMELINE_MAX_LINKS = 800;
+export const TIMELINE_SPLIT_MAX = 16; // per bar: provider/model pairs kept in first-seen order
+export const TIMELINE_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/; // same shape as the thread provider
+export const TIMELINE_MODEL_MAX = 100; // same bound as the fold's raw model field
 export const TIMELINE_ANSWER_MAX = 1024 * 1024; // ~10k bars: a 30-day team answer mostly fits; a cut says "incomplete"
+
+/** [lc89-s1] the recorded provider/model split of one bar: only replies carrying both names count. */
+export interface TimelineSplit {
+  provider: string;
+  model: string;
+  /** pi's cost estimate for this pair, USD (4 decimals like bar.usd) */
+  usd: number;
+}
 
 export interface TimelineBar {
   /** start and end, epoch ms; e >= s */
@@ -33,6 +44,8 @@ export interface TimelineBar {
   usd: number;
   /** the LAST model of the period, only when TEAM_MODEL_RE accepts it */
   model?: string;
+  /** [lc89-s1] optional provider/model cost split; absent when no reply named both; sum <= usd */
+  split?: TimelineSplit[];
   /** the period began with a received intercom message */
   delegated?: true;
   /** the last assistant entry ended aborted or error */
@@ -90,7 +103,18 @@ export function parseTimelineAnswer(raw: unknown, modelOk: (m: string) => boolea
     for (const b of l.bars as unknown[]) {
       if (!isObj(b) || !fin(b.s) || !fin(b.e) || b.e < b.s || !fin(b.n) || b.n < 0 || !fin(b.usd) || b.usd < 0) return undefined;
       const bar: TimelineBar = { s: b.s, e: b.e, n: b.n, usd: b.usd };
-      if (b.model !== undefined) { if (typeof b.model !== "string" || !modelOk(b.model)) return undefined; bar.model = b.model; }
+      if (b.model !== undefined) { if (typeof b.model !== "string" || b.model.length > TIMELINE_MODEL_MAX || !modelOk(b.model)) return undefined; bar.model = b.model; }
+      if (b.split !== undefined) {
+        if (!Array.isArray(b.split) || b.split.length === 0 || b.split.length > TIMELINE_SPLIT_MAX) return undefined;
+        const split: TimelineSplit[] = [];
+        for (const it of b.split as unknown[]) {
+          if (!isObj(it) || typeof it.provider !== "string" || !TIMELINE_PROVIDER_RE.test(it.provider)) return undefined;
+          if (typeof it.model !== "string" || it.model.length > TIMELINE_MODEL_MAX || !modelOk(it.model)) return undefined;
+          if (!fin(it.usd) || it.usd < 0) return undefined;
+          split.push({ provider: it.provider, model: it.model, usd: it.usd });
+        }
+        bar.split = split;
+      }
       if (b.delegated !== undefined) { if (b.delegated !== true) return undefined; bar.delegated = true; }
       if (b.cancelled !== undefined) { if (b.cancelled !== true) return undefined; bar.cancelled = true; }
       bs.push(bar);

@@ -123,10 +123,12 @@ Feature page: [Notifications and activity](Notifications-and-activity.md).
 - How the time inputs of quiet hours behave on iOS.
 - A snooze across a daylight-saving change.
 - Clocks that are wrong: a phone clock behind the server shows a snooze as "Not confirmed"; a clock more than 1 hour behind turns a 1 hour snooze into "Not confirmed"; a clock ahead of the server by more than the remaining snooze hides the indicator while the server still mutes.
+- The **What happens next** preview in the browser with alerts on (the fixture had none).
 
 **Good to know**
 
 - A turn so short that it falls between two reads of the session tree cancels no pending alert.
+- **What happens next** is a preview for right now, from the snooze, quiet hours and wait currently shown. It changes no setting and sends nothing.
 
 ## Needs-you ages and the push tap
 
@@ -156,7 +158,7 @@ Feature page: [Notifications and activity](Notifications-and-activity.md#the-act
 
 **Good to know**
 
-- The Activity screen is gone: usage rows are written to the log file but shown nowhere in the app. The container **.git** warnings moved to the [Diagnostics](Diagnostics.md) tab (read from the persisted container state, not from the log). The server still answers `activity.list` and `activity.clear`, but no screen sends them, so the log can only be emptied by removing the file.
+- The Activity screen is gone: usage rows are written to the log file but shown nowhere in the app. The container **.git** warnings moved to the [System health](Diagnostics.md) tab (read from the persisted container state, not from the log). The server still answers `activity.list` and `activity.clear`, but no screen sends them, so the log can only be emptied by removing the file.
 - If the activity log is lost and the new running number passes a device's old cursor before that device reconnects, that device **under-counts** (it misses some events in its badge). The other way round, a device counts every event of the new log as new.
 
 ## Work timeline
@@ -167,10 +169,13 @@ Feature page: [Work timeline](Work-timeline.md).
 
 - The page with a full month of a real team on a phone, and a 30-day cold read on a much larger home folder than the one it was tuned on.
 - Pi session names written by `pi --name` or an alias on every code path: the page trusts the last `session_info` entry of a file.
+- The **Event type** filter in the browser, and the skipped-lines and today's-assignments lines in the browser (unit tests only).
 
 **Good to know**
 
 - **Bars are an estimate.** A pause of up to 3 minutes after a finished reply and up to 30 minutes while a tool or the model runs stay in one bar. A tool that runs longer than 30 minutes without writing anything splits the bar.
+- **Skipped lines** are counted as lines, not files: the page says **N lines were too long to read and were skipped.**
+- **Today's recorded assignments.** The line with today's recorded assignments counts only the newest recorded assignments the queue answer still holds, so it says **at least**; decisions are never counted because they are not recorded.
 - **Alert markers** exist only for the last 500 alerts and only on the **lead** row of a team whose name equals the herdr session. A team without a lead row, or a lead whose pi session has no name (it shows as a plain `pi` row), gets no marker.
 - **Not shown:** container agents (their pi files live in the container), the runs of pi's sub-agents, a handoff whose other end is outside the range or the scanned files, and a file that is older than the longest range.
 - **Same name, one row.** Two agents with the same name merge into one row; a file named like another agent joins that agent's row (the names are labels in your own files).
@@ -222,6 +227,10 @@ Feature page: [Replying to agents](Replying-to-agents.md).
 
 - How the chips and the editor feel on a phone.
 
+**Good to know**
+
+- The saved-chips preview appears only after the server's list has arrived; before then no preview is shown, so the starter defaults are not presented as saved replies. A changed text saves on blur or Enter, and a move or delete after a short pause.
+
 ## Ideas
 
 Feature page: [Ideas](Ideas.md).
@@ -233,6 +242,7 @@ Feature page: [Ideas](Ideas.md).
 - A lead moving an item to doing and to done while it works.
 - `env | grep HERDR_` in a pane of the default session (the socket-path fallback covers a missing variable).
 - How the chip and the list feel on a phone.
+- The **title**, **priority**, linked **task** and **archive** of an idea, and the search and the two filters, were checked in the browser against mock data only.
 
 ## Worker queue
 
@@ -256,7 +266,11 @@ Feature page: [Team room](Team-room.md).
 
 **Known limits**
 
-- There is **no Error state**: herdr reports none, and a turn that ended in an error is dropped on purpose, so such an agent shows as Idle or Finished.
+- There is **no Error state**: herdr reports none, so an agent whose turn ended in an error shows as Idle or Finished. The drawer's Conversation tab marks such a reply **Reply failed** and shows any recorded text; the error message itself is never shown. An old open tab drops that row until it is reloaded.
+- **Model switches** in Overview come only from the part of the session file the drawer reads: at most the newest 10 are kept, older ones are dropped, and a cut tail says **Older history not read** (also when no switch is in that read part). The first confirmed model is the baseline, not a switch.
+- **Bookmark jump.** A bookmarked row older than the loaded messages opens at the latest messages instead; a jump remounts the drawer, so typed drafts stay and an open reply box closes.
+- **Focus Mode mission line** needs a mission label recorded with `--mission` on an assignment and an assigned, unfinished task carrying it. Queued briefs and unlabelled work do not count.
+- **Results and Assignments** in Conversations match only confirmed `DONE <task>` messages to the lead and `BRIEF <task>:` messages from the lead; unconfirmed ones never count.
 - **Teams started with `--prefix`** show no message handoffs: the observed messages follow the team prefix, which differs from the session name. Handoffs from the queue log still show.
 - An **unnamed agent started by hand** in a team session takes the top card when it finishes (only the lead is meant to).
 - Handoffs from messages need the pi session files (the same source and limits as the [Work timeline](Work-timeline.md)); without that data the Live collaboration panel shows only the handoffs of the queue log, and is not there when there is none.
@@ -265,7 +279,7 @@ Feature page: [Team room](Team-room.md).
 - After a **server restart** a wait the agent already left can show again until the agent next works (the server forgets when the pane last worked); the 6 hour limit still applies.
 - An **old browser tab** refuses the queue answer with the new `waits` field until it is reloaded (its queue screen stays empty).
 - Faces are fixed art per role and spare faces are chosen by a hash of the name.
-- **The phone terminals page has no bottom bar.** It keeps the **☰** button that opens the drawer; **Team**, **Chat**, **Ideas** and **More** are in the bar of the other pages, and on the terminals page you reach the room through the drawer.
+- **The phone terminals page has no bottom bar.** It keeps the **☰** button that opens the sidebar drawer; **Team**, **Chat**, **Ideas** and **More** are in the bar of the other pages, and on the terminals page you reach the room through the drawer.
 - **While the room is open, an alert for the lead can still ring** when the session has no lead pane: the room reports the lead's tab as the one you look at, and without a lead pane there is nothing to report. The same holds when the page is not focused or you did nothing for a minute.
 - **A stored `teal` stays in `settings.json` for good** and means Dark; the file is never rewritten for it (see [Settings](Settings-palettes-and-backgrounds.md#good-to-know)).
 - An old queue address `#/s/<session>/queue` redirects to the room's queue screen; there is no other queue page any more.
@@ -274,6 +288,7 @@ Feature page: [Team room](Team-room.md).
 - **No copy button over plain `http://`.** The **Copy code** button of a code block in the drawer needs the browser clipboard, which is only available over HTTPS (or localhost).
 - **Drafts are lost on reload.** A message draft is kept per agent while the page is open, also over closing the drawer and switching tabs, and is lost when you reload or log out.
 - **Activity reading position.** The Activity tab keeps your place while it is open; if new events arrive while another tab is open, the position can shift when you come back.
+- The model switch list, failed reply rows and bookmark jump were checked in unit tests and browser fixtures, not on a real team.
 
 **Asking the owner** (see [Team room](Team-room.md) and [Worker queue](Worker-queue.md))
 
@@ -304,6 +319,7 @@ Feature page: [Team room](Team-room.md).
 - The disconnected card, and a push tap while the drawer is open, were checked in code only.
 - The rule that hides a wait once the agent worked after declaring (`workedAt`) is covered by unit tests only, not against a real herdr.
 - The look was checked in a browser at 1440, 820 and 390 px against mock data, not on a real team.
+- The **decision inbox** and **Focus Mode** were checked in the code, in unit tests and in a browser against mock data, not on a real team; a real phone was not tried.
 
 ## Session order and renaming a tab
 
@@ -316,6 +332,7 @@ Feature page: [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
 - The tab strip scrolled sideways while the rename field is open.
 - Double-width characters in herdr's own tab bar.
 - A team script that finds its tab by label after a rename.
+- The **Working directory** list with more than one directory and with a long path in the browser (unit tests only).
 
 **Good to know**
 
@@ -329,7 +346,8 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 **Not tried yet**
 
 - Starting a real team from a phone (the dialog, the confirm screen, the 30 to 60 second wait).
-- The presets and the model menus on a real phone, and a real team start with a changed model and a changed lead model.
+- The presets and the model picker on a real phone, and a real team start with a changed model and a changed lead model.
+- The **saved presets** (save, rename, duplicate, delete, use) on a real team and on a phone; they were checked in the browser against mock data only.
 - A live check that the lead really starts on the catalogue's lead model (`--model` after `--name`) with your pi version.
 - The senior developer's escalation in practice: it is a rule in the protocol text, not enforced.
 - The `crew` layout with four roles.
@@ -340,7 +358,8 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 - A team in a **container** with real model traffic from many workers through one Claude token, and the first Take control of its many panes. A restart of the service in the middle of a container team does not stop the team: it keeps building inside the container, but the panel of the old session may say "partial" although the team ends up complete (the tree in the sidebar is the truth).
 - A dialog closed before it is done: the result panel is lost, the tree is the truth.
 - **An unknown lead model fails the whole start.** The lead is started by the server itself with `--model`; if pi does not know that id (for example a `radius/` model on a machine without that provider) the start fails and the new session is removed again. A worker with an unknown model fails alone and the result panel names its role. Not checked live yet.
-- **Models.** The menus list a fixed set of model ids; pi may not know one of them (the worker then fails to start and the result panel names the role). A new model needs a code change. The thinking level of a role cannot be changed in the dialog. Containers cannot change models yet. The `relaunch` fallback trusts the model recorded in the team's `state.json` (a pane process could change it; it only reaches the next hand-run `relaunch`).
+- **Models.** The picker lists what pi has set up; Relay does not test the providers, so a listed model can still fail when used. The thinking level of a role cannot be changed in the dialog. Containers cannot choose models. The `relaunch` fallback trusts the model recorded in the team's `state.json` (a pane process could change it; it only reaches the next hand-run `relaunch`).
+- **Changing a running agent's model** was checked in unit tests, and the pi extension in a real pi with a stand-in model server; not with a real provider and not on a real team or phone. With a very long home directory path the extension cannot open its socket, and the agent then reads as not having loaded model switching.
 
 ## Terminals and text size
 
@@ -389,12 +408,17 @@ Feature page: [Settings, palettes and backgrounds](Settings-palettes-and-backgro
 - How the four presets look next to each page palette (Auto, Light, Dark, High contrast); the terminals stay dark in all of them.
 - Firefox and WebKit (the automated tests run Chromium only).
 - The look of the size hint (the row and column chip at the bottom of a pane) over a picture.
+- The look of **Robot animation** Off and Calm and of **Long messages** Expanded on a real phone.
+- The profile crop on a real phone (pinch and drag, and the keyboard beside the search toolbar).
 
 **Good to know**
 
+- **Your profile picture** is cut and shrunk in the browser: a square JPEG of 128 to 512 px, at most 200 KiB. The server's own limit is looser (a JPEG up to 512 KiB, sides 16 to 2048 px) and holds for any signed-in client. A small file that decodes into a huge picture can still exhaust the owner's own tab while it decodes.
+- **Avatar and background uploads share 6 per minute** per login (2 per second). A seventh upload within a minute fails and the status line says "The upload failed. Try again in a few minutes." A picture (a background or your avatar) stays in the browser's private cache after logout.
 - If the server cannot write `settings.json`, the journal says `settings_write_failed`, and `settings_write_recovered` when the disk works again.
 - The installed app's splash screen and window colour come from the web manifest, which cannot follow a palette: they are the light colour. With Dark, High contrast, or Auto on a dark device the splash shows light for a moment on launch; the page itself and the browser bar follow your palette.
 - A settings file that never stored a palette used to open in the old dark teal look; it now follows the device (Auto), so a device in light mode shows the light look. A stored Teal or Graphite is read as Dark.
+- **Robot animation** and **Long messages** are stored only in this browser (`hw.anim`, `hw.longmessages`); clearing site data returns them to **Full** and **Folded**. **Long messages** applies to the agent drawer's Conversation tab and the Conversations page, and **Show all** and **Show less** still work. Robot animation removes motion in CSS only, so the system's reduced motion setting still wins.
 
 ## Diagnostics
 
@@ -404,6 +428,7 @@ Feature page: [Diagnostics](Diagnostics.md).
 
 - The verdict and the disk row on a machine with many separate filesystems (the unit tests use two fakes only).
 - The tab on a Windows or macOS host (the service is written for one Linux host; the disk and load readings are Linux-shaped).
+- The **Problems now** heading and clear line, the OpenAI row and the Worker queue row in the browser beyond fixtures (unit tests and mock data only).
 
 **Good to know**
 
@@ -416,6 +441,7 @@ Feature page: [Diagnostics](Diagnostics.md).
 - A server **older than the app** has no diagnostics surface: it answers nothing and the tab shows *No answer: the server is probably older than this
   app, restart it*.
 - The page keeps its last snapshot: when the reading goes older than 45 seconds the verdict turns **Unknown**, it does not silently claim healthy.
+- **Problems now** is the current state, not history: the browser keeps no problem history, and there is no communication-health row. It reads loaded session state and the selected session's queue answer only, and its Worker queue row is absent when that answer is not readable.
 
 ## Today by session
 
@@ -423,6 +449,7 @@ Feature page: [Diagnostics](Diagnostics.md).
 
 - The row against a very large real history (hundreds of files over many gigabytes): the caps and the incremental reader are covered by unit tests with generated files only.
 - The shares on a real phone, and with sessions whose panes work in many different folders at once.
+- The **Weekly** trend toggle in the browser and a trend over more than one day (unit tests only).
 
 **Good to know**
 
@@ -433,6 +460,8 @@ Feature page: [Diagnostics](Diagnostics.md).
 - A file whose first line is not a valid pi header is **ignored for the rest of the day**, even if valid lines are appended later.
 - After a restart, or at local midnight, the scan starts from zero: the first answer may take a moment on a large history.
 - *Incomplete* is shown when a limit was hit (300 files, 20 000 directory entries, a line over 1 MiB) and stays shown while the missing dollars are missing.
+- **By provider and by model** use only replies that recorded both a provider and a model. A bar holds at most 16 provider/model pairs; pairs past that and work without both stay in **Unattributed**, together with rounding. The named rows and Unattributed make up the bar total; a remainder under a fraction of a cent is rounding noise and no row. Provider and model ids are recorded text shown as written.
+- **Trend** puts a work stretch on the day it started (local time; weeks start on Monday), so a stretch that began before the range can add a bucket before it. A bucket only partly in the range or still running is marked **part**. At most 70 buckets are drawn.
 
 ## Spend limits
 
@@ -487,7 +516,7 @@ Feature page: [Team room](Team-room.md#how-to-use-it).
 - **Actions are tool calls and replies.** They say how busy an agent was, not whether it succeeded. The summary words come from the tool names only and count calls, not files ("Read once" / "Read N times", "Edited once" / "Edited N times", "Ran 1 command" / "Ran N commands", "Searched" / "Searched N times", anything else as "Used <tool>"); the most frequent kind in the last 30 minutes of the latest tool call wins.
 - **After a server restart** the first polls can show fewer actions until the files were read again (up to 64 MiB per file in total budget); the bars fill in over a few polls. At most 32 agents per session are read; up to 4000 recent actions per agent are kept. With more than 4000 actions in 24 h the numbers count from the oldest kept action and the card says so.
 - The numbers are the agent's own record: a process of your user can write the file and make an agent look busy.
-- The row is on the **Working now** cards only; a tile of the Team roster shows just when the agent was last active. The drawer has no separate recent-activity block; its **Activity** tab is the timeline. Cost: the open room asks every 5 seconds; the server answers from a 2-second cache and allows two reads at a time.
+- The bars and numbers are in the drawer's **Activity** tab; a working card only says what was seen last. Cost: the open room asks every 5 seconds; the server answers from a 2-second cache and allows two reads at a time.
 
 **Not tried yet**
 

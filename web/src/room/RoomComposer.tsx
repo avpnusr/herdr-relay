@@ -5,6 +5,7 @@ import type { AgentStatus } from "../../../src/shared/protocol.ts";
 import { attachAppended, attachState, attachView, clampSel, startAttach } from "../attach.ts";
 import { PROMPT_MAX_CHARS, promptChars } from "../../../src/shared/prompt.ts";
 import { attachNote } from "../attachment.ts";
+import { OwnerAvatar } from "../OwnerAvatar.tsx";
 import { containersStatus, isContainerSession, WHY_TEXT } from "../containers.ts";
 import { closeComposerFor, composerState, draftOf, draftVersion, openComposer, sendPrompt, setDraft, swallowOpenRepeat } from "../composer.ts";
 import { paneKey } from "../panes.ts";
@@ -73,6 +74,7 @@ export function RoomComposer({ session, pane, label, paneStatus, paneAgent, auto
     <div class="r-composer" onKeyDown={onKey}>
       {inContainer && <p class="hint attach-unavailable" data-testid="attach-unavailable">{WHY_TEXT.attach}</p>}
       <div class="r-bar">
+        <OwnerAvatar size={28} />
         {!inContainer && (
           <label class="r-attach" data-testid="attach-pick" title={attachNote()} aria-disabled={att.pickDisabled ? "true" : undefined}>
             <Icon name="paperclip" />

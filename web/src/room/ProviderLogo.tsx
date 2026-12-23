@@ -5,19 +5,26 @@ import { ProviderMark } from "../ui/ProviderMark.tsx";
 import type { ModelFacts } from "./modelfacts.ts";
 
 export function ProviderLogo({ facts, agent }: { facts: ModelFacts; agent: string }) {
-  const { model, fallback, configured, lastUsed } = facts;
-  const summary = model === undefined ? "No model confirmed yet" : `${facts.providerName} ${model.id}${fallback !== undefined ? `. ${fallback}` : ""}`;
+  const { model, fallback, configured, lastUsed, pending } = facts;
+  const differs = model !== undefined && configured !== undefined; // modelFacts keeps `configured` next to a confirmed model only on a real mismatch [lc89]
+  const state = model === undefined ? "No model confirmed yet" : `${facts.provider} ${model.id}${fallback !== undefined ? `. ${fallback}` : differs ? ". Not the configured model" : ""}`;
+  const summary = pending === undefined ? state : `${state}. ${pending}`;
   return (
     <Popover class="r-logo-wrap" label={`${agent}: ${summary}. Model details`} trigger={
-      <span class={`r-logo r-prov-${facts.mark}`} data-testid="tile-logo">
+      <span class={`r-logo r-prov-${facts.mark}`} data-testid="tile-logo" title={model === undefined ? summary : undefined}>
         <ProviderMark provider={facts.provider} />
-        {fallback !== undefined && <span class="r-switch" aria-hidden="true">⇄</span>}
+        {model === undefined && <small class="r-logo-none" aria-hidden="true">model</small>}
+        {pending !== undefined && <span class="r-switch" data-testid="tile-pending" role="img" aria-label="Model change waiting" title="Model change waiting">…</span>}
+        {pending === undefined && fallback !== undefined && <span class="r-switch" aria-hidden="true">⇄</span>}
+        {pending === undefined && differs && <span class="r-switch" data-testid="tile-differs" aria-hidden="true">≠</span>}
       </span>
     }>
-      <p class={`r-pm-head r-prov-${facts.mark}`}><ProviderMark provider={facts.provider} /><b dir="auto">{model === undefined ? "No model confirmed yet" : facts.providerName}</b></p>
+      <p class={`r-pm-head r-prov-${facts.mark}`}><ProviderMark provider={facts.provider} /><b dir="auto">{model === undefined ? "No model confirmed yet" : facts.provider}</b></p>
       {model !== undefined && <p class="r-pm-id" dir="auto">{model.id}</p>}
       {model !== undefined && model.short !== model.id && <p dir="auto">{model.short}</p>}
       {fallback !== undefined && <p>{fallback}</p>}
+      {pending !== undefined && <p>{pending}</p>}
+      {differs && <p>Not the configured model.</p>}
       {configured !== undefined && <p class="r-pm-id" dir="auto">Configured: {configured}</p>}
       {lastUsed !== undefined && <p class="r-pm-id" dir="auto">Last used: {lastUsed}</p>}
       <p class="r-pm-agent" dir="auto">Agent: {agent}</p>

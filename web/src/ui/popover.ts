@@ -40,6 +40,8 @@ export function popoverControl(host: PopoverHost) {
       e.stopPropagation();
       close();
     },
+    /** The trigger does something else now (its press opens another view): the panel goes. */
+    dismiss: close,
     /** The browser closed it (a press outside, another popover opened). */
     closed(): void { drop(); by = undefined; },
     dispose: drop,

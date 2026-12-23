@@ -149,9 +149,17 @@ test("needs-you (2): a blocked pane says that it needs the owner, the session ro
   await page.goto(roomUrl(t));
   await waitCards(page, 2);
   // [lc67] the rank of the blocked pane (it was above the done one in the sidebar's list) has no surface any more.
-  // [lc76 p1] a NEEDS card with no task title has no task box: its chip says it, once
+  // [lc90] the blocked agent is a roster tile (one-word chip, no task box); the banner carries the reason
   assert.equal((await card(page, blocked.pane).locator(".r-chip").innerText()).trim(), "Needs you", "the blocked pane says that it needs the owner");
-  assert.equal(await card(page, blocked.pane).getByTestId("card-task").count(), 0, "no second box that repeats the chip");
+  assert.equal(await page.locator(".r-tile").filter({ has: card(page, blocked.pane) }).count(), 1, "the blocked agent is a roster tile");
+  assert.equal(await card(page, blocked.pane).getByTestId("card-task").count(), 0, "a roster tile carries no task text");
+  assert.equal(await card(page, blocked.pane).getByTestId("card-task-title").count(), 0, "no task title is invented");
+  const banner = page.getByTestId("room-hero");
+  await banner.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(await banner.getAttribute("aria-label"), "Needs your approval", "the banner announces the blocked item");
+  const bannerText = await banner.innerText();
+  assert.match(bannerText, /Needs your approval/, "the banner says why the agent is blocked");
+  assert.match(bannerText, /Waiting for your approval in the terminal/, "the banner names what the blocked agent waits for");
   await waitDrawerAge(page, d.pane, /^Finished \d+ min ago$/);
   assert.match(await drawerStatus(page, d.pane), /^Finished \d+ min ago$/, "the done pane shows its age");
   await page.locator(`[data-testid="session-row"][data-session="${t.name}"] .badge-wait`).waitFor(); // the blocked badge of the session row

@@ -37,6 +37,9 @@ async function open(): Promise<{ page: Page; problems: Problems; log: WsLog }> {
 /** The conversation name of a role: `<session>.<role>`. */
 const cname = (s: Throwaway, role: string): string => `${s.name}.${role}`;
 const roomUrl = (s: Throwaway): string => `${h.url}/#/s/${encodeURIComponent(s.name)}/room`;
+/** An assistant line with a provider/model and a stop reason (the parser's marker and error shapes). */
+const modelTurn = (text: string, provider: string, model: string, at: number, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ type: "message", timestamp: new Date(at).toISOString(), message: { role: "assistant", provider, model, content: text === "" ? [] : [{ type: "text", text }], stopReason: "stop", ...extra } }) + "\n";
 const messagesUrl = (s: Throwaway): string => `${roomUrl(s)}/messages`;
 const card = (page: Page, pane: string) => page.getByTestId(`room-card-${pane}`);
 /** No console errors, no page errors, no CSP violations, no error frames from the server (the `no_conversation` of an agent without a file is expected). */
@@ -117,8 +120,18 @@ test("conversations (2): the drawer's conversation shows the prompt, the reply a
   await tools.first().click();
   await waitUntil("the tool group to open", async () => await tools.first().getAttribute("aria-expanded") === "true", 10_000);
   const toolText = await tools.first().innerText();
-  assert.match(toolText, /read/, `the tool names are shown: ${JSON.stringify(toolText)}`);
-  assert.match(toolText, /bash/, `the tool names are shown: ${JSON.stringify(toolText)}`);
+  assert.match(toolText, /2 tool calls/, `the clean reading mode counts the calls: ${JSON.stringify(toolText)}`);
+  assert.doesNotMatch(toolText, /read|bash/, `the clean mode does not list the tool names: ${JSON.stringify(toolText)}`);
+  // Detailed shows the tool names [lc85 D3]
+  await page.getByTestId("room-drawer-menu").click();
+  await page.getByTestId("room-drawer-menu-reading").click();
+  await page.getByTestId("conv-mode-detailed").click();
+  await tools.first().waitFor({ state: "visible", timeout: 10_000 });
+  await tools.first().click();
+  await waitUntil("the detailed tool group to open", async () => await tools.first().getAttribute("aria-expanded") === "true", 10_000);
+  const detailed = await tools.first().innerText();
+  assert.match(detailed, /read/, `the tool names are shown in Detailed: ${JSON.stringify(detailed)}`);
+  assert.match(detailed, /bash/, `the tool names are shown in Detailed: ${JSON.stringify(detailed)}`);
   // a line APPENDED to the file shows up on the next poll (without a reload)
   appendFileSync(workerFile, asstLine("and one more line"));
   await waitUntil("the appended line", async () => (await bubbles.allInnerTexts()).some((t) => t.includes("and one more line")), 8_000);
@@ -134,7 +147,7 @@ test("conversations (3): a message the lead never sent stays unconfirmed: no tas
   const { page, problems, log } = await open();
   await openRoom(page, s);
   // the drawer's conversation: the row is there, but tagged "unconfirmed"
-  await card(page, worker.pane).click();
+  await card(page, worker.pane).locator(".r-card-name").click(); // the head of the card: the task box opens the Overview instead
   await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
   const view = page.getByTestId("conv-view");
   await view.waitFor({ state: "visible", timeout: 30_000 });
@@ -214,5 +227,48 @@ test("conversations (5): the drawer shows the lead's message line, and an agent 
   await card(page, bare.pane).click();
   await page.getByTestId("conv-none").waitFor({ state: "visible", timeout: 30_000 });
   assert.match(await page.getByTestId("conv-none").innerText(), /No conversation available/, "the view says that there is no conversation");
+  await clean(page, problems, log);
+});
+
+test("conversations (6): Overview Model switches lists a recorded switch", async () => {
+  const s = await h.newSession();
+  const at = Date.now();
+  const workerFile = fx.sessionFile("conv6-frontend.jsonl",
+    modelTurn("first reply", "anthropic", "claude-sonnet-4-6", at - 120_000) +
+    modelTurn("second reply", "openai", "gpt-5.2", at - 60_000));
+  const worker = await fx.namedPlantedPane("frontend", "idle", workerFile, s);
+  const { page, problems, log } = await open();
+  await openRoom(page, s);
+  await card(page, worker.pane).click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  await openOverview(page);
+  const section = page.getByTestId("drawer-switches");
+  await section.waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal((await section.locator("h3").textContent())?.trim(), "Model switches");
+  const items = section.locator("li");
+  assert.equal(await items.count(), 1, "one recorded switch (the baseline is not a switch)");
+  const text = await items.first().innerText();
+  assert.ok(text.includes("openai · gpt-5.2"), `the switch names the provider and model: ${JSON.stringify(text)}`);
+  assert.ok(!text.includes("claude-sonnet-4-6"), "the baseline model is not listed as a switch");
+  await clean(page, problems, log);
+});
+
+test("conversations (7): a failed reply shows Reply failed and never the error message", async () => {
+  const s = await h.newSession();
+  const workerFile = fx.sessionFile("conv7-frontend.jsonl",
+    modelTurn("", "anthropic", "claude-sonnet-4-6", Date.now(), { stopReason: "error", errorMessage: "private failure detail" }));
+  const worker = await fx.namedPlantedPane("frontend", "idle", workerFile, s);
+  const { page, problems, log } = await open();
+  await openRoom(page, s);
+  await card(page, worker.pane).click();
+  await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
+  const view = page.getByTestId("conv-view");
+  await view.waitFor({ state: "visible", timeout: 30_000 });
+  const fail = view.locator(".r-conv-fail");
+  await fail.waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal((await fail.innerText()).trim(), "Reply failed");
+  const bubble = view.locator('[data-testid^="conv-bubble-"]:has(.r-conv-fail)');
+  assert.equal(await bubble.count(), 1, "exactly one failed reply bubble");
+  assert.ok(!(await view.innerText()).includes("private failure detail"), "the recorded error message is never shown");
   await clean(page, problems, log);
 });

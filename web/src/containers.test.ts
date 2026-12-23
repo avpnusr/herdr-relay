@@ -142,7 +142,7 @@ test("teamContainerConfirmText: the exact fixed sentence with the agent count", 
 });
 
 test("CONTAINER_MODEL_TEXT: the one fixed sentence for 'models cannot change in a container team'; it is NOT a WHY_TEXT token (that table mirrors CONTAINER_WHY exactly)", () => {
-  assert.equal(CONTAINER_MODEL_TEXT, "Models can't be changed for container teams yet.");
+  assert.equal(CONTAINER_MODEL_TEXT, "Models can't be chosen for containers yet.");
   assert.equal(containerRefusalText("model"), undefined);
   assert.ok(!("model" in WHY_TEXT));
 });

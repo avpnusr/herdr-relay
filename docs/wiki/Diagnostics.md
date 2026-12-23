@@ -1,10 +1,10 @@
 # Diagnostics
 
-> One page (**Diagnostics** in the sidebar foot, also a tab in Settings) that answers: is this installation healthy, and do the running parts agree on their version?
+> One page (**Diagnostics** in the sidebar foot, also the **System health** tab in Settings) that answers: is this installation healthy, and do the running parts agree on their version?
 
 ## What it is
 
-**Settings > Diagnostics** is advice, not a gate: it turns real readings of the machine, the running service, the code checkout and the web build into one
+**Settings > System health** is advice, not a gate: it turns real readings of the machine, the running service, the code checkout and the web build into one
 verdict line with reasons, plus a list of plain numbers. Nothing here blocks anything - the app keeps working while the page says Not ready.
 
 The page asks the server for a fresh snapshot as soon as it is opened, then every 15 seconds while it is visible; the **Refresh** button asks again at
@@ -39,14 +39,17 @@ The rules and their exact numbers (each disk rule takes the smaller of its two l
 A GB is 1024³ bytes and the disk row is shown like `df`: *412.3 GB free of 931.5 GB (519.2 GB used, 56 %)*. A provider is not called exhausted while
 money is left to spend (an Ollama credit purchase, or a Radius overflow allowance). Stopped sessions are deliberately ignored by the verdict.
 
+**Problems now** appears above the rows when there is something to act on, or when everything it checks is clear. It lists lost sessions with **Open terminals** and blocked agents with **Open agent**. When no agent is blocked, no session is lost, the connection is up and the session list has loaded, it says **No agent is blocked and no session is lost.** The heading is left out while it is still loading. It is the current state only: the browser keeps no history of earlier problems, and there is no communication-health row.
+
 ## The rows
 
 - **Disk home / Disk root:** real free, total and used bytes of each distinct filesystem (the root row appears only when `/` and your home are on
   different disks).
-- **Claude / Ollama / Radius:** the same percent the Usage & budget page derives; *n/a* when a provider is unconfigured or its reading is stale.
+- **Claude / Ollama / Radius / OpenAI:** the same percent the Usage & budget page derives; *n/a* when a provider is unconfigured or its reading is stale.
 - **Load (5 min):** the 5-minute load average per core, with the core count.
 - **Memory:** free of total.
 - **herdr:** running / stopped / lost session counts.
+- **Worker queue:** one line for the selected session with the queue summary the app already has: the session name, the counts **sent from the queue** (open queue entries that were not dropped; assignments recorded without the queue are not counted) and **queued**, **all on hold** or **N on hold**, **N entries skipped** when they apply, and how old the answer is. The row is absent without a readable answer for that session; it adds no request of its own.
 - **Agents:** how many agents are working or blocked, over the running sessions.
 - **Uptime:** how long the web service has been up.
 - **Container projects to review:** a box that appears only when a [container session](Container-sessions-daily-use.md)'s `.git` guard has flagged a project. It lists the session names with the same sentence the app showed in the old Activity feed: *Container session flagged a .git change* or *Container session stopped without the .git review completing*. The names are herdr session names; the box shows no path. It comes from the persisted container state, so it stays until you have reviewed the project and the mark is cleared (see the container page).

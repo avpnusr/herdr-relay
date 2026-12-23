@@ -327,6 +327,23 @@ test("agentStart leadName: valid, the argv ends -- --name <session>.lead; invali
   }
 });
 
+// --- [lc90-t2] solo model -----------------------------------------------------------------------
+test("[lc90-t2] agentStart solo model: -- --model <id> without a lead name; colon unchanged; bad refuses before spawn", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl") });
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/deepseek-v4.1-flash:1214");
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--model", "ollama-cloud/deepseek-v4.1-flash:1214"]);
+  writeState({ argvLog: join(dir, "argv.jsonl") });
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, "ollama-cloud/glm-5.3");
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--model", "ollama-cloud/glm-5.3"]);
+  for (const bad of ["", "-x", "a b", "a=b", "a\u0000b", "x".repeat(102)]) {
+    writeState({ argvLog: join(dir, "argv.jsonl") });
+    const n = argvLog().length;
+    await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, bad), /failed/, JSON.stringify(bad));
+    await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, bad), /failed/, JSON.stringify(bad));
+    assert.equal(argvLog().length, n, `nothing spawned for ${JSON.stringify(bad)}`);
+  }
+});
+
 // --- [lc35] T4: the container shape (GUARD: the rows above are the byte-for-byte host argv) ---
 
 test("spawnServer with a container spec builds the hardened unit argv", async () => {
@@ -444,7 +461,9 @@ test("[lc51] agentStart: the lead model rides --model after --name; bad shapes r
   for (const bad of ["-x", "a b", "a=b", ""]) {
     await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, bad), /failed/, JSON.stringify(bad));
   }
-  // a model without a lead name is meaningless
-  await assert.rejects(agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/glm-5.3"), /failed/);
   assert.equal(argvLog().length, n, "a refusal spawned nothing");
+  // [lc90-t2] a model without a lead name is a solo start: -- --model <id>
+  writeState({ argvLog: join(dir, "argv.jsonl") });
+  await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/glm-5.3");
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--model", "ollama-cloud/glm-5.3"]);
 });

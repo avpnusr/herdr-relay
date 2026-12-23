@@ -95,7 +95,7 @@ test("currenttask (a): the lead's confirmed message is a BRIEF on the card and t
   assert.equal((await el.locator(".r-task-lbl").textContent())?.trim(), "Working", "the card says only that the agent works");
   const note = el.getByTestId("card-task-note");
   await note.waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal((await note.innerText()).trim(), "Brief from Milo (not a recorded assignment)", "the message is only a brief");
+  assert.equal((await note.innerText()).trim(), "Last message from Milo: “\u2068lc65-r1: two fixes\u2069”", "the message is only a quote of the lead, no assignment");
   // the drawer: the title of the message and its source
   const drawer = await openDrawer(page, worker.pane);
   const title = drawer.locator(".r-task strong");

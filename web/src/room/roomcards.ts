@@ -27,7 +27,7 @@ export function cardsFor(tree: SessionTree | undefined, qa: { a: QueueAnswer; se
     ...(feed !== undefined ? { reportedDone: (paneId: string) => reportedDoneOf(feed.entries, paneId, feed.leadPane) } : {}),
   };
   const asking = new Set(extra?.last !== undefined ? askingLeads(tree, extra.last) : []); // the fx9 question rule ...
-  for (const a of asksFor(qa, session, tree, feed?.leadPane, extra?.hidden)) asking.add(a.paneId); // ... and the lead's explicit ask [lc67 p5]: the same card state, "Waiting for your answer"
+  for (const a of asksFor(qa, session, tree, feed?.leadPane, extra?.hidden)) asking.add(a.paneId); // ... and the lead's explicit ask [lc67 p5]: the same card state, "Needs your answer"
   if (asking.size > 0) facts.asks = (paneId: string) => asking.has(paneId);
   return buildCards({ tree, queue: q, waits: q?.waits ?? [], now, facts });
 }

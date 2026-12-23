@@ -15,7 +15,6 @@ import {
   TEAM_MS, TEAM_MIN_MS, TEAM_KILL_MS, TEAM_GRACE_MS, TEAM_REFRESH_MS, TEAM_MARGIN_MS,
   TEAM_CEILING, TEAM_POST_RUN_MS,
   TEAM_MODELS_MAX,
-  TEAM_ALLOWED_MODELS,
   TEAM_WHY,
   validRoleKeys,
   validCatalogRoles,
@@ -32,13 +31,6 @@ test("constants", () => {
   assert.equal(TEAM_ROLE_RE.source, "^[a-z][a-z0-9]{0,19}$");
   assert.equal(TEAM_MAX_ROLES, 16, "[lc51] presets need up to 16 roles");
   assert.equal(TEAM_MODELS_MAX, 17, "[lc51] 16 roles + the lead");
-  assert.deepEqual(TEAM_ALLOWED_MODELS, [
-    "claude-bridge/claude-sonnet-5-6", "claude-bridge/claude-opus-5-6", "claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5",
-    "ollama-cloud/glm-5.3-flash", "ollama-cloud/glm-5.3",
-    "ollama-cloud/minimax-m3.1-flash", "ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214",
-    "ollama-cloud/kimi-k3.1-pro",
-    "radius/glm-5.3-flash", "radius/glm-5.3", "radius/deepseek-v4.1-flash", "radius/kimi-k3.1-pro",
-  ], "[lc51] the exact built-in allowlist");
   assert.equal(TEAM_WHY.indexOf("model"), TEAM_WHY.indexOf("rate") + 1, "model sits after rate");
   assert.equal(TEAM_NAME_MAX, 41);
   assert.equal(TEAM_PATH_RE.source, "^\\/[A-Za-z0-9._/@+:=,-]*$"); // a RegExp literal keeps the / escaped in .source

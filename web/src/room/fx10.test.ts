@@ -1,5 +1,5 @@
 // lc67 fx10: the two checkpoint decisions. (1) the live-collaboration panel shows at most 4 rows (stuck ones first) and "N more" opens the Messages view; its rows are compact, so the panel is not much taller than the working cards.
-// (2) while the hero shows blocked agents, the team summary does not repeat the decision ("1 decision waiting for you"); it keeps the counts, the last result and the working line.
+// (2) while the hero shows blocked agents, the team summary does not repeat the decision ("1 decision waiting for you"); it keeps the last result and the working line.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,30 +20,24 @@ const done = (): AssignmentView => ({ task: "t9", worker: "tests", from: "lead",
 const base = { assignments: [done()], now: NOW, leadName: "Milo" };
 
 test("blocked hero: the summary drops the decision line and keeps the working line and the last result", () => {
-  const b = briefingOf({ ...base, cards: [lead, needs, working], heroCount: 1, heroBlocked: 1 });
-  assert.doesNotMatch(JSON.stringify(b), /decision/i);
-  assert.equal(b.title, "Ada is working on “Build the form”", "[lc76] an old result is never the headline while somebody works");
-  assert.match(b.lines.join("\n"), /^Last result: .* reported “All pass”/);
-  assert.deepEqual(b.stats, { needs: 1, working: 1, waiting: 0, finished: 0, idle: 1 });
+  const b = briefingOf({ ...base, cards: [lead, needs, working], heroCount: 1, banner: true });
+  assert.doesNotMatch(JSON.stringify(b), /decision|needs your approval/i);
+  assert.equal(b.title, "Ada is working on “\u2068Build the form\u2069”", "[lc76] an old result is never the headline while somebody works");
+  assert.deepEqual(b.lines, ["Tester finished “\u2068Run it\u2069” · 4 min ago"], "[lc85] the result under the headline is the short sentence");
 });
-test("blocked hero with nothing else to say keeps the decision line (never 'The team is available' next to a blocked agent)", () => {
-  const b = briefingOf({ ...base, assignments: [], cards: [lead, needs], heroCount: 1, heroBlocked: 1 });
-  assert.equal(b.title, "1 decision waiting for you");
-  assert.equal(b.tone, "attn");
+test("blocked hero with nothing else to say [lc90]: one small line, never 'The team is available' next to a blocked agent", () => {
+  const b = briefingOf({ ...base, assignments: [], cards: [lead, needs], heroCount: 1, banner: true });
+  assert.equal(b.title, "Nobody is working right now.");
+  assert.equal(b.min, true);
 });
-test("a hero with a question (not all blocked) or no heroBlocked keeps the count", () => {
-  assert.equal(briefingOf({ ...base, cards: [lead, needs, working], heroCount: 2, heroBlocked: 1 }).title, "2 decisions waiting for you");
-  assert.equal(briefingOf({ ...base, cards: [lead, needs, working], heroCount: 1, heroBlocked: 0 }).title, "1 decision waiting for you");
-  assert.equal(briefingOf({ ...base, cards: [lead, needs, working], heroCount: 1 }).title, "1 decision waiting for you");
+test("a hero with a question or several items [lc90]: still no count in the summary", () => {
+  for (const heroCount of [1, 2]) assert.doesNotMatch(JSON.stringify(briefingOf({ ...base, cards: [lead, needs, working], heroCount, banner: true })), /decision/i);
 });
-test("wiring: the room counts the hero's blocked items and passes them to the briefing", () => {
+test("wiring: the room passes the banner's panes to the briefing", () => {
   const page = read("RoomPage.tsx");
   assert.match(page, /const heroAll = useMemo\(\(\) => \(tree === undefined \? \[\] : heroItemsFor\(tree, now, qa, leadPane, last, DONE_WINDOW_MS, hidden\)\), \[tree, now, qa, leadPane, last, hidden\]\);/);
-  assert.match(page, /const heroBlocked = heroAll\.filter\(\(i\) => i\.kind === "blocked"\)\.length;/);
-  assert.match(page, /heroCount=\{heroAll\.length\} heroBlocked=\{heroBlocked\}/);
-  const b = read("Briefing.tsx");
-  assert.match(b, /heroBlocked/);
-  assert.match(b, /briefingOf\(\{ cards, heroCount, heroBlocked,/);
+  assert.match(page, /const heroPanes = useMemo\(\(\) => new Set\(heroAll\.map\(\(i\) => i\.paneId\)\), \[heroAll\]\);/);
+  assert.match(page, /heroCount=\{decisions\} heroPanes=\{heroPanes\}/);
 });
 
 const css = stripComments(read("room-collab.css")).replace(/\n[ \t]+/g, "\n");

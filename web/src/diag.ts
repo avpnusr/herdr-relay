@@ -75,7 +75,8 @@ export function ageText(nowMs: number, thenMs: number): string {
   if (!(s >= 5)) return "just now"; // also a snapshot a few ms "in the future" (clock offset)
   if (s < 90) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return s < 172_800 ? "1 day ago" : `${Math.floor(s / 86_400)} days ago`;
 }
 
 /** Starts the loop (asks at once); returns the disposer. A second call replaces the first. */

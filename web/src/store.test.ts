@@ -524,28 +524,17 @@ test("ideas: the push, ideas / ideas:<s> errors, down and logout reach ideasHook
 
 // ---- team models [lc51 T6] ----
 const M_OPUS = "claude-bridge/claude-opus-5-5";
-test("teamMeta: a catalogue answer WITHOUT models leaves models [] (feature detection: no menus, never send); with a clean list and lead it keeps both", () => {
+test("teamMeta: only a well-formed lead is kept; the old models list is ignored [lc90-t8]", () => {
   assert.equal(teamMeta.get(), undefined);
-  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE] });
-  assert.deepEqual(teamMeta.get(), { models: [] });
-  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models: [M_OPUS, "ollama-cloud/glm-5.3"], lead: "claude-bridge/claude-sonnet-5-5" });
-  assert.deepEqual(teamMeta.get(), { models: [M_OPUS, "ollama-cloud/glm-5.3"], lead: "claude-bridge/claude-sonnet-5-5" });
-});
-
-test("teamMeta: hostile models (not an array, a bad id, 33 entries, non-strings) are dropped as a whole; a bad lead is dropped alone", () => {
-  const meta = (models: unknown, lead?: unknown) => { applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models, lead } as never); return teamMeta.get(); };
-  assert.deepEqual(meta("x"), { models: [] });
-  assert.deepEqual(meta({ 0: M_OPUS }), { models: [] });
-  assert.deepEqual(meta([M_OPUS, "a=b"]), { models: [] }, "one bad id drops the list");
-  assert.deepEqual(meta([M_OPUS, 3]), { models: [] });
-  assert.deepEqual(meta(Array.from({ length: 33 }, (_, i) => `m/x${i}`)), { models: [] });
-  assert.equal(meta(Array.from({ length: 32 }, (_, i) => `m/x${i}`))!.models.length, 32, "positive control: 32 is fine");
-  assert.deepEqual(meta([M_OPUS], "a b"), { models: [M_OPUS] }, "a bad lead is dropped, the list stays");
-  assert.deepEqual(meta([M_OPUS], 7), { models: [M_OPUS] });
+  const meta = (lead?: unknown) => { applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models: [M_OPUS], lead } as never); return teamMeta.get(); };
+  assert.deepEqual(meta(), {});
+  assert.deepEqual(meta("claude-bridge/claude-sonnet-5-5"), { lead: "claude-bridge/claude-sonnet-5-5" });
+  assert.deepEqual(meta("a b"), {});
+  assert.deepEqual(meta(7), {});
 });
 
 test("teamMeta is cleared on logout like teamCatalog", () => {
-  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE], models: [M_OPUS] });
+  applyServerMsg({ t: "team.catalog", roles: [TEAM_ROLE] });
   assert.ok(teamMeta.get() !== undefined);
   resetOnLogout();
   assert.equal(teamMeta.get(), undefined);

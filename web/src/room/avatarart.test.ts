@@ -5,7 +5,7 @@ import { existsSync, openSync, closeSync, readdirSync, readFileSync, readSync, s
 import { AVATAR_SIZES, artOf, layersOf, layerUrl, LIVE_MIN, lookOf, tierOf, type Look } from "./avatarart.ts";
 import { PERSONAS, SPARES } from "./personas.ts";
 
-const FILES = [...PERSONAS, ...SPARES].map((p) => p.file);
+const FILES = [...new Set([...PERSONAS, ...SPARES].map((p) => p.file))]; // [lc84] gate shares the lime art
 const FOCUS = ["kit", "pip", "sky", "slate", "teal"];
 const LOOKS: Look[] = ["idle", "working", "waiting", "done"];
 const names = (file: string, look: Look) => layersOf(file, look).map((l) => l.name);

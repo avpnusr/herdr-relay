@@ -2,7 +2,7 @@
 // become the wire TimelineAnswer. No fs, no clock, no I/O. Every output must survive the
 // client validator (parseTimelineAnswer); hostile input is ignored, never thrown.
 import { TEAM_MODEL_RE } from "../shared/team.ts";
-import { TIMELINE_ANSWER_MAX, TIMELINE_MAX_BARS, TIMELINE_MAX_LANES, TIMELINE_MAX_LINKS, type TimelineAnswer, type TimelineBar, type TimelineLink, type TimelineMark, type TimelineRange } from "../shared/timeline.ts";
+import { TIMELINE_ANSWER_MAX, TIMELINE_MAX_BARS, TIMELINE_MAX_LANES, TIMELINE_MAX_LINKS, TIMELINE_PROVIDER_RE, TIMELINE_SPLIT_MAX, type TimelineAnswer, type TimelineBar, type TimelineLink, type TimelineMark, type TimelineRange, type TimelineSplit } from "../shared/timeline.ts";
 import type { ScanSnapshot } from "./worktimeline.ts";
 import type { Period } from "./timelinefold.ts";
 
@@ -30,6 +30,18 @@ const inWindow = (p: Period, from: number, to: number): boolean => p.e >= from &
 const barOf = (p: Period): TimelineBar => {
   const bar: TimelineBar = { s: p.s, e: p.e, n: p.n, usd: Math.round(p.usd * 10_000) / 10_000 };
   if (p.model !== undefined && TEAM_MODEL_RE.test(p.model)) bar.model = p.model;
+  if (Array.isArray(p.split)) {
+    const split: TimelineSplit[] = [];
+    for (const e of p.split) {
+      if (split.length >= TIMELINE_SPLIT_MAX) break;
+      if (e === null || typeof e !== "object") continue;
+      if (typeof e.provider !== "string" || !TIMELINE_PROVIDER_RE.test(e.provider)) continue;
+      if (typeof e.model !== "string" || !TEAM_MODEL_RE.test(e.model)) continue;
+      if (typeof e.usd !== "number" || !Number.isFinite(e.usd) || e.usd < 0) continue;
+      split.push({ provider: e.provider, model: e.model, usd: Math.round(e.usd * 10_000) / 10_000 });
+    }
+    if (split.length > 0) bar.split = split;
+  }
   if (p.delegated === true) bar.delegated = true; // the flags are present only when set
   if (p.cancelled === true) bar.cancelled = true;
   return bar;

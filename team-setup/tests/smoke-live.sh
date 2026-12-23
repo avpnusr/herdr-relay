@@ -46,8 +46,8 @@ MINE=1
 "$SCRIPT" up --create-session "$S" --dir "$PROJ"; rc=$?
 [ "$rc" = 0 ] && ok "up exits 0 ($((SECONDS-t0)) s)" || bad "up exits $rc"
 chk "state.json written" test -s "$PROJ/.herdr-team/state.json"
-chk "coord files scaffolded" test -f "$PROJ/.herdr-team/PROTOCOL.md" -a -f "$PROJ/.herdr-team/lead-guidelines.md" -a -f "$PROJ/.herdr-team/board.md" -a -f "$PROJ/.herdr-team/global-constraints.md"
-chk "rendered protocol has the session name" grep -q "$S.lead" "$PROJ/.herdr-team/intercom-protocol.$S.md"
+chk "coord files scaffolded" test -f "$PROJ/.herdr-team/team.md" -a -f "$PROJ/.herdr-team/lead.md" -a -f "$PROJ/.herdr-team/board.md" -a -f "$PROJ/.herdr-team/project.md"
+chk "team rules have the session name" grep -q "$S.lead" "$PROJ/.herdr-team/team.md"
 chk ".herdr-team excluded from git" grep -qxF '.herdr-team/' "$PROJ/.git/info/exclude"
 agents="$(hd agent list)"
 [ "$(jq '.result.agents | length' <<<"$agents")" = "$((N+1))" ] && ok "agent list: lead + $N workers" || bad "agent count: $(jq '.result.agents | length' <<<"$agents")"

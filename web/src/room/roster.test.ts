@@ -10,7 +10,7 @@ test("Roster renders the cards it is given; Working now as cards, the rest as eq
   assert.doesNotMatch(src, /buildCards\(/, "[x2fix] the page builds the cards once and passes them in");
   assert.match(src, /cards: Card\[\]/);
   assert.match(src, /working\.map\(cardOf\)/);
-  assert.match(src, /rest\.map\(\(c\) => <RosterTile key=\{c\.paneId\}/);
+  assert.match(src, /rest\.flatMap\(\(c, i\) => .*<RosterTile key=\{c\.paneId\}/);
   assert.match(src, /<RosterList rows=\{rest\.map\(tileOf\)\}/);
   assert.match(src, /data-testid="room-roster"/);
   assert.match(src, /data-testid="room-now"/);

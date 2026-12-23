@@ -40,10 +40,12 @@ test("roomask (1): an ask with three options shows 'Needs your answer' and a but
   await waitUntil("three option buttons", async () => (await options(page).count()) === 3, 20_000);
   assert.deepEqual((await options(page).allInnerTexts()).map((s) => s.trim()), ["Use Postgres", "Use SQLite", "Ask the owner"], "the options are the lead's own texts, in order");
   assert.equal(await hero(page).getAttribute("aria-label"), "Needs your answer", "the hero announces that it waits for an answer");
-  // the briefing counts the one decision
+  // [lc90] the banner carries the question; the summary neither repeats it nor counts the decision
   const briefing = page.getByTestId("room-briefing");
   await briefing.waitFor({ state: "visible", timeout: 20_000 });
-  assert.match(await briefing.innerText(), /1 decision waiting for you/, "the briefing counts the decision");
+  const briefText = await briefing.innerText();
+  assert.ok(!briefText.includes("Which database should the release use?"), "the summary does not repeat the question the banner carries");
+  assert.doesNotMatch(briefText, /\b\d+ decisions? waiting for you\b/, "the summary does not count the decision beside the banner");
   await clean(page, problems, log);
 });
 
@@ -181,5 +183,23 @@ test("roomask (11b): a lead that starts working 15 s after the ask does NOT take
   await fx.treeOf(t.lead.pane, "working", t.s); // the app's tree really shows the lead as working
   await sleep(12_000); // the server had time to answer twice (the queue is polled every 5 s)
   assert.match(await hero(page).innerText(), /Which database should the release use\?/, "the ask is still there: a working lead does not clear it");
+  await clean(page, problems, log);
+});
+
+// ---- 8: one waiting ask, one mention on the Room page ---------------------------------------------------------------------------
+
+test("roomask (8): the question of one waiting ask appears exactly once on the Room page", async () => {
+  const t = await askTeam(h, fx);
+  const question = "Which database should the release use?";
+  plantQueue(h, t, [askLine(t, question, ["Use Postgres", "Use SQLite"], "p5-once", Date.now())]);
+  const { page, problems, log } = await open(h);
+  await openRoom(page, h, t.s);
+  await waitAsk(page, question);
+  const roomText = await page.getByTestId("room-page").innerText();
+  const hits = roomText.split(question).length - 1;
+  assert.equal(hits, 1, `the question appears exactly once on the Room page (${hits}): ${JSON.stringify(roomText)}`);
+  assert.ok((await hero(page).innerText()).includes(question), "the banner carries the question");
+  const briefText = await page.getByTestId("room-briefing").innerText();
+  assert.ok(!briefText.includes(question), "the summary does not repeat the question");
   await clean(page, problems, log);
 });

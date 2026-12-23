@@ -19,12 +19,12 @@ test("no style attribute and no innerHTML in any room source", () => {
 });
 test("the test ids exist in the sources", () => {
   const all = sources.map(read).join("\n");
-  for (const id of ["room-page", "room-skeleton", "room-empty", "room-open-terminals", "room-roster-slot"]) assert.match(all, new RegExp(`data-testid="${id}"`), id);
+  for (const id of ["room-page", "room-skeleton", "room-empty", "room-roster-slot"]) assert.match(all, new RegExp(`data-testid="${id}"`), id);
 });
-test("the room has no banner and no sidebar of its own (the Shell's .banner and Sidebar serve it); the switch is a plain link to the terminals", () => {
+test("the room has no banner and no sidebar of its own (the Shell's .banner and Sidebar serve it); no header Terminals link [lc85]", () => {
   const page = read("RoomPage.tsx");
   assert.doesNotMatch(page, /room-banner|r-banner|RoomSidebar|showBanner/);
-  assert.match(page, /<a class="r-sw" data-testid="room-open-terminals" href=\{terminalsHref\(session\)\}><Icon name="terminal" \/>Terminals<\/a>/);
+  assert.doesNotMatch(page, /room-open-terminals|terminalsHref/);
   assert.doesNotMatch(page, /aria-pressed|setUiMode|sessionHref|toClassic/);
   assert.doesNotMatch(page, /Roster arrives/);
   assert.ok(!sources.includes("RoomSidebar.tsx"), "RoomSidebar.tsx is deleted");
@@ -51,19 +51,24 @@ test("room.css has the shell classes, a shimmer keyframe and a phone collapse", 
   assert.match(css, /@media \(max-width: 719px\)/);
 });
 
-test("A5d: the Terminals link uses Icon; it is a plain link button (no switch look); the summary and section header are in the roster", () => {
-  const page = read("RoomPage.tsx");
-  assert.match(page, /<Icon name="terminal"/);
-  assert.match(page, /class="r-sw"/);
-  assert.doesNotMatch(page, /r-toggle|Classic terminal/);
-  assert.match(page, /data-testid="room-open-terminals"/);
-  const roster = read("Roster.tsx");
+test("A5d: the summary and section header are in the roster", () => {
+    const roster = read("Roster.tsx");
   assert.doesNotMatch(roster, /teamSummary|room-summary/, "[lc67 D7] the filter chips replace the summary text");
   assert.match(roster, /<FilterChips /);
   assert.match(roster, /<h2>Your team<\/h2>/);
   const css = read("room.css").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.doesNotMatch(css, /r-toggle/);
-  assert.match(css, /\.r-sw\s*{[^}]*white-space:\s*nowrap/);
   assert.match(css, /\.r-ico\s*{/);
   assert.match(css, /\.r-sec\s*{/);
+});
+
+test("lc85: the header is compact; the Team view on a phone keeps the h1 for screen readers only, Queue and Conversations keep it visible", () => {
+  const page = read("RoomPage.tsx");
+  assert.match(page, /const bare = narrow && view === undefined;/);
+  assert.match(page, /<div class=\{`r-hdr\$\{bare \? " is-bare" : ""\}`\}>\s*<h1\{\.\.\.\(bare \? \{ class: "sr-only" \} : \{\}\)\}>/);
+  const css = read("room.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const hdr = /\n\.r-hdr \{([^}]*)\}/.exec(css)![1]!;
+  assert.doesNotMatch(hdr, /border/);
+  assert.match(css, /\n\.r-hdr h1 \{[^}]*font-size: 1\.5rem/);
+  assert.match(css, /\n\.r-hdr\.is-bare \{[^}]*margin: 0/);
 });

@@ -27,13 +27,8 @@ test("gap 5: the focus ring is a solid 3 px blue (no alpha) with a 2 px offset a
   assert.doesNotMatch(r, /rgba|hsla|opacity|border-radius/);
 });
 
-test("gaps 1 + 2: up to 719 px the header hides the Terminals link; the title keeps its row (the picker went with lc63 T1a-4)", () => {
-  const p = phoneBlock(".r-hdr .r-sw");
-  assert.match(p, /\.r-hdr \.r-sw[^{]*{\s*display:\s*none/);
-  assert.match(rule(p, ".r-hdr h1"), /flex:\s*0 1 auto/);
-  const page = read("RoomPage.tsx");
-  assert.ok(page.indexOf("<h1>") < page.indexOf('data-testid="room-open-terminals"'), "DOM order: title, switch");
-  assert.match(page, /data-testid="room-open-terminals"/, "the switch stays in the DOM for desktop");
+test("gaps 1 + 2: up to 719 px the title keeps its row (the header's Terminals link went with lc85, the picker with lc63 T1a-4)", () => {
+  assert.match(rule(phoneBlock(".r-hdr h1 { font-size: 1.5rem"), ".r-hdr h1"), /flex:\s*0 1 auto/);
 });
 
 test("gap 4: the desktop hero is compact: no 292 px floor, a 240 px art column, a 200 px avatar and the 2.5 rem headline clamp", () => {
@@ -44,12 +39,15 @@ test("gap 4: the desktop hero is compact: no 292 px floor, a 240 px art column, 
   assert.match(rule(css, ".r-hero h2"), /font-size:\s*clamp\(1\.75rem, 2\.6vw, 2\.5rem\)/);
 });
 
-test("gap 3: on a phone the hero is a compact row: 88 px avatar beside the headline, the pager inline in the who row", () => {
-  const p = phoneBlock(".r-hero-art .r-av { width: 88px");
-  assert.match(rule(p, ".r-hero"), /grid-template-columns:\s*88px minmax\(0, 1fr\)/);
-  assert.match(rule(p, ".r-hero-art .r-av"), /width:\s*88px;\s*height:\s*88px/);
+test("gap 3: on a phone the hero is a compact row: a 48 px avatar beside the who row only, the headline over the full width, the pager inline [lc85]", () => {
+  const p = phoneBlock(".r-hero-art .r-av { width: 48px");
+  assert.match(rule(p, ".r-hero"), /grid-template-columns:\s*48px minmax\(0, 1fr\)/);
+  assert.match(rule(p, ".r-hero-art"), /grid-row:\s*1;\s*grid-column:\s*1/);
+  assert.match(rule(p, ".r-hero-art .r-av"), /width:\s*48px;\s*height:\s*48px/);
   assert.match(rule(p, ".r-hero-body"), /display:\s*contents/);
-  assert.match(rule(p, ".r-pager"), /position:\s*static/);
+  assert.doesNotMatch(p, /\.r-hero-head \{[^}]*grid-column:\s*2/);
+  assert.doesNotMatch(rule(css, ".r-pager"), /position:\s*absolute/, "it covered the status chip at 1024 px");
+  assert.match(rule(css, ".r-pager"), /margin-left:\s*auto/);
   const card = read("AttentionCard.tsx");
   const who = card.slice(card.indexOf('class="r-hero-who"'), card.indexOf('class="r-hero-head"'));
   assert.match(who, /room-hero-pager/, "the pager is inside the who row");
@@ -103,7 +101,7 @@ test("gap 12: the last-message boxes cut at a whole line (lh), not in the middle
 });
 
 test("gap 13: the briefing's avatar stack (no lead) overlaps [lc67 D5: was .r-calm-stack]", () => {
-  assert.match(rule(team, ".r-brief-stack .r-av"), /margin-left:\s*calc\(-1 \* var\(--space-2\)\)/);
+  assert.match(rule(read("room-brief.css").replace(/\/\*[\s\S]*?\*\//g, ""), ".r-brief-stack .r-av"), /margin-left:\s*calc\(-1 \* var\(--space-2\)\)/);
 });
 
 test("gap 15: the empty card is centred and shows avatars; the skeleton has a hero block first", () => {
@@ -131,14 +129,14 @@ test("skip link: the first focusable of the page, hidden until focused, moves th
   assert.match(rule(css, ".r-skip:focus"), /top:\s*12px/);
 });
 
-test("gap 14: a hairline under the header; the queue grid keeps two columns down to 700 px", () => {
-  assert.match(rule(css, ".r-hdr"), /border-bottom:\s*1px solid var\(--line\)/);
+test("gap 14: no line under the compact header [lc85]; the queue grid keeps two columns down to 700 px", () => {
+  assert.doesNotMatch(rule(css, ".r-hdr"), /border/);
   assert.match(css, /@media \(max-width: 700px\)\s*{\s*\.r-q-grid\s*{\s*grid-template-columns:\s*1fr/);
 });
 
 // ---- R4c: found with the rig ----
 test("R4c: the phone hero is shorter", () => {
-  const p = phoneBlock(".r-hero-art .r-av { width: 88px");
+  const p = phoneBlock(".r-hero-art .r-av { width: 48px");
   assert.match(rule(p, ".r-hero-rest"), /-webkit-line-clamp:\s*1/);
   assert.match(rule(p, ".r-hero .r-hero-reply"), /margin:\s*0/, "above the base .r-hero-reply rule that comes later");
   assert.match(rule(css, ".r-hero-head + .r-btn"), /margin-top:\s*10px/);

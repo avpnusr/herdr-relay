@@ -79,3 +79,8 @@ test("goToAgent [lc67 C2-T0]: asks first, then goes to the room page unless it i
   off();
   assert.doesNotMatch(hashes.join(), /terminals|\/t\//);
 });
+
+test("[lc89] a request may name the message to show", () => {
+  openAgent("shop", "w1:p2", 100, "bubble:5");
+  assert.equal(takePendingAgent(101)?.key, "bubble:5");
+});

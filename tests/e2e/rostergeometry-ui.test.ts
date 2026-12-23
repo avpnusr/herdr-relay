@@ -8,10 +8,12 @@
 // no model at all and five providers (the planted lane files carry the provider and the model). Nothing of the real home is touched.
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { startHarness, sleep, waitUntil, type Harness, type Throwaway } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
-import { clean, contexts, open, openRoom } from "./roomteamfixture.ts";
+import { clean, contexts, open, openRoom, queueDir, terminalOf } from "./roomteamfixture.ts";
 
 let h: Harness;
 let fx: PiFixture;
@@ -44,7 +46,7 @@ const laneWithModel = (t: Throwaway, role: string, provider: string, model: stri
 };
 
 /** The team: the lead (the pane without a name) and the twelve agents below. 13 tiles: an odd number, so the last row is partial. */
-const AGENTS: { name: string; provider?: string; model?: string }[] = [
+const AGENTS: { name: string; provider?: string; model?: string; state?: "idle" | "blocked" }[] = [
   { name: "backend", provider: "claude-bridge", model: "claude-opus-5" },
   { name: "frontend", provider: "ollama-cloud", model: "gpt-oss-120b" },
   { name: "tests", provider: "ollama-cloud", model: "qwen3-coder-30b" },
@@ -53,11 +55,30 @@ const AGENTS: { name: string; provider?: string; model?: string }[] = [
   { name: "explorer", provider: "deepseek", model: "deepseek-v3" },
   { name: "reviewer", provider: "minimax", model: "minimax-m2" },
   { name: "secrev" }, // no model at all
-  { name: "debugger", provider: "gemini", model: "gemini-2.5-pro" },
-  { name: "senior", provider: "ollama-cloud", model: "llama-4-70b" },
+  { name: "debugger", provider: "gemini", model: "gemini-2.5-pro", state: "blocked" }, // the "Needs you" tile
+  { name: "senior", provider: "ollama-cloud", model: "llama-4-70b" }, // the "Waiting" tile (planted wait below)
   { name: "quality-assurance-and-release", provider: "claude-bridge", model: "claude-sonnet-4-5-20250929" }, // the long name
   { name: "qa" }, // the short name, no model
 ];
+
+/** Plants a declared wait: state.json (the role of the waiting pane) and the queue log line. */
+const plantWait = (worker: string): void => {
+  const proj = realpathSync(s.cwd);
+  const dir = join(proj, ".herdr-team");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const statePath = join(dir, "state.json");
+  writeFileSync(statePath, JSON.stringify({
+    session: s.name, dir: proj, prefix: "lead",
+    lead_pane: panes.lead!, lead_terminal: terminalOf(s, panes.lead!),
+    roles: { [worker]: { pane: panes[worker]!, terminal: terminalOf(s, panes[worker]!) } },
+  }), { mode: 0o600 });
+  chmodSync(statePath, 0o600);
+  const queuePath = join(queueDir(h), `${s.name}.jsonl`);
+  const ts = Date.now() - 120_000; // older than the 30 s grace: the wait is live while the pane does not work
+  const line = JSON.stringify({ t: "wait", worker, on: "lead", text: "the checkout contract", dir: proj, by: "worker", ts });
+  writeFileSync(queuePath, `${line}\n`, { mode: 0o600 });
+  chmodSync(queuePath, 0o600);
+};
 
 before(async () => {
   h = await startHarness();
@@ -66,8 +87,10 @@ before(async () => {
   panes.lead = (await fx.plantedPane("lc76-1d-lead", "idle", fx.sessionFile("lc76-1d-lead.jsonl", ""), s)).pane;
   for (const a of AGENTS) {
     const file = a.model === undefined ? undefined : fx.sessionFile(`lc76-1d-${a.name}.jsonl`, laneWithModel(s, a.name, a.provider!, a.model));
-    panes[a.name] = (await fx.namedPlantedPane(a.name, "idle", file, s, { fresh: true })).pane;
+    panes[a.name] = (await fx.namedPlantedPane(a.name, a.state ?? "idle", file, s, { fresh: true })).pane;
   }
+  await fx.treeOf(panes.debugger!, "blocked", s);
+  plantWait("senior");
 });
 after(async () => {
   await h?.stop();
@@ -169,9 +192,11 @@ const assertSameOffsets = (g: Geom, where: string, parts: readonly string[] = PA
     const got = g.tiles.map((t) => t.parts[part]).filter((p): p is PartBox => p !== null);
     assert.ok(got.length >= 2, `${where}: the tiles have a ${part} (${got.length} of ${g.tiles.length})`);
     const cx = spread(got.map((p) => p.dx + p.w / 2));
-    const dy = spread(got.map((p) => p.dy));
+    // the unknown "?" logo carries the word "model" under its mark [lc85]: a taller span, centred in the same button, so the logo is compared by its centre
+    const ys = got.map((p) => (part === "tile-logo" ? p.dy + p.h / 2 : p.dy));
+    const dy = spread(ys);
     assert.ok(cx <= 1, `${where}: the ${part} is centred at the same x in every tile (spread ${cx.toFixed(2)} px): ${JSON.stringify(got.map((p) => Math.round((p.dx + p.w / 2) * 100) / 100))}`);
-    assert.ok(dy <= 1, `${where}: the ${part} is at the same y in every tile (spread ${dy.toFixed(2)} px): ${JSON.stringify(got.map((p) => p.dy))}`);
+    assert.ok(dy <= 1, `${where}: the ${part} is at the same y in every tile (spread ${dy.toFixed(2)} px): ${JSON.stringify(ys)}`);
   }
 };
 
@@ -285,5 +310,34 @@ test("rostergeometry-ui (6): the check is not vacuous: a broken tile is seen", a
   const moved = await measure(page);
   const dxs = moved.tiles.map((t) => t.parts["tile-name"]).filter((p): p is PartBox => p !== null).map((p) => p.dx + p.w / 2);
   assert.ok(spread(dxs) > 1, `the offset spread is seen when one name is pushed to the right: ${JSON.stringify(dxs.map((v) => Math.round(v * 100) / 100))}`);
+  await clean(page, problems, log);
+});
+
+// ---- 7: the "Needs you" and "Waiting" tiles keep the geometry on desktop and phone, with and without the models ---------------
+
+test("rostergeometry-ui (7): a 'Needs you' and a 'Waiting' tile keep the geometry on desktop and phone, with and without the models", async () => {
+  const { page, problems, log } = await open(h, { width: 1440, height: 900 });
+  await openRoster(page);
+  const waiting = page.getByTestId(`room-card-${panes.senior}`);
+  const blocked = page.getByTestId(`room-card-${panes.debugger}`);
+  await waitUntil("the waiting tile", async () => (await waiting.locator('[data-testid="tile-status"]').innerText()).trim() === "Waiting", 30_000);
+  assert.equal((await blocked.locator('[data-testid="tile-status"]').innerText()).trim(), "Needs you", "the blocked tile says that it needs the owner");
+  assert.equal(await page.locator(".r-tile").filter({ has: waiting }).count(), 1, "the waiting agent is a roster tile");
+  assert.equal(await page.locator(".r-tile").filter({ has: blocked }).count(), 1, "the blocked agent is a roster tile");
+  const toggle = page.getByTestId("roster-models");
+  await toggle.waitFor({ state: "visible", timeout: 20_000 });
+  for (const vp of [{ width: 1440, height: 900, name: "desktop" }, { width: 390, height: 844, name: "phone" }]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await sleep(500);
+    for (const modelsOn of [false, true]) {
+      if (((await toggle.getAttribute("aria-pressed")) === "true") !== modelsOn) await toggle.click();
+      await waitUntil(`${modelsOn ? "the model line" : "no model line"} at ${vp.name}`, async () => ((await page.locator('[data-testid="room-roster"] [data-testid="card-model"]').count()) > 0) === modelsOn, 20_000);
+      await sleep(400);
+      const g = await measure(page);
+      const where = `${vp.name} ${vp.width}x${vp.height}, models ${modelsOn ? "on" : "off"}`;
+      assertSameSize(g, where);
+      assertSameOffsets(g, where, modelsOn ? [...PARTS, "card-model"] : PARTS);
+    }
+  }
   await clean(page, problems, log);
 });

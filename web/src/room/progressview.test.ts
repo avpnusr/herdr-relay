@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AssignmentView } from "../../../src/shared/assignview.ts";
-import { progressOf, progressView } from "./progressview.ts";
+import { countText, progressOf, progressView } from "./progressview.ts";
 
 const NOW = 1_000_000_000_000;
 const MIN = 60_000;
@@ -26,4 +26,30 @@ test("progressOf: only the OPEN assignment of this worker and task", () => {
   assert.equal(progressOf([a({ task: "t2" })], "tests", "t1"), undefined);
   assert.equal(progressOf([a({})], "tests", undefined), undefined);
   assert.equal(progressOf(undefined, "tests", "t1"), undefined);
+});
+
+const bare = { label: "Implementing the phone sheet", at: NOW };
+
+test("lc85: a report without counts is shown, without counts", () => {
+  assert.deepEqual(progressView(bare, NOW), { label: bare.label, reported: "reported just now", old: false });
+  const half = progressView({ ...bare, done: 1 }, NOW)!;
+  assert.deepEqual([half.done, half.total], [undefined, undefined], "a half pair is no count");
+});
+
+test("lc85: failed, stages, next and who reported come through", () => {
+  const extra = { failed: 14, stages: [{ name: "Build", state: "ok" as const }, { name: "Report", state: "now" as const }], next: "Report", by: "lead" as const };
+  assert.deepEqual(progressView({ ...p(NOW), ...extra }, NOW), { done: 305, total: 400, label: "end-to-end tests", reported: "reported just now", old: false, ...extra });
+});
+
+test("lc85: an agent that is not working has a muted, 'last reported' report", () => {
+  const v = progressView(p(NOW - 4 * MIN), NOW, false)!;
+  assert.deepEqual([v.old, v.reported], [true, "last reported 4 min ago"]);
+  assert.equal(progressView(p(NOW - 20 * MIN), NOW)!.reported, "last reported 20 min ago");
+});
+
+test("lc85: countText", () => {
+  assert.equal(countText({ done: 222, total: 400, failed: 14 }), "222 of 400, 14 failed");
+  assert.equal(countText({ done: 222, total: 400, failed: 0 }), "222 of 400");
+  assert.equal(countText({}), undefined);
+  assert.equal(countText({ done: 1 }), undefined);
 });

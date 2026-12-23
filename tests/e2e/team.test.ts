@@ -27,6 +27,8 @@ afterEach(async () => {
 const GAP = 2600; // the lifecycle has a global 2 s cooldown between operations
 const gap = () => sleep(GAP);
 const SMALL = ["backend", "tests", "senior", "reviewer"]; // the Small preset in the catalogue's order (the script gets the table order)
+const MEDIUM = ["backend", "frontend", "tests", "senior", "reviewer", "secrev"]; // the Medium preset in the catalogue's table order
+const MEDIUM_PICKED = ["backend", "senior", "tests", "reviewer", "frontend", "secrev"]; // the Medium preset's order in the picker
 
 async function open(h: Harness, size = { width: 1100, height: 900 }, o: { drawer?: boolean } = {}) {
   const p = await openPage(h, true, size);
@@ -39,6 +41,7 @@ async function open(h: Harness, size = { width: 1100, height: 900 }, o: { drawer
     // a phone: the sidebar is a drawer, so the workspace route (its hidden session rows) is not opened
     await p.page.goto(`${h.url}/#/`);
     await p.page.getByTestId("drawer-toggle").click();
+    await p.page.getByTestId("more-sessions").click(); // "New session" is in More > Sessions [lc85]
   } else {
     await h.openWorkspace(p.page);
   }
@@ -131,7 +134,7 @@ describe("team e2e, group 2: the stub script", () => {
     await dlg.getByTestId("new-session-submit").click();
     await dlg.getByTestId("team-confirm").waitFor();
     const lis = (await dlg.getByTestId("team-confirm-lines").locator("li").allInnerTexts()).map((l) => l.trim());
-    assert.ok(lis.includes("Main developer: ollama-cloud/glm-5.3"), `the confirm screen names the changed model: ${JSON.stringify(lis)}`);
+    assert.ok(lis.includes("Backend developer: ollama-cloud/glm-5.3"), `the confirm screen names the changed model: ${JSON.stringify(lis)}`);
     assert.ok(lis.includes("Lead: claude-bridge/claude-sonnet-5-5"), `the confirm screen names the lead's model: ${JSON.stringify(lis)}`);
     assert.ok(lis.includes("Senior developer: claude-bridge/claude-sonnet-5-5"), `the confirm screen names every role: ${JSON.stringify(lis)}`);
     assert.equal(lis.length, 5, "the lead + four workers");
@@ -147,6 +150,38 @@ describe("team e2e, group 2: the stub script", () => {
     assert.equal(frames.length, 1, "one session.new frame");
     assert.deepEqual(Object.keys(frames[0]).sort(), ["cwd", "name", "t"], "a Solo request carries no team key");
     assert.equal(stub.calls().length, 0, "the script was never run for Solo");
+  });
+
+  test("team (preset): save a team preset and use it; neither starts a session or runs the team script", async () => {
+    const dir = h.mkdir("proj-preset");
+    const { page, log } = await open(h);
+    const dlg = await fillTeamDialog(page, { dir, name: throwawayName("tp"), preset: "small" });
+    await tickRole(dlg, "frontend"); // a team that is not one of the three built-in presets: 5 workers
+    await waitUntil("the Custom status", async () => (await lines(dlg.getByTestId("team-status"))) === "Custom: 5 workers.", 5000);
+    const starts = stub.calls().length;
+    const frames = log.sent.filter((m) => m.t === "session.new").length;
+    const sessions = Object.keys(h.sessionList()).length;
+    await waitUntil("the saved presets to load", async () => await dlg.getByTestId("preset-save-open").isEnabled(), 10_000);
+    await dlg.getByTestId("preset-save-open").click();
+    await dlg.getByTestId("preset-name").fill("Night crew");
+    await dlg.getByTestId("preset-save").click();
+    const item = dlg.getByTestId("preset-item").filter({ hasText: "Night crew" });
+    await item.waitFor({ state: "visible", timeout: 10_000 });
+    await waitUntil("the saved status", async () => (await dlg.getByTestId("preset-status").innerText()).trim() === "Saved", 10_000);
+    assert.equal(stub.calls().length, starts, "saving a preset runs no team script");
+    assert.equal(log.sent.filter((m) => m.t === "session.new").length, frames, "saving a preset sends no session.new");
+    assert.equal(Object.keys(h.sessionList()).length, sessions, "saving a preset creates no session");
+
+    await pickPreset(dlg, "full"); // change the picker away from the saved team
+    await waitUntil("the Full status", async () => (await lines(dlg.getByTestId("team-status"))) === "Full: 9 workers.", 5000);
+    await item.getByTestId("preset-use").click();
+    await waitUntil("the saved preset applied", async () => (await lines(dlg.getByTestId("team-status"))) === "Saved preset: 5 workers.", 5000);
+    for (const k of ["backend", "senior", "tests", "reviewer", "frontend"]) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), true, `${k} is picked by the saved preset`);
+    for (const k of ["architect", "planner", "explorer", "secrev", "debugger"]) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), false, `${k} is not in the saved preset`);
+    assert.equal(stub.calls().length, starts, "using a preset runs no team script");
+    assert.equal(log.sent.filter((m) => m.t === "session.new").length, frames, "using a preset sends no session.new");
+    assert.equal(Object.keys(h.sessionList()).length, sessions, "using a preset starts no session");
+    await dlg.getByRole("button", { name: "Cancel" }).click();
   });
 
   test("team (c): a Small team: one `up` call WITHOUT a model, the lead's name, the result panel, the audit line", async () => {
@@ -170,7 +205,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.ok(piArgs.split("\n").some((l) => l.includes("--model claude-bridge/claude-sonnet-5-5")), `the lead got the catalogue's lead model (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
     const panel = await lines(dlg.getByTestId("team-result"));
     assert.match(panel, /Team started: 4 workers\./);
-    assert.match(panel, /Ask the lead to read \.herdr-team\/lead-guidelines\.md\./);
+    assert.match(panel, /Ask the lead to read \.herdr-team\/lead\.md\./);
     await dlg.getByTestId("team-open").click();
     await dlg.waitFor({ state: "detached" });
     await waitUntil("the route of the new session", async () => decodeURIComponent(await page.evaluate(() => location.hash)) === `#/s/${name}/room`, 20_000); // the team opens in its room [lc63 T6]
@@ -351,6 +386,42 @@ describe("team e2e, group 3: the model cases", () => {
     await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 120_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
     const up = stub.calls();
     assert.ok(up.some((c) => c.includes("--model") && c.includes("backend=ollama-cloud/glm-5.3")), `the script got the model: ${JSON.stringify(up)}`);
+  });
+
+  test("team (m): the Medium preset ticks six roles, shows 7 members and starts with the table-order roles", async () => {
+    await gap();
+    const dir = h.mkdir("proj-m");
+    const name = throwawayName("tm");
+    const { page, log } = await open(h);
+    const dlg = await fillTeamDialog(page, { dir, name, preset: "medium" });
+    assert.equal(await dlg.getByTestId("team-preset-medium").getAttribute("aria-pressed"), "true", "the Medium chip is pressed");
+    for (const other of ["small", "full"]) assert.equal(await dlg.getByTestId(`team-preset-${other}`).getAttribute("aria-pressed"), "false", `${other} is not pressed`);
+    assert.match(await lines(dlg.getByTestId("team-preset-medium")), /7 members/, "the card counts the lead and six workers");
+    await waitUntil("the Medium status", async () => (await lines(dlg.getByTestId("team-status"))) === "Medium: 6 workers.", 5000);
+    for (const k of MEDIUM_PICKED) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), true, `${k} is ticked by the Medium preset`);
+    for (const k of ["architect", "planner", "explorer", "debugger"]) assert.equal(await dlg.getByTestId(`team-role-${k}`).isChecked(), false, `${k} is not in the Medium preset`);
+
+    const before = stub.calls().length;
+    await dlg.getByTestId("new-session-submit").click();
+    await dlg.getByTestId("team-confirm").waitFor();
+    const lis = (await dlg.getByTestId("team-confirm-lines").locator("li").allInnerTexts()).map((l) => l.trim());
+    assert.equal(lis.length, 7, `the lead + six workers on the confirm screen: ${JSON.stringify(lis)}`);
+    for (const label of ["Lead", "Backend developer", "Senior developer", "Tester", "Reviewer", "Frontend developer", "Security reviewer"]) {
+      assert.ok(lis.some((l) => l.startsWith(`${label}:`)), `the confirm screen names ${label}: ${JSON.stringify(lis)}`);
+    }
+    assert.equal(await lines(dlg.getByTestId("team-confirm-start")), "Start 7 agents");
+    await dlg.getByTestId("team-confirm-start").click();
+    await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 60_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
+    assert.match(await lines(dlg.getByTestId("team-result")), /Team started: 6 workers\./);
+    const frames = log.sent.filter((m) => m.t === "session.new" && m.name === name);
+    assert.equal(frames.length, 1, "one session.new frame");
+    assert.deepEqual([...((frames[0]!.team as { roles: string[] }).roles)].sort(), [...MEDIUM_PICKED].sort(), "the wire frame carries the Medium roles");
+    const up = stub.calls().slice(before);
+    assert.equal(up.length, 1, "exactly one up call");
+    assert.deepEqual(up[0], ["up", "--session", name, "--dir", realpathSync(dir), "--roles", MEDIUM.join(",")], "the script gets the roles in table order");
+    const line = audit(h, "team_start").find((o) => o.name === name);
+    assert.ok(line, "a team_start audit line");
+    assert.equal(line.roles, MEDIUM.join(","), "the audit line names the roles in table order");
   });
 });
 

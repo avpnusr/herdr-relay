@@ -60,7 +60,7 @@ test("the pane sentence and the status word (only with pane ok); the held flag",
 });
 
 test("running [lc76 p2]: 'sent N min ago', 'just now' under a minute, dropped, hours; never 'waiting for done'", () => {
-  assert.deepEqual(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 12 * MIN }) }).running, { task: "t1", text: "sent 12 min ago" });
+  assert.deepEqual(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 12 * MIN }) }).running, { task: "t1", text: "sent 12 min ago", at: NOW - 12 * MIN });
   assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 20_000 }) }).running?.text, "sent just now");
   assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - 125 * MIN }) }).running?.text, "sent 2 h 5 min ago");
   assert.equal(one({ running: ent("aaaaaaaa", "t1", { sentAt: NOW - MIN, dropped: true }) }).running?.text, "dropped; the worker may still have it");
@@ -80,7 +80,7 @@ test("warnings: relaunched only when true; absent + running adds the lost warnin
 
 test("queued lines: 'added N min ago' / 'added just now'; more only when queuedCount > shown; no more at equal", () => {
   const q = [ent("aaaaaaaa", "t1", { addedAt: NOW - 5 * MIN }), ent("bbbbbbbb", "t2", { addedAt: NOW - 1000 })];
-  assert.deepEqual(one({ queued: q, queuedCount: 2 }).queued, [{ id: "aaaaaaaa", task: "t1", text: "added 5 min ago" }, { id: "bbbbbbbb", task: "t2", text: "added just now" }]);
+  assert.deepEqual(one({ queued: q, queuedCount: 2 }).queued, [{ id: "aaaaaaaa", task: "t1", text: "added 5 min ago", at: NOW - 5 * MIN }, { id: "bbbbbbbb", task: "t2", text: "added just now", at: NOW - 1000 }]);
   assert.equal(one({ queued: q, queuedCount: 2 }).more, undefined);
   assert.equal(one({ queued: q, queuedCount: 1 }).more, undefined);
   const twenty = Array.from({ length: 20 }, (_, i) => ent(`${String(i).padStart(8, "0")}`, `t${i}`));
@@ -95,8 +95,8 @@ test("[lc76 3c] done: a count line, then recently finished items with title, sum
   const d = [ent("aaaaaaaa", "newest", { doneAt: NOW - 3 * MIN }), ent("bbbbbbbb", "older", { doneAt: NOW - 90 * MIN })];
   const b = one({ doneCount: 7, done: d }, { assignments: [assignment({ task: "newest", title: "Build the API", state: "done", doneAt: NOW - 3 * MIN, doneSummary: "API is ready" }), assignment({ task: "older", title: "Fix the login bug", state: "done", doneAt: NOW - 90 * MIN, summary: "The form rejects tokens" })] });
   assert.equal(b.done, "finished 7");
-  assert.deepEqual(b.recent, [{ title: "Build the API", summary: "API is ready", text: "3 min ago" }, { title: "Fix the login bug", summary: "The form rejects tokens", text: "1 h 30 min ago" }]);
-  assert.deepEqual(one({ doneCount: 1, done: [ent("aaaaaaaa", "x", { doneAt: NOW - 5 })] }).recent, [{ title: "x", text: "just now" }]);
+  assert.deepEqual(b.recent, [{ title: "Build the API", summary: "API is ready", text: "3 min ago", at: NOW - 3 * MIN }, { title: "Fix the login bug", summary: "The form rejects tokens", text: "1 h 30 min ago", at: NOW - 90 * MIN }]);
+  assert.deepEqual(one({ doneCount: 1, done: [ent("aaaaaaaa", "x", { doneAt: NOW - 5 })] }).recent, [{ title: "x", text: "just now", at: NOW - 5 }]);
 });
 
 test("[lc76 3c] task titles: an assignment title replaces a bare id in running, queued and recently finished; unknown ids pass through", () => {
@@ -106,8 +106,8 @@ test("[lc76 3c] task titles: an assignment title replaces a bare id in running, 
     doneCount: 1, done: [ent("ffffffff", "bbbbbbbb", { doneAt: NOW - 3 * MIN })],
   }, { assignments: [assignment({ task: "aaaaaaaa", title: "Build the API" }), assignment({ task: "cccccccc", title: "Write the docs" }), assignment({ task: "bbbbbbbb", title: "Fix the login bug", state: "done", doneAt: NOW - 3 * MIN, doneSummary: "Login fixed" })] });
   assert.equal(b.running?.task, "Build the API");
-  assert.deepEqual(b.queued, [{ id: "eeeeeeee", task: "Write the docs", text: "added 5 min ago" }]);
-  assert.deepEqual(b.recent, [{ title: "Fix the login bug", summary: "Login fixed", text: "3 min ago" }]);
+  assert.deepEqual(b.queued, [{ id: "eeeeeeee", task: "Write the docs", text: "added 5 min ago", at: NOW - 5 * MIN }]);
+  assert.deepEqual(b.recent, [{ title: "Fix the login bug", summary: "Login fixed", text: "3 min ago", at: NOW - 3 * MIN }]);
   assert.equal(one({ running: ent("aaaaaaaa", "a.b-c_1", { sentAt: NOW }), queued: [ent("bbbbbbbb", "X.9_z")], queuedCount: 1, doneCount: 1, done: [ent("cccccccc", "q-1", { doneAt: NOW })] }).recent?.[0]?.title, "q-1");
 });
 
@@ -149,7 +149,7 @@ test("[lc76 fx5] block looks assignments up by worker and task: a shared task id
   });
   const b = pageView(a, "idle", NOW).blocks[0]!;
   assert.equal(b.running?.task, "Backend build");
-  assert.deepEqual(b.queued, [{ id: "qqqqqqqq", task: "Backend build", text: "added 4 min ago" }]);
+  assert.deepEqual(b.queued, [{ id: "qqqqqqqq", task: "Backend build", text: "added 4 min ago", at: NOW - 4 * MIN }]);
 });
 
 test("[lc76 fx5] done rows match the exact recorded done assignment (worker, task, doneAt); a mismatch falls back to the id", () => {
@@ -165,10 +165,10 @@ test("[lc76 fx5] done rows match the exact recorded done assignment (worker, tas
   });
   const blocks = pageView(a, "idle", NOW).blocks;
   assert.deepEqual(blocks[0]?.recent, [
-    { title: "Backend newest", summary: "new summary", text: "3 min ago" },
-    { title: "Backend oldest", summary: "old summary", text: "1 h 30 min ago" },
+    { title: "Backend newest", summary: "new summary", text: "3 min ago", at: NOW - 3 * MIN },
+    { title: "Backend oldest", summary: "old summary", text: "1 h 30 min ago", at: NOW - 90 * MIN },
   ]);
-  assert.deepEqual(blocks[1]?.recent, [{ title: "Tests only", summary: "tests summary", text: "5 min ago" }]);
+  assert.deepEqual(blocks[1]?.recent, [{ title: "Tests only", summary: "tests summary", text: "5 min ago", at: NOW - 5 * MIN }]);
 
   const mismatch = one({ doneCount: 2, done: [ent("d4", "x", { doneAt: NOW - 3 * MIN }), ent("d5", "open", { doneAt: NOW - 4 * MIN })] }, {
     assignments: [
@@ -176,7 +176,7 @@ test("[lc76 fx5] done rows match the exact recorded done assignment (worker, tas
       assignment({ task: "open", worker: "backend", title: "Not done" }),
     ],
   });
-  assert.deepEqual(mismatch.recent, [{ title: "x", text: "3 min ago" }, { title: "open", text: "4 min ago" }], "no exact done record: the id stays");
+  assert.deepEqual(mismatch.recent, [{ title: "x", text: "3 min ago", at: NOW - 3 * MIN }, { title: "open", text: "4 min ago", at: NOW - 4 * MIN }], "no exact done record: the id stays");
 });
 
 test("[lc76 fx5] waiting uses an open dependency of another worker with the same task id; queued assignments are not waiting", () => {

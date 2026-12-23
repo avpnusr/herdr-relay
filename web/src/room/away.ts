@@ -1,5 +1,5 @@
 // "While you were away" [lc76]: per device and session, when the room was left, and what the queue RECORDED since. Pure (the store and the clock are passed in); nothing is inferred from tool calls.
-import type { AssignmentView } from "../../../src/shared/assignview.ts";
+import { ASSIGN_DONE_SHOWN, type AssignmentView } from "../../../src/shared/assignview.ts";
 import type { AskView, QueueWaitView } from "../../../src/shared/queueview.ts";
 import { mdPlain } from "../md.ts";
 
@@ -36,14 +36,20 @@ export function cameBack(store: Store, session: string, now: number): number | u
   return m.leftAt;
 }
 
-export interface AwayLine { role: string; text: string; more: number }
-export interface AwayUpdates { count: number; lines: AwayLine[]; hidden: number }
+export interface AwayLine { role: string; text: string; more: number; ask?: true }
+export interface AwayUpdates { count: number; results: number; summary: string; lines: AwayLine[]; hidden: number }
 
 /** May an empty absence be marked read? Only if an answer that came after the return (`at` >= `to`) could read the queue: an older one says nothing about the absence. */
 export const provenEmpty = (count: number | undefined, state: string | undefined, at: number | undefined, to: number): boolean =>
   count === 0 && (state === "ok" || state === "none") && at !== undefined && at >= to;
 
-const iso = (s: string): string => `\u2068${s}\u2069`; // agent text inside our sentence keeps its own direction
+/** The asks the banner does not hold [lc90]: "While you were away" never repeats it. */
+export const notInBanner = (all: readonly AskView[], banner: readonly AskView[]): AskView[] => {
+  const held = new Set(banner.map((a) => `${a.id} ${a.since}`));
+  return all.filter((a) => !held.has(`${a.id} ${a.since}`));
+};
+
+export const iso = (s: string): string => `\u2068${s}\u2069`; // agent text inside our sentence keeps its own direction
 const clamp = (s: string): string => { const c = Array.from(mdPlain(s)); return c.length <= TEXT_MAX ? c.join("") : `${c.slice(0, TEXT_MAX - 1).join("").trimEnd()}…`; };
 
 function doneText(a: AssignmentView): string {
@@ -57,13 +63,28 @@ export function awayUpdates(i: { from: number; to: number; nameOf: (role: string
   const inside = (at: number | undefined): at is number => at !== undefined && at > i.from && at <= i.to;
   const newest = <T>(list: readonly T[], at: (x: T) => number | undefined): T[] => list.filter((x) => inside(at(x))).sort((a, b) => at(b)! - at(a)!);
   const all = i.assignments ?? [];
-  const items: Array<{ role: string; text: string }> = [
-    ...newest(i.asks ?? [], (a) => a.since).map((a) => ({ role: "lead", text: `asks you: “${iso(clamp(a.text))}”` })),
-    ...newest(i.waits ?? [], (w) => w.since).map((w) => ({ role: w.worker, text: `is waiting for ${i.nameOf(w.on)}${w.text === "" ? "" : `: ${iso(clamp(w.text))}`}` })),
-    ...newest(all.filter((a) => a.state === "done"), (a) => a.doneAt).map((a) => ({ role: a.worker, text: doneText(a) })),
-    ...newest(all.filter((a) => a.state !== "done" && !(a.worker === "lead" && a.from === "lead")), (a) => a.at)
-      .map((a) => ({ role: a.worker, text: a.state === "queued" ? `has a new task waiting: “${iso(a.title)}”` : `got the task “${iso(a.title)}”` })),
+  const asks = newest(i.asks ?? [], (a) => a.since);
+  const waits = newest(i.waits ?? [], (w) => w.since);
+  const shown = all.filter((a) => a.state === "done");
+  const done = newest(shown, (a) => a.doneAt);
+  const added = newest(all.filter((a) => a.state !== "done" && !(a.worker === "lead" && a.from === "lead")), (a) => a.at);
+  const items: Array<{ role: string; text: string; ask?: true }> = [
+    ...asks.map((a) => ({ role: "lead", text: `asks you: “${iso(clamp(a.text))}”`, ask: true as const })),
+    ...waits.map((w) => ({ role: w.worker, text: `is waiting for ${i.nameOf(w.on)}${w.text === "" ? "" : `: ${iso(clamp(w.text))}`}` })),
+    ...done.map((a) => ({ role: a.worker, text: doneText(a) })),
+    ...added.map((a) => ({ role: a.worker, text: a.state === "queued" ? `has a new task waiting: “${iso(a.title)}”` : `got the task “${iso(a.title)}”` })),
   ];
+  // the server shows only the newest done records: if all of them are new, older new ones may be missing
+  const atLeast = shown.length >= ASSIGN_DONE_SHOWN && done.length === shown.length ? "at least " : "";
+  const part = (n: number, one: string, many: string, prefix = ""): string[] => (n === 0 ? [] : [`${prefix}${n} ${n === 1 ? one : many}`]);
+  const summary = [
+    ...part(done.filter((a) => a.verdict === undefined).length, "assignment finished", "assignments finished", atLeast),
+    ...part(done.filter((a) => a.verdict === "approved").length, "review approved", "reviews approved", atLeast),
+    ...part(done.filter((a) => a.verdict === "changes").length, "review asked for changes", "reviews asked for changes", atLeast),
+    ...part(added.length, "new task", "new tasks"),
+    ...part(asks.length, "new question for you", "new questions for you"),
+    ...part(waits.length, "agent waiting", "agents waiting"),
+  ].join(", ");
   const byAgent = new Map<string, AwayLine>();
   for (const x of items) {
     const key = x.role.trim().toLowerCase();
@@ -72,5 +93,5 @@ export function awayUpdates(i: { from: number; to: number; nameOf: (role: string
     else line.more += 1;
   }
   const lines = [...byAgent.values()];
-  return { count: items.length, lines: lines.slice(0, AWAY_LINES), hidden: Math.max(0, lines.length - AWAY_LINES) };
+  return { count: items.length, results: done.length, summary, lines: lines.slice(0, AWAY_LINES), hidden: Math.max(0, lines.length - AWAY_LINES) };
 }

@@ -9,7 +9,7 @@ import { asksOf } from "./room/askview.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; timeline?: true; usage?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; roomDecisions?: true; timeline?: true; usage?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -25,7 +25,7 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     const ws = spaces.find((w) => w.workspaceId === kept) ?? spaces[0];
     return { session: resolved.session, ideas: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
   }
-  if (resolved.kind === "room") return { session: resolved.session, room: true, ...(resolved.view === "queue" ? { roomQueue: true as const } : {}), ...(resolved.view === "messages" ? { roomMessages: true as const } : {}) }; // the room has no tab and no space
+  if (resolved.kind === "room") return { session: resolved.session, room: true, ...(resolved.view === "queue" ? { roomQueue: true as const } : {}), ...(resolved.view === "messages" ? { roomMessages: true as const } : {}), ...(resolved.view === "decisions" ? { roomDecisions: true as const } : {}) }; // the room has no tab and no space
   if (resolved.kind === "view") {
     const tree = trees.get(resolved.session);
     const ws = real(tree) ? tree.workspaces.find((w) => w.tabs.some((t) => t.tabId === resolved.tab)) : undefined;

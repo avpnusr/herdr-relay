@@ -10,7 +10,7 @@ const css = roomCssSource().replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n[ \t]+/g
 
 test("RosterCard: the task box is cardview's line; label, title (dir=auto, text node), the source line and the note have their ids; the box is never a dashed 'No assignment known'", () => {
   const src = read("RosterCard.tsx");
-  assert.match(src, /cardLine\(card, now, \{ leadName, brief: brief\?\.src !== undefined, asks: card\.state === "input", isLead \}\)/, "only a real lead message (it has a src) makes the brief note");
+  assert.match(src, /\.\.\.\(brief\?\.src !== undefined \? \{ quote: brief\.title \} : \{\}\)/, "only a real lead message (it has a src) is quoted");
   assert.match(src, /\{task && <span class=\{`r-task is-\$\{line\.tone\}`\} data-testid="card-task">/);
   assert.match(src, /\{label !== "" && <small class="r-task-lbl">\{label\}<\/small>\}/);
   assert.match(src, /\{line\.title !== undefined && <strong dir="auto" data-testid="card-task-title">\{line\.title\}<\/strong>\}/);

@@ -16,10 +16,10 @@ function realSections(): { id: string; title: string; rows: { id: string }[] }[]
   }));
 }
 
-test("the five tabs, in order (the old four unchanged, Diagnostics last)", () => {
+test("the five tabs, in order (ids unchanged, the diagnostics tab last)", () => {
   assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies", "diagnostics"]);
-  assert.deepEqual(TABS.map((t) => t.title), ["Look", "Alerts", "Quota", "Replies", "Diagnostics"]);
-  assert.deepEqual(TABS.slice(0, 4).map((t) => t.sections), [["appearance", "text", "background"], ["notifications"], ["usage"], ["quickreplies"]]);
+  assert.deepEqual(TABS.map((t) => t.title), ["Appearance", "Alerts", "Quota", "Replies", "System health"]);
+  assert.deepEqual(TABS.slice(0, 4).map((t) => t.sections), [["you", "appearance", "text", "background", "conversation"], ["notifications"], ["usage"], ["quickreplies"]]);
 });
 
 test("the diagnostics tab: one section, one row, resolved by tabFor and rowTab", () => {
@@ -31,9 +31,11 @@ test("the diagnostics tab: one section, one row, resolved by tabFor and rowTab",
 
 test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
-  assert.equal(sections.length, 7);
+  assert.equal(sections.length, 9);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 13); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came
+  assert.equal(all.length, 19); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came; [lc85 D7] the drawer tab and the conversation detail; [lc89] robot animation, long messages, the alert preview; [lc90] name and picture
+  assert.equal(layoutTab("look", sections)[0]!.id, "you", "the first section of Appearance");
+  assert.deepEqual(layoutTab("look", sections).find((s) => s.id === "conversation")!.rows.map((r) => r.id), ["drawer-tab", "read-mode", "long"]);
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
   assert.deepEqual([...placed].sort(), sections.flatMap((s) => s.rows.map((r) => r.id)).sort());
   assert.equal(new Set(placed).size, placed.length, "no row twice");
@@ -50,8 +52,8 @@ test("the quota tab holds the link to the Usage page and the two quota rows; the
   assert.deepEqual(q[0]!.rows.map((r) => r.id), ["page", "usage-alert", "quota-guard"]);
   const a = layoutTab("alerts", sections);
   assert.deepEqual(a.map((s) => s.id), ["notifications"]);
-  assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet"], "Alerts, Snooze, Wait before alerting, Quiet hours");
-  assert.deepEqual(layoutTab("look", sections).map((s) => s.id), ["appearance", "text", "background"]);
+  assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet", "preview"], "Alerts, Snooze, Wait before alerting, Quiet hours, the preview");
+  assert.deepEqual(layoutTab("look", sections).map((s) => s.id), ["you", "appearance", "text", "background", "conversation"]);
   assert.deepEqual(layoutTab("replies", sections).map((s) => s.id), ["quickreplies"]);
 });
 
@@ -100,4 +102,22 @@ test("the app CSS: the tab bar is a flex row that wraps (five tabs: one row on t
   assert.match(btn, /overflow:\s*visible/);
   assert.match(btn, /text-overflow:\s*clip/);
   assert.doesNotMatch(btn, /overflow:\s*hidden|text-overflow:\s*ellipsis/);
+});
+
+test("[lc85 D7] the drawer preferences are the ones the drawer reads; a card opens on the chosen tab unless the caller says otherwise", () => {
+  assert.match(src, /ids=\{DRAWER_TABS\}[^\n]*onChoose=\{setDrawerTabPref\}/);
+  assert.match(src, /ids=\{READ_MODES\}[^\n]*onChoose=\{setReadMode\}/);
+  const page = readFileSync(new URL("room/RoomPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /compose \|\| latest \? "conversation" : drawerTabPref\.get\(\)/);
+});
+
+test("[lc85] the five tabs wrap 3 + 2, not one tab alone", () => {
+  assert.match(cssSource(), /\.settings-tabs button\s*\{[^}]*flex:\s*1 1 30%/);
+});
+
+test("Your profile [lc91 C]: the first Appearance section; asking for it focuses its own first control (the avatar), not the palette", () => {
+  const you = realSections().find((s) => s.id === "you")!;
+  assert.equal(you.title, "Your profile");
+  assert.match(src, /want === undefined \? null : root\.current\?\.querySelector<HTMLElement>\(`\[data-section="\$\{want\}"\] \[data-first-focus\]`\)/);
+  assert.match(src, /\(asked \?\? root\.current\?\.querySelector<HTMLElement>\('\[role="tabpanel"\] \[role="radio"\]\[aria-checked="true"\]'\) \?\? tabBtns\.current\.get\(first\.tab\)\)\?\.focus/);
 });

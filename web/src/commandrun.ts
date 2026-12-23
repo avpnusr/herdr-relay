@@ -1,5 +1,8 @@
 // What a chosen command item does [lc67 C2-T3]. The caller closes the menu FIRST; the dependencies are the Shell's own functions (a test passes stubs).
 import type { CommandRun } from "./commanditems.ts";
+import { openAgent } from "./room/openagent.ts";
+import { askRoom } from "./room/roomrequest.ts";
+import { roomHref, roomQueueHref } from "./route.ts";
 
 export interface RunDeps {
   setHash(hash: string): void;
@@ -21,5 +24,8 @@ export function runCommand(run: CommandRun, d: RunDeps): void {
     case "signout": return d.signOut();
     case "panel": return d.panel(run.arg);
     case "agent": return d.agent(run.session, run.pane);
+    case "reports": return askRoom("reports", run.session, roomQueueHref(run.session), d.setHash);
+    case "models": return askRoom("models", run.session, roomHref(run.session), d.setHash);
+    case "bookmark": openAgent(run.session, run.pane, Date.now(), run.key); return d.setHash(roomHref(run.session));
   }
 }

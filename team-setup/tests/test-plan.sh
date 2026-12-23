@@ -35,9 +35,10 @@ cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,i
 cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
 has "full: backend model" "ollama-cloud/deepseek-v4.1-flash:1214"
 has "full: architect model" "claude-bridge/claude-opus-5-6"
-[ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 20 ] && ok "full: two append-system-prompt per agent" || bad "full: append-system-prompt count"
+[ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 30 ] && ok "full: persona, team rules and project rules per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
-has "full: rendered protocol path" "$TMP/proj/.herdr-team/intercom-protocol.T.md"
+has "full: team rules path" "--append-system-prompt $TMP/proj/.herdr-team/team.md"
+has "full: project rules path" "--append-system-prompt $TMP/proj/.herdr-team/project.md"
 has "full: architect gets the left tall pane" "agent start architect --kind pi --pane <pane:design:1>"
 has "full: planner gets the right top pane" "agent start planner --kind pi --pane <pane:design:2>"
 has "full: explorer gets the right bottom pane" "agent start explorer --kind pi --pane <pane:design:3>"
@@ -116,6 +117,8 @@ has "unit name" "--unit=herdr-team-T"
 has "server command" "--session T server"
 has "workspace create" "workspace create"
 has "lead start" "agent start lead"
+leadline="$(grep -m1 'agent start lead' <<<"$out")"
+[[ "$leadline" == *"/.herdr-team/team.md"*"/.herdr-team/lead.md"*"/.herdr-team/project.md"* ]] && ok "lead gets team, lead and project rules" || bad "lead rules: $leadline"
 run "$SMALL" plan --create-session default --dir "$TMP/proj"
 rcN "create-session on an existing session name (default) refused"
 bad_calls=$(grep -vE ' (status --json|session list --json|workspace list|pane get [^ ]+|agent list|agent get [^ ]+|--version)$' "$FAKE_HERDR_LOG" | grep -v '^$' || true)
@@ -127,6 +130,13 @@ rc0 "--model lead= is accepted"
 has "--model lead= reaches the lead start" "--name T.lead --model claude-bridge/lead-model"
 HERDR_TEAM_MODEL_LEAD=claude-bridge/env-lead run "$SMALL" plan --create-session T --dir "$TMP/proj"
 has "HERDR_TEAM_MODEL_LEAD env" "--model claude-bridge/env-lead"
+
+run "$SMALL" plan --create-session T --dir "$TMP/proj" --no-scaffold
+hasnt "--no-scaffold without a project.md loads none (workers and lead)" ".herdr-team/project.md"
+mkdir -p "$TMP/proj-ln/.herdr-team" && echo other > "$TMP/elsewhere.md" && ln -s "$TMP/elsewhere.md" "$TMP/proj-ln/.herdr-team/project.md"
+run "$SMALL" plan --session T --dir "$TMP/proj-ln" --no-scaffold
+rc0 "plan with a symlinked project.md exits 0"
+hasnt "a symlinked project.md is not loaded" ".herdr-team/project.md"
 
 echo "# tab layout comes from the role table"
 mkscript() { # mkscript NAME 'extra role line' -> a copy of the small script with one more role
@@ -274,7 +284,7 @@ fx_new() { # fx_new -> fixture for the small team, session T, lead pane w1:p1
   done
   local a=(lead:1:idle explorer:2:idle builder:3:idle tests:4:working reviewer:5:idle) x
   for x in "${a[@]}"; do IFS=: read -r nm pn st <<<"$x"; printf '{"name":"%s","pane_id":"w1:p%s","agent_status":"%s"}\n' "$nm" "$pn" "$st" > "$FD/agent/$nm"; done
-  echo 9 > "$FD/seq"; echo "# proto" > "$PROJ2/.herdr-team/intercom-protocol.T.md"
+  echo 9 > "$FD/seq"; echo "# rules" > "$PROJ2/.herdr-team/team.md"
   jq -n --arg d "$PROJ2" '{version:2,variant:"small",session:"T",prefix:"T",dir:$d,workspace:"w1",lead_pane:"w1:p1",lead_terminal:"term_1",created_session:false,unit:"",rename:{},
     tabs:[{label:"crew",tab_id:"w1:t2"}],
     panes:[{pane:"w1:p2",terminal:"term_2",tab_id:"w1:t2"},{pane:"w1:p3",terminal:"term_3",tab_id:"w1:t2"},{pane:"w1:p4",terminal:"term_4",tab_id:"w1:t2"},{pane:"w1:p5",terminal:"term_5",tab_id:"w1:t2"}],
@@ -347,6 +357,13 @@ rc0 "relaunch builder --dry-run"
 has "relaunch plans the quit" "PLAN  quit pi in w1:p3"
 has "relaunch restarts with the table's persona" "agent start builder --kind pi --pane w1:p3"
 has "relaunch keeps the name" "--name T.builder"
+has "relaunch loads the team rules" "--append-system-prompt $PROJ2/.herdr-team/team.md"
+hasnt "no project rules when there is no project.md" ".herdr-team/project.md"
+[ "$(cat "$PROJ2/.herdr-team/team.md")" = "# rules" ] && ok "relaunch --dry-run writes nothing" || bad "dry-run rewrote team.md"
+echo mine > "$PROJ2/.herdr-team/project.md"
+fxrun "$SMALL" relaunch builder --session T --dir "$PROJ2" --dry-run
+has "relaunch loads the project rules" "--append-system-prompt $PROJ2/.herdr-team/project.md"
+rm -f "$PROJ2/.herdr-team/project.md" "$PROJ2/.herdr-team/team.md"
 fxrun "$SMALL" relaunch tests --force --session T --dir "$PROJ2" --dry-run
 has "relaunch --force takes a busy worker" "PLAN  quit pi in w1:p4"
 fxrun "$SMALL" relaunch builder --model builder=ollama-cloud/other --session T --dir "$PROJ2" --dry-run
@@ -358,6 +375,8 @@ rcN "relaunch of an unknown role is an error"
 run env FAKE_DIR="$FD" FAKE_FAIL_SEND=1 "$SMALL" relaunch builder --session T --dir "$PROJ2"
 rcN "relaunch: a failed send-text is a FAIL, not a crash"
 has "relaunch reports the failed role" "FAIL  builder"
+grep -q 'T.lead' "$PROJ2/.herdr-team/team.md" && grep -q 'T.lead' "$PROJ2/.herdr-team/lead.md" && ok "relaunch renders the team rules (also for a team started before them)" || bad "relaunch did not render the rules"
+grep -q 'global-constraints.md' "$PROJ2/.herdr-team/team.md" && grep -q 'PROTOCOL.md' "$PROJ2/.herdr-team/team.md" && ok "team rules: an older team's rule files still apply without project.md" || bad "older rule files are dropped silently"
 fx_new; jq '.terminal_id="term_NEW"' "$FD/pane/w1_p3" > "$FD/x" && mv "$FD/x" "$FD/pane/w1_p3"
 fxrun "$SMALL" relaunch builder --session T --dir "$PROJ2" --dry-run
 rcN "relaunch refuses a pane that is not the recorded one"
@@ -398,7 +417,7 @@ fxrun "$SMALL" relaunch builder explorer --force --session T --dir "$PROJ2" --dr
 rc0 "persona/tools in state.json are ignored"
 hasnt "no persona from state.json" "/etc/passwd"
 has "persona comes from the role table" "$TMP/agents/backend-developer.md"
-has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --model ollama-cloud/glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/intercom-protocol.T.md --tools read,grep,find,ls,intercom"
+has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --model ollama-cloud/glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/team.md --tools read,grep,find,ls,intercom"
 fx_new; sj '.session="other"'
 fxrun "$SMALL" status --session T --dir "$PROJ2"; rcN "state of another session refused"
 fx_new; sj '.variant="full"'
@@ -442,6 +461,21 @@ fx_new; git -C "$PROJ2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false
 fxrun "$SMALL" status --session T --dir "$PROJ2"; rcN "a repository that tracks .herdr-team is refused"
 has "refusal says tracked" "tracked"
 
+echo "# rule files: hardening"
+fx_new; mkdir "$TMP/outside-rules"; rm -f "$PROJ2/.herdr-team/team.md"; ln -s "$TMP/outside-rules" "$PROJ2/.herdr-team/team.md"
+fxrun "$SMALL" relaunch builder --session T --dir "$PROJ2"
+[ ! -L "$PROJ2/.herdr-team/team.md" ] && [ -f "$PROJ2/.herdr-team/team.md" ] && [ -z "$(ls "$TMP/outside-rules")" ] && ok "a team.md symlinked to a directory is replaced, nothing is written outside" || bad "wrote through a symlinked team.md: $(ls "$TMP/outside-rules")"
+fx_new; echo mine > "$PROJ2/.herdr-team/project.md"; chmod 0666 "$PROJ2/.herdr-team/project.md"
+fxrun "$SMALL" status --session T --dir "$PROJ2"
+rcN "a world-writable entry in .herdr-team is refused"
+has "refusal says writable" "writable by others"
+rm -rf "$TMP/nt" && cp -a "$ROOT" "$TMP/nt" && rm -f "$TMP/nt/templates/lead.md"
+fx_new
+fxrun "$TMP/nt/$(basename "$SMALL")" relaunch builder --session T --dir "$PROJ2"
+rcN "relaunch with a missing template fails"
+has "says which template" "missing template"
+[ "$(cat "$PROJ2/.herdr-team/team.md")" = "# rules" ] && ok "the old team rules survive a missing template" || bad "team.md was overwritten"
+
 echo "# up with the stateful fake"
 rm -rf "$TMP/fx" "$TMP/proj-up"; FD="$TMP/fx"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-up"; git -C "$TMP/proj-up" init -q
 PU="$TMP/proj-up"
@@ -452,20 +486,26 @@ cnt "up: 4 agents started" 4 '^OK    (explorer|builder|tests|reviewer) '
 [ "$(jq -r '.roles.tests.terminal' "$PU/.herdr-team/state.json")" != null ] && ok "state records terminal ids" || bad "no terminal id in state"
 [ "$(jq -r '.rename|length' "$PU/.herdr-team/state.json")" = 0 ] && ok "state records renames (none)" || bad "state rename"
 grep -qxF '.herdr-team/' "$PU/.git/info/exclude" && ok ".herdr-team excluded from git" || bad "no git exclude"
-[ -f "$PU/.herdr-team/PROTOCOL.md" ] && [ -f "$PU/.herdr-team/lead-guidelines.md" ] && ok "scaffold written" || bad "scaffold missing"
+R="$PU/.herdr-team"
+[ -f "$R/team.md" ] && [ -f "$R/lead.md" ] && [ -f "$R/project.md" ] && [ -f "$R/board.md" ] && ok "three rule files and the board written" || bad "rule files missing"
+[ ! -e "$R/PROTOCOL.md" ] && [ ! -e "$R/global-constraints.md" ] && [ ! -e "$R/lead-guidelines.md" ] && ok "no old rule files written" || bad "old rule files written"
 # [lc67 P5 T8] the lead is told how to ask the owner
-grep -q 'herdr-queue ask' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: ask the owner with herdr-queue ask" || bad "lead guidelines without the ask rule"
+grep -q 'herdr-queue ask' "$PU/.herdr-team/lead.md" && ok "lead rules: ask the owner with herdr-queue ask" || bad "lead rules without the ask rule"
 # [lc67 P5 T8b] what the lead receives and what a tap does to several open asks
-grep -q 'Answer to <id or task>: <your option>' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: what the lead receives" || bad "lead guidelines without the answer text"
-grep -q 'one tap of the owner clears them all' "$PU/.herdr-team/lead-guidelines.md" && ok "lead guidelines: one tap clears the asks" || bad "lead guidelines without the tap rule"
+grep -q 'Answer to <id or task>: <your option>' "$PU/.herdr-team/lead.md" && ok "lead rules: what the lead receives" || bad "lead rules without the answer text"
+grep -q 'one tap of the owner clears them all' "$PU/.herdr-team/lead.md" && ok "lead rules: one tap clears the asks" || bad "lead rules without the tap rule"
 ! grep -lE '\{(S|ROLES|NAMES|VARIANT)\}' "$PU"/.herdr-team/*.md >/dev/null && ok "no unrendered placeholders" || bad "unrendered placeholder left"
-grep -q 'T.builder' "$PU/.herdr-team/intercom-protocol.T.md" && ok "rendered protocol lists the names" || bad "protocol names"
-grep -qi 'they report only by' "$PU/.herdr-team/intercom-protocol.T.md" && ok "protocol: read-only roles report by intercom only" || bad "protocol wording"
-grep -q 'Never use `noWake` for a message to `T.lead`' "$PU/.herdr-team/intercom-protocol.T.md" && ok "protocol: no noWake to the lead" || bad "protocol noWake rule"
+grep -q 'T.builder' "$PU/.herdr-team/team.md" && ok "team rules list the names" || bad "team rules names"
+grep -qi 'they report only by' "$PU/.herdr-team/team.md" && ok "protocol: read-only roles report by intercom only" || bad "protocol wording"
+grep -q 'Never use `noWake` for a message to `T.lead`' "$PU/.herdr-team/team.md" && ok "protocol: no noWake to the lead" || bad "protocol noWake rule"
+grep -q 'herdr-queue progress' "$R/team.md" && grep -q 'herdr-queue done' "$R/team.md" && ok "team rules: workers report progress and done" || bad "team rules without progress/done"
+echo stale > "$R/team.md"; echo stale > "$R/lead.md"; echo mine > "$R/project.md"
 fxrun "$SMALL" up --session T --dir "$PU"
 rc0 "second up exits 0"
 cnt "second up skips all 4" 4 '^SKIP  '
 hasnt "second up creates no tab" "tab create"
+grep -q 'T.lead' "$R/team.md" && grep -q 'T.lead' "$R/lead.md" && ok "up refreshes team and lead rules" || bad "team/lead rules not refreshed"
+[ "$(cat "$R/project.md")" = mine ] && ok "up keeps the project rules" || bad "project.md overwritten"
 # a foreign agent in a recorded pane: FAIL that role only
 P3="$(jq -r '.roles.builder.pane' "$PU/.herdr-team/state.json")"; cp "$FD/agent/builder" "$TMP/builder.agent"; rm -f "$FD/agent/builder"
 echo "{\"name\":null,\"pane_id\":\"$P3\",\"agent_status\":\"idle\"}" > "$FD/agent/stranger"
@@ -517,7 +557,7 @@ rc0 "down cleans up an orphaned tab"
 rm -rf "$TMP/fx" "$TMP/proj-ns"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-ns"; git -C "$TMP/proj-ns" init -q
 fxrun "$SMALL" up --session T --dir "$TMP/proj-ns" --no-scaffold
 rc0 "up --no-scaffold exits 0"
-[ ! -e "$TMP/proj-ns/.herdr-team/PROTOCOL.md" ] && [ -s "$TMP/proj-ns/.herdr-team/state.json" ] && [ -s "$TMP/proj-ns/.herdr-team/intercom-protocol.T.md" ] && ok "--no-scaffold: templates skipped, state and protocol written" || bad "--no-scaffold files"
+[ ! -e "$TMP/proj-ns/.herdr-team/project.md" ] && [ -s "$TMP/proj-ns/.herdr-team/state.json" ] && [ -s "$TMP/proj-ns/.herdr-team/team.md" ] && [ -s "$TMP/proj-ns/.herdr-team/lead.md" ] && ok "--no-scaffold: templates skipped, state and protocol written" || bad "--no-scaffold files"
 grep -qxF '.herdr-team/' "$TMP/proj-ns/.git/info/exclude" && ok "--no-scaffold still excludes .herdr-team from git" || bad "no exclude with --no-scaffold"
 rm -rf "$TMP/fx" "$TMP/proj-rn"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-rn"
 fxrun "$SMALL" up --session T --dir "$TMP/proj-rn" --rename builder=maker

@@ -54,7 +54,7 @@ test("a recorded progress update is an event at its own time with its counts; no
   const open: AssignmentView = { task: "t1", worker: "frontend", from: "lead", by: "lead", kind: "task", title: "Do it", dependsOn: [], at: 10, state: "open", recordedFor: false, progress: { done: 3, total: 4, label: "Stage 2", at: 25 } };
   const ev = agentEvents({ ...base, assignments: [open] });
   assert.deepEqual(ev.map((e) => [e.kind, e.at, e.text, e.detail]), [
-    ["progress", 25, "Progress: Do it", "Stage 2 · 3 of 4"],
+    ["progress", 25, "Progress: Do it", "\u2068Stage 2\u2069 · 3 of 4"],
     ["assigned", 10, "Assigned by lead: Do it", undefined],
   ]);
 });
@@ -92,4 +92,9 @@ test("keys survive the thread window sliding and new tool calls joining a group 
 test("an unchecked message keeps its tag in the events [lc74 fx3]", () => {
   const item: ThreadItem = { kind: "msg", dir: "in", at: 1, id: "m", name: "lead", text: "go", truncated: false, unconfirmed: false, unchecked: true };
   assert.equal(agentEvents({ role: "backend", session: "s", cards: [], items: [item] })[0]!.unchecked, true);
+});
+
+test("lc85: a progress report without counts is its label only", () => {
+  const open: AssignmentView = { task: "t1", worker: "frontend", from: "lead", by: "lead", kind: "task", title: "Do it", dependsOn: [], at: 10, state: "open", recordedFor: false, progress: { label: "Implementing", at: 25 } };
+  assert.equal(agentEvents({ ...base, assignments: [open] }).find((e) => e.kind === "progress")?.detail, "\u2068Implementing\u2069");
 });

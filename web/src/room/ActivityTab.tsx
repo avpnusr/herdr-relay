@@ -5,6 +5,8 @@ import type { SessionTree } from "../../../src/shared/protocol.ts";
 import type { ThreadEntry } from "../../../src/shared/teamfeed.ts";
 import type { TimelineAnswer } from "../../../src/shared/timeline.ts";
 import type { FeedState } from "../feedstore.ts";
+import { OwnerAvatar } from "../OwnerAvatar.tsx";
+import { ActivityStats } from "./ActivityStats.tsx";
 import { agentEvents, type AgentEvent } from "./agentevents.ts";
 import type { Handoff } from "./handoffmodel.ts";
 import { rowKeys } from "./readingpos.ts";
@@ -48,6 +50,7 @@ export function ActivityTab({ card, session, cards, now, assignments, handoffs, 
   });
   return (
     <div class="r-ag" ref={root}>
+      <ActivityStats session={session} pane={card.paneId} now={now} />
       {events.length === 0 ? <p class="r-dp r-dim">No activity yet</p> : (
         <ol class="r-ag-list">
           {events.map((e, i) => (
@@ -59,7 +62,7 @@ export function ActivityTab({ card, session, cards, now, assignments, handoffs, 
                     <summary dir="auto">{e.text}</summary>
                     <ul>{e.tools.map((t, n) => <li key={n}><strong dir="auto">{t.name}</strong>{t.gist !== undefined && <span dir="auto">{t.gist}</span>}</li>)}</ul>
                   </details>
-                ) : <p dir="auto">{e.text}{e.unconfirmed === true && <span class="r-conv-tag">unconfirmed</span>}{e.unchecked === true && <span class="r-conv-tag">not checked</span>}</p>}
+                ) : <p dir="auto">{e.kind === "msg" && e.key.startsWith("y:") && <OwnerAvatar size={20} />}{e.text}{e.unconfirmed === true && <span class="r-conv-tag">unconfirmed</span>}{e.unchecked === true && <span class="r-conv-tag">not checked</span>}</p>}
                 {e.detail !== undefined && <p class="r-ag-detail" dir="auto">{e.detail}</p>}
                 {e.kind === "msg" && onConversation !== undefined && <button type="button" class="r-link" data-testid={`activity-open-conversation-${i}`} onClick={() => onConversation(rowOf(e))}>Open conversation</button>}
               </div>

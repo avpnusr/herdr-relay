@@ -21,7 +21,6 @@ test("Shell resolves the route without a preference and renders the room page [l
 test("RoomPage: the placeholder switch back, no style attribute, no innerHTML, the stylesheet", () => {
   const page = read("room/RoomPage.tsx");
   assert.match(page, /data-testid="room-page"/);
-  assert.match(page, /data-testid="room-open-terminals"/);
   assert.match(page, /import "\.\/room\.css"/);
   assert.doesNotMatch(page, /\sstyle=|innerHTML/);
 });

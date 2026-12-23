@@ -82,7 +82,7 @@ test("models: an invalid LAST marker clears the value across two incremental rea
   const path = newFile("invalid.jsonl", said("radius", "glm-5.3"), HOME);
   const { get } = rig({ [P1]: path });
   assert.deepEqual((await get()).models, [{ pane: P1, used: RADIUS, home: { ...BRIDGE, at: NOW } }]);
-  add(path, said("RADIUS", "glm-5.3"));
+  add(path, said("Bad Provider", "glm-5.3"));
   assert.deepEqual((await get()).models, [{ pane: P1, home: { ...BRIDGE, at: NOW } }]);
   add(path, home({ provider: "claude-bridge", modelId: "bad model" }));
   assert.equal("models" in (await get()), false);
@@ -120,4 +120,31 @@ test("models: a read that stopped inside the file shows nothing, never the older
   const known = seen.filter((m) => m !== undefined);
   assert.ok(known.length > 0, "a later answer reached the end");
   for (const m of known) assert.deepEqual(m, [{ pane: P1, used: BRIDGE }]);
+});
+
+test("[lc90-t5a] a model_change updates or clears the confirmed model across incremental reads", async () => {
+  const path = newFile("mc.jsonl", said("radius", "glm-5.3"));
+  const { get } = rig({ [P1]: path });
+  assert.deepEqual((await get()).models, [{ pane: P1, used: RADIUS }]);
+  add(path, JSON.stringify({ type: "model_change", timestamp: iso(NOW + 1000), provider: "LocalAI", modelId: "llama-3" }));
+  assert.deepEqual((await get()).models, [{ pane: P1, used: { provider: "LocalAI", model: "llama-3" } }]);
+  add(path, JSON.stringify({ type: "model_change", timestamp: iso(NOW + 2000), provider: "Bad Provider", modelId: "llama-3" }));
+  assert.equal("models" in (await get()), false, "an invalid model_change clears the value");
+});
+
+// [lc90] A2, as in parseMarkers: a reply whose request started before the last model_change is stale
+const reply = (provider: string, model: string, startedAt: number): string =>
+  JSON.stringify({ type: "message", timestamp: iso(NOW), message: { role: "assistant", content: [{ type: "text", text: "ok" }], provider, model, timestamp: startedAt } });
+const changed = (provider: string, modelId: string, at = NOW): string => JSON.stringify({ type: "model_change", timestamp: iso(at), provider, modelId });
+
+test("[lc90] models: the old model's late reply does not undo a model change, in one read or across two", async () => {
+  const one = newFile("late-one.jsonl", changed("radius", "glm-5.3"), reply("claude-bridge", "claude-sonnet-5-5", NOW - 1000));
+  const two = newFile("late-two.jsonl", changed("radius", "glm-5.3"));
+  const { get } = rig({ [P1]: one, [P2]: two });
+  const want = [{ pane: P1, used: RADIUS }, { pane: P2, used: RADIUS }];
+  assert.deepEqual((await get()).models, want);
+  add(two, reply("claude-bridge", "claude-sonnet-5-5", NOW - 1000));
+  assert.deepEqual((await get()).models, want, "the change time is kept between reads");
+  add(two, reply("claude-bridge", "claude-sonnet-5-5", NOW + 1000));
+  assert.deepEqual((await get()).models, [{ pane: P1, used: RADIUS }, { pane: P2, used: BRIDGE }], "a request after the change counts");
 });

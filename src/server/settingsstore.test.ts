@@ -828,3 +828,112 @@ test("[lc63 T6] missing file defaults to auto; a stored dark stays dark after lo
   assert.equal(lines.length, 0);
   assert.equal(s.set("palette", "dark"), "unchanged");
 });
+
+// --- [lc85-e2f] the 64 KiB settings.json cap: valid puts must not exceed it -----------------------------
+const maxNames = (): string[] => Array.from({ length: 200 }, (_, i) => `s${String(i).padStart(3, "0")}${"x".repeat(60)}`);
+const maxBudgets = (names: string[]): { sessions: Record<string, { limit: number; until: string }> } => {
+  const now = new Date();
+  const until = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return { sessions: Object.fromEntries(names.map((n) => [n, { limit: 100_000, until }])) };
+};
+const maxPresets = (totalTrim = 0): unknown[] => Array.from({ length: 12 }, (_, i) => {
+  const roles = Array.from({ length: 16 }, (_, j) => `r${i}x${j}`.padEnd(20, "y").slice(0, 20));
+  const model = "a".repeat(101);
+  const models: Record<string, string> = { lead: model };
+  for (const r of roles) models[r] = model;
+  const len = Math.max(1, 40 - Math.floor(totalTrim / 12) - (i < totalTrim % 12 ? 1 : 0));
+  return { name: "é".repeat(len - 1) + "abcdefghijkl"[i], roles, models };
+});
+
+test("lc85-e2f put: a value that would push settings.json over 64 KiB answers failed; memory, file and broadcast unchanged; a new store loads the earlier values", async () => {
+  const dir = tmp();
+  const { log } = logger();
+  const clock = { t: Date.now() };
+  const s = createSettingsStore({ dir, log, now: () => clock.t });
+  const names = maxNames();
+  assert.equal(s.put("budgets", maxBudgets(names)), "ok");
+  clock.t += 2_000;
+  assert.equal(s.setOrder(names), "ok");
+  clock.t += 2_000;
+  await s.flush();
+  const before = s.get();
+  const fileBefore = readFileSync(fileOf(dir), "utf8");
+  const seen: Settings[] = [];
+  s.onChange((x) => seen.push(x));
+  // precondition: the full valid set would exceed 64 KiB
+  const full = { ...before, teamPresets: maxPresets() };
+  assert.ok(Buffer.byteLength(JSON.stringify(full)) + 1 > 64 * 1024, "the limits really overflow the cap");
+  assert.equal(s.put("teamPresets", maxPresets()), "failed");
+  assert.deepEqual(s.get(), before, "memory unchanged");
+  assert.deepEqual(seen, [], "no broadcast on the refused put");
+  assert.equal(readFileSync(fileOf(dir), "utf8"), fileBefore, "file unchanged");
+  await s.flush();
+  assert.equal(readFileSync(fileOf(dir), "utf8"), fileBefore, "still unchanged after flush");
+  assert.equal(s.put("teamPresets", [{ name: "Small", roles: ["backend"] }]), "ok", "a value that fits is still accepted");
+  clock.t += 2_000;
+  await s.flush();
+  const fresh = createSettingsStore({ dir, log });
+  assert.deepEqual(fresh.get().budgets, before.budgets, "budgets survive a new store");
+  assert.deepEqual(fresh.get().sessionOrder, before.sessionOrder, "sessionOrder survives a new store");
+  assert.deepEqual(fresh.get().teamPresets, [{ name: "Small", roles: ["backend"] }]);
+});
+
+test("lc85-e2f setOrder: an order that would push settings.json over 64 KiB answers failed, no write, no broadcast", async () => {
+  const dir = tmp();
+  const { log } = logger();
+  const clock = { t: Date.now() };
+  const s = createSettingsStore({ dir, log, now: () => clock.t });
+  const names = maxNames();
+  assert.equal(s.put("budgets", maxBudgets(names)), "ok");
+  clock.t += 2_000;
+  assert.equal(s.put("teamPresets", maxPresets()), "ok");
+  clock.t += 2_000;
+  await s.flush();
+  const before = s.get();
+  const fileBefore = readFileSync(fileOf(dir), "utf8");
+  const seen: Settings[] = [];
+  s.onChange((x) => seen.push(x));
+  assert.ok(Buffer.byteLength(JSON.stringify({ ...before, sessionOrder: names })) + 1 > 64 * 1024, "the limits really overflow the cap");
+  assert.equal(s.setOrder(names), "failed");
+  assert.deepEqual(s.get(), before, "memory unchanged");
+  assert.deepEqual(seen, [], "no broadcast on the refused order");
+  assert.equal(readFileSync(fileOf(dir), "utf8"), fileBefore, "file unchanged");
+  clock.t += 2_000;
+  await s.flush();
+  const fresh = createSettingsStore({ dir, log });
+  assert.deepEqual(fresh.get().budgets, before.budgets, "budgets survive a new store");
+  assert.deepEqual(fresh.get().teamPresets, before.teamPresets, "teamPresets survive a new store");
+  assert.deepEqual(fresh.get().sessionOrder, [], "the refused order was never written");
+});
+
+test("lc85-r1f set: a palette change near the 64 KiB cap answers failed; memory, file and broadcast unchanged", async () => {
+  const dir = tmp();
+  const { log } = logger();
+  const clock = { t: Date.now() };
+  const s = createSettingsStore({ dir, log, now: () => clock.t });
+  const names = maxNames();
+  assert.equal(s.put("budgets", maxBudgets(names)), "ok");
+  clock.t += 2_000;
+  assert.equal(s.setOrder(names), "ok");
+  clock.t += 2_000;
+  // shrink the preset names until the serialized file just fits under 64 KiB
+  let trim = 0;
+  let total = 0;
+  for (; trim < 400; trim++) {
+    const full = { ...s.get(), teamPresets: maxPresets(trim) };
+    total = Buffer.byteLength(JSON.stringify(full)) + 1;
+    if (total <= 64 * 1024) break;
+  }
+  assert.ok(total > 64 * 1024 - 4, `near the cap: ${total}`);
+  assert.equal(s.put("teamPresets", maxPresets(trim)), "ok");
+  clock.t += 2_000;
+  await s.flush();
+  const before = s.get();
+  const fileBefore = readFileSync(fileOf(dir), "utf8");
+  const seen: Settings[] = [];
+  s.onChange((x) => seen.push(x));
+  assert.equal(s.set("palette", "contrast"), "failed");
+  assert.deepEqual(s.get(), before, "memory unchanged");
+  assert.deepEqual(seen, [], "no broadcast on the refused set");
+  assert.equal(readFileSync(fileOf(dir), "utf8"), fileBefore, "file unchanged");
+});

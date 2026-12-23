@@ -358,3 +358,80 @@ test("a dropped id is not resurrected: status/edit/drop of it is `not found` (ex
   }
   assert.notEqual(idOf(cmd(["--session", s, "add", "z"]).out), id);
 });
+
+// --- [lc85-e3] title, priority, task, archive on the CLI ------------------------------------------------
+test("lc85-e3 add: --title/--priority/--task flags; old call unchanged; bad values refused", () => {
+  const s = fresh();
+  const old = cmd(["--session", s, "add", "plain"]);
+  assert.match(old.out, /^added [0-9a-f]{8}\n$/);
+  const r = cmd(["--session", s, "add", "task", "--title", "Ship presets", "--priority", "high", "--task", "lc85-e3", "the", "text"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^added [0-9a-f]{8}\n$/);
+  const rows = lines(s);
+  assert.deepEqual(rows[0], { op: "add", v: 1, id: idOf(old.out), kind: "idea", text: "plain", by: "cli", ts: rows[0]!.ts });
+  assert.equal(rows[1]!.kind, "task");
+  assert.equal(rows[1]!.text, "the text");
+  assert.equal(rows[1]!.title, "Ship presets");
+  assert.equal(rows[1]!.priority, "high");
+  assert.equal(rows[1]!.task, "lc85-e3");
+  // refusals: no write
+  const before = lines(s).length;
+  for (const args of [
+    ["--priority", "urgent", "x"], ["--priority", "", "x"], ["--task", "bad id", "x"], ["--task", "", "x"],
+    ["--title", "   ", "x"], ["--title", "t".repeat(101), "x"], ["--title"], ["--priority"],
+  ]) {
+    assert.equal(cmd(["--session", s, "add", ...args]).code, 1, args.join(" "));
+  }
+  assert.equal(lines(s).length, before, "no bad write");
+});
+
+test("lc85-e3 set: one of --title/--priority/--task/--archive/--unarchive; empty clears; archive hides from list", () => {
+  const s = fresh();
+  const id = idOf(cmd(["--session", s, "add", "Ship presets"]).out);
+  const set = (...args: string[]) => cmd(["--session", s, "set", id, ...args]);
+  assert.equal(set("--title", "Ship presets").code, 0);
+  assert.equal(set("--priority", "high").code, 0);
+  assert.equal(set("--task", "lc85-e3").code, 0);
+  let it = cmd(["--session", s, "list"]).out;
+  assert.ok(it.includes(' by=agent priority=high task="lc85-e3" title="Ship presets": "Ship presets"'), it);
+  assert.equal(set("--archive").code, 0);
+  assert.equal(cmd(["--session", s, "list"]).out, `${HEADER}\n(no items)\n`, "archived hidden by default");
+  assert.ok(cmd(["--session", s, "list", "--all"]).out.includes(' archived: "Ship presets"'), "--all shows it");
+  assert.equal(set("--unarchive").code, 0);
+  assert.equal(set("--priority", "").code, 0);
+  assert.equal(set("--task", "").code, 0);
+  assert.equal(set("--title", "").code, 0);
+  it = cmd(["--session", s, "list"]).out;
+  assert.ok(it.includes(' by=agent: "Ship presets"'), "all fields cleared");
+  // exactly one change; bad values refused; no write
+  const before = lines(s).length;
+  for (const args of [[], ["--title", "a", "--priority", "high"], ["--priority", "urgent"], ["--task", "a b"], ["--title", "   "], ["--archive", "--unarchive"]]) {
+    assert.equal(set(...args).code, 1, args.join(" "));
+  }
+  assert.equal(lines(s).length, before, "no bad write");
+});
+
+test("lc85-e3f add: flags only before the first text word; later --task is text", () => {
+  const s = fresh();
+  const r = cmd(["--session", s, "add", "feature", "support", "--task", "lists"]);
+  assert.equal(r.code, 0, r.err);
+  const rows = lines(s);
+  const row = rows[0]!;
+  assert.equal(row.kind, "feature");
+  assert.equal(row.text, "support --task lists");
+  assert.equal("task" in row, false, "a flag after the first text word is text, not a field");
+});
+
+test("lc85-r1f add: kind given first is not looked for again in the text", () => {
+  for (const [argv, kind, text] of [
+    [["add", "feature", "later", "x"], "feature", "later x"],
+    [["add", "idea", "task", "x"], "idea", "task x"],
+  ] as const) {
+    const s = fresh();
+    const r = cmd(["--session", s, ...argv]);
+    assert.equal(r.code, 0, r.err);
+    const row = lines(s)[0]!;
+    assert.equal(row.kind, kind, argv.join(" "));
+    assert.equal(row.text, text, argv.join(" "));
+  }
+});

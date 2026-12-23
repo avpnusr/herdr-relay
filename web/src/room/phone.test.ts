@@ -61,16 +61,17 @@ test("CSS: the bar no longer overlays the page [lc67 D4: the phone avatars are i
   assert.match(team, /@media \(max-width: 719px\)\s*{\s*\.r-card \.r-av\s*{\s*width:\s*96px;\s*height:\s*96px;\s*}/);
   assert.match(rule(inside, ".r-toast"), /bottom:\s*calc\(/, "the toast stays above the nav");
 });
-test("teamBadge / teamLabel: the owner's open asks ride on Team, only above zero [lc67 p5 T7]", () => {
+test("teamBadge / teamLabel: what needs the owner (open asks + blocked agents, as on the sidebar row) rides on Team, only above zero [lc85]", () => {
   for (const n of [0, -1, Number.NaN]) assert.equal(teamBadge(n), undefined, String(n));
   assert.equal(teamBadge(2), 2);
-  assert.equal(teamLabel(1), "Team, 1 waiting for your answer");
-  assert.equal(teamLabel(3), "Team, 3 waiting for your answer");
+  assert.equal(teamLabel(1), "Team, 1 waiting for you");
+  assert.equal(teamLabel(3), "Team, 3 waiting for you");
 });
 test("source: PhoneNav shows the Team count as a badge with its aria-label; More keeps the queue count [lc67 p5 T7]", () => {
   const nav = read("PhoneNav.tsx");
   assert.match(nav, /data-testid="room-pnav-team-count"/);
-  assert.match(nav, /i\.id === "team" \? teamBadge\(asks\) : undefined/);
+  assert.match(nav, /i\.id === "team" \? teamBadge\(needs\) : undefined/);
+  assert.match(nav, /const needs = asks \+ \(row === undefined \? 0 : blockedBadge\(row\)\);/, "[lc85] the sidebar row's number: asks + blocked");
   assert.match(nav, /aria-label=\{count === undefined \? undefined : teamLabel\(count\)\}/);
   assert.match(nav, /useAskCount\(session\)/);
   assert.match(nav, /data-testid="room-pnav-more-count"/);

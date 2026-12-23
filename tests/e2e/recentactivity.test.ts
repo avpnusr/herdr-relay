@@ -1,4 +1,4 @@
-// E2E of the Recent activity [lc65 C1/C2]: the card's activity row (bars, summary, the last hour) and the drawer's 24 h block (counts, the busiest hour, the empty case).
+// E2E of the Recent activity [lc65 C1/C2, lc85]: the card's one "Last seen" line, and the numbers (bars, summary, the last hour, the 24 h line) at the top of the drawer's Activity tab.
 // The fixture: a throwaway session PER CASE with the planted pi panes (the lead UNNAMED -> the role `lead`; the workers named `frontend`/`backend`).
 // The planted lines are the EXACT shapes the server's parser reads (tests/e2e/convlines.ts, with an optional stamp in the past). The files live under the harness home (0600) - never the real home.
 import { test, before, after, afterEach } from "node:test";
@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import type { BrowserContext, Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import { cspViolations, openPage, rawClient, sleep, startHarness, trackWs, waitTabKnown, waitUntil, type Harness, type Problems, type Throwaway, type WsLog } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
-import { asstLine, toolCallLine, userLine } from "./convlines.ts";
+import { asstLine, recvMarker, sentMarker, toolCallLine, userLine } from "./convlines.ts";
 
 let h: Harness;
 let fx: PiFixture;
@@ -50,6 +50,18 @@ async function openRoom(page: Page, s: Throwaway): Promise<void> {
   await page.goto(roomUrl(s));
   await page.getByTestId("room-page").waitFor({ state: "visible", timeout: 20_000 });
   await page.locator('[data-testid="room-now"], [data-testid="room-roster"]').first().waitFor({ state: "visible", timeout: 20_000 });
+}
+/** The drawer of an agent on its Activity tab (opened by the card's name, then the tab). */
+async function openStats(page: Page, pane: string): Promise<Locator> {
+  await card(page, pane).locator(".r-card-name").click();
+  const drawer = page.getByTestId("room-drawer");
+  await drawer.waitFor({ state: "visible", timeout: 20_000 });
+  await drawer.getByRole("tab", { name: "Activity" }).click();
+  return drawer;
+}
+/** The card carries no numbers any more [lc85]. */
+async function noCardNumbers(el: Locator): Promise<void> {
+  for (const id of ["bars", "summary", "count", "day", "since"]) assert.equal(await el.getByTestId(`card-activity-${id}`).count(), 0, `the card has no card-activity-${id}`);
 }
 /** The `team.activity` frames the page received. */
 const activityFrames = (log: WsLog): Record<string, unknown>[] => log.received.filter((m) => m.t === "team.activity") as Record<string, unknown>[];
@@ -96,7 +108,7 @@ async function claudePane(t: Throwaway, label: string, name: string): Promise<st
 
 // ---- 1: a busy agent ------------------------------------------------------------------------------------------------------------
 
-test("recentactivity (1): a busy agent: the card shows the summary, the last hour and the 24 h counts", async () => {
+test("recentactivity (1): a busy agent: the card says what was last seen; the drawer shows the summary, the last hour and the 24 h counts", async () => {
   const s = await h.newSession();
   const now = Date.now();
   const min = 60_000;
@@ -118,30 +130,36 @@ test("recentactivity (1): a busy agent: the card shows the summary, the last hou
   const worker = await fx.namedPlantedPane("frontend", "working", file, s);
   const { page, problems } = await open();
   await openRoom(page, s);
-  // the card: the most frequent verb, the last hour, twelve bars
+  // the card: the newest tool call, as something seen (not reported)
   const el = card(page, worker.pane);
   await el.waitFor({ state: "visible", timeout: 30_000 });
-  const summary = el.getByTestId("card-activity-summary");
+  const seen = el.getByTestId("card-lastseen");
+  await seen.waitFor({ state: "visible", timeout: 30_000 });
+  assert.match(await seen.innerText(), /^Last seen running commands, [23] min ago$/, "the newest tool call, with its age");
+  await noCardNumbers(el);
+  // the drawer: the most frequent verb, the last hour, twelve bars
+  const drawer = await openStats(page, worker.pane);
+  const summary = drawer.getByTestId("card-activity-summary");
   await summary.waitFor({ state: "visible", timeout: 30_000 });
   assert.match(await summary.innerText(), /^Read 3 times · (just now|\d+ min ago|\d+ h ago)$/, "the summary names the most frequent verb with its age");
-  const count = el.getByTestId("card-activity-count");
+  const count = drawer.getByTestId("card-activity-count");
   await count.waitFor({ state: "visible", timeout: 30_000 });
   assert.equal(await count.innerText(), "8 actions in the last hour", "the last hour counts the tools and the replies of the hour");
-  const bars = el.getByTestId("card-activity-bars");
-  assert.equal(await bars.locator("i").count(), 12, "the card has twelve bars");
+  const bars = drawer.getByTestId("card-activity-bars");
+  assert.equal(await bars.locator("i").count(), 12, "there are twelve bars");
   const levels = await bars.locator("i").evaluateAll((els) => els.map((e) => e.className));
   assert.ok(levels.some((c) => /lv[1-9]/.test(c)), `at least one bar is above the baseline: ${JSON.stringify(levels)}`);
-  // [lc66] the 24 h line of the card (the drawer's activity block is gone)
-  const day = el.getByTestId("card-activity-day");
+  // the 24 h line
+  const day = drawer.getByTestId("card-activity-day");
   await day.waitFor({ state: "visible", timeout: 20_000 });
   assert.equal(await day.innerText(), "24 h: 10 tool calls · 2 replies", "the day line counts the tools and the replies of the window");
-  assert.equal(await page.getByTestId("drawer-activity-counts").count(), 0, "the drawer has no activity block any more");
+  assert.equal(await page.getByTestId("drawer-activity-counts").count(), 0, "the old counts block stays gone");
   await clean(page, problems);
 });
 
 // ---- 2: a quiet agent -----------------------------------------------------------------------------------------------------------
 
-test("recentactivity (2): a quiet agent: no hour on the card; a tick older than 24 h: nothing but the baseline", async () => {
+test("recentactivity (2): a quiet agent: nothing last seen on the card, no hour line; a tick older than 24 h: nothing but the baseline", async () => {
   const s = await h.newSession();
   const now = Date.now();
   const hour = 60 * 60_000;
@@ -151,22 +169,30 @@ test("recentactivity (2): a quiet agent: no hour on the card; a tick older than 
   const oldPane = (await fx.namedPlantedPane("backend", "working", oldFile, s)).pane;
   const { page, problems } = await open();
   await openRoom(page, s);
-  // the card of the quiet agent: no hour line (its tick is 20 h old), but the tick is still counted in the day
+  // the quiet agent: nothing "last seen" (its tick is 20 h old), no hour line, but the tick is still counted in the day
   const el = card(page, quiet.pane);
   await el.waitFor({ state: "visible", timeout: 30_000 });
-  await page.getByTestId("card-activity-bars").first().waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal(await el.getByTestId("card-activity-count").count(), 0, "a tick of 20 h ago gives no hour line");
-  const day = el.getByTestId("card-activity-day");
+  const drawer = await openStats(page, quiet.pane);
+  await drawer.getByTestId("card-activity-bars").waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal(await drawer.getByTestId("card-activity-count").count(), 0, "a tick of 20 h ago gives no hour line");
+  const day = drawer.getByTestId("card-activity-day");
   await day.waitFor({ state: "visible", timeout: 20_000 });
   assert.equal(await day.innerText(), "24 h: 1 tool call · 0 replies", "the old tick is still counted in the day");
-  // the card of the agent whose only tick is older than 24 h: the baseline and the status line, nothing else
+  assert.equal(await el.getByTestId("card-lastseen").count(), 0, "a tick of 20 h ago is not 'last seen'");
+  await noCardNumbers(el);
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached", timeout: 20_000 });
+  // the agent whose only tick is older than 24 h: the baseline and the status line, nothing else
   const old = card(page, oldPane);
   await old.waitFor({ state: "visible", timeout: 30_000 });
-  await old.getByTestId("card-activity-bars").waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal(await old.getByTestId("card-activity-summary").count(), 0, "a tick of 30 h ago gives no summary");
-  assert.equal(await old.getByTestId("card-activity-count").count(), 0, "a tick of 30 h ago gives no hour line");
-  assert.equal(await old.getByTestId("card-activity-day").count(), 0, "a tick of 30 h ago gives no day line");
-  const levels = await old.getByTestId("card-activity-bars").locator("i").evaluateAll((els) => els.map((e) => e.className));
+  assert.equal(await old.getByTestId("card-lastseen").count(), 0, "a tick of 30 h ago is not 'last seen'");
+  await noCardNumbers(old);
+  const oldDrawer = await openStats(page, oldPane);
+  await oldDrawer.getByTestId("card-activity-bars").waitFor({ state: "visible", timeout: 30_000 });
+  assert.equal(await oldDrawer.getByTestId("card-activity-summary").count(), 0, "a tick of 30 h ago gives no summary");
+  assert.equal(await oldDrawer.getByTestId("card-activity-count").count(), 0, "a tick of 30 h ago gives no hour line");
+  assert.equal(await oldDrawer.getByTestId("card-activity-day").count(), 0, "a tick of 30 h ago gives no day line");
+  const levels = await oldDrawer.getByTestId("card-activity-bars").locator("i").evaluateAll((els) => els.map((e) => e.className));
   assert.ok(levels.every((c) => /lv0/.test(c)), `every bar is at the baseline: ${JSON.stringify(levels)}`);
   await clean(page, problems);
 });
@@ -182,16 +208,22 @@ test("recentactivity (3): an agent without data keeps its status line: no file a
   // the pi agent without a file: the card keeps its status line, there is no activity row
   const el = card(page, bare.pane);
   await el.waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal(await el.getByTestId("card-activity-bars").count(), 0, "the card has no bars without data");
-  assert.equal(await el.getByTestId("card-activity-summary").count(), 0, "the card has no summary without data");
-  assert.equal(await el.getByTestId("card-activity-day").count(), 0, "the card has no day line without data");
+  await noCardNumbers(el);
+  assert.equal(await el.getByTestId("card-lastseen").count(), 0, "nothing was seen without data");
   const status = el.locator(".r-act-st");
   await status.waitFor({ state: "visible", timeout: 20_000 });
   assert.ok((await status.innerText()).trim().length > 0, "the card keeps its status line");
   // the agent of another kind: the same
   await card(page, other).waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal(await card(page, other).getByTestId("card-activity-bars").count(), 0, "the card of the other kind has no bars either");
+  await noCardNumbers(card(page, other));
+  assert.equal(await card(page, other).getByTestId("card-lastseen").count(), 0, "the card of the other kind has nothing seen either");
   assert.ok((await card(page, other).locator(".r-act-st").innerText()).trim().length > 0, "the card of the other kind keeps its status line");
+  for (const pane of [bare.pane, other]) {
+    const drawer = await openStats(page, pane);
+    await noCardNumbers(drawer); // the Activity tab invents nothing either
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached", timeout: 20_000 });
+  }
   await clean(page, problems);
 });
 
@@ -208,13 +240,17 @@ test("recentactivity (4): the summary never carries a path, a command or a gist"
   await openRoom(page, s);
   const el = card(page, worker.pane);
   await el.waitFor({ state: "visible", timeout: 30_000 });
-  await el.getByTestId("card-activity-summary").waitFor({ state: "visible", timeout: 30_000 });
+  await el.getByTestId("card-lastseen").waitFor({ state: "visible", timeout: 30_000 });
   const cardText = await el.innerText();
   assert.ok(!cardText.includes("SECRETMARK") && !cardText.includes("SECRETPATH"), `the card carries no secret: ${JSON.stringify(cardText)}`);
   await el.click();
   await page.getByTestId("room-drawer").waitFor({ state: "visible", timeout: 20_000 });
   const drawerText = await page.getByTestId("room-drawer").innerText();
   assert.ok(!drawerText.includes("SECRETMARK") && !drawerText.includes("SECRETPATH"), `the drawer carries no secret: ${JSON.stringify(drawerText)}`);
+  await page.getByTestId("room-drawer").getByRole("tab", { name: "Activity" }).click();
+  await page.getByTestId("room-drawer").getByTestId("card-activity-summary").waitFor({ state: "visible", timeout: 30_000 });
+  const statsText = await page.getByTestId("room-drawer").innerText();
+  assert.ok(!statsText.includes("SECRETMARK") && !statsText.includes("SECRETPATH"), `the Activity tab carries no secret: ${JSON.stringify(statsText)}`);
   // and no frame carries it either
   const frames = activityFrames(log);
   assert.ok(frames.length > 0, "the page got activity frames");
@@ -257,10 +293,11 @@ test("recentactivity (6): a new tool call shows up on the next poll: the count a
   await openRoom(page, s);
   const el = card(page, worker.pane);
   await el.waitFor({ state: "visible", timeout: 30_000 });
-  const summary = el.getByTestId("card-activity-summary");
+  const drawer = await openStats(page, worker.pane);
+  const summary = drawer.getByTestId("card-activity-summary");
   await summary.waitFor({ state: "visible", timeout: 30_000 });
   assert.match(await summary.innerText(), /^Read once · /, "the first tick gives one read");
-  const count = el.getByTestId("card-activity-count");
+  const count = drawer.getByTestId("card-activity-count");
   await count.waitFor({ state: "visible", timeout: 30_000 });
   assert.equal(await count.innerText(), "1 action in the last hour", "one action in the last hour");
   // a new tool call: the next poll shows it
@@ -268,5 +305,45 @@ test("recentactivity (6): a new tool call shows up on the next poll: the count a
   appendFileSync(file, toolCallLine("read", { path: "/tmp/b.ts" }));
   await waitUntil("the new count", async () => (await count.innerText()) === "2 actions in the last hour", 20_000);
   assert.match(await summary.innerText(), /^Read 2 times · /, "the summary counts the new tick");
+  assert.match(await el.getByTestId("card-lastseen").innerText(), /^Last seen reading files, (just now|\d+ min ago)$/, "the card follows the same poll");
+  await clean(page, problems);
+});
+
+// ---- 7: the Activity page's event type filter -----------------------------------------------------------------------------------
+
+test("recentactivity (7): the Activity page's event type filter narrows the list and resets", async () => {
+  const s = await h.newSession(); // keeps the fixture's session rules; the planted files need no pane
+  const at = Date.now();
+  const named = (name: string, ms: number): string => JSON.stringify({ type: "session_info", name, timestamp: new Date(ms).toISOString() }) + "\n";
+  const fileHeader = JSON.stringify({ type: "session", version: 3, id: "act7", timestamp: new Date(at).toISOString(), cwd: "/tmp/act7" }) + "\n";
+  const lead = fx.sessionFile("act7-lead.jsonl", fileHeader + named("act7.lead", at) + userLine("start", at - 5_000) + asstLine("done", at) + sentMarker("h1", "act7.backend", "go"));
+  const backend = fx.sessionFile("act7-backend.jsonl", fileHeader + named("act7.backend", at) + recvMarker("h1", "act7.lead", "go") + userLine("start", at - 5_000) + asstLine("done", at));
+  assert.ok(lead.length > 0 && backend.length > 0);
+  await sleep(6500); // the scanner caches its result for 5 s
+
+  const { page, problems } = await open();
+  await page.goto(`${h.url}/#/timeline`);
+  await page.getByTestId("timeline-view").waitFor({ timeout: 20_000 });
+  await page.getByTestId("timeline-mode-list").click();
+  await page.getByTestId("timeline-feed").waitFor({ state: "visible", timeout: 30_000 });
+  await waitUntil("the planted handoff event", async () => (await page.locator('[data-testid="timeline-feed"] .tl-event-handoff').count()) >= 1, 30_000);
+  const events = page.locator('[data-testid="timeline-feed"] .tl-event');
+  const work = page.locator('[data-testid="timeline-feed"] .tl-event-work');
+  const handoffs = page.locator('[data-testid="timeline-feed"] .tl-event-handoff');
+  assert.ok((await work.count()) >= 1, "the list has work rows");
+  assert.ok((await events.count()) > (await handoffs.count()), "the full list has more than the handoffs");
+
+  await page.getByTestId("timeline-kind").selectOption("handoff");
+  await waitUntil("only handoff rows", async () => {
+    const total = await events.count(), h = await handoffs.count();
+    return h > 0 && total === h;
+  }, 10_000);
+  assert.equal(await page.getByTestId("timeline-kind").inputValue(), "handoff", "the filter shows Handoffs");
+  assert.ok(!(await page.getByTestId("timeline-feed").innerText()).includes("Activity for"), "no work rows under the Handoffs filter");
+
+  await page.getByTestId("timeline-kind").selectOption("all");
+  await waitUntil("all rows return", async () => (await work.count()) > 0 && (await handoffs.count()) > 0, 10_000);
+  assert.equal(await page.getByTestId("timeline-kind").inputValue(), "all", "the filter is reset");
+  assert.ok((await page.getByTestId("timeline-feed").innerText()).includes("Activity for"), "work rows return after the reset");
   await clean(page, problems);
 });

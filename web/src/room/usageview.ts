@@ -4,7 +4,7 @@ import type { BudgetAnswer } from "../../../src/shared/budgets.ts";
 import type { Failover, QuotaGuard } from "../../../src/shared/quotaguard.ts";
 import type { DayUsage } from "../../../src/shared/usageday.ts";
 import type { Meter } from "../meters.ts";
-import { clampPct, levelOf as usedLevel, resetFrom, usd2, type Level } from "../usageformat.ts";
+import { clampPct, guardText, levelOf as usedLevel, resetFrom, usd2, type Level } from "../usageformat.ts";
 import { isNum, list, rec } from "./loose.ts";
 
 export type UsageLevel = Level;
@@ -52,13 +52,10 @@ const todayRow = (today: { day: DayUsage } | undefined): UsageRow[] => {
   return isNum(total) && total > 0 ? [{ id: "today", label: "Spent today", level: "ok", detail: `$${usd2(total)}` }] : [];
 };
 
-const MODE: Record<Failover, string> = { off: "no switching", return: "switches back when the quota resets", stay: "stays on the other provider" };
 function switchRow(quota: { guard: QuotaGuard; failover: Failover } | undefined): UsageRow[] {
   const g = rec(rec(quota)?.guard);
   if (g === undefined || g.on !== true || !isNum(g.percent)) return [];
-  const f = rec(quota)?.failover;
-  const mode = typeof f === "string" && Object.hasOwn(MODE, f) ? MODE[f as Failover] : MODE.return;
-  return [{ id: "failover", label: "Provider switching", level: "ok", detail: `Switches at ${g.percent} percent, ${mode}` }];
+  return [{ id: "failover", label: "Provider switching", level: "ok", detail: guardText(g.percent, rec(quota)?.failover) }];
 }
 
 export function usageRows(a: {

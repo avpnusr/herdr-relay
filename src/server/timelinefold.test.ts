@@ -294,3 +294,74 @@ test("foldPoint: more than 10 000 closed periods keeps at most 10 000 and counts
   assert.equal(f.dropped, 5000, "one splice of the oldest 5000, counted once");
   assert.equal(f.periods[0].s, t0 + 5000 * 600_000, "the OLDEST went, the newest stay");
 });
+
+// ---- lc89-s1: provider/model spending split ---------------------------------------------------------
+
+const providerLine = (t: number, usd: number, provider: unknown, model: unknown, stop = "stop"): string =>
+  JSON.stringify({ type: "message", timestamp: iso(t), message: { role: "assistant", stopReason: stop, provider, model, usage: { cost: { total: usd } } } });
+
+test("[lc89-s1] classify: provider is bounded like model (string 1..100), hostile values dropped", () => {
+  assert.deepEqual(classifyLine(providerLine(T0, 0.5, "claude-bridge", "claude-sonnet-5-5")), {
+    kind: "assistant", ts: T0, stop: "stop", usd: 0.5, model: "claude-sonnet-5-5", provider: "claude-bridge",
+  });
+  const over = classifyLine(providerLine(T0, 0.5, "p".repeat(101), "m")) as { provider?: string };
+  assert.equal("provider" in over, false, "provider over 100 chars is dropped");
+  const wrong = classifyLine(providerLine(T0, 0.5, 5, "m")) as { provider?: string };
+  assert.equal("provider" in wrong, false, "non-string provider is dropped");
+  const noModel = classifyLine(providerLine(T0, 0.5, "radius", undefined)) as { provider?: string };
+  assert.equal(noModel.provider, "radius", "provider may stand alone");
+});
+
+test("[lc89-s1] fold: per-bar split accumulates provider+model usd; replies without both stay out of the split", () => {
+  const f = newFold();
+  foldPoint(f, { kind: "user", ts: T0 });
+  foldPoint(f, { kind: "assistant", ts: T0 + MIN, stop: "toolUse", usd: 0.25, model: "claude-sonnet-5-5", provider: "claude-bridge" });
+  foldPoint(f, { kind: "assistant", ts: T0 + 2 * MIN, stop: "stop", usd: 0.5, model: "claude-sonnet-5-5", provider: "radius" });
+  foldPoint(f, { kind: "assistant", ts: T0 + 3 * MIN, stop: "stop", usd: 0.1, model: "claude-sonnet-5-5", provider: "radius" });
+  foldPoint(f, { kind: "assistant", ts: T0 + 4 * MIN, stop: "stop", usd: 0.2, model: "no-provider" });
+  const p = allPeriods(f)[0]!;
+  assert.equal(p.usd, 1.05);
+  assert.equal(p.model, "no-provider", "the last model still wins");
+  assert.deepEqual(p.split, [
+    { provider: "claude-bridge", model: "claude-sonnet-5-5", usd: 0.25 },
+    { provider: "radius", model: "claude-sonnet-5-5", usd: 0.6 },
+  ]);
+});
+
+test("[lc89-s1] fold: a hostile flood of distinct provider/model pairs is capped per bar", async () => {
+  const { TIMELINE_SPLIT_MAX } = await import("../shared/timeline.ts");
+  const f = newFold();
+  foldPoint(f, { kind: "user", ts: T0 });
+  for (let i = 0; i < TIMELINE_SPLIT_MAX + 5; i++) {
+    foldPoint(f, { kind: "assistant", ts: T0 + i + 1, stop: "stop", usd: 0.01, model: `m${i}`, provider: i % 2 === 0 ? "radius" : "claude-bridge" });
+  }
+  const split = allPeriods(f)[0]!.split;
+  assert.equal(split?.length, TIMELINE_SPLIT_MAX);
+  assert.equal(split?.[0]?.model, "m0");
+  assert.equal(split?.at(-1)?.model, `m${TIMELINE_SPLIT_MAX - 1}`);
+});
+
+test("[lc89-s1] mergePeriods: overlapping splits merge by provider+model, inputs are not mutated, no-split later period keeps the split", () => {
+  const a: import("./timelinefold.ts").Period = {
+    s: T0, e: T0 + 2 * MIN, n: 2, usd: 0.3, delegated: false, cancelled: false, model: "m1",
+    split: [{ provider: "claude-bridge", model: "m1", usd: 0.1 }, { provider: "radius", model: "m2", usd: 0.2 }],
+  };
+  const b: import("./timelinefold.ts").Period = {
+    s: T0 + MIN, e: T0 + 3 * MIN, n: 1, usd: 0.4, delegated: false, cancelled: false,
+    split: [{ provider: "radius", model: "m2", usd: 0.4 }],
+  };
+  const snapshot = JSON.stringify([a, b]);
+  const out = mergePeriods([b, a]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.usd, 0.7);
+  const split = out[0]!.split ?? [];
+  assert.equal(split.length, 2);
+  assert.deepEqual([split[0]!.provider, split[0]!.model, split[0]!.usd], ["claude-bridge", "m1", 0.1]);
+  assert.equal(split[1]!.provider, "radius");
+  assert.equal(split[1]!.model, "m2");
+  assert.ok(Math.abs(split[1]!.usd - 0.6) < 1e-9, "radius split 0.2 + 0.4");
+  assert.deepEqual(JSON.parse(JSON.stringify([a, b])), JSON.parse(snapshot), "inputs untouched");
+  const c = { s: T0 + MIN, e: T0 + 4 * MIN, n: 1, usd: 0.1, delegated: false, cancelled: false };
+  const two = mergePeriods([a, c])[0]!;
+  assert.deepEqual(two.split, a.split, "the earlier split survives a no-split later-ending period");
+});

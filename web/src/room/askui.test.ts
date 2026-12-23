@@ -159,7 +159,7 @@ test("AttentionCard: the ask item has its label, chip, option buttons (text node
   assert.match(s, /data-testid="room-hero-ask-option"[^>]*dir="auto"/);
   assert.match(s, /onClick=\{\(\) => \{ if \(tappable\(\)\) tapAsk\(session, item\.paneId, ask, askAnswerText\(ask, t\)\); \}\}/);
   assert.match(s, /data-testid="room-hero-ask-task"/);
-  assert.match(s, /data-testid="room-hero-ask-when"/);
+  assert.match(s, /data-testid=\{ask !== undefined \? "room-hero-ask-when" : "room-hero-when"\}/);
   assert.match(s, /data-testid="room-hero-ask-note"/);
   assert.doesNotMatch(s, /innerHTML|\sstyle=/);
   for (const line of s.split("\n")) if (line.includes("room-hero-ask-option")) assert.doesNotMatch(line, /autoFocus/);
@@ -184,7 +184,7 @@ test("CSS: the ask blocks use tokens that exist, a 44 px tap target, one full-wi
   assert.match(block, /overflow-wrap: anywhere/);
   assert.match(block, /@media \(min-width: 720px\) \{ \.r-hero-who:has\(\.r-pager\) \{ min-height: 2\.75rem; \} \}/, "the floating pager clears an RTL headline");
   const s = read("AttentionCard.tsx");
-  assert.match(s, /itemKey = item\?\.kind === "ask" \? `ask:\$\{item\.ask\?\.id\}:\$\{item\.ask\?\.since\}`/);
+  assert.match(s, /i\.kind === "ask" \? `ask:\$\{i\.ask\?\.id\}:\$\{i\.ask\?\.since\}`/);
   assert.match(s, /setOpenText\(false\), \[itemKey\]/);
   assert.match(s, /ask !== undefined \? `“\$\{v\.headline\}”` : v\.headline/);
   assert.doesNotMatch(s, /kind !== "done" \? undefined : holdLastMessage[^;]*ask/);

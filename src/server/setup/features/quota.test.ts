@@ -45,7 +45,7 @@ test("fingerprint changes when a source byte, the node path or a config path cha
   const e = mkCtx({ entries: srcEntry("v1") });
   e.ctx.configDir = "/home/u/.config/other";
   assert.notEqual((await feature.fingerprint(a.ctx)).sources, (await feature.fingerprint(e.ctx)).sources, "the config path is baked");
-  assert.ok(Object.keys(SOURCES.quota).length === 7);
+  assert.ok(Object.keys(SOURCES.quota).length === 9);
 });
 
 test("detect: both marker files present/missing", async () => {
@@ -63,6 +63,9 @@ test("detect: both marker files present/missing", async () => {
   // [lc55] an install made before the budget guard existed (two markers) is not complete: the update re-runs the installer
   const old = mkCtx({ entries: Object.fromEntries(Object.entries(marker(true)).filter(([k]) => !k.includes("budget-guard"))) });
   assert.equal((await feature.detect(old.ctx)).present, false, "the budget guard marker missing = not detected");
+  // [lc90-t4] the markers above are those of an install made before the model switch: it stays present, so
+  // `update` re-runs the installer through the changed sources (a missing marker would only print a manual step)
+  assert.equal(d1.markerOk, true);
 });
 
 test("the installer refusing an unowned dir is reported as a feature failure, exit 3, others continue", async () => {

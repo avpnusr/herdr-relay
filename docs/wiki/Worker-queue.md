@@ -53,15 +53,19 @@ Run `herdr-queue` with nothing after it for the full usage line. `list` also sho
 A queue entry only points to a brief file. To let the room say **what an agent is working on, who assigned it and when**, the lead records an *assignment*: a title (1 to 80 plain characters), an optional one-line summary, a kind (`task` or `review`), an optional brief name and optional dependencies on other tasks.
 
 ```bash
-herdr-queue assign <worker> <task> --title "<what>" [--summary "..."] [--kind task|review] [--brief <name>.md] [--depends-on a,b]
-herdr-queue add <role> <path-to-brief> --title "<what>"      # the same record for a queued brief
+herdr-queue assign <worker> <task> --title "<what>" [--summary "..."] [--mission "<label>"] [--kind task|review] [--brief <name>.md] [--depends-on a,b]
+herdr-queue add <role> <path-to-brief> --title "<what>" [--mission "<label>"]  # the same record for a queued brief
 herdr-queue assign --for <role> <worker> <task> --title ...  # the lead records for a role that cannot run commands
 herdr-queue done <task> --summary "<result>" [--report <name>.md] [--verdict approved|changes]
 ```
 
+A **mission label** (`--mission`) is a free label of 1 to 60 plain characters that groups related assignments (for example "Checkout"). It is taken as it is written; the queue page groups by the exact text, so the same spelling is one group. It changes nothing else: the assignment keeps its title, kind and worker.
+
 `assign` prints `BRIEF <task>: <title>` and `ok assigned <id> <worker>`; the lead sends the brief by intercom with that `BRIEF` line first. A message is linked to an assignment **only** when it is a confirmed message from the lead to that worker whose first line is exactly that `BRIEF <task>: <title>` line, never by time or similar text. `done` with a summary closes the record and is what counts as a delivered result; a message "DONE <task>" alone is shown as reported, not recorded. A **review** (`--kind review`) is closed with a verdict, `approved` or `changes`, which the room shows as "Review approved" or "Changes requested". A report is a plain file in `.herdr-team/reports/` (same checks as a brief). A role can record only as itself, the lead is never an assignee, and a role that cannot run commands is recorded by the lead (`--for`). Records are kept in the same queue log, so its size limits apply; a record that is only an assignment is not a queue entry and never counts against the 20 open entries of a worker (a worker may hold at most 20 open assignments).
 
 The [Team room](Team-room.md) shows the records: the **task line** of an agent's card and drawer (title, "Assigned by <lead>" and when, the result of the last task), the **Live collaboration** panel (a brief handed over, a review requested, a result delivered), and the **Team summary** (the last result). Without a record the card shows no task title.
+
+The [queue screen](#the-queue-screen) groups the recorded assignments by their **mission label**: one closed block per label, with the count of the recorded assignments that are done ("2 recorded assignments done") and the rows of that group. There is no percent: the total of a mission is not known.
 
 For a long task with countable stages a worker can put a progress bar on its card: `herdr-queue progress <task> <done>/<total> "<stage, 1 to 60 plain characters>"`. It writes at most once per 30 seconds per assignment (the final `done == total` always passes) and the bar goes away with `done`. Report only counts that were really measured.
 
@@ -106,7 +110,7 @@ herdr-queue resume --for <role>                       # the lead, for a role
 
 Open a running session and tap **Worker queue** in the sidebar (on a phone: **More**, then **Worker queue**), or go to `#/s/<session>/room/queue`. An old bookmark `#/s/<session>/queue` redirects there. The screen is read-only: it shows what the server would deliver, for each worker that has an entry or a hold.
 
-![The Worker queue page of the session shop: one card each for Kit, Ada, Pip and docs with face and state; Kit and Ada show the brief that was sent and waits for done, Kit lists two added briefs, Pip lists one added brief and the one it finished with its result, and docs waits for the backend developer](../screenshots/room-queue.png)
+![The Worker queue page of the session shop: the Work and Reports 0 tabs; the group Running 2 with a card each for Kit and Ada and the brief assigned to each; the group Waiting 4 with three queued briefs for Kit and Pip and the docs wait for Kit: "the discount endpoint"; and the heading Recently completed 2](../screenshots/room-queue.png)
 
 The screen has one card per worker, with its face and name.
 
@@ -119,6 +123,14 @@ The screen has one card per worker, with its face and name.
 The room's cards carry the declared waits (at most 16 per session).
 
 The screen asks the server when it opens and every 5 seconds while it is visible, so it is the server's view at that moment, not a live stream. It does not change anything: to add, hold or acknowledge, use `herdr-queue`. It is not available for container sessions, and a session that is not running shows the usual "not running" view instead of the screen.
+
+**Work and Reports**
+
+Above the work groups sit two buttons: **Work** and **Reports N** (N is the number of finished tasks with a recorded report).
+
+- **Work** is the default: the recorded assignments in the groups **Running**, **Waiting**, **Assigned, agent not working**, **Recently completed** and **Working without a recorded assignment**, plus the **Mission** blocks of the assignments that carry a mission label (closed by default; their rows are in the groups as well). The **Automatic queue, by worker** block below holds the old view, one card per worker.
+- **Reports** lists the finished assignments with a recorded report, newest first: the title, the agent, the verdict of a review and when it finished, and the **name** of the report file. Nothing serves the content and there is no link to it: open the file on the server. When the newest finished tasks are capped, the page says so ("Among the newest 20 finished tasks"). With no report recorded it says "No finished task has a recorded report."
+- The reports are shown only while the queue answer can be read.
 
 ## Good to know
 

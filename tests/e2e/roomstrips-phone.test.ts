@@ -183,7 +183,7 @@ const rectOf = (page: Page, testid: string): Promise<{ top: number; bottom: numb
 
 // ---- 1: the phone nav opens the room's own queue ------------------------------------------------------------------------------------
 
-test("phone strips (1): More carries the queue's badge and opens the drawer with the queue", async () => {
+test("phone strips (1): More carries the queue's badge and opens the sheet with the queue", async () => {
   const t = await h.newSession();
   await agentPane(t, "p1-lead", "lead", "working", "P1: the lead works");
   await agentPane(t, "p1-backend", "backend", "working", "P1: the backend works");
@@ -191,15 +191,20 @@ test("phone strips (1): More carries the queue's badge and opens the drawer with
   plantQueue(t, entry("99990001", "backend", "run-one", dir, Date.now() - 30_000));
   const { page } = await openWith();
   await page.goto(roomUrl(t));
-  // [lc67 C1-T6] the queue left the bottom bar: More (the drawer toggle) carries its badge, the queue itself is in the drawer
+  // [lc67 C1-T6] the queue left the bottom bar: More carries its badge, the queue itself is in the More sheet [lc85]
   const badge = page.getByTestId("room-pnav-more-count");
   await badge.waitFor({ state: "visible", timeout: 30_000 });
   assert.equal((await badge.innerText()).trim(), "1", "the badge counts the open task");
   await page.getByTestId("drawer-toggle").click();
-  await waitUntil("the sidebar to be open", async () => await page.getByTestId("sidebar").evaluate((el) => el.classList.contains("open")), 15_000);
-  await page.getByTestId("nav-queue").click();
+  const queueTile = page.getByTestId("more-queue");
+  await queueTile.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal((await queueTile.locator(".side-bdg").innerText()).trim(), "1", "the sheet's queue entry counts the open task too");
+  await queueTile.click();
   await waitUntil("the queue route of the room", async () => (await hash(page)) === `#/s/${encodeURIComponent(t.name)}/room/queue`, 15_000);
   assert.equal(await page.getByTestId("room-page").count(), 1, "the room page is still mounted");
+  const blocks = page.getByTestId("room-queue-workers");
+  await blocks.waitFor({ state: "visible", timeout: 30_000 });
+  if ((await blocks.getAttribute("open")) === null) await blocks.locator("summary").click();
   const worker = page.getByTestId("room-queue-worker-backend");
   await worker.waitFor({ state: "visible", timeout: 30_000 });
   await waitUntil("the running task", async () => (await worker.innerText()).includes("run-one"), 20_000);

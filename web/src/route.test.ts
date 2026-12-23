@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ideasHref, parseRoute, replyHref, roomHref, sessionHref, tabHref, terminalsHref, timelineHref, usageHref } from "./route.ts";
+import { ideasHref, parseRoute, replyHref, roomDecisionsHref, roomHref, sessionHref, tabHref, terminalsHref, timelineHref, usageHref } from "./route.ts";
 
 test("route parses #/, #/s/x, #/s/x/t/w1:t1, #/s/x/t/w1:t1/p/w1:p1, legacy #/s/x/p/w1:p1", () => {
   assert.deepEqual(parseRoute("#/"), { name: "home" });
@@ -151,4 +151,10 @@ test("the usage route [lc67 C2-T1a]: exactly #/usage parses; a trailing slash, a
   assert.equal(usageHref(), "#/usage");
   assert.deepEqual(parseRoute(usageHref()), { name: "usage" });
   assert.deepEqual(parseRoute("#/timeline"), { name: "timeline" }, "the timeline is unchanged");
+});
+
+test("lc85 F1: the decision inbox is a room view", () => {
+  assert.deepEqual(parseRoute("#/s/a/room/decisions"), { name: "room", session: "a", view: "decisions" });
+  assert.equal(roomDecisionsHref("a"), "#/s/a/room/decisions");
+  for (const h of ["#/s/a/room/decisions/", "#/s/a/room/Decisions"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
 });

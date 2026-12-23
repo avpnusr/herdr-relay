@@ -478,3 +478,87 @@ test("eventFor: builds the exact event, gates adds with addAllowed, resolves not
   assert.equal(eventFor(capped, { op: "add", kind: "idea", text: "x" }, "web", 9), "full");
   assert.equal(eventFor({ ...base, state: "too_large" }, { op: "add", kind: "idea", text: "x" }, "web", 10), "full");
 });
+
+// --- [lc85-e3] new idea fields: eventFor, fold, compact keeps them ------------------------------------
+test("lc85-e3 eventFor: add carries title/priority/task; meta carries one change", () => {
+  const r: IdeasRead = { items: [], skipped: 0, state: "ok", total: 0, dropped: [], bytes: 0 };
+  assert.deepEqual(eventFor(r, { op: "add", kind: "task", text: "t", title: "Ship presets", priority: "high", task: "lc85-e3" }, "web", 5, () => "aaaa0001"),
+    { op: "add", v: 1, id: "aaaa0001", kind: "task", text: "t", title: "Ship presets", priority: "high", task: "lc85-e3", by: "web", ts: 5 });
+  assert.deepEqual(eventFor(r, { op: "add", kind: "idea", text: "old" }, "cli", 6, () => "aaaa0002"),
+    { op: "add", v: 1, id: "aaaa0002", kind: "idea", text: "old", by: "cli", ts: 6 }, "old input unchanged");
+  const withItem: IdeasRead = { ...r, items: [{ id: "aaaa0001", kind: "task", text: "t", status: "open", by: "web", createdAt: 1, updatedAt: 1 }] };
+  assert.deepEqual(eventFor(withItem, { op: "meta", id: "aaaa0001", archived: true }, "web", 7), { op: "meta", v: 1, id: "aaaa0001", archived: true, by: "web", ts: 7 });
+  assert.deepEqual(eventFor(withItem, { op: "meta", id: "aaaa0001", title: "", priority: "low" }, "cli", 8), { op: "meta", v: 1, id: "aaaa0001", title: "", priority: "low", by: "cli", ts: 8 });
+  assert.equal(eventFor(withItem, { op: "meta", id: "ffffffff", archived: true }, "web", 9), "not_found");
+});
+
+test("lc85-e3 compactIdeas KEEPS title, priority, task and archived", () => {
+  const dir = mkDir();
+  const p = join(dir, "webui-test-1.jsonl");
+  const log = addLine("aaaabbbb", "note target")
+    + line({ op: "meta", id: "aaaabbbb", title: "Ship presets", priority: "high", task: "lc85-e3", ts: 5 })
+    + statusLine("aaaabbbb", "doing")
+    + line({ op: "meta", id: "aaaabbbb", archived: true, ts: 9 })
+    + addLine("ccccdddd", "plain old item");
+  writeFileSync(p, log);
+  assert.equal(compactIdeas(dir, "webui-test-1").result, "ok");
+  const after = readIdeas(dir, "webui-test-1")!;
+  assert.equal(after.state, "ok");
+  const rich = after.items.find((x) => x.id === "aaaabbbb")!;
+  assert.equal(rich.title, "Ship presets");
+  assert.equal(rich.priority, "high");
+  assert.equal(rich.task, "lc85-e3");
+  assert.equal(rich.archived, true);
+  assert.equal(rich.status, "doing");
+  const plain = after.items.find((x) => x.id === "ccccdddd")!;
+  assert.equal("title" in plain, false);
+  assert.equal("archived" in plain, false);
+  // the compacted file itself: the add line carries title/priority/task, a meta line carries archived
+  const outLines = readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+  const adds = outLines.filter((l) => l.op === "add");
+  assert.equal(adds.length, 2, "still one add per item");
+  assert.equal(adds[0]!.title, "Ship presets");
+  assert.equal(adds[0]!.priority, "high");
+  assert.equal(adds[0]!.task, "lc85-e3");
+  const metas = outLines.filter((l) => l.op === "meta");
+  assert.equal(metas.length, 1, "only the archived item needs a meta line");
+  assert.deepEqual({ id: metas[0]!.id, archived: metas[0]!.archived }, { id: "aaaabbbb", archived: true });
+  // a second compact is a no-op on the values
+  assert.equal(compactIdeas(dir, "webui-test-1").result, "ok");
+  const again = readIdeas(dir, "webui-test-1")!.items.find((x) => x.id === "aaaabbbb")!;
+  assert.deepEqual(again, rich);
+});
+
+test("lc85-e3f compactIdeas: 31 done + 30 archived done keeps all 30 archived and the newest 30 other done", () => {
+  const dir = mkDir();
+  const p = join(dir, "webui-test-1.jsonl");
+  let log = "";
+  for (let i = 0; i < 31; i++) {
+    const id = (0x100 + i).toString(16).padStart(8, "0");
+    log += line({ op: "add", id, kind: "task", text: `d${i}`, ts: i + 1 }) + line({ op: "status", id, status: "done", ts: 5000 + i });
+  }
+  for (let i = 0; i < 30; i++) {
+    const id = (0x200 + i).toString(16).padStart(8, "0");
+    log += line({ op: "add", id, kind: "task", text: `a${i}`, ts: 100 + i }) + line({ op: "status", id, status: "done", ts: 100 + i }) + line({ op: "meta", id, archived: true, ts: 200 + i });
+  }
+  writeFileSync(p, log);
+  const before = viewOf(foldIdeas(log).items).items;
+  const res = compactIdeas(dir, "webui-test-1");
+  assert.equal(res.result, "ok");
+  assert.equal(res.done, 60, "kept items with status done: 30 archived + 30 other");
+  assert.equal(res.live, 0);
+  const after = readIdeas(dir, "webui-test-1")!;
+  assert.equal(after.state, "ok");
+  const kept = after.items;
+  for (let i = 0; i < 30; i++) {
+    const id = (0x200 + i).toString(16).padStart(8, "0");
+    const it = kept.find((x) => x.id === id);
+    assert.ok(it !== undefined, `archived ${id} kept`);
+    assert.equal(it.archived, true, "archive flag survives compact");
+    assert.equal(it.status, "done");
+  }
+  const oldest = (0x100).toString(16).padStart(8, "0");
+  assert.ok(!kept.some((x) => x.id === oldest), "oldest non-archived done dropped");
+  assert.equal(kept.filter((x) => x.status === "done" && x.archived !== true).length, 30);
+  assert.deepEqual(viewOf(kept).items, before, "the visible list is the same before and after compact");
+});

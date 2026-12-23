@@ -14,6 +14,7 @@ import { isSessionName } from "../../src/shared/budgets.ts";
 import { parseQueueAnswer, type QueueAnswer } from "../../src/shared/queueview.ts";
 import { parseTimelineAnswer, type TimelineAnswer } from "../../src/shared/timeline.ts";
 import type { Usage } from "../../src/shared/usage.ts";
+import { parseModelList, type ModelList } from "../../src/shared/models.ts";
 import type { Connection } from "./ws.ts";
 import { setServerNow } from "./clock.ts";
 
@@ -68,14 +69,38 @@ export const PENDING_MAX_TEAM_MS = OP_CEILING_MS + TEAM_EXTRA_MS + 10_000;
 export const teamResult = signal<{ name: string; result: TeamResult } | undefined>(undefined);
 /** The role catalogue the server's team script offers: `undefined` = not asked yet, `null` = teams are off (or the answer was not valid), else the roles. */
 export const teamCatalog = signal<TeamRole[] | null | undefined>(undefined);
-/** [lc51] What the catalogue answer says about models: the allowed list (empty = an old server: no menus, never send models) and the lead's default. */
-export const teamMeta = signal<{ models: string[]; lead?: string } | undefined>(undefined);
-const META_MODELS_MAX = 32; // the server's list is short; a longer one is not ours
-const validMeta = (models: unknown, lead: unknown): { models: string[]; lead?: string } => {
-  const ok = (v: unknown): v is string => typeof v === "string" && TEAM_MODEL_RE.test(v);
-  const list = Array.isArray(models) && models.length <= META_MODELS_MAX && models.every(ok) ? [...models] : []; // one bad id drops the whole list
-  return ok(lead) ? { models: list, lead } : { models: list };
+/** [lc51] The lead's default model of the catalogue answer (the old `models` list there is not used any more [lc90-t8]). */
+export const teamMeta = signal<{ lead?: string } | undefined>(undefined);
+const validMeta = (lead: unknown): { lead?: string } => (typeof lead === "string" && TEAM_MODEL_RE.test(lead) ? { lead } : {});
+/** [lc90-t8] The model list (`models.list`): undefined = not asked yet. `list` is the last one the server sent (kept while asking again); "limited" = asked too often, not a failed list. */
+export interface ModelsState { phase: "loading" | "ok" | "failed" | "limited"; list?: ModelList; at?: number; stale?: true; refused?: true }
+export const modelsState = signal<ModelsState | undefined>(undefined);
+/** The list of a wire answer. The parser counts only what it drops itself: the server's own count is added [lc90-t18]. */
+export function wireModelList(v: unknown): ModelList | undefined {
+  const list = parseModelList(v);
+  const more = (v as { dropped?: unknown }).dropped;
+  return list === undefined || typeof more !== "number" || !Number.isSafeInteger(more) || more <= 0 ? list : { ...list, dropped: (list.dropped ?? 0) + more };
+}
+/** A Refresh is in flight: the server answers one that comes too soon (30 s) with the list it has, same time. */
+let modelsRefreshing = false;
+const MODELS_WAIT_MS = 20_000; // the server gives its probe 15 s,
+const MODELS_REFRESH_WAIT_MS = 65_000; // and up to 60 s for a refresh (it first waits for a running probe)
+let modelsTimer: ReturnType<typeof setTimeout> | undefined; // set = an ask is in flight
+const modelsDone = (): void => { clearTimeout(modelsTimer); modelsTimer = undefined; };
+/** An ask ended without a list. */
+const modelsEnd = (phase: "failed" | "limited"): void => {
+  if (modelsTimer === undefined) return;
+  modelsDone();
+  modelsState.set({ ...modelsState.get(), phase });
 };
+export function requestModels(refresh?: true): void {
+  if (modelsTimer !== undefined) return;
+  if (!send(refresh ? { t: "models.list", refresh: true } : { t: "models.list" })) { modelsState.set({ ...modelsState.get(), phase: "failed" }); return; }
+  modelsRefreshing = refresh === true;
+  modelsState.set({ ...modelsState.get(), phase: "loading" });
+  modelsTimer = setTimeout(() => modelsEnd("failed"), refresh ? MODELS_REFRESH_WAIT_MS : MODELS_WAIT_MS);
+  (modelsTimer as { unref?(): void }).unref?.();
+}
 let catalogPending = false;
 let catalogTimer: ReturnType<typeof setTimeout> | undefined;
 const CATALOG_WAIT_MS = 5_000; // a request can be dropped by the server's message budget: do not wait for an answer forever
@@ -105,15 +130,15 @@ export const dismissProgress = (name: string): void => {
 };
 /**
  * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
- * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one.
+ * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one. `model` is a Solo session's chosen model (never with a team or a container).
  */
-export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>): boolean => {
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>, model?: string): boolean => {
   const team = roles !== undefined && roles.length > 0;
   // a request without the container flag or models is byte-identical to before: the literal has NO such key; Solo never carries models
   const t = team ? (models !== undefined && Object.keys(models).length > 0 ? { roles: [...roles], models: { ...models } } : { roles: [...roles] }) : undefined;
   const msg: ClientMsg = t !== undefined
     ? (container === true ? { t: "session.new", name, cwd, team: t, container: true } : { t: "session.new", name, cwd, team: t })
-    : container === true ? { t: "session.new", name, cwd, container: true } : { t: "session.new", name, cwd };
+    : container === true ? { t: "session.new", name, cwd, container: true } : model !== undefined ? { t: "session.new", name, cwd, model } : { t: "session.new", name, cwd };
   if (!send(msg)) return false;
   finished.set(undefined);
   teamResult.set(undefined);
@@ -261,6 +286,9 @@ export const lastMessageHooks: { answer?(m: { session: string; pane: string; tex
 export const threadHooks: { answer?(m: Extract<ServerMsg, { t: "pane.thread" }>): void; page?(m: Extract<ServerMsg, { t: "pane.thread.page" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 export const feedHooks: { answer?(m: Extract<ServerMsg, { t: "team.messages" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
+/** modelswitch.ts registers here ([lc90-t9] the running agent's model; same reason). Its error refs are `model` and `model:<s>/<p>`. */
+export const modelHooks: { answer?(m: Extract<ServerMsg, { t: "model.state" | "model.pending" | "model.applied" | "model.cancelled" | "model.failed" }>): void; error?(ref: string): void; down?(): void; reset?(): void } = {};
+
 /** activitystore.ts registers here ([lc65] the recent activity of a session's panes; same reason as feedHooks). Both ref forms of its errors (`teamactivity`, `teamactivity:<s>`) end here. */
 export const teamActivityHooks: { answer?(m: Extract<ServerMsg, { t: "team.activity" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
@@ -307,11 +335,29 @@ export function applyServerMsg(m: ServerMsg): void {
     case "team.activity":
       teamActivityHooks.answer?.(m);
       return;
+    case "model.state":
+    case "model.pending":
+    case "model.applied":
+    case "model.cancelled":
+    case "model.failed":
+      modelHooks.answer?.(m); // the store drops an answer it does not wait for
+      return;
     case "team.catalog":
       catalogDone();
       teamCatalog.set(m.roles === null ? null : validCatalogRoles(m.roles) ?? null); // a catalogue that does not validate is no catalogue
-      teamMeta.set(validMeta(m.models, m.lead));
+      teamMeta.set(validMeta(m.lead));
       return;
+    case "models.list": {
+      modelsDone();
+      const list = m.state === "ok" ? wireModelList(m) : undefined; // the strict parser, the same as the server's
+      if (list === undefined) modelsState.set({ ...modelsState.get(), phase: "failed" });
+      else {
+        const stale = m.state === "ok" && m.stale === true;
+        const refused = modelsRefreshing && !stale && m.at === modelsState.get()?.at;
+        modelsState.set({ phase: "ok", list, ...(Number.isSafeInteger(m.at) && m.at > 0 ? { at: m.at } : {}), ...(stale ? { stale: true as const } : {}), ...(refused ? { refused: true as const } : {}) });
+      }
+      return;
+    }
     case "session.progress": {
       if (m.step === "done") {
         const r = m.team === undefined ? undefined : validTeamResult(m.team);
@@ -324,6 +370,8 @@ export function applyServerMsg(m: ServerMsg): void {
       return;
     }
     case "error": {
+      if (m.ref === "models") { modelsEnd(m.code === "limit" ? "limited" : "failed"); return; } // the picker's own status line: never the banner, never an open lifecycle dialog
+      if (m.ref === "model" || m.ref?.startsWith("model:")) { modelHooks.error?.(m.ref); return; } // [lc90-t9] the drawer's own line, never the banner
       if (m.ref === "settings") { settingsHooks.error?.(m.code); return; } // belongs to the settings panel's status line, not the page banner
       if (m.ref?.startsWith("settings:")) { settingsHooks.error?.(m.code, m.ref.slice("settings:".length)); return; } // a keyed setting (`settings:order`, `settings:usageAlert`): its own status line, never the banner or lastError
       if (m.ref === "lastmessage" || m.ref?.startsWith("lastmessage:")) { lastMessageHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog's last-message block: BEFORE failInFlight (the bare bad_request below would end an open dialog) and never lastError
@@ -439,6 +487,8 @@ export function setConnection(c: "up" | "down"): void {
   }
   if (c === "down") ideasHooks.down?.(); // a write that was sent may or may not have been saved
   if (c === "down") catalogDone(); // a catalogue answer cannot arrive on the dead socket
+  if (c === "down") modelsEnd("failed");
+  if (c === "down") modelHooks.down?.(); // [lc90-t9] a sent change has no answer any more
   if (c === "down") scrollHooks.down?.();
   if (c === "down") tabHooks.down?.();
   if (c === "down") lastMessageHooks.down?.(); // the answer can no longer arrive
@@ -471,6 +521,9 @@ export function resetOnLogout(): void {
   teamCatalog.set(undefined);
   teamMeta.set(undefined);
   catalogDone();
+  modelsDone();
+  modelsState.set(undefined);
+  modelHooks.reset?.();
   settingsHooks.reset?.(false);
   pushHooks.reset?.();
   ideasHooks.reset?.();

@@ -21,8 +21,8 @@ test("banners: disconnected, request error, offline start and failed progress al
 });
 
 test("lifecycle: the sidebar's rows call Shell's one Stop/Delete confirm and Start; the confirm and new-session dialogs belong to Shell, not to a page, so they open over the room", () => {
-  assert.match(shell, /onStop=\{\(n\) => ask\("stop", n\)\} onDelete=\{\(n\) => ask\("delete", n\)\}/);
-  assert.match(shell, /onStart=\{start\} onNew=\{\(\) => setNewOpen\(true\)\}/);
+  assert.match(shell, /onStop: \(n\) => ask\("stop", n\), onDelete: \(n\) => ask\("delete", n\)/);
+  assert.match(shell, /onStart: start, onNew: \(\) => setNewOpen\(true\)/);
   assert.match(shell, /\{confirm !== undefined && \(\s*<ConfirmDialog/);
   assert.match(shell, /const newDialog = newOpen && /);
   assert.doesNotMatch(room, /ConfirmDialog|sendStartSession|sendDeleteSession|session\.stop/);

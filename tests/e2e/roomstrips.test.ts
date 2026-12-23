@@ -258,12 +258,13 @@ test("roomstrips (3): a declared wait is a row and it is gone when the pane work
   await waitUntil("the wait row", async () => (await rowTexts(page)).some((x) => x.includes("waits for")), 30_000);
   const waitRow = (await rowTexts(page)).find((x) => x.includes("waits for"))!;
   assert.equal(waitRow, "Kit waits for Milo: need the api shape", `the wait row is exact (${JSON.stringify(waitRow)})`);
-  // the waiting agent's card shows the wait (its chip) and the drawer shows the text
+  // [lc90] the waiting agent is a roster tile: one-word chip, no task box; the row above and the drawer carry the reason
   const card = page.getByTestId(`room-card-${worker.pane}`);
   await card.waitFor({ state: "visible", timeout: 20_000 });
-  await waitUntil("the wait chip on the card", async () => (await card.locator(".r-chip").innerText()).includes("Waiting"), 30_000);
-  assert.equal((await card.locator(".r-chip").innerText()).trim(), "Waiting", "one word: the box under it names who is waited on");
-  assert.match(await card.getByTestId("card-task").innerText(), /waiting for lead/i);
+  await waitUntil("the wait chip on the tile", async () => (await card.locator(".r-chip").innerText()).includes("Waiting"), 30_000);
+  assert.equal(await page.locator(".r-tile").filter({ has: card }).count(), 1, "the waiting agent is a roster tile");
+  assert.equal((await card.locator(".r-chip").innerText()).trim(), "Waiting", "one word: the drawer and Live collaboration name who is waited on");
+  assert.equal(await card.getByTestId("card-task").count(), 0, "a roster tile has no task box");
   await card.click();
   const drawer = page.getByTestId("room-drawer");
   await drawer.waitFor({ state: "visible", timeout: 20_000 });
@@ -304,7 +305,10 @@ test("roomstrips (7): the queue screen stays in the room and shows the running t
   await nav.click();
   await waitUntil("the queue route of the room", async () => (await hash(page)) === `#/s/${encodeURIComponent(t.name)}/room/queue`, 15_000);
   assert.equal(await page.getByTestId("room-page").count(), 1, "the room page is still mounted");
+  const blocks = page.getByTestId("room-queue-workers");
+  await blocks.waitFor({ state: "visible", timeout: 30_000 });
   const worker = page.getByTestId("room-queue-worker-backend");
+  if ((await blocks.getAttribute("open")) === null) await blocks.locator("summary").click();
   await worker.waitFor({ state: "visible", timeout: 30_000 });
   await waitUntil("the running task", async () => (await worker.innerText()).includes("run-one"), 20_000);
   assert.match(await worker.innerText(), /run-one/, "the running task is shown");

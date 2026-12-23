@@ -2,6 +2,7 @@
 // Browser-safe and pure: this module imports NOTHING (no fs, no process, no timers).
 export const TITLE_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .,:;'()\/+_&!?%#@-]{1,80}$/u;
 export const SUMMARY_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .,:;'()\/+_&!?%#@-]{1,200}$/u;
+export const MISSION_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .,:;'()\/+_&!?%#@-]{1,60}$/u;
 export const PROGRESS_LABEL_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .,:;'()\/+_&!?%#@-]{1,60}$/u;
 export const ASSIGN_KINDS = ["task", "review"] as const;
 export const VERDICTS = ["approved", "changes"] as const;
@@ -26,8 +27,88 @@ export function isTitle(v: unknown): v is string {
 export function isSummary(v: unknown): v is string {
   return isSafeString(v) && SUMMARY_RE.test(v);
 }
+export function isMission(v: unknown): v is string {
+  return isSafeString(v) && MISSION_RE.test(v) && v.trim() === v && !v.includes("  ") && /[\p{L}\p{N}]/u.test(v); // the queue page groups by exact label: no blank or look-alike groups
+}
 export function isProgressLabel(v: unknown): v is string {
   return isSafeString(v) && PROGRESS_LABEL_RE.test(v) && v.trim() === v && /[\p{L}\p{N}]/u.test(v);
+}
+// lc85: progress stage names use the label class without comma, 1..40
+export const PROGRESS_STAGES_MIN = 2;
+export const PROGRESS_STAGES_MAX = 12;
+export const PROGRESS_NAME_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .:;'()\/+_&!?%#@-]{1,40}$/u;
+export const PROGRESS_STAGE_STATES = ["ok", "fail", "now", "todo"] as const;
+export type ProgressStageState = (typeof PROGRESS_STAGE_STATES)[number];
+export interface ProgressStage { name: string; state: ProgressStageState }
+export interface ProgressBody {
+  label: string;
+  done?: number;
+  total?: number;
+  failed?: number;
+  stages?: ProgressStage[];
+  next?: string;
+  by?: "lead";
+}
+export interface AssignmentProgress extends ProgressBody { at: number }
+export function isProgressStageName(v: unknown): v is string {
+  return isSafeString(v) && PROGRESS_NAME_RE.test(v) && v.trim() === v && /[\p{L}\p{N}]/u.test(v);
+}
+const PROGRESS_BODY_KEYS = new Set(["label", "done", "total", "failed", "stages", "next", "by"]);
+/** The ONE progress validator shared by the CLI/progressEntry, parseQueueLine and
+ *  parseAssignments (lc85). Validates the body fields (without task/worker/ts/at);
+ *  bad = undefined (the whole report is refused, never repaired). */
+export function parseProgressBody(raw: unknown, worker: string): ProgressBody | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype) return undefined;
+  const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!PROGRESS_BODY_KEYS.has(k) || !Object.prototype.hasOwnProperty.call(o, k)) return undefined;
+  if (!isProgressLabel(o.label)) return undefined;
+  const hasDone = Object.prototype.hasOwnProperty.call(o, "done");
+  const hasTotal = Object.prototype.hasOwnProperty.call(o, "total");
+  if (hasDone !== hasTotal) return undefined;
+  let done: number | undefined;
+  let total: number | undefined;
+  if (hasDone) {
+    if (typeof o.done !== "number" || !Number.isSafeInteger(o.done) || o.done < 0) return undefined;
+    if (typeof o.total !== "number" || !Number.isSafeInteger(o.total) || o.total < 1 || o.total > 1_000_000 || o.done > o.total) return undefined;
+    done = o.done;
+    total = o.total;
+  }
+  if (Object.prototype.hasOwnProperty.call(o, "failed")) {
+    if (done === undefined) return undefined;
+    if (typeof o.failed !== "number" || !Number.isSafeInteger(o.failed) || o.failed < 0 || o.failed > done) return undefined;
+  }
+  let stages: ProgressStage[] | undefined;
+  if (Object.prototype.hasOwnProperty.call(o, "stages")) {
+    const st = o.stages;
+    if (!Array.isArray(st) || st.length < PROGRESS_STAGES_MIN || st.length > PROGRESS_STAGES_MAX || Object.keys(st).length !== st.length) return undefined;
+    const seen = new Set<string>();
+    stages = [];
+    let now = 0;
+    for (let i = 0; i < st.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(st, i)) return undefined;
+      const s = st[i];
+      if (typeof s !== "object" || s === null || Array.isArray(s) || Object.getPrototypeOf(s) !== Object.prototype) return undefined;
+      const so = s as Record<string, unknown>;
+      if (Object.keys(so).length !== 2 || !Object.prototype.hasOwnProperty.call(so, "name") || !Object.prototype.hasOwnProperty.call(so, "state")) return undefined;
+      if (!isProgressStageName(so.name) || seen.has(so.name)) return undefined;
+      if (typeof so.state !== "string" || !(PROGRESS_STAGE_STATES as readonly string[]).includes(so.state)) return undefined;
+      if (so.state === "now") now++;
+      seen.add(so.name);
+      stages.push({ name: so.name, state: so.state as ProgressStageState });
+    }
+    if (now > 1) return undefined;
+    if (done !== undefined && now !== 1) return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(o, "next") && !isProgressLabel(o.next)) return undefined;
+  if (Object.prototype.hasOwnProperty.call(o, "by") && (o.by !== "lead" || worker === "lead")) return undefined;
+  return {
+    label: o.label,
+    ...(done !== undefined ? { done, total } : {}),
+    ...(Object.prototype.hasOwnProperty.call(o, "failed") ? { failed: o.failed as number } : {}),
+    ...(stages !== undefined ? { stages } : {}),
+    ...(Object.prototype.hasOwnProperty.call(o, "next") ? { next: o.next as string } : {}),
+    ...(Object.prototype.hasOwnProperty.call(o, "by") ? { by: "lead" as const } : {}),
+  };
 }
 export function isOption(v: unknown): v is string {
   if (!isSafeString(v) || !ASK_OPTION_RE.test(v)) return false;

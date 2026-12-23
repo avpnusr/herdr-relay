@@ -3,15 +3,16 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import { nowMs } from "../clock.ts";
-import { timelineHref } from "../route.ts";
+import { roomDecisionsHref, roomQueueHref, timelineHref } from "../route.ts";
 import { browserStore } from "../sidebarwidth.ts";
 import { awayUpdates, cameBack, leftAway, markRead, provenEmpty } from "./away.ts";
 import { cardOf } from "./collabview.ts";
+import type { DrawerTab } from "./DrawerHeader.tsx";
 import { avatarUrl, personaFor } from "./personas.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 
-export function AwayPanel({ session, cards, queue, queueAt }: { session: string; cards: Card[]; queue?: QueueAnswer; queueAt?: number }) {
+export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, queue, queueAt }: { session: string; cards: Card[]; decisions?: number /* what waits in the inbox now */; leadCard?: Card; onOpen?: (c: Card, tab: DrawerTab) => void; queue?: QueueAnswer; queueAt?: number }) {
   const [away, setAway] = useState<{ from: number; to: number }>();
   const [open, setOpen] = useState(false);
   const [marked, setMarked] = useState(false);
@@ -50,19 +51,29 @@ export function AwayPanel({ session, cards, queue, queueAt }: { session: string;
   if (away === undefined || u === undefined || u.count === 0) return null;
   return (
     <div class="r-away" data-testid="room-away">
-      <button type="button" class="r-away-btn" data-testid="away-toggle" aria-expanded={open} aria-controls={open ? "r-away-body" : undefined} onClick={() => (open ? read() : setOpen(true))}>{`While you were away, ${u.count} update${u.count === 1 ? "" : "s"}`}</button>
+      <button type="button" class="r-away-btn" data-testid="away-toggle" aria-expanded={open} aria-controls={open ? "r-away-body" : undefined} onClick={() => (open ? read() : setOpen(true))}>{`While you were away: ${u.summary}`}</button>
       {open && (
         <div id="r-away-body">
           <ul class="r-away-list">
-            {u.lines.map((l) => (
-              <li key={l.role} class="r-away-line">
-                <img class="r-av is-idle" src={avatarUrl(cardOf(cards, l.role)?.persona ?? personaFor(l.role))} alt="" width={28} height={28} draggable={false} />
-                <span class="r-away-text" dir="auto"><b>{nameOf(l.role)}</b> {l.text}{l.more > 0 && <small> and {l.more} more</small>}</span>
-              </li>
-            ))}
+            {u.lines.map((l) => {
+              const card = l.ask === true ? leadCard ?? cardOf(cards, l.role) : cardOf(cards, l.role);
+              const body = (
+                <>
+                  <img class="r-av is-idle" src={avatarUrl(card?.persona ?? personaFor(l.role))} alt="" width={28} height={28} draggable={false} />
+                  <span class="r-away-text" dir="auto"><b>{card?.label ?? nameOf(l.role)}</b> {l.text}{l.more > 0 && <small> and {l.more} more</small>}</span>
+                </>
+              );
+              return (
+                <li key={l.role} class="r-away-line">
+                  {card !== undefined && onOpen !== undefined ? <button type="button" class="r-away-open" onClick={() => onOpen(card, l.ask === true ? "conversation" : "overview")}>{body}</button> : body}
+                </li>
+              );
+            })}
           </ul>
           {u.hidden > 0 && <p class="r-away-more">and {u.hidden} more</p>}
           <div class="r-away-foot">
+            {u.results > 0 && <a class="r-link" data-testid="away-results" href={roomQueueHref(session)}>Review results</a>}
+            {decisions > 0 && <a class="r-link" data-testid="away-decision" href={roomDecisionsHref(session)}>Open decision</a>}
             <a class="r-link" href={timelineHref}>Full activity</a>
             <button type="button" class="r-away-btn" data-testid="away-read" onClick={read}>Mark as read</button>
           </div>

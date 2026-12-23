@@ -42,13 +42,13 @@ The lead of a team asked you a question on purpose (`herdr-queue ask`). The requ
 An agent that is `idle` or `done` accepts a reply, and so does a working pi agent (pi reads the message after its current step). A blocked agent, a working agent of another kind and a plain shell are refused, and the dialog says why. See [Replying to agents](Replying-to-agents.md).
 
 **Where are the terminals?**
-A session opens on its [Team room](Team-room.md). Tap **Terminals** at the foot of the sidebar (on a phone: **More**, then **Terminals**), the **Terminals** button at the top right of the room, or **Open live terminal** in an agent's drawer. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
+A session opens on its [Team room](Team-room.md). Tap **Terminals** at the foot of the sidebar (on a phone: **More**, then **Terminals**), or **Open live terminal** in an agent's drawer. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
 
 **Can I write to an agent that is not waiting for me?**
 Yes, with the **Message** button on its card in the Team room, if it is idle, finished or a working pi agent. See [Team room](Team-room.md).
 
 **How do I get the dark look?**
-Open **Settings > Look** and choose **Dark** under **Color palette**. The default, **Auto**, follows your device. The terminals are dark in every palette. See [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md).
+Open **Settings > Appearance** and choose **Dark** under **Color palette**. The default, **Auto**, follows your device. The terminals are dark in every palette. See [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md).
 
 **Why do some panes say "No live stream (4 panes are live at most)"?**
 A browser connection holds at most four live panes. Press **Go live** on a pane to swap it in. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).

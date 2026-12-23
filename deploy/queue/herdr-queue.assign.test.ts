@@ -215,3 +215,23 @@ test("add without extras stays byte-identical and succeeds", () => {
   }
   assert.equal(q(f.dir)!.assigns.length, 0, "no title -> no assign");
 });
+
+test("lc85-f2 CLI: assign and add accept --mission; bad mission is refused; old calls leave no mission", () => {
+  const f = mk();
+  const a = runQ(["assign", "backend", "a", "--title", "Do the thing", "--mission", "Ship release"], f, "w1:p1");
+  assert.equal(a.code, 0, a.err);
+  assert.equal(q(f.dir)!.assigns[0]!.mission, "Ship release");
+  const b = runQ(["add", "backend", "a.md", "--title", "Queued", "--mission", "Ship release"], f, "w1:p1", { cwd: join(f.proj, ".herdr-team", "briefs") });
+  assert.equal(b.code, 0, b.err);
+  const queued = q(f.dir)!.assigns.find((x) => x.entryId !== undefined)!;
+  assert.equal(queued.mission, "Ship release");
+  const bad = runQ(["assign", "backend", "b", "--title", "Do", "--mission", "a".repeat(61)], f, "w1:p1");
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /bad mission/);
+  const badAdd = runQ(["add", "backend", "a.md", "--title", "Queued", "--mission", "<bad>"], f, "w1:p1", { cwd: join(f.proj, ".herdr-team", "briefs") });
+  assert.equal(badAdd.code, 1);
+  const plain = runQ(["assign", "backend", "c", "--title", "Plain"], f, "w1:p1");
+  assert.equal(plain.code, 0, plain.err);
+  const old = q(f.dir)!.assigns.find((x) => x.task === "c")!;
+  assert.equal("mission" in old, false, "old calls leave mission absent");
+});

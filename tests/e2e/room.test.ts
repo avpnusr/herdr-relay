@@ -214,8 +214,9 @@ test("room (1): the room is the home of a session: the session route lands there
   await waitUntil("the room route", async () => (await hash(page)) === `#/s/${encodeURIComponent(t.name)}/room`, 15_000);
   await page.getByTestId("room-hero").waitFor({ state: "visible", timeout: 20_000 });
   await page.locator('[data-testid="room-now"], [data-testid="room-roster"]').first().waitFor({ state: "visible", timeout: 20_000 });
-  // the Terminals link leaves the room for the terminals route (which resolves to the session's default tab)
-  await page.getByTestId("room-open-terminals").click();
+  // the sidebar's Terminals entry leaves the room for the terminals route (which resolves to the session's default tab)
+  assert.equal(await page.getByTestId("room-open-terminals").count(), 0, "the header has no Terminals button [lc85]");
+  await page.getByTestId("nav-terminals").click();
   // the terminals route resolves to the session's default tab, so only the prefix is fixed
   await waitUntil("the terminals route", async () => (await hash(page)).startsWith(`#/s/${encodeURIComponent(t.name)}`) && !(await hash(page)).endsWith("/room"), 15_000);
   await waitUntil("the room to be gone", async () => (await page.getByTestId("room-page").count()) === 0, 15_000);

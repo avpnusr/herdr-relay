@@ -11,6 +11,7 @@ import "./base.css";
 import "./ui/ui.css";
 import "./command.css";
 import "./ui/popover.css";
+import "./ui/menu.css";
 import "./shell.css";
 import "./panes.css";
 import "./chrome.css";

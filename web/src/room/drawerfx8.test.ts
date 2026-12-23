@@ -33,7 +33,7 @@ test("the room scroller is the containing block of its hidden texts: they cannot
 
 test("a short phone: the draft leaves room, the model is its mark, no queued hint, two columns of quick replies", () => {
   assert.match(body(".r-drawer[data-short] .r-reply-text"), /max-height: calc\(var\(--vvh, 100dvh\) \* 0\.2\)/);
-  assert.match(body(".r-drawer[data-short] .r-dh-model .ui-mark + .r-mdl-nm"), /display: none/, "only beside a mark: without one the name is all there is");
+  assert.match(body(".r-drawer[data-short] .r-dh-model .ui-mark:not(.ui-mark-letter) + .r-mdl-nm"), /display: none/, "only beside a mark: without one the name is all there is");
   assert.match(body(".r-drawer[data-short] .r-working"), /display: none/);
   assert.match(read("RoomComposer.tsx"), /<p class="hint r-working" data-testid="reply-working">/);
   assert.match(read("DrawerHeader.tsx"), /label=\{`Model: /, "the model popover trigger keeps its name");

@@ -1,0 +1,24 @@
+/* The Worker queue view of the Team room [lc85]. Tokens only, every selector starts with .r-, type in rem. */
+/* the work overview [lc85 §4]: one row per piece of work, the title button covers its row */
+.r-work h2 { margin: 0 0 var(--space-2); font-size: 1.125rem; }
+.r-work { margin-bottom: var(--space-4); }
+.r-work-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.r-work-row { position: relative; display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
+.r-work-row .r-av { width: 2.5rem; height: 2.5rem; flex: none; }
+.r-work-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.r-work-title { font-weight: 650; unicode-bidi: isolate; }
+.r-work-open { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; }
+.r-work-open:hover:not(:disabled) { background: none; text-decoration: underline; }
+.r-work-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-card); }
+.r-work-row .ago { position: relative; z-index: 1; } /* above the title's hit area: the exact time stays one tap */
+.r-q-workers > summary { margin-bottom: var(--space-3); cursor: pointer; font-weight: 650; }
+.r-q-done > span { display: block; } /* problem 18: title, result and time are three lines */
+@media (max-width: 719px) {
+  .r-work-row { min-height: 2.75rem; }
+  .r-q-workers > summary { min-height: 2.75rem; }
+}
+.r-mission > summary { min-height: 2.75rem; padding: var(--space-2) 0; overflow-wrap: anywhere; cursor: pointer; }
+.r-mission > summary > .r-q-age { display: block; }
+.r-mission > summary > .r-work-title { font-size: var(--fs-lg); }
+.r-mission-kind { color: var(--muted); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.r-report-file { font-size: var(--fs-xs); overflow-wrap: anywhere; unicode-bidi: isolate; }

@@ -42,6 +42,8 @@ export interface Hub {
   hasScrollback(name: string, pane: string, instance: string): boolean | undefined;
   /** The pane's pi session file path (host sessions only; a container's herdr server is adversarial). Sync, no herdr call; undefined when any gate fails. */
   agentSessionPath(name: string, pane: string, instance: string): string | undefined;
+  /** [lc90-t5b] the model-switch binding gate: existence + gen (no blocked/status refusals), host only, pi pane only. */
+  modelGate(name: string, pane: string, instance: string, gen: string): ModelGate;
   /** Scrollback text (pane.read, source recent). Gates paneExists/instance; throws code errors. With {ansi:true}: recent-unwrapped, format ansi, 3000 lines (scroll spike). */
   history(name: string, pane: string, instance: string, opts?: { ansi?: boolean }): Promise<string>;
   /** The pane's visible screen text (pane.read, source visible); same gates as history; throws code errors. */
@@ -57,6 +59,9 @@ export interface Hub {
   renameTab(name: string, tab: string, instance: string, label: string, from?: string): Promise<void>;
   close(): void;
 }
+
+/** [lc90-t5b] the model-switch binding gate answer: ok, or a closed code. */
+export type ModelGate = { ok: true } | { ok: false; code: "gone" | "not_pi" | "container" };
 
 /** The rename gate answer (tab rename spec): ok (with unchanged when the label is already its own), or the code the ws layer forwards. */
 export type TabGate =
@@ -944,6 +949,18 @@ export function createHub(deps: {
       const v = (s as any).value;
       if (typeof v !== "string" || v.length < 1 || v.length > SESSION_PATH_MAX || v.includes("\0")) return undefined;
       return v;
+    },
+    modelGate(name, pane, instance, gen) {
+      if (!paneExistsImpl(name, pane, instance)) return { ok: false, code: "gone" };
+      const w = watchers.get(name);
+      if (!w || !w.tree) return { ok: false, code: "gone" };
+      const p = w.tree.panes[pane];
+      if (p === undefined || p.status === undefined) return { ok: false, code: "not_pi" };
+      if (p.gen !== gen) return { ok: false, code: "gone" }; // pane id reuse / stale gen
+      if (w.env !== undefined || deps.reachOf?.(name) !== undefined) return { ok: false, code: "container" };
+      const a = (Array.isArray(w.raw?.agents) ? w.raw.agents : []).find((x: any) => x?.pane_id === pane);
+      if (!a || a.agent !== "pi") return { ok: false, code: "not_pi" };
+      return { ok: true };
     },
     async history(name: string, pane: string, instance: string, opts?: { ansi?: boolean }): Promise<string> {
       // the same H1 gate as every terminal spawn; then one request per connection

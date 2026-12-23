@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentTotals, diskLine, gitLines, uptimeText, gb, quotaReadings, verdict, versionSummary, type VerdictInput } from "./diagverdict.ts";
+import { agentTotals, diskLine, gitLines, uptimeText, gb, quotaReadings, verdict, versionSummary, type VerdictInput , nextStep } from "./diagverdict.ts";
 import type { Diag } from "../../src/shared/diag.ts";
 import { ACTIVITY_KIND_TEXT } from "../../src/shared/activity.ts";
 import type { SessionSummary } from "../../src/shared/protocol.ts";
@@ -240,4 +241,10 @@ test("gitLines: nothing without a snapshot, without git, with empty lists; hosti
   assert.deepEqual(gitLines(healthy({ git: { tamper: [], unverified: [] } })), []);
   const hostile = "<img src=x onerror=alert(1)>";
   assert.equal(gitLines(healthy({ git: { tamper: [hostile], unverified: [] } }))[0]!.name, hostile);
+});
+
+test("[lc85 D7] every problem has a next step; an unknown reason claims nothing", () => {
+  for (const r of ["No connection", "No reading yet", "Reading is old", "A herdr session is lost", "No herdr session is running", "Disk root is almost full", "Disk home is getting full", "High load", "Low free memory", "All quotas are used up", "A quota is nearly used up", "A container project was flagged: review it before its next start", "A container project could not be checked: review it before its next start"]) assert.match(nextStep(r) ?? "", /^[A-Z].*\.$/, r);
+  assert.equal(nextStep("something else"), undefined);
+  assert.match(readFileSync(new URL("DiagnosticsTab.tsx", import.meta.url), "utf8"), /nextStep\(r\)/);
 });

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ActivityItem } from "../../../src/shared/teamactivity.ts";
-import { barLevels, cardActivity } from "./activityview.ts";
+import { barLevels, cardActivity, lastSeen } from "./activityview.ts";
 
 const NOW = new Date(2026, 11, 20, 15, 30).getTime(); // local time: the hour labels follow the browser's zone
 const HOUR = 3_600_000;
@@ -60,4 +60,27 @@ test("cardActivity: `since` (a busy pane hit the action cap, so the numbers coun
   assert.equal(cardActivity(item({ since: new Date(2026, 11, 20, 9, 5).getTime() }), NOW)!.since, "Counted since 09:05");
   assert.equal(cardActivity(item({ since: new Date(2026, 11, 20, 18, 40).getTime() }), NOW)!.since, "Counted since 18:40");
   assert.notEqual(cardActivity(item({ since: 0 }), NOW)!.since, undefined, "a defined value is shown, even an old one");
+});
+
+test("lc85: lastSeen says what the newest tool call was, only for 5 minutes, and marks it as seen (inferred)", () => {
+  const at = (summary: string, ago = 60_000) => lastSeen(item({ last: { at: NOW - ago, summary } }), NOW);
+  assert.equal(at("Edited 3 times"), "Last seen editing files, 1 min ago");
+  assert.equal(at("Edited once"), "Last seen editing files, 1 min ago");
+  assert.equal(at("Ran 1 command"), "Last seen running commands, 1 min ago");
+  assert.equal(at("Read once"), "Last seen reading files, 1 min ago");
+  assert.equal(at("Searched"), "Last seen searching, 1 min ago");
+  assert.equal(at("Used web_fetch 2 times", 10_000), "Last seen using \u2068web_fetch\u2069, just now");
+  assert.equal(at("Read once", 5 * 60_000 + 1), undefined, "older than 5 minutes is not news");
+  assert.equal(at("something else"), undefined, "an unknown summary is not guessed");
+  assert.equal(at("Read once", -10 * 60_000), undefined, "a time from the future");
+  assert.equal(lastSeen(item(), NOW), undefined);
+  assert.equal(lastSeen(undefined, NOW), undefined);
+});
+
+test("lc85-b7 lastSeen uses last.newest when present and falls back to summary; the card summary stays unchanged", () => {
+  const it = item({ last: { at: NOW - 2 * 60_000, summary: "Read 3 times", newest: "Ran 1 command" } });
+  assert.equal(lastSeen(it, NOW), "Last seen running commands, 2 min ago");
+  assert.equal(cardActivity(it, NOW)!.summary, "Read 3 times · 2 min ago", "the drawer summary stays as it is");
+  assert.equal(lastSeen(item({ last: { at: NOW - 60_000, summary: "Read 3 times", newest: "Used web_fetch" } }), NOW), "Last seen using \u2068web_fetch\u2069, 1 min ago");
+  assert.equal(lastSeen(item({ last: { at: NOW - 60_000, summary: "Edited 3 times" } }), NOW), "Last seen editing files, 1 min ago");
 });

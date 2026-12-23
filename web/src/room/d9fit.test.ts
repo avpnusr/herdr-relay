@@ -17,7 +17,7 @@ test("top bar: between 720 and 1439 px the search is an icon, so a usage ring ke
 });
 
 test("briefing: narrower than 1181 px the portrait is smaller and the title may take 4 lines (a result title was cut at 'pas…')", () => {
-  const m = media(team, "(max-width: 1180px)");
+  const m = media(stripComments(readFileSync(new URL("room-brief.css", import.meta.url), "utf8")), "(max-width: 1180px)");
   assert.match(m, /\.r-brief\s*{[^}]*gap:\s*var\(--space-4\)/);
   assert.match(m, /\.r-brief-av \.r-av\s*{\s*width:\s*72px;\s*height:\s*72px;/);
   assert.match(m, /\.r-brief-t\s*{\s*-webkit-line-clamp:\s*4;/);

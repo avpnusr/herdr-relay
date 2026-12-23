@@ -58,12 +58,15 @@ test("the drawer follows the visual viewport: the height and the top come from i
   Object.assign(vv, { scale: 2 }); // pinch zoom: the drawer must not shrink with it
   subs.get("scroll")!();
   assert.equal(set.size + attrs.size, 0);
-  Object.assign(vv, { scale: 1 });
+  Object.assign(vv, { height: 180 }); // zoomed on a low window (360 px unzoomed): the compact layout stays, only the two properties go [lc91-j]
+  subs.get("resize")!();
+  assert.deepEqual([set.size, ...attrs], [0, "data-short"]);
+  Object.assign(vv, { height: 380, scale: 1 });
   subs.get("resize")!();
   off();
   assert.equal(set.size + attrs.size, 0);
   assert.equal(subs.size, 0);
-  assert.match(read("AgentDrawer.tsx"), /useVisualHeight\(root, narrow\)/);
+  assert.match(read("AgentDrawer.tsx"), /useVisualHeight\(root\)/, "at every width: a sideways phone is wider than the phone query [lc91-i]");
   assert.match(roomCssSource(), /\.r-drawer \{[^}]*top: var\(--vvt, 0\);[^}]*height: var\(--vvh, 100dvh\);/);
   assert.match(roomCssSource(), /\.r-drawer \.r-dh \{[^}]*env\(safe-area-inset-top\)/);
 });
@@ -89,4 +92,23 @@ test("safe areas: the drawer rows keep the left and right insets, and a footless
 
 test("the room tells the history whether a drawer is open", () => {
   assert.match(read("RoomPage.tsx"), /onDrawerBack\(window, closeDrawer, \(\) => openRef\.current !== undefined\)/);
+});
+
+test("a low window wider than a phone [lc91-i]: the compact drawer follows the visual viewport, and the status line and the model name stay", () => {
+  const css = read("room-drawer.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\n\.r-drawer\[data-short\] \{[^}]*top: var\(--vvt, 0\);[^}]*bottom: auto;[^}]*height: var\(--vvh, 100dvh\)/);
+  const wide = css.replace(/@media \(max-width: 719px\) \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  assert.doesNotMatch(wide, /(?<!:has\(\.r-dask\) )\.r-working|\+ \.r-mdl-nm/, "only a phone hides them for height");
+  assert.match(css, /@media \(max-width: 719px\) \{[^@]*\.r-drawer\[data-short\] \.r-working \{ display: none; \}/);
+});
+
+test("low and wider than a phone [lc91-j]: the task strip goes unless it carries the Terminal link, and the status line gives way to a question", () => {
+  const css = read("room-drawer.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const wide = [...css.matchAll(/@media \(min-width: 720px\) \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g)].map((m) => m[0]).join("\n");
+  assert.match(wide, /\.r-drawer\[data-short\] \.r-ds:not\(:has\(\.r-ds-term\)\) \{ display: none; \}/);
+  assert.match(wide, /\.r-drawer\[data-short\] \.r-dfoot:has\(\.r-dask\) \.r-working \{ display: none; \}/);
+});
+
+test("a push tap or a Message action on the agent already open closes the search [lc91-k]", () => {
+  assert.match(read("AgentDrawer.tsx"), /if \(request === seen\.current\) return;[\s\S]{0,400}?if \(latest \|\| autoFocus\) search\.close\(\);/, "a low window hides the question and the message box behind an open search");
 });

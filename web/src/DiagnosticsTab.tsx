@@ -1,10 +1,12 @@
 // The Diagnostics tab [lc49]: one verdict line (Ready / Busy / Not ready / Unknown) with its reasons, then the real numbers and the versions. Advice only: nothing here blocks anything.
 // Every value (disk numbers, commits, counts) is a text node; the dot is decoration, the word next to it carries the meaning.
+import { Ago } from "./Ago.tsx";
 import { useEffect } from "preact/hooks";
 import { nowMs } from "./clock.ts";
 import { ageText, diagSnapshot, diagState, refreshDiag, startDiag } from "./diag.ts";
-import { agentTotals, diskLine, gb, gitLines, quotaReadings, uptimeText, verdict, versionSummary, type Level, type VersionSummary } from "./diagverdict.ts";
+import { agentTotals, diskLine, gb, gitLines, queueLine, quotaReadings, uptimeText, verdict, versionSummary, nextStep, type Level, type VersionSummary } from "./diagverdict.ts";
 import { closePanelThen } from "./panelstate.ts";
+import { queueAnswer } from "./queueview.ts";
 import { connection, sessions, trees, usage } from "./store.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
@@ -53,6 +55,7 @@ export function DiagnosticsTab() {
   const sess = useSignal(sessions);
   const treeMap = useSignal(trees);
   const u = useSignal(usage);
+  const qa = useSignal(queueAnswer); // read only: the Shell owns the loop (the selected session's answer)
   useNow(5_000); // re-render every 5 s so a snapshot that went old flips the verdict to Unknown
   const now = nowMs();
   useEffect(() => startDiag(), []); // asks at once, loops while visible, the disposer stops it
@@ -66,7 +69,7 @@ export function DiagnosticsTab() {
   const count = (s: string) => sess.filter((x) => x.state === s).length;
   const herdr = sess.length === 0 ? NA : [["running", count("running")], ["stopped", count("stopped")], ["lost", count("disconnected") + count("incompatible")]].filter(([, n]) => n !== 0).map(([w, n]) => `${n} ${w}`).join(", ");
   const versions = { ...d?.versions, browser: browserCommit() };
-  const status = state === "noanswer" ? "No answer: the server is probably older than this app, restart it" : snap === undefined ? (state === "waiting" ? "Loading" : "No reading yet") : `Updated ${ageText(now, snap.at)}`;
+  const status = state === "noanswer" ? "No answer: the server is probably older than this app, restart it" : snap === undefined ? (state === "waiting" ? "Loading" : "No reading yet") : <>Updated <Ago at={snap.at} text={ageText(now, snap.at)} /></>;
   const routes: RouteLink[] = [];
   for (const s of sess) {
     if (s.state === "disconnected" || s.state === "incompatible") {
@@ -81,12 +84,17 @@ export function DiagnosticsTab() {
     }
   }
 
+  const queue = qa === undefined ? undefined : queueLine(qa.a);
+  const clear = routes.length === 0 && conn === "up" && sess.length > 0 && totals.blocked === 0 && count("disconnected") + count("incompatible") === 0;
+
   return (
     <div class="diag">
       <div class="diag-verdict" data-testid="diag-verdict" data-level={v.level}>
         <p class="diag-verdict-line"><span class="diag-dot" aria-hidden="true" /><strong>{LEVEL_TEXT[v.level]}</strong></p>
-        {v.reasons.length > 0 && <ul class="diag-reasons">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+        {v.reasons.length > 0 && <ul class="diag-reasons">{v.reasons.map((r) => <li key={r}>{r} <span class="diag-next">{nextStep(r)}</span></li>)}</ul>}
       </div>
+      {(routes.length > 0 || clear) && <h5 class="diag-head">Problems now</h5>}
+      {clear && <p class="diag-summary" data-testid="diag-clear">No agent is blocked and no session is lost.</p>}
       {routes.length > 0 && (
         <ul class="diag-routes" data-testid="diag-routes">
           {routes.map((r) => {
@@ -113,9 +121,11 @@ export function DiagnosticsTab() {
         <Row label="Claude" value={pct(q.claude)} />
         <Row label="Ollama" value={pct(q.ollama)} />
         <Row label="Radius" value={pct(q.radius)} />
+        <Row label="OpenAI" value={pct(q.openai)} />
         <Row label="Load (5 min)" value={d?.load5 === undefined || d.cores <= 0 ? NA : `${(d.load5 / d.cores).toFixed(2)} per core, ${d.cores} cores`} />
         <Row label="Memory" value={d === undefined || d.memTotalB <= 0 ? NA : `${gb(d.memFreeB)} free of ${gb(d.memTotalB)}`} />
         <Row label="herdr" value={herdr} />
+        {qa !== undefined && queue !== undefined && <Row label="Worker queue" testId="diag-queue" value={`${sanitizeLabel(qa.session)}: ${queue} (${ageText(now, qa.at)})`} />}
         <Row label="Agents" value={sess.length === 0 ? NA : `${totals.working} working / ${totals.blocked} blocked`} />
         <Row label="Uptime" value={d === undefined ? NA : uptimeText(d.uptimeS)} />
       </dl>

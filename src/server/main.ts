@@ -40,6 +40,8 @@ import { createQuietGate } from "./quietgate.ts";
 import { createUsageAlerts } from "./usagealert.ts";
 import { createServer } from "./http.ts";
 import { createTeamService } from "./team.ts";
+import { createModelProbe } from "./modelprobe.ts";
+import { createModelLink } from "./modellink.ts";
 import { createIdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor } from "./backgroundstore.ts";
 import { uploadStoreFor } from "./uploadstore.ts";
@@ -114,9 +116,13 @@ async function serve(): Promise<void> {
       },
     } : {}),
   });
+  // [lc90-t5b] the server link to the running agents' model-switch sockets (dir derived from claudeUsageFile)
+  const modelLink = createModelLink({ hub, linkDir: join(dirname(cfg.claudeUsageFile), "agent-links"), now: Date.now });
   // the team start feature: off unless teamSetupDir is configured (start team spec);
   // the lifecycle pre-flights with it, the ws catalogue asks it, the startup ask warms the cache
-  const team = createTeamService({ cfg, env: process.env, now: Date.now, audit, ...(containers !== undefined ? { overlaps: (dir: string) => containers.runtime.overlapsDir?.(dir) === true } : {}) }); // [lc40] T6-FIX 6, decision 2] the runtime's own overlap predicate (in depth)
+  // [lc90-t2] ONE model probe for the whole server: the team start gate and models.list share it; never periodic
+  const modelProbe = createModelProbe({ systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath });
+  const team = createTeamService({ cfg, env: process.env, now: Date.now, audit, models: modelProbe, ...(containers !== undefined ? { overlaps: (dir: string) => containers.runtime.overlapsDir?.(dir) === true } : {}) }); // [lc40] T6-FIX 6, decision 2] the runtime's own overlap predicate (in depth)
   const lifecycle = createLifecycle({ cfg, hub, audit, team, ...(containers !== undefined ? { containers: containers.runtime } : {}) });
   // [lc58] when the owner last typed into a pane: the lead notice never lands on a half-typed draft
   const inputLog = createInputLog(Date.now);
@@ -269,11 +275,11 @@ async function serve(): Promise<void> {
   const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, inputAt: (s, p) => inputLog.at(s, p) });
   const convReader = createConversationReader();
   const threadService = createThreadService({ reader: convReader, root: sessionsRoot, now: Date.now });
-  const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
+  const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now, pending: (session, pane) => modelLink.pendingOf(session, pane) });
   const activityService = createActivityService({ scanner: createActivityScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
+    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }
@@ -309,6 +315,7 @@ async function serve(): Promise<void> {
     try { streams.closeAll(); } catch { /* already closed */ }
     try { usageAlerts?.close(); } catch { /* already closed */ } // before the hub, like the notifier
     try { notifier?.close(); } catch { /* already closed */ } // pending debounced alerts never fire after the hub is gone
+    try { modelLink.close(); } catch { /* already closed */ } // [lc90-t5b] pending switches answer lost
     try { hub.close(); } catch { /* already closed */ }
     try { void containers?.close(); } catch { /* already closed */ }
     process.exit(0);

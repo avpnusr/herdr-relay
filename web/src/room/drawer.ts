@@ -1,7 +1,7 @@
 // The pure view model of the agent drawer [lc62 B1]: only what herdr, the queue and the declared waits give. Nothing is guessed.
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import { ageText } from "../age.ts";
-import { PERSONAS, personaFor } from "./personas.ts";
+import { fixedIndex, personaFor } from "./personas.ts";
 import { statusLabel, type Card } from "./roomview.ts";
 import type { CardTask } from "./taskview.ts";
 
@@ -18,7 +18,7 @@ export interface DrawerView {
 /** The name of a known team role's person, otherwise the name exactly as declared (a spare's name would invent a person). */
 function whoIs(on: string): string {
   const p = personaFor(on);
-  return PERSONAS.some((x) => x.file === p.file) ? p.name : on;
+  return fixedIndex(on) >= 0 ? p.name : on;
 }
 
 export function drawerSections(card: Card, queue: QueueAnswer | undefined, now: number, task?: CardTask): DrawerView {

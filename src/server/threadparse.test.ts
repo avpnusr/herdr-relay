@@ -148,3 +148,35 @@ test("order preserved across mixed lines; every output passes isThreadEntry", ()
   assert.deepEqual(out.map((e) => ("text" in e ? e.text : "")), ["one", "two", "three"]);
   assert.ok(out.every(isThreadEntry));
 });
+
+test("[lc89-s1] an error reply with no text gets an assistant row marked error and never carries errorMessage", () => {
+  const line = JSON.stringify({
+    type: "message", timestamp: TS,
+    message: { role: "assistant", stopReason: "error", content: [], errorMessage: "SECRET sk-12345" },
+  });
+  const out = parseThread([line]);
+  assert.deepEqual(out, [{ k: "assistant", at: AT, text: "", error: true }]);
+  assert.ok(out.every(isThreadEntry));
+  assert.equal(JSON.stringify(out).includes("SECRET"), false);
+  assert.equal(JSON.stringify(out).includes("sk-12345"), false);
+});
+
+test("[lc89-s1] an error reply with text is still marked error; normal replies have no error key", () => {
+  const err = JSON.stringify({
+    type: "message", timestamp: TS,
+    message: { role: "assistant", stopReason: "error", content: [{ type: "text", text: "partial answer" }], errorMessage: "SECRET" },
+  });
+  const out = parseThread([err]);
+  assert.deepEqual(out, [{ k: "assistant", at: AT, text: "partial answer", error: true }]);
+  assert.ok(out.every(isThreadEntry));
+  assert.equal(JSON.stringify(out).includes("SECRET"), false);
+  const normal = JSON.stringify({ type: "message", timestamp: TS, message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } });
+  const okOut = parseThread([normal]);
+  assert.deepEqual(okOut, [{ k: "assistant", at: AT, text: "ok" }]);
+  assert.equal("error" in okOut[0]!, false);
+  assert.deepEqual(parseThread([JSON.stringify({ type: "message", timestamp: TS, message: { role: "assistant", stopReason: "error", content: [] } })]), [{ k: "assistant", at: AT, text: "", error: true }], "empty content with error still gets a row");
+  assert.deepEqual(parseThread([JSON.stringify({ type: "message", timestamp: TS, message: { role: "assistant", stopReason: "error", content: [{ type: "toolCall", name: "read", arguments: { path: "/a" } }] } })]), [
+    { k: "assistant", at: AT, text: "", error: true },
+    { k: "tool", at: AT, name: "read", gist: "/a" },
+  ]);
+});

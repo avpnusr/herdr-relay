@@ -229,7 +229,9 @@ test("constants: TEAM_MS = TEAM_EXTRA_MS, the pinned sums, the RAW remainder", (
   assert.equal(CEILING, OP_CEILING_MS);
   assert.equal(TEAM_MS, TEAM_EXTRA_MS);
   assert.equal(TEAM_CEILING, 330_000);
-  const stepSum = Object.values(STEP_BUDGETS).reduce((a, b) => a + b, 0);
+  // a team request can never carry a solo model (lifecycle refuses team + model), so its
+  // worst case never includes STEP_BUDGETS.model
+  const stepSum = Object.values(STEP_BUDGETS).reduce((a, b) => a + b, 0) - STEP_BUDGETS.model;
   // the pinned sum: every phase + the team minimum + the post-run costs + the catalogue
   // deadline TWICE (prepare AND start can each run it on a cache miss) + the git deadline
   assert.ok(stepSum + 30_000 + TEAM_MIN_MS + TEAM_KILL_MS + TEAM_GRACE_MS + TEAM_REFRESH_MS + TEAM_MARGIN_MS
@@ -248,6 +250,7 @@ test("Solo is byte-identical: no team touch, no leadName", async () => {
   assert.deepEqual(f.progress.map((p) => p.step), ["server", "workspace", "agent", "done"]);
   assert.equal("team" in f.progress.at(-1)!, false, "done has no team key");
   assert.equal(f.agentCalls[0]![5], undefined, "no leadName");
+  assert.equal(f.agentCalls[0]![3], "pi", "a solo agent keeps the herdr name pi");
   assert.equal(t.calls.length, 0, "the team service is never touched");
 });
 
@@ -257,11 +260,13 @@ test("the happy team: leadName <name>.lead, canonical roles, the team step, done
   assert.equal(await f.runNew({ roles: ["tests", "explorer", "backend"] }), true);
   assert.deepEqual(f.progress.map((p) => p.step), ["server", "workspace", "agent", "team", "done"]);
   assert.equal(f.agentCalls[0]![5], "webui-test-1.lead", "the lead name");
-  const start = t.calls.find((c) => c[0] === "start")![1] as unknown as { name: string; dir: string; roles: string[]; endsAt: number };
+  assert.equal(f.agentCalls[0]![3], "lead", "the team lead's herdr agent is named lead");
+  const start = t.calls.find((c) => c[0] === "start")![1] as unknown as { name: string; dir: string; roles: string[]; endsAt: number; leadPane?: string };
   assert.equal(start.name, "webui-test-1");
   assert.equal(start.dir, "/home/u/dev");
   assert.deepEqual(start.roles, ["explorer", "backend", "tests"], "canonical (catalogue) order");
   assert.ok(start.endsAt > 0 && Number.isFinite(start.endsAt), "the op end travels to start (the child deadline is derived there)");
+  assert.equal(start.leadPane, "w1:p1", "the host team start gets the lead's root pane");
   assert.deepEqual(f.progress.at(-1)!.team, { started: 3, failed: [] });
   assert.equal(f.refreshes, 1, "only waitDone's own seed refresh: the team step adds none on success");
   const line = f.auditLines.find((l) => l.event === "team_start")!;

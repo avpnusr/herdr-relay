@@ -1,21 +1,21 @@
 // [lc76 1b] MODEL RULES and secrules 16/19: the logo comes from the confirmed access provider only; nothing is guessed from a model name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+import { configuredModelOf, modelFacts, switchRows } from "./modelfacts.ts";
 
 const used = (provider: string, model: string) => ({ pane: "p1", used: { provider, model } });
 
 test("confirmed: the mark is the ACCESS provider's (DeepSeek through Ollama is Ollama), the id is complete", () => {
   const f = modelFacts(used("ollama-cloud", "deepseek-v4.1-flash:1214"), undefined);
   assert.equal(f.mark, "ollama");
-  assert.equal(f.providerName, "Ollama");
+  assert.equal(f.provider, "ollama-cloud");
   assert.equal(f.model?.id, "deepseek-v4.1-flash:1214");
   assert.deepEqual(f.line, { text: "deepseek-v4.1-flash:1214", confirmed: true });
   const c = modelFacts(used("claude-bridge", "claude-sonnet-5-5"), undefined);
   assert.equal(c.mark, "claude");
-  assert.equal(c.providerName, "Anthropic");
+  assert.equal(c.provider, "claude-bridge");
   assert.equal(c.line.text, "Sonnet 5.5");
-  assert.equal(modelFacts(used("openai-codex", "gpt-6"), undefined).providerName, "OpenAI");
+  assert.equal(modelFacts(used("openai-codex", "gpt-6"), undefined).provider, "openai-codex");
   assert.equal(modelFacts(used("radius", "claude-opus-5-5"), undefined).mark, "radius", "never guessed from the claude model name");
 });
 
@@ -23,7 +23,7 @@ test("unknown or hostile provider ids get the letter mark and their own text as 
   for (const p of ["constructor", "__proto__", "gemini"]) {
     const f = modelFacts(used(p, "claude-sonnet-5-5"), undefined);
     assert.equal(f.mark, "letter", p);
-    assert.equal(f.providerName, p, p);
+    assert.equal(f.provider, p, p);
   }
 });
 
@@ -42,7 +42,7 @@ test("nothing confirmed: no provider, never a logo from the configured or the la
 test("fallback: only when `home` differs from `used`; then no 'Configured' line", () => {
   const home = { provider: "claude-bridge", model: "claude-sonnet-5-5", at: 1 };
   const f = modelFacts({ ...used("radius", "claude-sonnet-5-5"), home }, "claude-bridge/claude-sonnet-5-5");
-  assert.equal(f.fallback, "Fallback, normally Sonnet 5.5 (Anthropic)");
+  assert.equal(f.fallback, "Fallback, normally Sonnet 5.5 (claude-bridge)");
   assert.equal(f.configured, undefined);
   assert.equal(modelFacts({ ...used("claude-bridge", "claude-sonnet-5-5"), home }, undefined).fallback, undefined, "home equal to used is no fallback");
   assert.equal(modelFacts({ pane: "p1", home }, undefined).fallback, undefined, "without a confirmed model there is nothing to compare");
@@ -62,4 +62,25 @@ test("configuredModelOf: the queue role of the card's role, case-insensitive; no
   assert.equal(configuredModelOf(q, "lead"), undefined);
   assert.equal(configuredModelOf(undefined, "backend"), undefined);
   assert.equal(configuredModelOf({ ...q, state: "none" }, "backend"), undefined);
+});
+
+test("[lc90] switchRows words a switch made through Relay, and keeps the other directions", () => {
+  const at = Date.parse("2026-01-01T10:00:00Z");
+  const rows = switchRows([
+    { at, provider: "radius", model: "glm-5.3", direction: "fallback" },
+    { at: at + 1000, provider: "radius", model: "glm-5.3", direction: "home" },
+    { at: at + 2000, provider: "radius", model: "glm-5.3", direction: "owner" },
+    { at: at + 3000, provider: "radius", model: "glm-5.3" },
+  ], at + 4000);
+  assert.deepEqual(rows.map((r) => r.direction), [undefined, "changed through Relay", "back home", "fallback"]);
+});
+
+test("[lc90-t9] a requested switch is its own field: the confirmed model stays, the target is never the model", () => {
+  const to = { provider: "openai-codex", model: "gpt-6", at: 1 };
+  const f = modelFacts({ ...used("radius", "claude-sonnet-5-5"), pending: to }, undefined);
+  assert.equal(f.pending, "Changes to gpt-6 after this task");
+  assert.deepEqual(f.line, { text: "Sonnet 5.5", confirmed: true });
+  assert.equal(f.mark, "radius");
+  assert.equal(modelFacts({ ...used("openai-codex", "gpt-6"), pending: to }, undefined).pending, undefined, "already in use");
+  assert.equal(modelFacts({ pane: "p1", pending: to }, undefined).pending, "Changes to gpt-6 after this task");
 });

@@ -70,7 +70,8 @@ export function foldTicks(pane: string, ticks: readonly Tick[], now: number): Ac
   }
   if (newestTool !== undefined) {
     const newestName = typeof newestTool.name === "string" ? newestTool.name : "";
-    const newestKey = verbOf(newestName).key;
+    const newestVerb = verbOf(newestName);
+    const newestKey = newestVerb.key;
     const summarySince = newestTool.at - ACTIVITY_SUMMARY_WINDOW_MS;
     const byVerb = new Map<string, { count: number; lastAt: number; make: (n: number) => string }>();
     for (const t of counted) {
@@ -92,7 +93,8 @@ export function foldTicks(pane: string, ticks: readonly Tick[], now: number): Ac
     }
     if (best !== undefined) {
       const summary = best.make(best.count);
-      item.last = { at: newestTool.at, summary };
+      // [lc85-b7] newest = the NEWEST call's action, only when its verb differs from the most frequent summary's
+      item.last = { at: newestTool.at, summary, ...(best.key !== newestKey ? { newest: newestVerb.make(1) } : {}) };
     }
   }
   return item;
