@@ -2,7 +2,7 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when the lead agent needs you.
 
-![The Team room, the home of a session: the request that needs you with quick replies, the team summary and a card per agent, with the four usage rings in the top bar](docs/screenshots/team-room-desktop.png)
+![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the request that needs you with quick replies, the team summary and a card per agent, with the four usage rings in the top bar](docs/screenshots/team-room-themes.png)
 
 Every agent has a face that shows its state: idle, working, needs you, finished, or paused.
 
