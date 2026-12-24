@@ -2,7 +2,7 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when an agent needs you.
 
-![The Team room, the home of a session: the request that needs you with its quick replies and reply field, the Team summary, the Working now cards and the Team roster tiles with faces and states, between the sidebar and the Live collaboration panel](../screenshots/team-room-desktop.png)
+![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the request that needs you with its quick replies and reply field, the Team summary, the Working now cards and the Team roster tiles with faces and states, between the sidebar and the Live collaboration panel](../screenshots/team-room-themes.png)
 
 The app has one design, in light, dark and high contrast.
 
