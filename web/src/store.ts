@@ -2,7 +2,7 @@
 // registry of live terminals. Everything here is a cache that the server's messages refresh (spec: the UI never
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
-import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy } from "../../src/shared/team.ts";
+import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy, TEAM_EXTRA_STEP_MS, type TeamExtraPhase } from "../../src/shared/team.ts";
 import { SEQ_MAX } from "../../src/shared/activity.ts";
 import { CONTAINER_WHY, type ContainerWhy } from "../../src/shared/containers.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
@@ -57,7 +57,7 @@ export const sessionsLoaded = signal(false);
 export const trees = signal<ReadonlyMap<string, SessionTree>>(new Map());
 export const connection = signal<"up" | "down">("down");
 /** Lifecycle operations of THIS connection (new/start): a step while in flight, `failed` until dismissed. `done` clears the entry (see `finished`). */
-export interface Progress { step: "server" | "workspace" | "agent" | "team" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true }
+export interface Progress { step: "server" | "workspace" | "agent" | "team" | "extra" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; extras?: ReadonlyMap<string, TeamExtraPhase> } // extras: per template id [lc94-p13w]
 export const progress = signal<ReadonlyMap<string, Progress>>(new Map());
 /** The name of the last operation that reached `done`; the new-session dialog opens that session's tab and closes. */
 export const finished = signal<string | undefined>(undefined);
@@ -132,10 +132,11 @@ export const dismissProgress = (name: string): void => {
  * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
  * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one. `model` is a Solo session's chosen model (never with a team or a container).
  */
-export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>, model?: string): boolean => {
-  const team = roles !== undefined && roles.length > 0;
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>, model?: string, extras?: readonly string[], extraModel?: string): boolean => {
+  const more = extras?.length ?? 0;
+  const team = (roles !== undefined && roles.length > 0) || more > 0;
   // a request without the container flag or models is byte-identical to before: the literal has NO such key; Solo never carries models
-  const t = team ? (models !== undefined && Object.keys(models).length > 0 ? { roles: [...roles], models: { ...models } } : { roles: [...roles] }) : undefined;
+  const t = team ? { roles: [...(roles ?? [])], ...(models !== undefined && Object.keys(models).length > 0 ? { models: { ...models } } : {}), ...(more > 0 ? { extras: [...extras!], ...(extraModel !== undefined ? { extraModel } : {}) } : {}) } : undefined;
   const msg: ClientMsg = t !== undefined
     ? (container === true ? { t: "session.new", name, cwd, team: t, container: true } : { t: "session.new", name, cwd, team: t })
     : container === true ? { t: "session.new", name, cwd, container: true } : model !== undefined ? { t: "session.new", name, cwd, model } : { t: "session.new", name, cwd };
@@ -143,7 +144,7 @@ export const sendNewSession = (name: string, cwd: string, roles?: readonly strin
   finished.set(undefined);
   teamResult.set(undefined);
   setProgress(name, { step: "server" });
-  watch(name, team ? PENDING_MAX_TEAM_MS : PENDING_MAX_MS);
+  watch(name, team ? PENDING_MAX_TEAM_MS + more * TEAM_EXTRA_STEP_MS : PENDING_MAX_MS); // the server's ceiling grows per specialist
   return true;
 };
 /** Asks for the team role catalogue; one request in flight, nothing when offline (the dialog asks again when it opens). */
@@ -248,6 +249,29 @@ function failInFlight(code: ErrorCode): boolean {
 /** settingsstore.ts imports this file (the signal), so it registers its handlers here instead of being imported (no import cycle). */
 export const settingsHooks: { push?(s: Settings): void; error?(code: ErrorCode, key?: string): void; reset?(lost: boolean): void } = {};
 
+/** members.ts registers here (same reason as settingsHooks) [lc94-p11a]. */
+export const membersHooks: { state?(m: ServerMsg): void; error?(ref: string | undefined): void; inFlight?(): boolean; down?(): void; reset?(): void } = {};
+/** memberadd.ts registers here: the running "Add team member". */
+export const memberAddHooks: { progress?(m: Extract<ServerMsg, { t: "member.progress" }>): void; result?(m: Extract<ServerMsg, { t: "member.result" }>): void; error?(code: ErrorCode): void; inFlight?(): boolean; down?(): void; reset?(): void } = {};
+
+/** memberedit.ts registers here: editing members, their instructions and the one-off team operations [lc94-p10b]. */
+export const memberOpHooks: {
+  result?(m: Extract<ServerMsg, { t: "member.result" }>): void; text?(m: Extract<ServerMsg, { t: "member.text" }>): void;
+  error?(ref: string | undefined, code: ErrorCode): void; inFlight?(): boolean; down?(): void; reset?(): void;
+} = {};
+
+/** memberremove.ts registers here: the facts and the running removal [lc94-p12]. */
+export const memberRemoveHooks: {
+  facts?(m: Extract<ServerMsg, { t: "member.facts" }>): void; result?(m: Extract<ServerMsg, { t: "member.result" }>): void;
+  error?(ref: string | undefined, code: ErrorCode): void; inFlight?(): boolean; down?(): void; reset?(): void;
+} = {};
+
+/** templatestate.ts registers here: role templates [lc94-p11b]. */
+export const templatesHooks: {
+  state?(m: ServerMsg): void; text?(m: Extract<ServerMsg, { t: "template.text" }>): void; result?(m: Extract<ServerMsg, { t: "template.result" }>): void;
+  error?(ref: string | undefined, code: ErrorCode): void; inFlight?(): boolean; down?(): void; reset?(): void;
+} = {};
+
 /** tabrename.ts registers its handlers here (same reason as settingsHooks). */
 export const tabHooks: { result?(m: { session: string; tab: string }): void; error?(ref: string | undefined, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
@@ -335,6 +359,32 @@ export function applyServerMsg(m: ServerMsg): void {
     case "team.activity":
       teamActivityHooks.answer?.(m);
       return;
+    case "members.state":
+      membersHooks.state?.(m);
+      return;
+    case "member.progress":
+      memberAddHooks.progress?.(m);
+      return;
+    case "member.result":
+      memberAddHooks.result?.(m);
+      memberOpHooks.result?.(m); // each answers only for its own op
+      memberRemoveHooks.result?.(m);
+      return;
+    case "member.text":
+      memberOpHooks.text?.(m);
+      return;
+    case "member.facts":
+      memberRemoveHooks.facts?.(m);
+      return;
+    case "templates.state":
+      templatesHooks.state?.(m);
+      return;
+    case "template.text":
+      templatesHooks.text?.(m);
+      return;
+    case "template.result":
+      templatesHooks.result?.(m);
+      return;
     case "model.state":
     case "model.pending":
     case "model.applied":
@@ -366,7 +416,13 @@ export function applyServerMsg(m: ServerMsg): void {
         finished.set(m.name);
         return;
       }
-      setProgress(m.name, { step: m.step, ...(m.code !== undefined ? { code: m.code } : {}), ...(m.path !== undefined ? { path: m.path } : {}), ...(m.why !== undefined && KNOWN_WHY.has(m.why) ? { why: m.why } : {}), ...(m.container !== undefined ? { container: m.container } : {}) });
+      if (m.step === "extra") {
+        const p = progress.get().get(m.name);
+        if (p === undefined || p.step === "failed" || m.extra === undefined) return;
+        setProgress(m.name, { ...p, step: "extra", extras: new Map(p.extras).set(m.extra.id, m.extra.phase) });
+        return;
+      }
+      setProgress(m.name, { step: m.step as Progress["step"], ...(m.code !== undefined ? { code: m.code } : {}), ...(m.path !== undefined ? { path: m.path } : {}), ...(m.why !== undefined && KNOWN_WHY.has(m.why) ? { why: m.why } : {}), ...(m.container !== undefined ? { container: m.container } : {}) });
       return;
     }
     case "error": {
@@ -381,6 +437,15 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
+      if (m.ref === "templates.get" || m.ref?.startsWith("template.")) { templatesHooks.error?.(m.ref, m.code); return; } // [lc94-p11b] the dialog's own lines
+      if (m.ref === "member.check" || m.ref === "member.remove") { memberRemoveHooks.error?.(m.ref, m.code); return; } // [lc94-p12] the remove dialog's own lines
+      if (m.ref === "team.order" || m.ref?.startsWith("member.")) { memberOpHooks.error?.(m.ref, m.code); return; } // [lc94-p10b] the member controls' own lines
+      if (m.ref === "members.get" || m.ref?.startsWith("members:")) { membersHooks.error?.(m.ref); return; } // [lc94-p11a] the subscription limit: the "+" says so itself
+      if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberAddHooks.inFlight?.()) { memberAddHooks.error?.(m.code); return; } // the running add: its own dialog, never the banner
+      if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberOpHooks.inFlight?.()) { memberOpHooks.error?.(undefined, m.code); return; } // [lc94-p10b] a running edit or team operation
+      if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberRemoveHooks.inFlight?.()) { memberRemoveHooks.error?.(undefined, m.code); return; } // [lc94-p12]
+      if (m.ref === undefined && m.code === "bad_request" && templatesHooks.inFlight?.()) { templatesHooks.error?.(undefined, m.code); return; } // an old server, or a write it would not read
+      if (m.ref === undefined && m.code === "bad_request" && membersHooks.inFlight?.()) { membersHooks.error?.(undefined); return; } // an old server does not know members.get; asked first of the skew checks, as it is the newest message
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
       if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
       if (m.ref === "timeline.get") { timelineHooks.error?.(m.code); return; } // a refused timeline.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
@@ -495,6 +560,11 @@ export function setConnection(c: "up" | "down"): void {
   if (c === "down") threadHooks.down?.(); // [lc64] the answers can no longer arrive
   if (c === "down") feedHooks.down?.();
   if (c === "down") teamActivityHooks.down?.();
+  if (c === "down") membersHooks.down?.();
+  if (c === "down") memberAddHooks.down?.(); // [lc94-p11a] the result is unknown now
+  if (c === "down") templatesHooks.down?.();
+  if (c === "down") memberOpHooks.down?.();
+  if (c === "down") memberRemoveHooks.down?.();
   if (c === "down") promptHooks.down?.(); // a prompt that was sent may or may not have arrived
   if (c === "down") settingsHooks.reset?.(true); // an answer to a settings.set cannot arrive any more
   for (const h of [...terminals.values()]) h.onConnection?.(c === "up");
@@ -539,6 +609,10 @@ export function resetOnLogout(): void {
   threadHooks.reset?.();
   feedHooks.reset?.();
   teamActivityHooks.reset?.();
+  membersHooks.reset?.();
+  memberAddHooks.reset?.();
+  templatesHooks.reset?.();
+  memberOpHooks.reset?.(); memberRemoveHooks.reset?.();
   tabHooks.reset?.();
   scrollHooks.closeAll?.();
   usage.set(UNKNOWN_USAGE);

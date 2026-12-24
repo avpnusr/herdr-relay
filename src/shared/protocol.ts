@@ -2,9 +2,12 @@ import { isPaneId, isSessionName, isTabId } from "../server/ids.ts";
 import { isAuth, isEndpointShape, isP256dh } from "./push.ts";
 import { GEN_RE, PROMPT_RAW_MAX } from "./prompt.ts";
 import { RENAME_NEEDS_FROM, TAB_LABEL_RAW_MAX } from "./tablabel.ts";
-import { TEAM_MODEL_RE, teamRequestProblem, validRoleKeys, validTeamModels, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import { TEAM_MEMBERS_MAX, TEAM_MODEL_RE, teamRequestProblem, validRoleKeys, validTeamExtraModel, validTeamExtras, validTeamModels, type TeamExtraProgress, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
 import type { ModelList } from "./models.ts";
 import type { LinkRef, LinkThinking } from "./modellink.ts";
+import { MEMBERS_MAX, TEMPLATE_ID_RE, checkRoleText, isValidAvatarId, isValidDescription, isValidMemberKey, isValidMemberName, isValidRoleLabel, isValidThinking, type AvatarId, type MemberAccess, type RecordSort } from "./members.ts";
+import { parseTemplateInput, type TemplateCode, type TemplateFields, type TemplatesState } from "./templates.ts";
+import type { MemberCode, MembersState } from "./membersview.ts";
 import type { ContainersStatus } from "./containers.ts";
 import type { ContainerWhy } from "./containers.ts";
 import {
@@ -95,6 +98,39 @@ export type ModelPending = { id: string; to: LinkRef; when: "settled"; at: numbe
 /** Error ref for a malformed model.* message. */
 export const modelRef = (session: unknown, pane: unknown): string => isSessionName(session) && isPaneId(pane) ? `model:${session}/${pane}` : "model";
 
+/** [lc94-p5a] The add form: name, face, role label, optional description, model, role text, optional template id and copies. */
+export interface MemberAddForm {
+  readonly name: string;
+  readonly avatar: AvatarId;
+  readonly role: string;
+  readonly description?: string;
+  readonly model: string;
+  readonly text: string;
+  readonly template?: string;
+  readonly access?: MemberAccess;
+  readonly thinking?: LinkThinking;
+  /** [lc94-p5c] duplicate: take access/thinking from this member; template wins when both are given. */
+  readonly copyOf?: string;
+}
+export type MemberStep = "check" | "start" | "confirm";
+/** [lc94-p5b] The editable fields of one member (lead: only name, avatar, model). */
+export interface MemberEditPatch {
+  readonly name?: string;
+  readonly avatar?: AvatarId;
+  readonly role?: string;
+  readonly description?: string;
+  readonly text?: string;
+  readonly model?: string;
+}
+export interface MemberEditBody { readonly t: "member.edit"; readonly session: string; readonly instance: string; readonly op: string; readonly key: string; readonly rev: number; readonly patch: MemberEditPatch }
+
+/** [lc94-p5c] What member.check reports; the confirm sends the hash back. */
+export type MemberFactsStatus = "joining" | "idle" | "done" | "working" | "blocked" | "unknown" | "gone";
+export interface MemberWaitFact { readonly worker: string; readonly text: string }
+export type MemberFactsBody =
+  | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: true; readonly facts: string; readonly status: MemberFactsStatus; readonly openAssignments: readonly string[]; readonly queuedBriefs: readonly string[]; readonly waitsFor: readonly MemberWaitFact[]; readonly handoffs: readonly string[] }
+  | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: false; readonly code: MemberCode };
+
 export type ClientMsg =
   | { t: "list.sub" }
   | { t: "tree.sub" | "tree.unsub"; session: string }
@@ -111,6 +147,7 @@ export type ClientMsg =
   | { t: "pane.conversation"; session: string; pane: string; instance: string; version?: string } // deep history [lc44]
   | { t: "pane.lastmessage"; session: string; pane: string; instance: string } // reply dialog [lc61]
   | { t: "pane.thread"; session: string; pane: string; instance: string; version?: string } // team conversations [lc64]
+  | { t: "pane.thread"; session: string; former: string; version?: string } // [lc94-p5c] a former member's conversation, read only
   | { t: "pane.thread.page"; session: string; pane: string; instance: string; before: number; skip: number } // team conversations older messages [lc74]
   | { t: "team.messages"; session: string; version?: string } // team conversations feed [lc64]
   | { t: "team.activity"; session: string; version?: string } // [lc65]
@@ -142,7 +179,21 @@ export type ClientMsg =
   | { t: "containers.status" } // [lc35 T18] the container feature's one ask
   | { t: "ideas.add"; session: string; kind: IdeaKind; text: string; title?: string; priority?: IdeaPriority; task?: string } // [lc85-e3] optional fields
   | { t: "ideas.set"; session: string; id: string; status?: IdeaStatus; note?: string; text?: string; title?: string; priority?: "" | IdeaPriority; task?: string; archived?: boolean } // EXACTLY ONE change
-  | { t: "ideas.drop"; session: string; id: string };
+  | { t: "ideas.drop"; session: string; id: string }
+  | { t: "members.get"; session: string } // [lc94-p5a] subscribe + initial members.state
+  | { t: "member.add"; session: string; instance: string; op: string; form: MemberAddForm } // [lc94-p5a]
+  | MemberEditBody // [lc94-p5b]
+  | { t: "member.text"; session: string; key: string } // [lc94-p5b]
+  | { t: "member.check"; session: string; instance: string; key: string } // [lc94-p5c]
+  | { t: "member.remove"; session: string; instance: string; op: string; key: string; facts: string; mode: "now" | "when_free"; moveTo?: string } // [lc94-p5c]
+  | { t: "member.keep"; session: string; op: string; key: string } // [lc94-p5c]
+  | { t: "member.activate"; session: string; instance: string; op: string } // [lc94-p5b]
+  | { t: "member.restart"; session: string; instance: string; op: string; key: string } // [lc94-p5b]
+  | { t: "team.order"; session: string; rev: number; sort: RecordSort; order: string[] } // [lc94-p5b]
+  | { t: "templates.get" } // [lc94-p7w] subscribe + initial templates.state
+  | { t: "template.text"; id: string } // [lc94-p7w] one template's role text
+  | { t: "template.save"; op: string; id?: string; rev?: number; template: TemplateFields } // [lc94-p7w]
+  | { t: "template.delete"; id: string; rev: number }; // [lc94-p7w]
 
 export type ErrorCode =
   | "bad_request"
@@ -157,6 +208,7 @@ export type ErrorCode =
   | "timeout"
   | "blocked" // reply box: the agent pane is blocked (answer in the terminal instead)
   | "unconfirmed"
+  | "draft" // [lc94-b29a] reply box: the pi terminal has unsent text or an open dialog
   | "full" // ideas: the append-only log hit the add cap or the hard cap
   | "no_conversation"; // deep history [lc44]: the pane has no readable pi conversation
 
@@ -174,7 +226,7 @@ export type ServerMsg =
   | ThreadPageFrame
   | FeedFrame
   | ActivityFrame
-  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
+  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "extra" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult; extra?: TeamExtraProgress } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
   | { t: "team.catalog"; roles: TeamRole[] | null; lead?: string } // [lc51] the catalogue tells the lead when known
   | ({ t: "models.list"; state: "ok"; at: number; stale?: true } & ModelList) // [lc90-t2] the top-level list fields parse as ModelList
   | { t: "models.list"; state: "failed"; at: number; providers: readonly []; models: readonly [] }
@@ -197,12 +249,22 @@ export type ServerMsg =
   | { t: "prompt.result"; session: string; pane: string }
   | { t: "tab.rename.result"; session: string; tab: string }
   | { t: "error"; code: ErrorCode; ref?: string }
-  | { t: "ideas"; session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" };
+  | { t: "ideas"; session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }
+  | MembersState // [lc94-p5a]
+  | { t: "member.progress"; op: string; step: MemberStep; key: string }
+  | { t: "member.result"; op: string; ok: boolean; key?: string; code?: MemberCode; confirmed?: boolean; activated?: string[]; waiting?: string[] }
+  | { t: "member.text"; session: string; key: string; ok: true; text: string } // [lc94-p5b]
+  | { t: "member.text"; session: string; key: string; ok: false; code: MemberCode }
+  | MemberFactsBody // [lc94-p5c]
+  | TemplatesState // [lc94-p7w]
+  | { t: "template.text"; id: string; ok: true; text: string } // [lc94-p7w]
+  | { t: "template.text"; id: string; ok: false; code: TemplateCode }
+  | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode };
 
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
 // Every error code the app can produce, one list for server and client (final wave dedup).
-export const ERROR_CODES: ErrorCode[] = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full", "no_conversation"];
+export const ERROR_CODES: ErrorCode[] = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "draft", "full", "no_conversation"];
 // herdr's API protocol version: the hub refuses others, the lifecycle ping gates on it.
 export const PROTOCOL = 22;
 // A session's start directory: absolute, at most 4096 UTF-8 bytes, no C0 controls (lifecycle spec).
@@ -244,6 +306,51 @@ export const isCwd = (s: unknown): s is string =>
 
 /** A typed confirmation name: non-empty and at most 64 chars (a session name is never longer). */
 const isTypedName = (s: unknown): s is string => isStr(s) && s.length >= 1 && s.length <= 64;
+
+// [lc94-p5a] B15 op id: 16 lowercase hex, the same id never starts a second worker
+export const MEMBER_OP_RE = /^[0-9a-f]{16}$/;
+const isMemberOp = (v: unknown): v is string => typeof v === "string" && MEMBER_OP_RE.test(v);
+const parseMemberAddForm = (v: unknown): MemberAddForm | undefined => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const f = v as Record<string, unknown>;
+  if (!hasOnlyKeys(f, ["name", "avatar", "role", "description", "model", "text", "template", "access", "thinking", "copyOf"])) return undefined;
+  if (!isValidMemberName(f.name) || !isValidAvatarId(f.avatar) || !isValidRoleLabel(f.role)) return undefined;
+  if (typeof f.model !== "string" || !TEAM_MODEL_RE.test(f.model)) return undefined;
+  if (typeof f.text !== "string" || !checkRoleText(f.text).ok) return undefined;
+  if (f.description !== undefined && !isValidDescription(f.description)) return undefined;
+  if (f.template !== undefined && (typeof f.template !== "string" || !TEMPLATE_ID_RE.test(f.template))) return undefined;
+  if (f.access !== undefined && f.access !== "read" && f.access !== "write") return undefined;
+  if (f.thinking !== undefined && !isValidThinking(f.thinking)) return undefined;
+  if (f.copyOf !== undefined && !isValidMemberKey(f.copyOf)) return undefined;
+  return {
+    name: f.name, avatar: f.avatar, role: f.role, ...(f.description !== undefined ? { description: f.description } : {}),
+    model: f.model, text: f.text, ...(f.template !== undefined ? { template: f.template } : {}),
+    ...(f.access !== undefined ? { access: f.access } : {}), ...(f.thinking !== undefined ? { thinking: f.thinking } : {}),
+    ...(f.copyOf !== undefined ? { copyOf: f.copyOf } : {}),
+  };
+};
+
+const parseMemberEditPatch = (v: unknown): MemberEditPatch | undefined => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const p = v as Record<string, unknown>;
+  if (!hasOnlyKeys(p, ["name", "avatar", "role", "description", "text", "model"])) return undefined;
+  if (Object.keys(p).length === 0) return undefined;
+  if (Object.hasOwn(p, "name") && !isValidMemberName(p.name)) return undefined;
+  if (Object.hasOwn(p, "avatar") && !isValidAvatarId(p.avatar)) return undefined;
+  if (Object.hasOwn(p, "role") && !isValidRoleLabel(p.role)) return undefined;
+  if (Object.hasOwn(p, "description") && p.description !== "" && !isValidDescription(p.description)) return undefined;
+  if (Object.hasOwn(p, "text") && (typeof p.text !== "string" || !checkRoleText(p.text).ok)) return undefined;
+  if (Object.hasOwn(p, "model") && (typeof p.model !== "string" || !TEAM_MODEL_RE.test(p.model))) return undefined;
+  return {
+    ...(Object.hasOwn(p, "name") ? { name: p.name as string } : {}),
+    ...(Object.hasOwn(p, "avatar") ? { avatar: p.avatar as AvatarId } : {}),
+    ...(Object.hasOwn(p, "role") ? { role: p.role as string } : {}),
+    ...(Object.hasOwn(p, "description") ? { description: p.description as string } : {}),
+    ...(Object.hasOwn(p, "text") ? { text: p.text as string } : {}),
+    ...(Object.hasOwn(p, "model") ? { model: p.model as string } : {}),
+  };
+};
+const isMemberTargetKey = (v: unknown): v is string => v === "lead" || isValidMemberKey(v);
 
 /**
  * Parse one client message. Returns undefined on any malformed or unknown shape.
@@ -313,19 +420,44 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       {
         const team = m.team as Record<string, unknown>;
         const tk = Object.keys(team);
-        if (tk.some((k) => k !== "roles" && k !== "models") || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles","models"?])
-        const roles = validRoleKeys(team.roles);
-        if (roles === undefined) return undefined;
+        if (tk.some((k) => k !== "roles" && k !== "models" && k !== "extras" && k !== "extraModel") || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles","models"?,"extras"?,"extraModel"?])
+        // [lc94-p13] extras: built-in or personal template ids added after the up step; only-extras teams have roles: []
+        let extras: string[] | undefined;
+        if (tk.includes("extras")) {
+          extras = validTeamExtras(team.extras);
+          if (extras === undefined) return undefined;
+        }
+        // [lc94-p20] one model for every extra: only with a non-empty extras list
+        let extraModel: string | undefined;
+        if (tk.includes("extraModel")) {
+          extraModel = validTeamExtraModel(team.extraModel, extras);
+          if (extraModel === undefined) return undefined;
+        }
+        let roles: string[] | undefined;
+        if (team.roles.length === 0) {
+          if (extras === undefined) return undefined; // an empty team stays refused
+          roles = [];
+        } else {
+          roles = validRoleKeys(team.roles);
+          if (roles === undefined) return undefined;
+        }
+        if (roles.length + (extras?.length ?? 0) > TEAM_MEMBERS_MAX) return undefined;
         // [lc51] optional model overrides; {} and bad shapes refuse the WHOLE message, never silently dropped
         let models: Record<string, string> | undefined;
         if (tk.includes("models")) {
+          // [lc94-r11fix F7] no table roles means the lifecycle would drop models silently: refuse it here
+          if (roles.length === 0) return undefined;
           models = validTeamModels(team.models, roles);
           if (models === undefined) return undefined;
         }
         if (teamRequestProblem(m.name, m.cwd) !== undefined) return undefined; // the team-only name/path rule
+        const parsed: TeamRequest = { roles };
+        if (models !== undefined) parsed.models = models;
+        if (extras !== undefined) parsed.extras = extras;
+        if (extraModel !== undefined) parsed.extraModel = extraModel;
         return container === true
-          ? { t: "session.new", name: m.name, cwd: m.cwd, team: models === undefined ? { roles } : { roles, models }, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
-          : { t: "session.new", name: m.name, cwd: m.cwd, team: models === undefined ? { roles } : { roles, models } };
+          ? { t: "session.new", name: m.name, cwd: m.cwd, team: parsed, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
+          : { t: "session.new", name: m.name, cwd: m.cwd, team: parsed };
       }
     case "team.catalog":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
@@ -383,7 +515,16 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
       if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
       return { t: "pane.lastmessage", session: m.session, pane: m.pane, instance: m.instance };
-    case "pane.thread": // team conversations [lc64]
+    case "pane.thread": { // team conversations [lc64], former members [lc94-p5c]
+      const isFormer = Object.prototype.hasOwnProperty.call(m, "former");
+      if (isFormer) {
+        if (!hasOnlyKeys(m, ["t", "session", "former", "version"])) return undefined;
+        if (!isSessionName(m.session) || !isValidMemberKey(m.former)) return undefined;
+        if (m.version !== undefined && (!isStr(m.version) || m.version.length === 0 || m.version.length > 64 || !/^[0-9a-f]+$/.test(m.version))) return undefined;
+        return m.version === undefined
+          ? { t: "pane.thread", session: m.session, former: m.former }
+          : { t: "pane.thread", session: m.session, former: m.former, version: m.version };
+      }
       if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "version"])) return undefined;
       if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
       if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
@@ -391,6 +532,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       return m.version === undefined
         ? { t: "pane.thread", session: m.session, pane: m.pane, instance: m.instance }
         : { t: "pane.thread", session: m.session, pane: m.pane, instance: m.instance, version: m.version };
+    }
     case "pane.thread.page": // team conversations older messages [lc74]
       if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "before", "skip"])) return undefined;
       if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
@@ -558,6 +700,102 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (!hasOnlyKeys(m, ["t", "session", "id"])) return undefined;
       if (!isSessionName(m.session) || !isStr(m.id) || !IDEA_ID_RE.test(m.id)) return undefined;
       return { t: "ideas.drop", session: m.session, id: m.id };
+    case "members.get": // [lc94-p5a]
+      if (!hasOnlyKeys(m, ["t", "session"]) || !isSessionName(m.session)) return undefined;
+      return { t: "members.get", session: m.session };
+    case "member.add": { // [lc94-p5a]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "op", "form"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
+      if (!isMemberOp(m.op)) return undefined;
+      const form = parseMemberAddForm(m.form);
+      if (form === undefined) return undefined;
+      return { t: "member.add", session: m.session, instance: m.instance, op: m.op, form };
+    }
+    case "member.edit": { // [lc94-p5b]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "op", "key", "rev", "patch"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
+      if (!isMemberOp(m.op) || !isMemberTargetKey(m.key)) return undefined;
+      if (typeof m.rev !== "number" || !Number.isSafeInteger(m.rev) || m.rev < 0) return undefined;
+      const patch = parseMemberEditPatch(m.patch);
+      if (patch === undefined) return undefined;
+      return { t: "member.edit", session: m.session, instance: m.instance, op: m.op, key: m.key, rev: m.rev, patch };
+    }
+    case "member.text": { // [lc94-p5b]
+      if (!hasOnlyKeys(m, ["t", "session", "key"]) || !isSessionName(m.session) || !isMemberTargetKey(m.key)) return undefined;
+      return { t: "member.text", session: m.session, key: m.key };
+    }
+    case "member.activate": { // [lc94-p5b]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "op"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128 || !isMemberOp(m.op)) return undefined;
+      return { t: "member.activate", session: m.session, instance: m.instance, op: m.op };
+    }
+    case "member.restart": { // [lc94-p5b]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "op", "key"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
+      if (!isMemberOp(m.op) || !isMemberTargetKey(m.key)) return undefined;
+      return { t: "member.restart", session: m.session, instance: m.instance, op: m.op, key: m.key };
+    }
+    case "member.check": { // [lc94-p5c]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "key"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128 || !isMemberTargetKey(m.key)) return undefined;
+      return { t: "member.check", session: m.session, instance: m.instance, key: m.key };
+    }
+    case "member.remove": { // [lc94-p5c]
+      if (!hasOnlyKeys(m, ["t", "session", "instance", "op", "key", "facts", "mode", "moveTo"])) return undefined;
+      if (!isSessionName(m.session) || !isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128 || !isMemberOp(m.op)) return undefined;
+      if (!isMemberTargetKey(m.key)) return undefined;
+      if (typeof m.facts !== "string" || !/^[0-9a-f]{64}$/.test(m.facts)) return undefined;
+      if (m.mode !== "now" && m.mode !== "when_free") return undefined;
+      if (m.moveTo !== undefined && (m.mode !== "now" || !isValidMemberKey(m.moveTo))) return undefined; // [lc94-r10fix P2-9]
+      return { t: "member.remove", session: m.session, instance: m.instance, op: m.op, key: m.key, facts: m.facts, mode: m.mode, ...(m.moveTo !== undefined ? { moveTo: m.moveTo } : {}) };
+    }
+    case "member.keep": { // [lc94-p5c]
+      if (!hasOnlyKeys(m, ["t", "session", "op", "key"])) return undefined;
+      if (!isSessionName(m.session) || !isMemberOp(m.op) || !isMemberTargetKey(m.key)) return undefined;
+      return { t: "member.keep", session: m.session, op: m.op, key: m.key };
+    }
+    case "team.order": { // [lc94-p5b]
+      if (!hasOnlyKeys(m, ["t", "session", "rev", "sort", "order"])) return undefined;
+      if (!isSessionName(m.session)) return undefined;
+      if (typeof m.rev !== "number" || !Number.isSafeInteger(m.rev) || m.rev < 0) return undefined;
+      if (m.sort !== "manual" && m.sort !== "name" && m.sort !== "role" && m.sort !== "activity") return undefined;
+      if (!Array.isArray(m.order) || Object.keys(m.order).length !== m.order.length || m.order.length > MEMBERS_MAX) return undefined;
+      const order: string[] = [];
+      const seen = new Set<string>();
+      for (let i = 0; i < m.order.length; i++) {
+        if (!Object.hasOwn(m.order, String(i))) return undefined;
+        const k = m.order[i];
+        if (!isValidMemberKey(k) || seen.has(k)) return undefined;
+        seen.add(k); order.push(k);
+      }
+      return { t: "team.order", session: m.session, rev: m.rev, sort: m.sort, order };
+    }
+    case "templates.get": // [lc94-p7w]
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "templates.get" };
+    case "template.text": // [lc94-p7w]
+      if (!hasOnlyKeys(m, ["t", "id"])) return undefined;
+      if (!isStr(m.id) || !TEMPLATE_ID_RE.test(m.id)) return undefined;
+      return { t: "template.text", id: m.id };
+    case "template.save": { // [lc94-p7w]
+      if (!hasOnlyKeys(m, ["t", "op", "id", "rev", "template"])) return undefined;
+      if (!isMemberOp(m.op)) return undefined;
+      const hasId = Object.prototype.hasOwnProperty.call(m, "id");
+      const hasRev = Object.prototype.hasOwnProperty.call(m, "rev");
+      if (hasId !== hasRev) return undefined;
+      if (hasId) {
+        if (!isStr(m.id) || !TEMPLATE_ID_RE.test(m.id)) return undefined;
+        if (typeof m.rev !== "number" || !Number.isSafeInteger(m.rev) || m.rev < 1) return undefined;
+      }
+      const template = parseTemplateInput(m.template);
+      if (template === undefined) return undefined;
+      return { t: "template.save", op: m.op, ...(hasId ? { id: m.id as string, rev: m.rev as number } : {}), template };
+    }
+    case "template.delete": // [lc94-p7w]
+      if (!hasOnlyKeys(m, ["t", "id", "rev"])) return undefined;
+      if (!isStr(m.id) || !TEMPLATE_ID_RE.test(m.id)) return undefined;
+      if (typeof m.rev !== "number" || !Number.isSafeInteger(m.rev) || m.rev < 1) return undefined;
+      return { t: "template.delete", id: m.id, rev: m.rev };
     default:
       return undefined;
   }

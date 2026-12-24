@@ -1,10 +1,12 @@
 // The PURE delivery decision of the worker queue (part 1): no fs, no hub, no clock — the service computes the
 // facts (panes, status, idleMs) and hands them in. A worker gets a delivery iff it is free: not held, acked
 // everything it was sent, idle long enough, and the container/budget gates are open. Order and uniqueness follow
-// QUEUE_WORKERS: at most ONE delivery per worker per call.
+// the worker list (the four built-ins, or what the team record says): at most ONE delivery per worker per call.
 import { QUEUE_WORKERS, goText, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
-import { appendQueue, checkBrief, ensureQueueDir, QUEUE_SESSIONS_MAX, readQueue, readTeam } from "./queuefile.ts";
+import type { QueueWaiting } from "../shared/queueview.ts";
+import { editorState } from "./editorstate.ts";
+import { appendQueue, checkBrief, ensureQueueDir, OTHER_PROJECT_RECORD, otherProjectWhy, QUEUE_SESSIONS_MAX, queueWorkers, readQueue, readRecord, readTeam, UNUSABLE_RECORD } from "./queuefile.ts";
 import { isSessionName } from "./ids.ts";
 import { paneGen } from "./hub.ts";
 import { matchWorker } from "./workermatch.ts";
@@ -29,6 +31,7 @@ export interface DecideInput {
   workers: Record<string, WorkerFacts>;
   container: boolean;
   budgetPaused: boolean; // the service passes true when the budget state is unknown
+  names?: readonly string[]; // [lc94] the queueable workers in delivery order; default: the four built-ins
 }
 
 export interface Delivery { worker: string; entry: QueueEntry }
@@ -36,7 +39,7 @@ export interface Delivery { worker: string; entry: QueueEntry }
 export function decide(i: DecideInput): { deliveries: Delivery[] } {
   const deliveries: Delivery[] = [];
   if (i.container || i.budgetPaused) return { deliveries };
-  for (const w of QUEUE_WORKERS) {
+  for (const w of i.names ?? QUEUE_WORKERS) {
     if (!i.roles.includes(w)) continue;
     const open = openEntries(i.queue, w);
     if (open.length === 0) continue;
@@ -67,7 +70,7 @@ export const TICK_MS = 5_000;
 export interface QueueHub {
   sessions(): { name: string; state: string }[];
   tree(name: string): SessionTree | undefined;
-  prompt(name: string, pane: string, instance: string, gen: string, text: string): Promise<void>;
+  prompt(name: string, pane: string, instance: string, gen: string, text: string, opts?: { requireEmpty?: boolean; paused?: () => boolean }): Promise<void>;
   screen(name: string, pane: string, instance: string): Promise<string>; // the pane's visible text (the lead notice's dialog gate)
 }
 
@@ -82,12 +85,19 @@ export interface WorkerQueueDeps {
   everyMs?: number; // default TICK_MS
   inputLog?: { at(session: string, pane: string): number }; // when the owner last typed into a pane; undefined = NO notice is ever sent
   noticeState?: NoticeState; // test seam: the lead-notice bookkeeping (clocks, listed keys, attempts)
+  /** [lc94-p5c] true while a member removal runs on this pane: no delivery and no notice. */
+  paused?: (session: string, pane: string) => boolean;
+  /** [lc94-p5c] finish when_free removals on the existing queue tick. */
+  settleLeaving?: (session: string) => Promise<void>;
 }
 
 /** prompt rejections that mean "nothing was typed": reopen the entry. Everything else keeps `sent`. */
-const UNSENT_CODES = new Set(["not_found", "blocked", "bad_request"]);
+const UNSENT_CODES = new Set(["not_found", "blocked", "bad_request", "draft", "busy"]); // [lc94-r10fix N2]
 
-export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; start(): () => void; close(): void } {
+export function createWorkerQueue(d: WorkerQueueDeps): {
+  tick(): Promise<void>; start(): () => void; close(): void;
+  waitingOf(session: string, worker: string): QueueWaiting | undefined;
+} {
   // `${name}|${pane}|${gen}|${status}` -> the tick the pane was first seen in this state: the idle clock of a pane
   // without `since` (a restart). Pruned to the keys seen each tick: a status change restarts it, gone panes drop out.
   const firstSeen = new Map<string, number>();
@@ -95,6 +105,9 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
   // current heads each tick so it cannot grow
   const skippedSeen = new Set<string>();
   const ns = d.noticeState ?? createNoticeState();
+  // [lc94-b29a] session|worker -> the head entry that is waiting for an empty editor and why
+  const waiting = new Map<string, { entryId: string; why: QueueWaiting }>();
+  const waitingKey = (session: string, worker: string): string => `${session}|${worker}`;
   let closed = false;
   let running = false; // a tick is executing
   let prev: Promise<void> = Promise.resolve();
@@ -103,9 +116,9 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
   // The notice facts of one session for every queueable role, the clocks and the listed bookkeeping. Returns
   // undefined when the team state is unreadable (the tick was not evaluated: no forget, no seed) or nothing is queued.
   const noticeFacts = (
-    name: string, tree: SessionTree, q: QueueState, blockedNow: Set<string>, seenKeys: Set<string>,
-  ): { leadPane: string; leadTerminal: string; items: NoticeItem[] } | undefined => {
-    const used = QUEUE_WORKERS.filter((w) => openEntries(q, w).length > 0 || lastSent(q, w) !== undefined);
+    name: string, tree: SessionTree, q: QueueState, blockedNow: Set<string>, seenKeys: Set<string>, names: readonly string[],
+  ): { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] } | undefined => {
+    const used = names.filter((w) => openEntries(q, w).length > 0 || lastSent(q, w) !== undefined);
     if (used.length === 0) {
       ns.seed(name, []);
       return undefined;
@@ -127,7 +140,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
     const items: NoticeItem[] = [];
     const relevant = new Set<string>();
     const seedKeys: string[] = [];
-    for (const w of QUEUE_WORKERS) {
+    for (const w of names) {
       const ls = lastSent(q, w);
       if (ls !== undefined) relevant.add(`${w}|sent:${ls.id}`); // kept even for a role missing from state.json
       if (!Object.hasOwn(team.roles, w)) continue;
@@ -155,11 +168,11 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
     }
     ns.seed(name, seedKeys); // before forget: the first successful tick only
     ns.forget(name, relevant);
-    return { leadPane: team.leadPane, leadTerminal: team.leadTerminal, items };
+    return { leadPane: team.leadPane, leadTerminal: team.leadTerminal, items, names };
   };
 
   // Lead notice part B: one line to the lead pane, only when every gate is open (see the spec, D3). Never throws.
-  const sendNotice = async (name: string, ctx: { leadPane: string; leadTerminal: string; items: NoticeItem[] }): Promise<void> => {
+  const sendNotice = async (name: string, ctx: { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] }): Promise<void> => {
     const il = d.inputLog;
     if (il === undefined) return; // fail-safe: without the input signal an abandoned draft could be submitted
     const reasons = ctx.items.filter((i) => !ns.isListed(name, i.key));
@@ -184,6 +197,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
       if (d.now() - (ns.lastAttempt(name) ?? -Infinity) < NOTICE_GAP_MS) return undefined;
       return { t2, lp };
     };
+    if (d.paused?.(name, ctx.leadPane)) return; // [lc94-p5c] removal paused this pane
     const g1 = gates();
     if (g1 === undefined) return;
     let screen: string;
@@ -196,13 +210,15 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
     }
     const g2 = gates(); // the await may have changed anything
     if (closed || g2 === undefined || g2.t2.instance !== g1.t2.instance || g2.lp.gen !== g1.lp.gen) return;
-    if (screen.trim() === "" || dialogOpen(screen)) return;
+    // [lc94-b29a] a machine send requires positive evidence of an empty editor; an `empty` verdict
+    // wins over a dialog hint (the hint regex can match transcript text above a normal editor)
+    if (editorState(screen) !== "empty") return;
     // from here to the prompt: NO await
     const kindsOf = (items: NoticeItem[]): string => [...new Set(items.map((i) => i.kind))].sort().join(",");
     let text: string;
     let used: NoticeItem[];
     try {
-      ({ text, used } = fitNotice(reasons)); // built BEFORE anything is written
+      ({ text, used } = fitNotice(reasons, ctx.names)); // built BEFORE anything is written
     } catch {
       ns.setAttempt(name, d.now()); // the gap bounds this failure to one audit line per 10 minutes
       try { d.audit("queue_notice", { session: name, kinds: kindsOf(reasons), result: "failed" }); } catch { /* never breaks the tick */ }
@@ -213,7 +229,10 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
     ns.list(name, keys);
     let outcome: "ok" | "unconfirmed" | "failed" | "refused" = "ok";
     try {
-      await d.hub.prompt(name, ctx.leadPane, g2.t2.instance, g2.lp.gen!, text);
+      await d.hub.prompt(name, ctx.leadPane, g2.t2.instance, g2.lp.gen!, text, {
+        requireEmpty: true,
+        ...(d.paused !== undefined ? { paused: () => d.paused!(name, ctx.leadPane) === true } : {}),
+      });
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
       if (UNSENT_CODES.has(code)) {
@@ -267,9 +286,22 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
         const roles: string[] = []; // the workers that passed the recheck
         const workers: Record<string, WorkerFacts> = {};
         const prepped = new Map<string, { text: string; pane: string; gen: string; task: string; id: string }>();
-        for (const w of QUEUE_WORKERS) {
+        const dir = r.q.entries[r.q.entries.length - 1]?.dir; // the latest add names the project
+        const record = dir === undefined ? null : readRecord(d.dir, name, dir, d.uid);
+        if (record === UNUSABLE_RECORD || record === OTHER_PROJECT_RECORD) { // nothing is delivered; say so once, until it is usable again
+          const reason = record === OTHER_PROJECT_RECORD ? otherProjectWhy(d.dir, name) : "record";
+          const k = `${name}|record|${reason}`;
+          heads.add(k);
+          if (!skippedSeen.has(k)) {
+            skippedSeen.add(k);
+            try { d.audit("queue_skipped", { session: name, reason }); } catch { /* never breaks the tick */ }
+          }
+        }
+        const names = queueWorkers(record);
+        for (const w of names) {
           const open = openEntries(r.q, w);
-          if (open.length === 0) continue;
+          const wk = waitingKey(name, w);
+          if (open.length === 0) { waiting.delete(wk); continue; }
           const entry = open[0]!;
           heads.add(`${name}|${entry.id}`);
           // the delivery recheck, all FRESH (any failure = one queue_skipped audit, silently skipped, nothing written)
@@ -278,6 +310,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
           const team = readTeam(b.dir, name, { uid: d.uid }); // never cached: state.json may have changed
           if (!team.ok || !Object.hasOwn(team.roles, w)) { skip(entry.id, w, entry.task, "team"); continue; }
           const rec = team.roles[w]!;
+          if (d.paused?.(name, rec.pane)) continue; // [lc94-p5c] removal pauses delivery to that pane
           let text: string;
           try {
             text = goText({ task: b.task, brief: entry.brief, prefix: team.prefix }); // built BEFORE anything is written
@@ -300,20 +333,61 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
           };
           prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id });
         }
-        const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false });
+        // prune waiting entries whose head entry is gone or changed
+        for (const [k, v] of [...waiting]) {
+          if (!k.startsWith(`${name}|`)) continue;
+          const w = k.slice(name.length + 1);
+          const head = openEntries(r.q, w)[0];
+          if (head === undefined || head.id !== v.entryId) waiting.delete(k);
+        }
+        const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false, names });
+        // [lc94-r5fix P2] waiting belongs only to workers that are delivery candidates this tick: a busy/held
+        // worker drops its stale waiting entry and cannot feed a false blocked notice; only a matching waiting
+        // head that is still a delivery candidate feeds blockedNow before noticeFacts.
+        const delivering = new Set(result.deliveries.map((x) => x.worker));
+        for (const [k, v] of [...waiting]) {
+          if (!k.startsWith(`${name}|`)) continue;
+          const w = k.slice(name.length + 1);
+          const head = openEntries(r.q, w)[0];
+          if (head === undefined || head.id !== v.entryId || !delivering.has(w)) { waiting.delete(k); continue; }
+          blockedNow.add(w); // gives the lead notice after 2 min while it is still a candidate
+        }
         // lead notice part A (facts): synchronous, before the delivery awaits, and its own failure never touches a
         // delivery. Part B (`sendNotice`) sends after the delivery loop.
-        let noticeCtx: { leadPane: string; leadTerminal: string; items: NoticeItem[] } | undefined;
+        let noticeCtx: { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] } | undefined;
         try {
-          noticeCtx = noticeFacts(name, tree, r.q, blockedNow, seenKeys);
+          noticeCtx = noticeFacts(name, tree, r.q, blockedNow, seenKeys, names);
         } catch {
           /* a notice failure never touches deliveries */
         }
+        // [lc94-b29a] whether a prompt was ATTEMPTED this tick: a waiting brief does not silence the lead notice
+        let attempted = false;
         for (const del of result.deliveries) {
           const prep = prepped.get(del.worker)!;
+          const wk = waitingKey(name, del.worker);
+          // [lc94-b29a] read the screen BEFORE the write-ahead; waiting writes nothing and audits nothing
+          let why: QueueWaiting | undefined;
+          try {
+            const sc: unknown = await d.hub.screen(name, prep.pane, tree.instance);
+            if (typeof sc === "string") {
+              const st = editorState(sc);
+              if (st === "draft" || (st === "none" && dialogOpen(sc))) why = "draft";
+              else if (st === "none") why = "no_editor";
+              // "empty" -> why stays undefined (empty wins over a dialog hint)
+            } else {
+              why = "no_editor";
+            }
+          } catch {
+            why = "no_editor"; // read error, timeout or scrolled pane
+          }
+          if (closed) break;
+          if (why !== undefined) {
+            waiting.set(wk, { entryId: prep.id, why });
+            continue;
+          }
+          waiting.delete(wk);
           // fresh read right before the write, NO await between the checks and the append: earlier prompts of this
           // tick may have written a hold/drop, the pause may have changed, the service may have been closed
-          if (closed) break;
           const pausedNow = d.pausedSessions();
           if (pausedNow === undefined || pausedNow.has(name)) continue;
           const f = readQueue(d.dir, name);
@@ -323,10 +397,14 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
           if (o?.id !== prep.id || isHeld(f.q, del.worker) || (ls !== undefined && ls.doneAt === undefined)) continue;
           // the write-ahead: no prompt without the `sent` line on disk
           if (appendQueue(d.dir, name, { t: "sent", id: prep.id, ts: d.now() }) !== "ok") continue;
+          attempted = true; // a prompt is attempted from here
           let outcome: "ok" | "unconfirmed" | "failed" = "ok";
           let unsent = false;
           try {
-            await d.hub.prompt(name, prep.pane, tree.instance, prep.gen, prep.text);
+            await d.hub.prompt(name, prep.pane, tree.instance, prep.gen, prep.text, {
+              requireEmpty: true,
+              ...(d.paused !== undefined ? { paused: () => d.paused!(name, prep.pane) === true } : {}),
+            });
           } catch (e) {
             const code = e instanceof Error ? e.message : "";
             if (UNSENT_CODES.has(code)) {
@@ -345,13 +423,18 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
             /* an audit failure is not a delivery failure */
           }
         }
-        // one prompt per tick and session: a delivery tick gives the lead the GO, the next tick may notice
-        if (noticeCtx !== undefined && result.deliveries.length === 0 && !closed) {
+        // [lc94-b29a] one prompt per tick and session: a delivery tick gives the lead the GO, the next tick may
+        // notice; a brief waiting on its screen did not try a prompt, so the notice still goes out.
+        if (noticeCtx !== undefined && !attempted && !closed) {
           try {
             await sendNotice(name, noticeCtx);
           } catch {
             /* a notice failure never reaches the tick */
           }
+        }
+        if (!closed && d.settleLeaving !== undefined) {
+          // [lc94-r10fix P2-7] never await a removal inside the tick: one stuck script must not block every session
+          try { void d.settleLeaving(name).catch(() => {}); } catch { /* a removal failure retries on a later tick */ }
         }
       } catch {
         // a failing session never stops the others
@@ -417,5 +500,6 @@ export function createWorkerQueue(d: WorkerQueueDeps): { tick(): Promise<void>; 
       closed = true;
       if (timer !== undefined) clearTimeout(timer);
     },
+    waitingOf: (session: string, worker: string): QueueWaiting | undefined => waiting.get(waitingKey(session, worker))?.why,
   };
 }

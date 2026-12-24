@@ -3,7 +3,7 @@ import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -54,7 +54,7 @@ test("install: wrapper, program, skill and data dir are created with the right m
     assert.equal(w[1], "# herdr-webui queue wrapper");
     assert.equal(w[2], `exec '${NODE}' '${prog}/deploy/queue/herdr-queue.ts' "$@"`, "the absolute node (the one on PATH) and the absolute installed program");
     // the program: copies, marker, baked dir.ts, package.json
-    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
       assert.ok(existsSync(join(prog, f)), `${f} exists`);
       assert.equal(ls(join(prog, f)).isSymbolicLink(), false, `${f} is a copy, not a symlink`);
     }
@@ -81,13 +81,27 @@ test("install: wrapper, program, skill and data dir are created with the right m
   } finally { s.cleanup(); }
 });
 
+test("[lc94-p20] the data root is created 0700 on a fresh HOME under umask 022 and a loose one is repaired on re-run", () => {
+  const s = setup();
+  try {
+    const root = join(s.home, ".local", "share", "herdr-webui");
+    const first = spawnSync("bash", ["-c", 'umask 022; exec bash "$1"', "bash", INSTALL], { env: { HOME: s.home, PATH: `${NODE_DIR}:/usr/bin:/bin` }, cwd: s.root, encoding: "utf8" });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(statSync(root).mode & 0o777, 0o700, "fresh data root is 0700");
+    chmodSync(root, 0o755);
+    const again = s.run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(statSync(root).mode & 0o777, 0o700, "a loose data root is repaired");
+  } finally { s.cleanup(); }
+});
+
 test("install: every import specifier of the installed program is node:* or a relative path that exists inside the program dir", () => {
   const s = setup();
   try {
     assert.equal(s.run().status, 0);
     const prog = join(s.home, ".local", "share", "herdr-webui", "queue-cli");
     let checked = 0;
-    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
       const text = readFileSync(join(prog, f), "utf8");
       for (const m of text.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bimport\s+["']([^"']+)["']/g)) {
         const spec = m[1] ?? m[2] ?? m[3];
@@ -150,6 +164,33 @@ function snapshot(dir: string): string[] {
   walk(dir);
   return out;
 }
+
+test("[lc94-r13fix] T4: a symlinked or non-directory data root refuses before mkdir, changing nothing and never following the link", () => {
+  for (const kind of ["symlink", "file"] as const) {
+    const s = setup();
+    try {
+      const share = join(s.home, ".local", "share", "herdr-webui");
+      mkdirSync(dirname(share), { recursive: true });
+      let outsideBefore: string[] | undefined;
+      if (kind === "symlink") {
+        const real = join(s.root, "outside-share");
+        mkdirSync(real);
+        writeFileSync(join(real, "sentinel"), "x");
+        chmodSync(real, 0o755);
+        outsideBefore = snapshot(real);
+        assert.equal(spawnSync("ln", ["-s", real, share]).status, 0);
+      } else {
+        writeFileSync(share, "not a dir\n");
+      }
+      const before = snapshot(s.home);
+      const r = s.run();
+      assert.equal(r.status, 1, `${kind}: exit 1 (${r.stderr})`);
+      assert.ok(r.stderr.includes(share), `${kind}: the root path is named: ${r.stderr}`);
+      assert.deepEqual(snapshot(s.home), before, `${kind}: nothing changed`);
+      if (outsideBefore !== undefined) assert.deepEqual(snapshot(join(s.root, "outside-share")), outsideBefore, "the symlink target is untouched, including its mode");
+    } finally { s.cleanup(); }
+  }
+});
 
 test("install: a symlinked or non-directory data dir refuses, changing nothing", () => {
   for (const kind of ["symlink", "file"] as const) {
@@ -346,4 +387,29 @@ test("install: the SKILL.md front matter is quoted and the text teaches waiting-
   assert.ok(count("herdr-queue waiting-for") >= 2, "waiting-for is taught at least twice");
   assert.ok(count("herdr-queue resume") >= 2, "resume is taught at least twice");
   assert.ok(text.includes("--for"), "the lead's --for form is documented");
+});
+
+test("[lc94] the installed command queues an added member from the record beside its baked queue dir", () => {
+  const s = setup();
+  try {
+    assert.equal(s.run().status, 0);
+    const { proj, briefA } = mkProj(s.root);
+    const stateFile = join(proj, ".herdr-team", "state.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8"));
+    state.roles.frontend2 = { pane: "w1:p20", terminal: "term_frontend2" };
+    writeFileSync(stateFile, JSON.stringify(state));
+    const add = () => spawnSync(join(s.home, ".local", "bin", "herdr-queue"), ["--session", "s1", "add", "frontend2", briefA], { env: { HOME: s.home, PATH: "/usr/bin:/bin", HERDR_PANE_ID: "w1:p1" }, cwd: proj, encoding: "utf8" });
+    assert.equal(add().stderr, "herdr-queue: unknown role\n", "no record: today's four");
+    const rec = join(realpathSync(s.home), ".local", "share", "herdr-webui", "teams", "s1");
+    mkdirSync(rec, { recursive: true, mode: 0o700 });
+    writeFileSync(join(rec, "record.json"), JSON.stringify({
+      v: 1, session: "s1", dir: proj, prefix: "team", rev: 1, order: ["frontend2"], sort: "manual",
+      lead: { name: "Lead", avatar: "ada", pane: "w1:p1", rules: true },
+      members: [{ key: "frontend2", name: "Noa", avatar: "kit", role: "Dev", access: "write", model: "a/b", thinking: "low", prompt: { from: "own" }, promptRev: 0, state: "active", joinedAt: 1 }],
+      former: [], history: [],
+    }), { mode: 0o600 });
+    const r = add();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^added [0-9a-f]{8}\n$/);
+  } finally { s.cleanup(); }
 });

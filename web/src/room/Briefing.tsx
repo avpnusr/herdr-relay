@@ -24,7 +24,7 @@ export function Briefing({ session, cards, leadCard, heroCount, heroPanes, assig
   if (cards.length === 0) return null;
   const entry = leadPane === undefined ? undefined : lastMessageOf(last, session, leadPane);
   const heroLead = leadPane !== undefined && heroPanes.has(leadPane); // the banner holds the lead's words: no quote, no second primary button
-  const b = briefingOf({ cards, heroCount, assignments, asksKnown, now, banner: heroPanes.size > 0, heroLead, ...(lead !== undefined ? { leadName: lead.label } : {}), ...(entry?.status === "ok" ? { quote: { text: entry.text, ...(entry.at !== undefined ? { at: entry.at } : {}) } } : {}) });
+  const b = briefingOf({ cards, heroCount, assignments, asksKnown, now, banner: heroPanes.size > 0, heroLead, ...(lead !== undefined ? { leadName: lead.label, leadPane: lead.paneId } : {}), ...(entry?.status === "ok" ? { quote: { text: entry.text, ...(entry.at !== undefined ? { at: entry.at } : {}) } } : {}) });
   const folds = !b.urgent && (b.lines.length > 1 || b.quote !== undefined);
   return (
     <section class={`r-brief is-${b.tone}${b.min ? " is-min" : ""}${folds ? " has-more" : ""}${open ? " is-open" : ""}`} data-testid="room-briefing" aria-label="Team summary">

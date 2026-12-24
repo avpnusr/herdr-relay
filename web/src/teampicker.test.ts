@@ -68,8 +68,8 @@ test("the dialog: catalogue requested in the mount effect, Team choice only for 
   assert.ok(dialog.indexOf("team-confirm") < dialog.indexOf("onSubmit(n, d, r)") || dialog.indexOf("setConfirming(true)") < dialog.indexOf("send(name, dir, roles, wantContainer"));
   assert.match(dialog, /if \(team\) setConfirming\(true\)/);
   assert.match(dialog, /formProblems\(name, dir, existing, team\)/);
-  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, models\)\}/, "only the confirm button sends a team (with the container choice and the models)");
-  assert.match(dialog, /ph === "done" && submitted !== undefined && closeOnDone\(submitted\.roles\)/);
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, models, undefined, chosen, extraModel\)\}/, "only the confirm button sends a team (with the container choice and the models)");
+  assert.match(dialog, /ph === "done" && submitted !== undefined && closeOnDone\(submitted\.roles, submitted\.extras\)/);
   assert.match(dialog, /location\.hash = sessionHref\(submitted\.name\); onCancel\(\)/, "Solo still navigates and closes");
 });
 
@@ -100,7 +100,7 @@ test("the dialog never adds the guidelines line itself (only teamResultText does
 
 test("'Use this path' resends through resendArgs (roles kept), never a bare send(name, resolved)", () => {
   assert.match(dialog, /resendArgs\(submitted!, to\)/);
-  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models, submitted!\.model\)/, "the re-send keeps the models and the solo model");
+  assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models, submitted!\.model, submitted!\.extras, submitted!\.extraModel\)/, "the re-send keeps the models and the solo model");
   assert.doesNotMatch(dialog, /send\(submitted!\.name, resolved\)/);
 });
 
@@ -117,10 +117,10 @@ test("[lc51 T7] phone: a row stacks its menu under the name (no overflow at 390 
 
 test("[lc51 T6, lc90-t8] the dialog: models go out only for a team; the confirm screen lists every role with its model", () => {
   assert.match(dialog, /const meta = useSignal\(teamMeta\);/);
-  assert.match(dialog, /confirmView\(roles, models, catalog \?\? \[\], meta\?\.lead\)/);
-  assert.match(dialog, /view\.lines\.map\(\(l\) => <li key=\{l\}>\{l\}<\/li>\)/, "the lines are text nodes");
-  assert.match(dialog, /models\?: Record<string, string>; model\?: string \}/);
-  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} list=\{list\} lead=\{meta\?\.lead\} onModel=\{wantContainer \? undefined : openPicker\} \/>/);
+  assert.match(dialog, /confirmView\(roles, models, catalog \?\? \[\], meta\?\.lead, chosen, extraModel\)/);
+  assert.match(dialog, /view\.lines\.map\(\(l, i\) => <li key=\{i\}>\{l\}<\/li>\)/, "the lines are text nodes");
+  assert.match(dialog, /models\?: Record<string, string>; model\?: string; extras\?: TemplateChoice\[\]; extraModel\?: string \}/);
+  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} list=\{list\} lead=\{meta\?\.lead\} onModel=\{wantContainer \? undefined : openPicker\} specialists=\{specialists\} extras=\{chosen\.map\(\(t\) => t\.id\)\} onExtras=\{setExtras\} \/>/);
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
 });
 

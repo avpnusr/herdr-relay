@@ -45,7 +45,7 @@ test("fingerprint changes when a source byte, the node path or a config path cha
   const e = mkCtx({ entries: srcEntry("v1") });
   e.ctx.configDir = "/home/u/.config/other";
   assert.notEqual((await feature.fingerprint(a.ctx)).sources, (await feature.fingerprint(e.ctx)).sources, "the config path is baked");
-  assert.ok(Object.keys(SOURCES.quota).length === 9);
+  assert.ok(Object.keys(SOURCES.quota).length === 16);
 });
 
 test("detect: both marker files present/missing", async () => {

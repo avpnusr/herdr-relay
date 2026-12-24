@@ -10,6 +10,7 @@
 **Everyday use**
 
 - [Team room](Team-room.md)
+- [Managing your team](Managing-your-team.md)
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
 - [Terminals: reading, control and history](Terminals-fill-and-control.md)
 - [Replying to agents](Replying-to-agents.md)

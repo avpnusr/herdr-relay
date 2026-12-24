@@ -203,6 +203,12 @@
 .team-preset[aria-pressed="true"] .team-preset-mark { visibility: visible; }
 .team-preset[aria-pressed="true"], .team-preset[aria-pressed="true"]:hover:not(:disabled) { background: var(--sel); color: var(--on-sel); border-color: var(--accent); font-weight: 600; filter: none; } /* the global pressed hover paints --accent under the --on-sel text */
 .team-status { margin: 0; color: var(--accent); font-weight: 600; }
+.team-extras { display: flex; flex-direction: column; gap: var(--space-2); } /* [lc94-p13w] */
+.team-extras-title { font-weight: 600; }
+.team-extras-head { color: var(--muted); font-size: var(--fs-xs); }
+.team-extras-result { display: flex; flex-direction: column; gap: var(--space-2); margin: 0 0 var(--space-2); padding: 0; list-style: none; overflow-wrap: anywhere; }
+.team-extras-result li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.team-extras-result span { flex: 1 1 12rem; min-width: 0; }
 .team-roles { display: flex; flex-direction: column; gap: var(--space-1); } /* the dialog scrolls; no box inside it */
 .team-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--tap); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .team-row.unavailable { opacity: 0.45; }

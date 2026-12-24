@@ -70,7 +70,7 @@ test("integration: real CLI -> real log -> real service delivers, holds, acks in
   const hub: QueueHub = {
     sessions: () => [{ name: "s1", state: "running" }],
     tree: (name: string) => (name === "s1" ? tree : undefined),
-    screen: async () => "",
+    screen: async () => "──────────\n\n──────────",
     prompt: async (name, p, _instance, _gen, text) => {
       assert.equal(name, "s1");
       prompts.push({ pane: p, text });

@@ -79,6 +79,20 @@ test("install: wrapper, program, skill and data dir are created with the right m
   } finally { s.cleanup(); }
 });
 
+test("[lc94-p20] the data root is created 0700 on a fresh HOME under umask 022 and a loose one is repaired on re-run", () => {
+  const s = setup();
+  try {
+    const root = join(s.home, ".local", "share", "herdr-webui");
+    const first = spawnSync("bash", ["-c", 'umask 022; exec bash "$1"', "bash", INSTALL], { env: { HOME: s.home, PATH: `${NODE_DIR}:/usr/bin:/bin` }, cwd: s.root, encoding: "utf8" });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(statSync(root).mode & 0o777, 0o700, "fresh data root is 0700");
+    chmodSync(root, 0o755);
+    const again = s.run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(statSync(root).mode & 0o777, 0o700, "a loose data root is repaired");
+  } finally { s.cleanup(); }
+});
+
 test("install: every import specifier of the installed program is node:* or a relative path that exists inside the program dir", () => {
   const s = setup();
   try {
@@ -155,6 +169,29 @@ function symlink(target: string, path: string): void {
   const r = spawnSync("ln", ["-s", target, path]);
   assert.equal(r.status, 0);
 }
+
+test("[lc94-r13fix] T4: a symlinked or non-directory data root refuses before mkdir, changing nothing and never following the link", () => {
+  for (const kind of ["symlink", "file"] as const) {
+    const s = setup();
+    try {
+      const share = join(s.home, ".local", "share", "herdr-webui");
+      mkdirSync(dirname(share), { recursive: true });
+      let outsideBefore: string[] | undefined;
+      if (kind === "symlink") {
+        outsideBefore = snapshot(s.outside);
+        symlink(s.outside, share);
+      } else {
+        writeFileSync(share, "not a dir\n");
+      }
+      const before = snapshot(s.home);
+      const r = s.run();
+      assert.equal(r.status, 1, `${kind}: exit 1 (${r.stderr})`);
+      assert.ok(r.stderr.includes(share), `${kind}: the root path is named: ${r.stderr}`);
+      assert.deepEqual(snapshot(s.home), before, `${kind}: nothing changed`);
+      if (outsideBefore !== undefined) assert.deepEqual(snapshot(s.outside), outsideBefore, "the symlink target is untouched, including its mode");
+    } finally { s.cleanup(); }
+  }
+});
 
 test("install: a HOME with a space or a $ refuses", () => {
   for (const name of ["with space", "dollar$sign", "quote'x"]) {

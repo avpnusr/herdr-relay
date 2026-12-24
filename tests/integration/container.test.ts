@@ -466,9 +466,12 @@ after(() => {
 function stubTeamDir(): string {
   const d = mkdtempSync(join("/tmp", "hspike-stub-"));
   chmodSync(d, 0o755);
-  mkdirSync(join(d, "lib")); mkdirSync(join(d, "templates"));
-  writeFileSync(join(d, "lib", "herdr-team-lib.sh"), "# stub\n");
-  writeFileSync(join(d, "DEPLOYED_FROM"), "from stub\n");
+  mkdirSync(join(d, "lib")); mkdirSync(join(d, "templates")); mkdirSync(join(d, "personas"));
+  for (const sub of ["lib", "templates", "personas"]) chmodSync(join(d, sub), 0o755);
+  writeFileSync(join(d, "lib", "herdr-team-lib.sh"), "# stub\n", { mode: 0o644 });
+  writeFileSync(join(d, "specialists.json"), '{"v":1,"specialists":[]}\n', { mode: 0o644 });
+  writeFileSync(join(d, "personas", "frontend-developer.md"), "# stub\n", { mode: 0o644 });
+  writeFileSync(join(d, "DEPLOYED_FROM"), "from stub\n", { mode: 0o644 });
   const body = `#!/usr/bin/env bash
 case "$1" in
   up) n="$(cat "$PWD/.hw-stub-mode" 2>/dev/null || echo 5)"; sleep "$n"; exit 0 ;;

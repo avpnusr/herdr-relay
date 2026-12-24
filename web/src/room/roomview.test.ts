@@ -41,7 +41,7 @@ test("identity: role from agentName (unnamed = lead), label = persona name, sess
 });
 
 test("state from the pane status; absent or odd status is unknown", () => {
-  for (const [s, want] of [["blocked", "blocked"], ["done", "done"], ["working", "working"], ["idle", "idle"], ["unknown", "unknown"]] as const) assert.equal(one(named("backend", s)).state, want, s);
+  for (const [s, want] of [["blocked", "blocked"], ["done", "done"], ["working", "working"], ["idle", "idle"], ["unknown", "unknown"]] as const) assert.equal(one(named("backend", s, { since: NOW })).state, want, s);
   assert.equal(one(named("backend", undefined, { status: undefined })).state, "unknown");
   assert.equal(one(named("backend", "weird" as AgentStatus)).state, "unknown");
 });
@@ -174,11 +174,11 @@ test("statusLabel: every state, minutes from sinceMs, one phrase when it is unde
   assert.equal(statusLabel(c("done"), NOW), "Finished");
   assert.equal(statusLabel(c("waiting", { waiting: { on: "kit", text: "x", since: NOW } }), NOW), "Waiting for Kit");
   assert.equal(statusLabel(c("waiting"), NOW), "Waiting");
-  assert.equal(statusLabel(c("blocked"), NOW), "Needs your approval");
-  assert.equal(statusLabel(c("paused"), NOW), "Paused");
-    assert.equal(statusLabel(c("idle"), NOW), "Idle");
+  assert.equal(statusLabel(c("blocked"), NOW), "Waiting for input");
+  assert.equal(statusLabel(c("paused"), NOW), "Blocked");
+    assert.equal(statusLabel(c("idle"), NOW), "Available");
   assert.equal(statusLabel(c("unknown"), NOW), "Unknown");
-  assert.equal(statusLabel(c("input"), NOW), "Needs your answer");
+  assert.equal(statusLabel(c("input"), NOW), "Waiting for input");
 });
 
 test("source: pure (no JSX, signals, DOM, storage) and no error state", () => {

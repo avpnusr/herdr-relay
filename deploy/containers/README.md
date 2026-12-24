@@ -52,7 +52,7 @@ Reads the versions of YOUR installed `pi-claude-bridge` (`--from`), `pi-intercom
 | Path | Written by | Mounted at |
 |---|---|---|
 | `container-assets/bridge/node_modules` | `bridge.sh` (bridge + ollama + intercom + tsx) | `/opt/hw/bridge/node_modules` (ro) |
-| `<teamSetupDir>` (the `scripts/deploy-team-setup.sh` copy; exactly `DEPLOYED_FROM`, `herdr-team-full.sh`, `herdr-team-small.sh`, `lib/`, `templates/`) | `scripts/deploy-team-setup.sh` | `/opt/hw/team` (ro, team container sessions only) |
+| `<teamSetupDir>` (the `scripts/deploy-team-setup.sh` copy; exactly `DEPLOYED_FROM`, `herdr-team-full.sh`, `herdr-team-small.sh`, `lib/` with only `herdr-team-lib.sh`, `personas/`, `specialists.json`, `templates/`) | `scripts/deploy-team-setup.sh` | `/opt/hw/team` (ro, team container sessions only) |
 | `signing-agent/` (socket dir) | the agent unit (`install-keys.sh`) | `/run/hw/agent` (ro), `SSH_AUTH_SOCK=/run/hw/agent/agent.sock` |
 | `container-agents/<name>/` (agent HOME) | the app (`ensureAgentHome`) | `/home/agent` (rw) |
 | `container-sessions/<name>/cfg/herdr/sessions/<name>` | the app | `/cfg/herdr/sessions/<name>` (rw) |

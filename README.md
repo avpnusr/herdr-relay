@@ -25,6 +25,7 @@ The app has one design (the Team look) in light, dark and high contrast.
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that fill their cell at its real size. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; see the end of the agent's last message above the chips; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Teams:** pick a preset (Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
+- **Change a running team:** add, edit, duplicate and remove members from the sidebar, give each one a name, a face, a model and its own role instructions, and keep your own specialists as templates. [Managing your team](docs/wiki/Managing-your-team.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze and quiet hours. A tap on an alert opens the Team room with that agent's reply field. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 - **Usage meters:** your Claude (5-hour and 7-day), Ollama, Radius and OpenAI subscription limits as rings in the top bar, each with its provider's mark, a popover with pace ticks and reset times, and a page **Usage & budget** with the full picture; a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Today by session:** on the Usage & budget page, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
@@ -94,7 +95,7 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
-**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Ideas](docs/wiki/Ideas.md) · [Worker queue](docs/wiki/Worker-queue.md) · [Team room](docs/wiki/Team-room.md)
+**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Managing your team](docs/wiki/Managing-your-team.md) · [Ideas](docs/wiki/Ideas.md) · [Worker queue](docs/wiki/Worker-queue.md) · [Team room](docs/wiki/Team-room.md)
 
 **Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Activity](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 

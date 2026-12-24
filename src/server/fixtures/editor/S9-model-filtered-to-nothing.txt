@@ -1,0 +1,40 @@
+
+ warmup
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+
+ /intercom/hotkeys
+
+
+ ok
+
+ Session name: shop.backend
+
+
+ ESCHINT please
+
+
+ Press escape to cancel, esc to go back.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Only showing models from configured providers. Use /login to add providers.
+
+> zzzz-no-such-model
+
+  No matching models
+
+  Model catalogs refreshed.
+
+  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.60VDUT/proj • shop.backend
+↑400 ↓4 0.1%/128k (auto)                                                                                       m1 • low

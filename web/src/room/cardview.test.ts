@@ -56,7 +56,7 @@ test("last: a recorded result is never also 'Reported done'; without a done even
 });
 test("paused with nothing to say about work: the pause line only, never 'Available for assignments' [fx7]", () => {
   const l = cardLine(card({ variant: "paused", line: "available", bucket: "waiting", paused: { until: NOW + 94 * MIN, kind: "waiting" } }), NOW);
-  assert.equal(l.label, "Paused");
+  assert.equal(l.label, "Blocked");
   assert.equal(l.pause, "Waiting for quota reset in 1 h 34 min");
   assert.doesNotMatch(JSON.stringify(l), /Available/);
   assert.equal(cardLine(card({ variant: "idle", line: "available", bucket: "idle" }), NOW).label, "Available for assignments");

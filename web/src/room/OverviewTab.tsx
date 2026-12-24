@@ -1,6 +1,7 @@
 // [lc74 T3] The drawer's Overview tab, from props only: a section without data is not drawn. Everything from herdr or an agent is a text node. It has no scroller of its own.
 import { Ago } from "../Ago.tsx";
 import { useState } from "preact/hooks";
+import type { MemberView } from "../../../src/shared/membersview.ts";
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import type { ThreadSwitch } from "../../../src/shared/teamfeed.ts";
 import { ageLabel } from "../lastmessage.ts";
@@ -11,12 +12,13 @@ import type { CardMsgLabel } from "./cardlines.ts";
 import { cardLine } from "./cardview.ts";
 import { nameOf } from "./collabrow.ts";
 import { cardOf } from "./collabview.ts";
-import { drawerSections } from "./drawer.ts";
+import { drawerSections, instructionsText } from "./drawer.ts";
 import type { Handoff } from "./handoffmodel.ts";
 import { handoffSentence } from "./handoffsentence.ts";
 import { Icon } from "./Icon.tsx";
 import { switchRows } from "./modelfacts.ts";
-import { avatarUrl, personaFor } from "./personas.ts";
+import { personaIn, roleIn } from "../members.ts";
+import { avatarUrl } from "./personas.ts";
 import { ProgressBlock } from "./ProgressBlock.tsx";
 import { progressOf, progressView } from "./progressview.ts";
 import { roleLabel } from "./rolelabel.ts";
@@ -38,11 +40,13 @@ export interface OverviewTabProps {
   switchesPartial?: true;
   terminalHref: string;
   detailsOpen?: boolean;
+  /** [lc94-p16] what the server knows about this member's role instructions; absent = nothing is shown */
+  instructions?: MemberView["instructions"];
   /** switches the drawer to Conversation, where the latest messages are read; omitted = no link */
   onConversation?: () => void;
 }
 
-export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, switches, switchesPartial, terminalHref, detailsOpen = false, onConversation }: OverviewTabProps) {
+export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, switches, switchesPartial, terminalHref, detailsOpen = false, onConversation, instructions }: OverviewTabProps) {
   const v = drawerSections(card, queue, now, task);
   const line = cardLine(card, now, { leadName, brief: task?.src !== undefined, asks: card.state === "input" });
   const assigns = (queue?.state === "ok" ? queue.assignments : undefined) ?? [];
@@ -53,7 +57,7 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
     ? { head: line.label, title: line.title, sub: line.sub, src: undefined, at: card.cs.task?.since }
     : v.none ? undefined : { head: v.hasTitle ? "Current task" : "Current assignment", title: v.assignment, sub: undefined, src: v.assignmentSrc, at: undefined };
   const progress = progressView(progressOf(assigns, card.role, card.cs.task?.task), now, card.state === "working");
-  const name = (role: string): string => nameOf(cardOf(cards, role), role);
+  const name = (role: string): string => nameOf(cardOf(cards, role), role, card.session);
   // one row per peer, its newest handoff
   const collab: { other: string; h: Handoff }[] = [];
   for (const h of [...handoffs].sort((a, b) => b.at - a.at)) {
@@ -65,7 +69,7 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
     .flatMap((a) => (a === undefined ? [] : [`Depends on ${a.title}`]));
   const wait = card.cs.waitingFor;
   if (v.waiting !== undefined) deps.unshift(v.waiting);
-  else if (wait !== undefined && deps.length === 0) deps.push(`Waiting for ${roleLabel(wait.role)}${wait.text !== undefined ? `: ${wait.text}` : ""}`);
+  else if (wait !== undefined && deps.length === 0) deps.push(`Waiting for ${roleLabel(roleIn(card.session, wait.role))}${wait.text !== undefined ? `: ${wait.text}` : ""}`);
   const done = mine.filter((a) => a.state === "done").sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0)).slice(0, DONE_MAX);
   return (
     <div class="r-ov">
@@ -105,7 +109,7 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
           <ul class="r-ov-list">
             {collab.slice(0, COLLAB_MAX).map(({ other, h }) => (
               <li key={h.id} class="r-ov-who">
-                <img class="r-av" src={avatarUrl(cardOf(cards, other)?.persona ?? personaFor(other))} alt="" width={32} height={32} draggable={false} />
+                <img class="r-av" src={avatarUrl(cardOf(cards, other)?.persona ?? personaIn(card.session, other))} alt="" width={32} height={32} draggable={false} />
                 <span><strong dir="auto">{name(other)}</strong><span dir="auto">{handoffSentence(h, name(h.from), name(h.to))}</span></span>
               </li>
             ))}
@@ -157,6 +161,12 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
             </ul>
           )}
           {switchesPartial === true && <p class="r-ov-status r-dim">Older history not read</p>}
+        </section>
+      )}
+      {instructions !== undefined && (
+        <section class="r-ov-own" data-testid="drawer-instructions">
+          <p class="r-ov-status">{instructionsText(instructions)}</p>
+          {instructions === "in_use" && <p class="r-ov-status r-dim">"In use" means they are in the prompt, not that the model follows them.</p>}
         </section>
       )}
       <details class="r-dd" open={detailsOpen}>

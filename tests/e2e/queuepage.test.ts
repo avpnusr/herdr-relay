@@ -169,7 +169,7 @@ test("queue (a): the room's queue shows the running brief, the two queued ones a
   assert.match(waiting, /run-three/, `a queued brief waits: ${waiting}`);
   assert.match(waiting, /queued \d+ min ago/, `with its age: ${waiting}`);
   const meta = (await workerBlock(page).locator(".r-q-meta").innerText()).trim();
-  assert.match(meta, /^(?:Needs you|Needs your answer|Unknown|Working|Waiting|Finished|Paused|Idle)$/, `the meta is one status word from the card: ${meta}`);
+  assert.match(meta, /^(?:Waiting for input|Unknown|Working|Waiting|Finished|Blocked(?: until \d\d:\d\d)?|Available|Assigned, not started)$/, `the meta is one status word from the card: ${meta}`);
   assert.equal(/\bagent\b/.test(meta), false, "the pane is ok so its text is omitted");
   const headings = await page.locator('[data-testid="room-queue"] h2').allInnerTexts();
   assert.equal(headings.some((t) => /queue/i.test(t)), false, `no second queue heading: ${JSON.stringify(headings)}`);

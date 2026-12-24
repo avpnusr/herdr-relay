@@ -1,18 +1,22 @@
-// The ONE place that knows who is who in the team room [lc62]: a fixed person per team role, four spares for anything else.
+// The ONE place that knows the fixed faces of the team room [lc62]: the people come from src/shared/people.ts, four spares serve anything else; the tints live here.
+import type { AvatarId } from "../../../src/shared/members.ts";
+import { BUILDER_ALIAS, FIXED_PEOPLE } from "../../../src/shared/people.ts";
+
 export interface Persona { role: string; name: string; file: string; tint: string }
 
-const p = (role: string, name: string, file: string, tint: string): Persona => ({ role, name, file, tint });
+const TINTS: Readonly<Record<AvatarId, string>> = {
+  milo: "#FFF0DF", ada: "#EAF0FF", kit: "#F1EBFF", pip: "#E4F6EC", indigo: "#E7E6FA", peach: "#FFEEE4", teal: "#E1F3F1", sky: "#E4F2FD",
+  slate: "#ECEEF1", ruby: "#FDE7E7", pearl: "#F6F1E4", lime: "#EEF8D8", coral: "#FFF1E0", sunny: "#FFF6D6", rose: "#FFE9EE",
+};
+const p = (role: string, name: string, file: AvatarId): Persona => ({ role, name, file, tint: TINTS[file] });
+/** A person with a chosen name and face [lc94]. */
+export const faceOf = (role: string, name: string, file: AvatarId): Persona => p(role, name, file);
 
 /** The 12 distinct fixed people (the small team's `builder` is an alias of backend's Kit, see ALIAS). */
-export const PERSONAS: readonly Persona[] = [
-  p("lead", "Milo", "milo", "#FFF0DF"), p("frontend", "Ada", "ada", "#EAF0FF"), p("backend", "Kit", "kit", "#F1EBFF"), p("tests", "Pip", "pip", "#E4F6EC"),
-  p("architect", "Nova", "indigo", "#E7E6FA"), p("planner", "Wren", "peach", "#FFEEE4"), p("explorer", "Scout", "teal", "#E1F3F1"), p("reviewer", "Remy", "sky", "#E4F2FD"),
-  p("secrev", "Sable", "slate", "#ECEEF1"), p("debugger", "Buzz", "ruby", "#FDE7E7"), p("senior", "Sage", "pearl", "#F6F1E4"),
-  p("gate", "Vera", "lime", "#EEF8D8"), // [lc84] the standing gate worker; shares the lime spare's art, `taken` keeps the two apart
-];
-export const SPARES: readonly Persona[] = [p("", "Coral", "coral", "#FFF1E0"), p("", "Sunny", "sunny", "#FFF6D6"), p("", "Lime", "lime", "#EEF8D8"), p("", "Rose", "rose", "#FFE9EE")];
+export const PERSONAS: readonly Persona[] = FIXED_PEOPLE.map((x) => p(x.key, x.name, x.avatar));
+export const SPARES: readonly Persona[] = [p("", "Coral", "coral"), p("", "Sunny", "sunny"), p("", "Lime", "lime"), p("", "Rose", "rose")];
 
-const ALIAS: Readonly<Record<string, string>> = { builder: "backend" };
+const ALIAS: Readonly<Record<string, string>> = { [BUILDER_ALIAS]: "backend" };
 const MAX_ROLE = 40;
 const MAX_NAME = 40; // the card ellipsises what is visible (CSS); the clamp only bounds hostile text
 
@@ -56,4 +60,4 @@ export function fixedIndex(role: string): number {
   return PERSONAS.findIndex((x) => x.role === (Object.hasOwn(ALIAS, key) ? ALIAS[key] : key));
 }
 
-export const avatarUrl = (x: Persona): string => `./avatars/${x.file}.webp`;
+export const avatarUrl = (x: Pick<Persona, "file">): string => `./avatars/${x.file}.webp`;

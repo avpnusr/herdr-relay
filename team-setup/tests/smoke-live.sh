@@ -22,7 +22,7 @@ chk() { local msg="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$msg"; else bad
 hd() { "$HERDR" --session "$S" "$@"; }
 case "$VARIANT" in small) N=4; TABS=1; RO_ROLE=tests;; full) N=9; TABS=3; RO_ROLE=tests;; esac
 
-# shortcut: pi names its session directory after the cwd (--<path with / as ->--); if that layout changes the "exists" assertion before cleanup fails loudly
+# shortcut: pi names its session directory after the cwd (--<path with / as ->--) and writes it only once there is a conversation; if that layout changes the leftover check below can miss a directory pi did create
 x="${PROJ#/}"; x="${x//\//-}"; PISESS="$HOME/.pi/agent/sessions/--$x--"
 cleanup() {
   echo "# cleanup ($S)"
@@ -87,9 +87,8 @@ sleep 1
 chk "state.json removed" test ! -e "$PROJ/.herdr-team/state.json"
 
 echo "# stop + delete the throwaway session, then leftovers"
-# non-vacuous: the things the leftover checks look for must exist before cleanup
+# non-vacuous: the things the leftover checks look for must exist before cleanup (pi's session dir may not exist yet: no conversation ran)
 [ -d "$HOME/.config/herdr/sessions/$S" ] && ok "precondition: herdr session dir exists" || bad "herdr session dir layout assumption broken"
-[ -d "$PISESS" ] && ok "precondition: pi session dir exists" || bad "pi session dir layout assumption broken ($PISESS)"
 [ -d "$PROJ" ] && ok "precondition: project dir exists" || bad "project dir missing"
 cleanup; trap - EXIT
 left=0
@@ -97,6 +96,7 @@ left=0
 [ -z "$(systemctl --user list-units --all --no-legend "herdr-team-$S*" 2>/dev/null)" ] || { echo "LEFT unit"; left=1; }
 pgrep -f -- "--session $S " >/dev/null && { echo "LEFT process"; left=1; }
 [ ! -e "$HOME/.config/herdr/sessions/$S" ] || { echo "LEFT session dir"; left=1; }
+[ ! -e "$PISESS" ] || { echo "LEFT pi session dir"; left=1; }
 [ ! -e "$PROJ" ] || { echo "LEFT project dir"; left=1; }
 [ "$left" = 0 ] && ok "no leftovers" || bad "leftovers"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

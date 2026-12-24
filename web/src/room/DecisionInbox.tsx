@@ -36,7 +36,7 @@ export function DecisionInbox({ session, items, cards, trees, now, known, onOpen
           const here = d.session === session;
           const card = here && d.pane !== undefined ? cards.find((c) => c.paneId === d.pane) : undefined;
           const pane = d.pane === undefined ? undefined : tree?.panes[d.pane];
-          const who = whoOf(d.kind, card?.persona ?? (tree === undefined || d.pane === undefined ? undefined : personasOf(tree).get(d.pane)), pane);
+          const who = whoOf(d.kind, card?.persona ?? (tree === undefined || d.pane === undefined ? undefined : personasOf(tree).get(d.pane)), pane, d.session);
           const persona = who.persona, name = card?.label ?? who.name;
           const age = ageOf({ since: d.since } as Parameters<typeof ageOf>[0], now);
           const mine: typeof cs = d.pane !== undefined && cs.key === paneKey(d.session, d.pane) ? cs : { status: "idle" };
@@ -55,6 +55,7 @@ export function DecisionInbox({ session, items, cards, trees, now, known, onOpen
                     ? card !== undefined && <button type="button" class="r-link" data-testid={`decision-open-${i}`} onClick={() => onOpen(card, `decision-open-${i}`)}>Open conversation</button>
                     : <button type="button" class="r-link" data-testid={`decision-open-${i}`} onClick={() => goToAgent(d.session, d.pane!, false)}>Open conversation</button>)}
                 </div>
+                {mine.status === "failed" && mine.reason !== undefined && <p class="error" role="alert" data-testid={`decision-error-${i}`}>{mine.reason}</p>}
                 {options.length > 0 && rv.chipsDisabled && (rv.note ?? rv.chipNote) !== undefined && <p class="r-dim" role="status">{rv.note ?? rv.chipNote}</p>}
               </div>
             </li>

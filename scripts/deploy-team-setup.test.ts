@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readSpecialists } from "../src/server/specialists.ts";
+import { TEAM_DIR_ENTRIES, teamDirShapeOk } from "../src/server/containerteamcap.ts";
 
 const script = join(import.meta.dirname, "deploy-team-setup.sh");
 const BUNDLED = readdirSync(join(import.meta.dirname, "..", "team-setup", "personas")).filter((f) => f.endsWith(".md"));
@@ -67,6 +69,44 @@ test("deploy leaves a (dangling) symlink at the persona path alone", () => {
     deploy(home, join(home, "dest"));
     assert.ok(!existsSync(join(home, "nowhere")), "nothing was written through the link");
     assert.ok(lstatSync(join(agents, "senior-developer.md")).isSymbolicLink(), "the link itself was not replaced");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+
+test("B20: deploy copies tracked specialists.json and personas/ with safe modes; shape and readSpecialists accept the result", () => {
+  const home = tmpDir("deploy-home-");
+  try {
+    const dest = join(home, "dest");
+    deploy(home, dest);
+    const top = readdirSync(dest).sort();
+    assert.deepEqual(top, [...TEAM_DIR_ENTRIES].sort(), "deployed shape equals TEAM_DIR_ENTRIES");
+    assert.equal(teamDirShapeOk(top), true, "teamDirShapeOk accepts the deployed dir");
+    const spec = join(dest, "specialists.json");
+    assert.ok(existsSync(spec), "specialists.json landed");
+    assert.equal(lstatSync(spec).isFile(), true);
+    assert.equal(statSync(spec).mode & 0o777, 0o644, "specialists.json 0644");
+    assert.equal(statSync(spec).mode & 0o022, 0, "specialists.json go-w cleared");
+    assert.deepEqual(JSON.parse(readFileSync(spec, "utf8")), JSON.parse(readFileSync(join(import.meta.dirname, "..", "team-setup", "specialists.json"), "utf8")));
+    const personas = join(dest, "personas");
+    assert.ok(lstatSync(personas).isDirectory(), "personas/ dir landed");
+    assert.equal(statSync(personas).mode & 0o022, 0, "personas dir go-w cleared");
+    const want = readdirSync(join(import.meta.dirname, "..", "team-setup", "personas")).filter((f) => f.endsWith(".md")).sort();
+    assert.deepEqual(readdirSync(personas).sort(), want, "every tracked persona landed under personas/");
+    for (const f of want) {
+      const p = join(personas, f);
+      assert.equal(lstatSync(p).isFile(), true, `${f} is a regular file`);
+      assert.equal(statSync(p).mode & 0o777, 0o644, `${f} 0644`);
+      assert.equal(statSync(p).mode & 0o022, 0, `${f} go-w cleared`);
+    }
+    const uid = process.getuid?.() ?? 0;
+    const got = readSpecialists({ dir: dest, uid, models: {} });
+    assert.equal(got.length, 15, "readSpecialists reads all 15 entries from the deployed dir");
+    assert.deepEqual(got.map((x) => x.id), ["frontend", "backend", "fullstack", "architect", "tester", "reviewer", "secrev", "debugger", "planner", "explorer", "senior", "devops", "uiux", "docs", "researcher"]);
+    assert.ok(got[0]!.text.startsWith("# "), "deployed persona body is usable");
+    // the existing install into ~/.pi/agent/agents still happens beside the deploy dir
+    for (const f of want) assert.ok(existsSync(join(home, ".pi", "agent", "agents", f)), `${f} installed into pi agents`);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

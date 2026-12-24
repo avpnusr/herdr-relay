@@ -1,0 +1,17 @@
+{"v":1,"specialists":[
+ {"id": "frontend", "base": "frontend", "label": "Frontend developer", "name": "Ada", "avatar": "ada", "persona": "frontend-developer", "modelOf": "frontend", "access": "write", "description": "Builds the interface: components, layout, client behaviour"},
+ {"id": "backend", "base": "backend", "label": "Backend developer", "name": "Kit", "avatar": "kit", "persona": "backend-developer", "modelOf": "backend", "access": "write", "description": "Server code, APIs, data handling and their tests"},
+ {"id": "fullstack", "base": "fullstack", "label": "Full-stack developer", "name": "Coral", "avatar": "coral", "persona": "fullstack-developer", "modelOf": "frontend", "access": "write", "description": "Builds a whole feature from server to screen"},
+ {"id": "architect", "base": "architect", "label": "Software architect", "name": "Nova", "avatar": "indigo", "persona": "architect", "modelOf": "architect", "access": "read", "description": "Design, trade-offs and whole-branch review"},
+ {"id": "tester", "base": "tests", "label": "Tester", "name": "Pip", "avatar": "pip", "persona": "test-engineer", "modelOf": "tests", "access": "write", "description": "Tests, harnesses, fixtures and test documentation"},
+ {"id": "reviewer", "base": "reviewer", "label": "Code reviewer", "name": "Remy", "avatar": "sky", "persona": "code-reviewer", "modelOf": "reviewer", "access": "read", "description": "Reviews one change for correctness and maintainability"},
+ {"id": "secrev", "base": "secrev", "label": "Security reviewer", "name": "Sable", "avatar": "slate", "persona": "security-reviewer", "modelOf": "secrev", "access": "read", "description": "Reviews trust boundaries, secrets and risky changes"},
+ {"id": "debugger", "base": "debugger", "label": "Debugger", "name": "Buzz", "avatar": "ruby", "persona": "debugger", "modelOf": "debugger", "access": "write", "description": "Finds the root cause of failures and flaky tests"},
+ {"id": "planner", "base": "planner", "label": "Planner", "name": "Wren", "avatar": "peach", "persona": "planner", "modelOf": "planner", "access": "read", "description": "Turns requirements into an ordered, testable plan"},
+ {"id": "explorer", "base": "explorer", "label": "Explorer", "name": "Scout", "avatar": "teal", "persona": "explorer", "modelOf": "explorer", "access": "read", "description": "Fast code lookup and repository maps"},
+ {"id": "senior", "base": "senior", "label": "Senior developer", "name": "Sage", "avatar": "pearl", "persona": "senior-developer", "modelOf": "senior", "access": "write", "description": "Takes over tasks others could not finish"},
+ {"id": "devops", "base": "devops", "label": "DevOps engineer", "name": "Rose", "avatar": "rose", "persona": "devops-engineer", "modelOf": "backend", "access": "write", "description": "Builds, deployment, pipelines and service setup"},
+ {"id": "uiux", "base": "designer", "label": "UI/UX designer", "name": "Sunny", "avatar": "sunny", "persona": "ui-ux-designer", "modelOf": "frontend", "access": "write", "description": "Flows, layout, states, wording and accessibility"},
+ {"id": "docs", "base": "docs", "label": "Documentation writer", "name": "Lime", "avatar": "lime", "persona": "documentation-writer", "modelOf": "tests", "access": "write", "description": "Guides, reference pages and release notes"},
+ {"id": "researcher", "base": "researcher", "label": "Researcher", "name": "Iris", "avatar": "indigo", "persona": "researcher", "modelOf": "planner", "access": "read", "description": "Compares options and reports findings with sources"}
+]}

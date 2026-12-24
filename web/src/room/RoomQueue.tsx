@@ -12,20 +12,20 @@ import { useSignal } from "../useSignal.ts";
 import { iso } from "./away.ts";
 import { Avatar } from "./Avatar.tsx";
 import { goToAgent } from "./openagent.ts";
-import { personaFor } from "./personas.ts";
+import { personaIn, roleIn } from "../members.ts";
 import { roomAsk, takeRoomAsk } from "./roomrequest.ts";
 import { chipWord } from "./roomchip.ts";
 import { roleLabel, roleLine } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 import { missionsOf, reportRows, workGroups, type WorkRow } from "./workview.ts";
 
-function cardOf(w: WorkerBlock): Card {
-  const persona = personaFor(w.worker);
+function cardOf(w: WorkerBlock, session: string): Card {
+  const persona = personaIn(session, w.worker);
   const state: Card["state"] = w.status === "blocked" ? "blocked"
     : w.waiting !== undefined && w.waiting.length > 0 ? "waiting"
     : w.status === "working" || w.status === "done" || w.status === "idle" ? w.status : "unknown";
   return {
-    paneId: w.worker, session: "", persona, role: roleLabel(w.worker), label: persona.name, state,
+    paneId: w.worker, session: "", persona, role: roleLabel(roleIn(session, w.worker)), label: persona.name, state,
     cs: { variant: "idle", line: "available", bucket: "idle" },
   };
 }
@@ -52,7 +52,7 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
   const st = useSignal(queueState);
   const a = cur?.session === session ? cur.a : undefined;
   const now = nowMs();
-  const v = pageView(a, st, now);
+  const v = pageView(a, st, now, session);
   const groups = workGroups(a, cards, now);
   const missions = missionsOf(groups);
   const [reportsOf, setReportsOf] = useState<string>(); // the session whose report list is open; another session shows its work
@@ -63,7 +63,7 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
   const list = (rows: readonly (WorkRow & { state?: string })[]) => <ul class="r-work-list">{rows.map((r) => <Row key={`${r.id}:${r.at ?? r.pane}`} r={r} card={portrait(r.worker)} session={session} now={now} />)}</ul>;
   const attention = v.blocks.some((w) => w.held || w.warnings.length > 0);
   const portrait = (worker: string): Card => cards.find((c) => c.role.trim().toLowerCase() === worker.trim().toLowerCase())
-    ?? cardOf({ worker, held: false, pane: "agent unknown", warnings: [], queued: [] }); // an agent that is gone
+    ?? cardOf({ worker, held: false, pane: "agent unknown", warnings: [], queued: [] }, session); // an agent that is gone
   return (
     <section class="r-q" data-testid="room-queue" data-session={session} aria-label="Worker queue">
       {v.message !== undefined && <p class="r-use-quiet" data-testid="room-queue-message" role="status">{v.message}</p>}
@@ -112,8 +112,8 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
       <summary>Automatic queue, by worker</summary>
       <div class="r-q-grid">
         {v.blocks.map((w) => {
-          const card = cardOf(w);
-          const role = roleLine(card.label, w.worker);
+          const card = portrait(w.worker); // the agent's real state words when it has a card
+          const role = roleLine(card.label, card.roleName ?? roleIn(session, w.worker));
           const pane = w.pane === "agent running" ? undefined : w.pane;
           return (
           <article key={w.worker} class="r-q-card" data-testid={`room-queue-worker-${w.worker}`}>
@@ -124,7 +124,7 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
             </div>
             <p class="r-q-meta">{chipWord(card)}{pane !== undefined && ` · ${pane}`}</p>
             {w.running !== undefined && <p class="r-q-running"><span class="r-q-task" dir="auto">{w.running.task}</span> <span class="r-q-age"><Ago at={w.running.at} text={w.running.text} /></span></p>}
-            {w.warnings.map((t) => <p key={t} class="r-q-warn" data-testid={t.startsWith("This worker") ? `room-queue-relaunched-${w.worker}` : `room-queue-lost-${w.worker}`}>{t}</p>)}
+            {w.warnings.map((t) => <p key={t} class="r-q-warn" data-testid={t.startsWith("Waiting:") ? `room-queue-unsent-${w.worker}` : t.startsWith("This worker") ? `room-queue-relaunched-${w.worker}` : `room-queue-lost-${w.worker}`}>{t}</p>)}
             {w.waiting !== undefined && w.waiting.length > 0 && (
               <div data-testid={`room-queue-waiting-${w.worker}`}>
                 {w.waiting.map((t) => <p key={t} class="r-q-running r-q-wait" dir="auto">{t}</p>)}

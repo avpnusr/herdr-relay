@@ -26,7 +26,7 @@ test("STATE_OF is the one table: every variant of the truth table has exactly on
   const want: Record<CardVariant, string> = { working: "working", finished: "done", waiting: "waiting", needs: "blocked", paused: "paused", idle: "idle", unknown: "unknown" };
   assert.deepEqual({ ...STATE_OF }, want);
   for (const [st, v] of [["working", "working"], ["done", "finished"], ["blocked", "needs"], ["idle", "idle"], ["unknown", "unknown"]] as const) {
-    const c = one(pane("backend", st as AgentStatus));
+    const c = one(pane("backend", st as AgentStatus, { since: NOW }));
     assert.equal(c.cs.variant, v, st);
     assert.equal(c.state, STATE_OF[c.cs.variant], st);
   }

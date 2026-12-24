@@ -25,7 +25,7 @@ test("RosterCard: the foot is the working status and one 'last seen' line; the s
   assert.match(src, /working && <span class="r-act-st">\{status\}<\/span>/, "only a working agent's status line (it carries the time); the chip says the other states");
   assert.match(src, /const label = line\.label;/, "[lc85] a card that needs you says why, also without a title (was blanked, lc76 p1)");
   assert.doesNotMatch(src, /style=/);
-  assert.match(src, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.role\)\}, \$\{status\}\. Open details\.`\}/, "the card's accessible name: name, role label, status");
+  assert.match(src, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.roleName \?\? card\.role\)\}, \$\{status\}\. Open details\.`\}/, "the card's accessible name: name, role label, status");
 });
 
 test("Roster feeds the cards from the store (subscribed, so a new frame redraws); nothing is fetched there", () => {

@@ -1,0 +1,40 @@
+
+ warmup
+
+
+ ok
+
+ Reloaded keybindings, extensions, skills, prompts, themes, and context files
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────── ↑ 19 more ──────────────────────────────────────────────────────
+draft line 20
+draft line 21
+draft line 22
+draft line 23
+draft line 24
+draft line 25
+draft line 26
+draft line 27
+draft line 28
+draft line 29
+draft line 30
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.sEfQwk/proj • shop.backend
+↑100 ↓1 0.1%/128k (auto)                                                                                       m1 • low

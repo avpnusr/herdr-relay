@@ -1,0 +1,40 @@
+
+ warmup
+
+
+ ok
+
+ Reloaded keybindings, extensions, skills, prompts, themes, and context files
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/mo
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+→ model          <provider/model> — Select model (opens selector UI)
+  scoped-models  Enable/disable models for Ctrl+P cycling
+  import         Import a JSONL session, preserving its ID and working directory
+  intercom-pool  [t] Show or switch this session's intercom pool (usage: /intercom-pool, /intercom-pool <name>, or /i
+/tmp/l94.sEfQwk/proj • shop.backend
+↑100 ↓1 0.1%/128k (auto)                                                                                       m1 • low

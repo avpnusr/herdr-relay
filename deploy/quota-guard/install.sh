@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the quota guard, the usage exporter, the budget guard and the model switch as pi extensions for THIS user (no sudo,
+# Installs the quota guard, the usage exporter, the budget guard, the model switch and the team member extension as pi extensions for THIS user (no sudo,
 # idempotent, never touches anything it did not create). The OWNER runs it; a test only ever runs it with
 # HOME = a temp dir.
 #   ~/.pi/agent/extensions/quota-guard/   index.ts + a COPY of the tree the guard imports (src/shared, deploy/lib,
@@ -10,6 +10,8 @@
 #                                         baked (budget-state.json next to the claude usage file)
 #   ~/.pi/agent/extensions/model-switch/  index.ts + a COPY of the model switch's tree with its socket directory
 #                                         baked (agent-links/ next to the claude usage file)
+#   ~/.pi/agent/extensions/team-member/   index.ts + a COPY of the role-text extension's tree with the teams directory
+#                                         baked (~/.local/share/herdr-webui/teams)
 # Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi
 # loads or disable the guard's input. The old usage-export.ts symlink into THIS repo is removed (the new directory
 # replaces it); any other usage-export.ts is refused. Running pis must be restarted (or /reload) to load it.
@@ -50,6 +52,7 @@ qg="$ext/quota-guard"
 ue="$ext/usage-export"
 bg="$ext/budget-guard"
 ms="$ext/model-switch"
+tm="$ext/team-member"
 oldlink="$ext/usage-export.ts"
 marker=".herdr-webui-installed"
 repo_exp="$repo/deploy/pi-extension/usage-export.ts"
@@ -77,13 +80,14 @@ radius="$(dirname "$claude")/radius-usage.json"
 budget_state="$(dirname "$claude")/budget-state.json"
 links="$(dirname "$claude")/agent-links"
 settings="$(dirname "$cfg")/settings.json"
-for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings" "$budget_state" "$links"; do check_path "a path" "$p"; done
+teams="$home/.local/share/herdr-webui/teams"
+for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings" "$budget_state" "$links" "$teams"; do check_path "a path" "$p"; done
 
-sources=(src/shared/quotaguard.ts src/shared/usage.ts src/shared/budgets.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts deploy/budget-guard/budget-guard.ts src/shared/modellink.ts deploy/model-switch/model-switch.ts)
+sources=(src/shared/quotaguard.ts src/shared/usage.ts src/shared/budgets.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts deploy/budget-guard/budget-guard.ts src/shared/modellink.ts deploy/model-switch/model-switch.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/queue.ts src/shared/queueassign.ts deploy/team-member/member.ts deploy/team-member/paths.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced
-for d in "$qg" "$ue" "$bg" "$ms"; do
+for d in "$qg" "$ue" "$bg" "$ms" "$tm"; do
   if [ -e "$d" ] || [ -L "$d" ]; then
     { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/$marker" ] && [ ! -L "$d/$marker" ]; } || die "$d exists and was not installed by this script (no $marker file): not replacing it"
   fi
@@ -108,7 +112,7 @@ trap 'if [ "$keep_stage" = 0 ]; then rm -rf "$stage"; fi' EXIT
 [ "$(stat -c %d "$stage")" = "$(stat -c %d "$ext/.")" ] || die "$ext and the staging area $stage are on different filesystems: refusing (a move between them is not atomic). Make extensions/ a plain directory of the same filesystem as ~/.pi/agent, or move it there"
 
 # ---- swap state and rollback (defined BEFORE the signal trap that uses them): old dirs are MOVED ASIDE into the stage, never deleted first
-old_q="$stage/old-q"; old_u="$stage/old-u"; old_b="$stage/old-b"; old_m="$stage/old-m"; new_q=0; new_u=0; new_b=0; new_m=0
+old_q="$stage/old-q"; old_u="$stage/old-u"; old_b="$stage/old-b"; old_m="$stage/old-m"; old_t="$stage/old-t"; new_q=0; new_u=0; new_b=0; new_m=0; new_t=0
 rollback() {
   local ok=1
   if [ -d "$old_q" ]; then
@@ -127,6 +131,10 @@ rollback() {
     rm -rf "$ms"
     mv "$old_m" "$ms" || { ok=0; echo "quota-guard install: could not restore $ms from $old_m" >&2; }
   elif [ "$new_m" = 1 ]; then rm -rf "$ms"; fi
+  if [ -d "$old_t" ]; then
+    rm -rf "$tm"
+    mv "$old_t" "$tm" || { ok=0; echo "quota-guard install: could not restore $tm from $old_t" >&2; }
+  elif [ "$new_t" = 1 ]; then rm -rf "$tm"; fi
   if [ "$ok" = 1 ]; then keep_stage=0; fi # a failed restore keeps the stage (and the old dirs in it) for the owner
 }
 abort() { rollback; die "$1 failed: the previous installation was put back"; }
@@ -180,8 +188,18 @@ bake "$m/index.ts" "// herdr-webui model switch (installed by deploy/quota-guard
 export { default } from \"./deploy/model-switch/model-switch.ts\";
 "
 printf 'herdr-webui model switch (installed by deploy/quota-guard/install.sh)\n' > "$m/$marker"
-find "$q" "$u" "$b" "$m" -type d -exec chmod 755 {} +
-find "$q" "$u" "$b" "$m" -type f -exec chmod 644 {} +
+# ---- the team member extension
+t="$stage/t"
+for f in deploy/lib/readbounded.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/queue.ts src/shared/queueassign.ts src/shared/modellink.ts deploy/team-member/member.ts; do copy "$f" "$t"; done
+bake "$t/deploy/team-member/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute team records directory this installation reads
+export const PATHS = { teams: \"$teams\" } as const;
+"
+bake "$t/index.ts" "// herdr-webui team member extension (installed by deploy/quota-guard/install.sh)
+export { default } from \"./deploy/team-member/member.ts\";
+"
+printf 'herdr-webui team member extension (installed by deploy/quota-guard/install.sh)\n' > "$t/$marker"
+find "$q" "$u" "$b" "$m" "$t" -type d -exec chmod 755 {} +
+find "$q" "$u" "$b" "$m" "$t" -type f -exec chmod 644 {} +
 
 # ---- the staged entries must load, and register the events that matter, before anything is swapped
 load_check() { # entry, expected event
@@ -198,6 +216,7 @@ load_check "$q/index.ts" turn_start || die "nothing was changed"
 load_check "$u/index.ts" after_provider_response || die "nothing was changed"
 load_check "$b/index.ts" turn_start || die "nothing was changed"
 load_check "$m/index.ts" session_start || die "nothing was changed"
+load_check "$t/index.ts" session_start || die "nothing was changed"
 
 # ---- swap in: the new ones renamed in; any failure or interrupt puts the old ones back
 keep_stage=1 # from the first mv to the last step the old dirs live in the stage: never delete it before the swap is complete
@@ -205,15 +224,18 @@ if [ -d "$qg" ]; then mv "$qg" "$old_q" || abort "moving the old guard aside"; f
 if [ -d "$ue" ]; then mv "$ue" "$old_u" || abort "moving the old exporter aside"; fi
 if [ -d "$bg" ]; then mv "$bg" "$old_b" || abort "moving the old budget guard aside"; fi
 if [ -d "$ms" ]; then mv "$ms" "$old_m" || abort "moving the old model switch aside"; fi
+if [ -d "$tm" ]; then mv "$tm" "$old_t" || abort "moving the old team member extension aside"; fi
 mv "$q" "$qg" || abort "installing the guard"; new_q=1
 mv "$u" "$ue" || abort "installing the exporter"; new_u=1
 mv "$b" "$bg" || abort "installing the budget guard"; new_b=1
 mv "$m" "$ms" || abort "installing the model switch"; new_m=1
+mv "$t" "$tm" || abort "installing the team member extension"; new_t=1
 # the entries must load from their FINAL place too (under the real parent package.json), or everything is put back
 load_check "$qg/index.ts" turn_start || abort "loading the installed guard"
 load_check "$ue/index.ts" after_provider_response || abort "loading the installed exporter"
 load_check "$bg/index.ts" turn_start || abort "loading the installed budget guard"
 load_check "$ms/index.ts" session_start || abort "loading the installed model switch"
+load_check "$tm/index.ts" session_start || abort "loading the installed team member extension"
 # the old symlink goes LAST, and only if it still is the symlink to this repo's exporter right now
 removed_link=0
 if [ -L "$oldlink" ]; then
@@ -228,6 +250,7 @@ echo "installed the guard    : $qg"
 echo "installed the exporter : $ue$([ "$removed_link" = 1 ] && echo " (replaced the symlink $oldlink)")"
 echo "installed the budget guard : $bg"
 echo "installed the model switch : $ms"
+echo "installed the team member : $tm"
 echo "config file used       : $cfg"
 echo "exporter writes / guard reads : $claude"
 echo "guard reads (server writes)   : $ollama"
@@ -235,5 +258,6 @@ echo "guard reads (server writes)   : $radius"
 echo "guard reads (web settings)    : $settings"
 echo "budget guard reads (server writes) : $budget_state"
 echo "model switch sockets   : $links"
+echo "team records (server writes)   : $teams"
 echo "monthly limits are set on the Usage & budget page (Monthly limits)"
 echo "restart running pis (or /reload) to load it (the budget guard only works in a restarted pi; model switching needs a restart or /reload)"

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkTeamTrust, TEAM_SCRIPT, TEAM_LIB, TEAM_TEMPLATES, type TrustFs, type TrustStat } from "./teamtrust.ts";
+import { checkTeamTrust, gateTeam, TEAM_SCRIPT, TEAM_LIB, TEAM_TEMPLATES, type TrustFs, type TrustStat } from "./teamtrust.ts";
 
 const UID = 1000;
 const OTHER = 1001;
@@ -218,4 +218,12 @@ test("pathDirs ancestors are checked after realpath: a 0775 parent fails path (m
 test("persona files with home undefined fail persona (m2, closed)", async () => {
   const r = await checkTeamTrust({ ...BASE, fs: fakeFs(GOOD), personaFiles: ["/home/u/.pi/agent/agents/x.md"], home: undefined, uid: UID });
   assert.deepEqual(r, { ok: false, reason: "persona" }, "no home: nothing is trusted");
+});
+
+test("[lc94-r5fix P2-4] gateTeam refuses a symlinked teamSetupDir (configured dir passed to checkTeamTrust)", async () => {
+  const r = await gateTeam({
+    host: true, dir: "/link", pathDirs: [], uid: UID,
+    fs: fakeFs(GOOD, { "/link": "/opt/team" }),
+  });
+  assert.deepEqual(r, { ok: false, reason: "dir" });
 });

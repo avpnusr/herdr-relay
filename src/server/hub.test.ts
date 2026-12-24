@@ -1169,6 +1169,19 @@ test("hub.prompt on a good pane sends exactly {target, text} once; gate refusals
   assert.equal(readPromptLog().length, 1, "the refusals sent nothing");
 });
 
+test("[lc94-r10fix N2] hub.prompt paused callback is checked after the screen read and before typing", async () => {
+  resetPromptLog();
+  await startServer({ snapshot: promptSnap(), promptLog: promptLogPath() });
+  const { hub, inst, gen } = await readyHub();
+  let checks = 0;
+  await assert.rejects(hub.prompt("webui-test-1", "w1:p1", inst, gen("w1:p1"), MARKER, { paused: () => { checks++; return true; } }), /busy$/);
+  assert.equal(checks, 1, "paused callback consulted once");
+  assert.deepEqual(readPromptLog(), [], "nothing typed");
+  await hub.prompt("webui-test-1", "w1:p1", inst, gen("w1:p1"), MARKER, { paused: () => false });
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "not paused -> sent");
+  hub.close();
+});
+
 test("hub.prompt maps herdr's error codes exactly (D5) and the text never appears in any Error or console line", async () => {
   const cap: string[] = [];
   const orig = { log: console.log, error: console.error, warn: console.warn, info: console.info };
@@ -1211,7 +1224,7 @@ test("hub.prompt: the socket file vanishing before the write is failed (never un
   await startServer({ snapshot: promptSnap(), promptLog: promptLogPath() });
   const { hub, inst, gen } = await readyHub();
   rmSync(sockPath());
-  await assert.rejects(hub.prompt("webui-test-1", "w1:p1", inst, gen("w1:p1"), MARKER), /failed$/);
+  await assert.rejects(hub.prompt("webui-test-1", "w1:p1", inst, gen("w1:p1"), MARKER), /(failed|not_found)$/); // not_found: the hub saw the session go during the screen read
   assert.equal(readPromptLog().length, 0, "herdr never saw the request");
 });
 
@@ -1287,6 +1300,174 @@ test("hub.screen: exactly 262144 chars pass; 262145 chars and a non-string answe
   const weird = await readyScreenHub({ snapshot: snap(), paneReadVisible: 123 });
   await assert.rejects(weird.hub.screen("webui-test-1", "w1:p1", weird.inst), /failed$/);
   weird.hub.close();
+});
+
+// --- [lc94-b29a] draft screen gate in hub.prompt ------------------------------------------------
+
+const EDGE = "──────────";
+const EMPTY_EDITOR_SCREEN = `${EDGE}\n\n${EDGE}`;
+const DRAFT_EDITOR_SCREEN = `${EDGE}\n${MARKER}\n${EDGE}`;
+const promptScreenHub = async (state: Record<string, unknown>) => {
+  resetPromptLog();
+  writeFileSync(screenLogPath(), "");
+  await startServer({ snapshot: promptSnap(), promptLog: promptLogPath(), readLog: screenLogPath(), ...state });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  return { hub, inst: hub.instanceOf("webui-test-1")!, gen: (pane: string) => hub.tree("webui-test-1")!.panes[pane].gen! };
+};
+
+test("hub.prompt: a draft screen rejects draft, sends no agent.prompt, and the error holds no screen text", async () => {
+  const { hub, inst, gen } = await promptScreenHub({ paneReadVisible: DRAFT_EDITOR_SCREEN });
+  const err = await hub.prompt("webui-test-1", "w1:p1", inst, gen("w1:p1"), MARKER).then(() => undefined, (e: unknown) => e);
+  assert.ok(err instanceof Error);
+  assert.equal((err as Error).message, "draft");
+  assert.ok(!(err as Error).message.includes(MARKER), "no screen text in the error");
+  assert.deepEqual(readPromptLog(), [], "no agent.prompt");
+});
+
+test("hub.prompt: an empty editor sends; a none screen sends; none + dialog hint or a draft refuses", async () => {
+  const empty = await promptScreenHub({ paneReadVisible: EMPTY_EDITOR_SCREEN });
+  await empty.hub.prompt("webui-test-1", "w1:p1", empty.inst, empty.gen("w1:p1"), MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "empty -> sent");
+  empty.hub.close();
+  const none = await promptScreenHub({ paneReadVisible: "conversation line\n" });
+  await none.hub.prompt("webui-test-1", "w1:p1", none.inst, none.gen("w1:p1"), MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "none -> sent");
+  none.hub.close();
+  const dialog = await promptScreenHub({ paneReadVisible: "conversation line\nEsc to cancel\n" });
+  await assert.rejects(dialog.hub.prompt("webui-test-1", "w1:p1", dialog.inst, dialog.gen("w1:p1"), MARKER), /draft$/);
+  assert.deepEqual(readPromptLog(), [], "none + dialog -> refused");
+  dialog.hub.close();
+  const winner = await promptScreenHub({ paneReadVisible: `${EMPTY_EDITOR_SCREEN}\nEsc to cancel\n` });
+  await winner.hub.prompt("webui-test-1", "w1:p1", winner.inst, winner.gen("w1:p1"), MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "empty wins over the dialog hint");
+  winner.hub.close();
+});
+
+test("hub.prompt: a screen read error or a scrolled pane falls back to sending", async () => {
+  const bad = await promptScreenHub({ paneReadVisible: 123 });
+  await bad.hub.prompt("webui-test-1", "w1:p1", bad.inst, bad.gen("w1:p1"), MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "read error -> sent");
+  bad.hub.close();
+  resetPromptLog();
+  writeFileSync(screenLogPath(), "");
+  const scrolledSnap = snap({
+    panes: [P("w1:p1", { agent_status: "idle", terminal_id: "termA", scroll: { offset_from_bottom: 3, max_offset_from_bottom: 5, viewport_rows: 24 } })],
+    agents: [agentEntryOf("w1:p1", "idle", "termA")],
+  });
+  await startServer({ snapshot: scrolledSnap, promptLog: promptLogPath(), paneReadVisible: DRAFT_EDITOR_SCREEN, readLog: screenLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await hub.prompt("webui-test-1", "w1:p1", hub.instanceOf("webui-test-1")!, hub.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "scrolled -> sent");
+  assert.deepEqual(readScreenLog(), [], "scrolled pane was never read");
+  hub.close();
+});
+
+test("hub.prompt: a claude pane never calls pane.read (guard is pi only)", async () => {
+  resetPromptLog();
+  const claudeSnap = snap({
+    panes: [P("w1:p1", { agent_status: "idle", terminal_id: "termA" })],
+    agents: [{ ...agentEntryOf("w1:p1", "idle", "termA"), agent: "claude" }],
+  });
+  writeFileSync(screenLogPath(), "");
+  await startServer({ snapshot: claudeSnap, promptLog: promptLogPath(), paneReadVisible: DRAFT_EDITOR_SCREEN, readLog: screenLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await hub.prompt("webui-test-1", "w1:p1", hub.instanceOf("webui-test-1")!, hub.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "claude sends without reading");
+  assert.deepEqual(readScreenLog(), [], "no pane.read for claude");
+  hub.close();
+});
+
+test("hub.prompt: a screen read timeout falls back to sending", { timeout: 10_000 }, async () => {
+  resetPromptLog();
+  await startServer({ snapshot: promptSnap(), promptLog: promptLogPath(), hangMethod: "pane.read" });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await hub.prompt("webui-test-1", "w1:p1", hub.instanceOf("webui-test-1")!, hub.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER);
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "timeout -> sent");
+  hub.close();
+});
+
+test("hub.prompt: a pane that changed during the screen read answers not_found and types nothing", { timeout: 10_000 }, async () => {
+  resetPromptLog();
+  const s0 = promptSnap();
+  await startServer({ snapshot: s0, liveSnapshot: true, eventEveryMs: 20, hangMethod: "pane.read", reqLog: reqLogPath(), promptLog: promptLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  const p = hub.prompt("webui-test-1", "w1:p1", hub.instanceOf("webui-test-1")!, hub.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER);
+  await until(() => readReqLog().some((m) => m.method === "pane.read"), 3000, "pane.read in flight");
+  const s1 = snap({ panes: [P("w1:p2", { agent_status: "idle", terminal_id: "termB" })], agents: [agentEntryOf("w1:p2", "done", "termB")] });
+  writeStateMerged({ snapshot: s1 });
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"] === undefined, 3000, "pane gone");
+  await assert.rejects(p, /not_found$/);
+  assert.deepEqual(readPromptLog(), [], "nothing typed");
+  hub.close();
+});
+
+// --- [lc94-r5fix P2-1] machine sends require positive "empty" -----------------------------------
+
+test("hub.prompt requireEmpty: empty sends; none, dialog, draft and read errors reject draft and send nothing", async () => {
+  const empty = await promptScreenHub({ paneReadVisible: EMPTY_EDITOR_SCREEN });
+  await empty.hub.prompt("webui-test-1", "w1:p1", empty.inst, empty.gen("w1:p1"), MARKER, { requireEmpty: true });
+  assert.deepEqual(readPromptLog(), [{ target: "w1:p1", text: MARKER }], "empty -> sent");
+  empty.hub.close();
+  for (const [label, screen] of [
+    ["none", "conversation line\n"],
+    ["dialog", "conversation line\nEsc to cancel\n"],
+    ["draft", DRAFT_EDITOR_SCREEN],
+  ] as const) {
+    resetPromptLog();
+    const fx = await promptScreenHub({ paneReadVisible: screen });
+    await assert.rejects(fx.hub.prompt("webui-test-1", "w1:p1", fx.inst, fx.gen("w1:p1"), MARKER, { requireEmpty: true }), /draft$/, label);
+    assert.deepEqual(readPromptLog(), [], `${label}: nothing sent`);
+    fx.hub.close();
+  }
+  resetPromptLog();
+  const bad = await promptScreenHub({ paneReadVisible: 123 });
+  await assert.rejects(bad.hub.prompt("webui-test-1", "w1:p1", bad.inst, bad.gen("w1:p1"), MARKER, { requireEmpty: true }), /draft$/);
+  assert.deepEqual(readPromptLog(), [], "read error -> refused");
+  bad.hub.close();
+});
+
+test("hub.prompt requireEmpty: a scrolled pane or a read timeout rejects draft instead of sending", { timeout: 10_000 }, async () => {
+  resetPromptLog();
+  writeFileSync(screenLogPath(), "");
+  const scrolledSnap = snap({
+    panes: [P("w1:p1", { agent_status: "idle", terminal_id: "termA", scroll: { offset_from_bottom: 3, max_offset_from_bottom: 5, viewport_rows: 24 } })],
+    agents: [agentEntryOf("w1:p1", "idle", "termA")],
+  });
+  await startServer({ snapshot: scrolledSnap, promptLog: promptLogPath(), paneReadVisible: EMPTY_EDITOR_SCREEN, readLog: screenLogPath() });
+  const scrolled = newHub([listed("webui-test-1", true)]);
+  await until(() => scrolled.instanceOf("webui-test-1") !== undefined && scrolled.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await assert.rejects(scrolled.prompt("webui-test-1", "w1:p1", scrolled.instanceOf("webui-test-1")!, scrolled.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER, { requireEmpty: true }), /draft$/);
+  assert.deepEqual(readPromptLog(), [], "scrolled -> refused");
+  scrolled.close();
+
+  resetPromptLog();
+  await startServer({ snapshot: promptSnap(), promptLog: promptLogPath(), hangMethod: "pane.read" });
+  const timed = newHub([listed("webui-test-1", true)]);
+  await until(() => timed.instanceOf("webui-test-1") !== undefined && timed.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await assert.rejects(timed.prompt("webui-test-1", "w1:p1", timed.instanceOf("webui-test-1")!, timed.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER, { requireEmpty: true }), /draft$/);
+  assert.deepEqual(readPromptLog(), [], "timeout -> refused");
+  timed.close();
+});
+
+test("hub.prompt requireEmpty: a non-pi pane has no known empty editor and rejects draft without reading", async () => {
+  resetPromptLog();
+  const claudeSnap = snap({
+    panes: [P("w1:p1", { agent_status: "idle", terminal_id: "termA" })],
+    agents: [{ ...agentEntryOf("w1:p1", "idle", "termA"), agent: "claude" }],
+  });
+  writeFileSync(screenLogPath(), "");
+  await startServer({ snapshot: claudeSnap, promptLog: promptLogPath(), paneReadVisible: EMPTY_EDITOR_SCREEN, readLog: screenLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.instanceOf("webui-test-1") !== undefined && hub.tree("webui-test-1") !== undefined, 3000, "verified tree");
+  await assert.rejects(hub.prompt("webui-test-1", "w1:p1", hub.instanceOf("webui-test-1")!, hub.tree("webui-test-1")!.panes["w1:p1"].gen!, MARKER, { requireEmpty: true }), /draft$/);
+  assert.deepEqual(readPromptLog(), [], "claude -> refused");
+  assert.deepEqual(readScreenLog(), [], "no pane.read for a non-pi machine send");
+  hub.close();
 });
 
 // --- tab rename (tab rename spec, R2) -------------------------------------------------------------

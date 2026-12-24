@@ -50,6 +50,8 @@ import { createViewRegistry, type ViewRegistry } from "./views.ts";
 import type { TeamService } from "./team.ts";
 import type { ModelProbeReply } from "./modelprobe.ts";
 import type { ModelLinkService } from "./modellink.ts";
+import type { MemberOps } from "./memberops.ts";
+import type { TemplatesService } from "./templateservice.ts";
 import { createBudget } from "./notify.ts";
 import type { PushSender, SendOptions, SendOutcome, PushTarget } from "./pushsender.ts";
 import type { Lifecycle, SessionProgress } from "./lifecycle.ts";
@@ -102,7 +104,7 @@ export interface FakeHub {
   /** reply-box T4: every promptGate/prompt call, args included (the text too, so tests can assert what arrived) */
   calls: { gate: Array<[string, string, string, string]>; prompt: Array<{ name: string; pane: string; instance: string; gen: string; text: string }> };
   promptGateResult?: PromptGate; // default { ok: true }
-  promptOutcome?: "ok" | "bad_request" | "not_found" | "blocked" | "limit" | "failed" | "unconfirmed"; // default "ok"
+  promptOutcome?: "ok" | "bad_request" | "not_found" | "blocked" | "limit" | "failed" | "unconfirmed" | "draft"; // default "ok"
   promptHold?: Promise<void>; // when set, hub.prompt waits for this before settling
   /** tab rename R2: every tabGate/renameTab call, the normalised label included */
   tabCalls: { gate: Array<[string, string, string, string, string | undefined]>; rename: Array<{ name: string; tab: string; instance: string; label: string; from: string | undefined }> };
@@ -156,7 +158,8 @@ export function fakeHub(): FakeHub {
         f.calls.gate.push([name, pane, instance, gen]);
         return f.promptGateResult ?? { ok: true };
       },
-      prompt: async (name: string, pane: string, instance: string, gen: string, text: string) => {
+      prompt: async (name: string, pane: string, instance: string, gen: string, text: string, opts?: { requireEmpty?: boolean; paused?: () => boolean }) => {
+        if (opts?.paused?.() === true) throw new Error("busy"); // [lc94-r10fix N2] after the screen read, before typing
         f.calls.prompt.push({ name, pane, instance, gen, text });
         if (f.promptHold) await f.promptHold;
         const oc = f.promptOutcome ?? "ok";
@@ -309,6 +312,11 @@ export function fakeLifecycle(now?: () => number): FakeLifecycle {
     waitIdle: async () => true,
     closing: () => {},
     cancelTeams: async () => { cancelCalls.push(1); },
+    withMutex: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+      if (newInFlight || stopInFlight) throw new Error("busy");
+      f.calls.push(["withMutex", name]);
+      return await fn();
+    },
   };
   return f;
 }
@@ -320,7 +328,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
+export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -413,6 +421,8 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
     ...(over.queue !== undefined ? { queue: over.queue } : {}), // [lc59] the queue.get pass-through
     ...(over.hideSessions !== undefined ? { hideSessions: over.hideSessions } : {}),
     ...(over.inputLog !== undefined ? { inputLog: over.inputLog } : {}), // [lc58 N1] the input log pass-through
+    ...(over.members !== undefined ? { members: over.members } : {}), // [lc94-p5a] the membership pass-through
+    ...(over.templates !== undefined ? { templates: over.templates } : {}), // [lc94-p7w] the templates pass-through
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
@@ -427,7 +437,7 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
   return {
     dir, authDir, token, staticDir, hubF, streamsF, lifecycleF, clock, auditLines, settings, usage,
     server: server as Server & { closeWebSockets(): void }, port,
-    pushF, views, push, ideas, backgrounds, activity, record, uploads, modelLink,
+    pushF, views, push, ideas, backgrounds, activity, record, uploads, modelLink, members: over.members, templates: over.templates,
     uploadsInFlight: () => server.uploadsInFlight(),
   };
 }

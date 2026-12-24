@@ -9,7 +9,7 @@ const av = (over: Partial<AssignmentView> = {}): AssignmentView => ({
   task: "t1", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Title",
   dependsOn: [], at: NOW - 5000, state: "open", recordedFor: false, ...over,
 });
-const inp = (over: Partial<CardStateInput> = {}): CardStateInput => ({ status: "idle", now: NOW, role: "backend", assigns: [], ...over });
+const inp = (over: Partial<CardStateInput> = {}): CardStateInput => ({ status: "idle", now: NOW, role: "backend", assigns: [], since: NOW, doneWindowMs: 600_000, ...over }); // done: just now
 const valid = (s: ReturnType<typeof cardState>): void => {
   assert.ok(["working", "finished", "waiting", "idle", "needs", "paused", "unknown"].includes(s.variant), JSON.stringify(s));
   assert.ok(["current", "last", "next", "waiting", "needs", "available", "unavailable"].includes(s.line), JSON.stringify(s));
@@ -53,7 +53,7 @@ test("lookback edge: exactly 24 h counts, 1 ms over does not; done status ignore
   const exact = av({ state: "done", at: NOW - 1000, doneAt: NOW - DONE_LOOKBACK_MS });
   const over = av({ state: "done", at: NOW - 1000, doneAt: NOW - DONE_LOOKBACK_MS - 1 });
   assert.equal(cardState(inp({ assigns: [exact] })).line, "last");
-  assert.deepEqual(cardState(inp({ assigns: [over] })), { variant: "idle", line: "available", bucket: "idle" });
+  assert.deepEqual(cardState(inp({ assigns: [over] })), { variant: "idle", line: "available", bucket: "idle", completed: { title: "Title", at: over.doneAt! } }); // lc94: 7 days for that line only
   assert.equal(cardState(inp({ status: "done", assigns: [over] })).line, "last");
 });
 

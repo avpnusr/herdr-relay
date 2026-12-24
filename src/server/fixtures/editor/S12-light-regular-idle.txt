@@ -1,0 +1,16 @@
+$ pi --model fake/m1 --name shop.backend
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ theme warmup
+
+
+ ok
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.2icOU7/proj • shop.backend
+↑100 ↓1 0.1%/128k (auto)                                                                                        m1 • low

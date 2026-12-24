@@ -1,0 +1,36 @@
+/* [lc94-p11a] "Add team member" (MemberDialog.tsx) inside the shared dialog shell: the dialog is the one scroller, the actions stay at its foot; full screen on a phone. */
+.r-md.dialog { padding-bottom: 0; }
+.r-md:focus { outline: none; } /* focused only so that Escape and Tab stay inside */
+.r-md-fields { display: flex; flex-direction: column; gap: var(--space-2); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.r-md-fields input[type="text"], .r-md-fields textarea { width: 100%; min-width: 0; }
+.r-md-who { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-4); }
+.r-md-face { flex: none; width: 7rem; height: 7rem; border-radius: var(--radius-card); background: var(--surface-2); }
+.r-md-ids { display: flex; flex: 1 1 12rem; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.r-md-suggest { align-self: flex-start; }
+.r-md .r-md-text { min-height: 6lh; resize: vertical; padding: var(--space-2) var(--space-3); font-size: max(1rem, 1em); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.r-md .r-md-text[data-big] { min-height: 55dvh; }
+.r-md [aria-invalid="true"] { border-color: var(--danger-bg); }
+.r-md-problem { margin: 0; color: var(--danger); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.r-md-under { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.r-md-foot { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) 0 calc(var(--space-4) + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); }
+.r-md-foot.dialog-actions { flex-direction: row; flex-wrap: wrap; }
+.r-md-foot .dialog-actions { flex-wrap: wrap; align-items: center; }
+@media (max-width: 699px) {
+  .r-md.dialog { height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+}
+
+/* [lc94-p12] Remove a member, and Team history. */
+.r-rm-who, .r-th-list li { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.r-rm-who img, .r-th-list img { flex: none; border-radius: var(--radius-sm); background: var(--surface-2); }
+.r-rm-who > span, .r-th-who { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.r-rm-facts { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; }
+.r-rm-facts > div { display: grid; grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr); gap: var(--space-3); }
+.r-rm-facts dt { color: var(--muted); }
+.r-rm-facts dd { margin: 0; overflow-wrap: anywhere; }
+.r-rm-note { margin: 0; font-weight: 600; }
+.r-rm-move { display: flex; flex-direction: column; gap: var(--space-1); }
+.r-rm .r-md-foot, .r-th .r-md-foot { margin-top: auto; }
+.r-th.dialog { height: min(90dvh, 44rem); overflow: hidden; }
+.r-th .r-body { padding-inline: 0; }
+.r-th-list { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+@media (max-width: 699px) { .r-th.dialog { height: 100dvh; } }

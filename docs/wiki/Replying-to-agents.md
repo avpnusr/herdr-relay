@@ -61,6 +61,7 @@ The [Team room](Team-room.md) has its own way to reply. It does not use the Repl
 - **No Take control needed.** A reply does not take the control lease. It works from the read-only view and also while another browser or the herdr screen holds the pane. The page stays read-only.
 - **Who accepts a reply**: `idle` and `done` agents accept one. A **working pi agent** also accepts the message: pi queues it as its own steering message and reads it after its current step. A working agent of any other kind is refused (it could take the text as an answer to a prompt or dialog). A `blocked` agent is refused (it waits for an approval in the terminal). A plain shell has nobody to reply to. The dialog says why and **Send** stays disabled.
 - **herdr's own gate.** herdr accepts a prompt only when the agent is the foreground program of the pane. A program in front of the agent (vim, less, a password prompt), an agent that already exited and a plain shell are refused, and nothing is typed.
+- **Unsent text or an open dialog.** For a pi agent, the server reads the visible terminal screen just before typing. If the input box already holds unsent text, or a dialog box or menu is open, nothing is typed and nothing reaches the pane. The Reply dialog, quick replies, pictures, Team room messages and answer buttons all use this check. The box shows "The terminal has unsent text or an open dialog. Not sent. Finish it in the terminal first."; your text stays in the box. Finish or clear the terminal input (with Take control if needed) and send again. Other agent kinds keep the status rule above.
 
 **The agent's last message**
 
@@ -80,6 +81,7 @@ The [Team room](Team-room.md) has its own way to reply. It does not use the Repl
 - 6 replies per minute per login, at least 1.5 seconds between two of them, 30 per minute over the whole server, and one at a time per browser connection.
 - **"Not confirmed"** means the request was written but no answer came back: the reply may have been delivered. It is never sent again by itself. The button reads **Send again**. Check the pane before you do.
 - Quick-reply chips are disabled while the agent takes no prompt (blocked, or a working non-pi agent), while a prompt is in flight and while an earlier reply is unconfirmed.
+- **Screen check limits.** The screen is read just before typing; keys typed in the terminal in the same half second can still merge with the reply. An overlay without an `esc` hint can read as an empty editor, so a reply can still land in it. A complete dialog box quoted in an answer can look like an open dialog and refuse the reply until it scrolls away. If pi's screen cannot be read, a typed reply is sent as before; a queued brief waits (see [Worker queue](Worker-queue.md)).
 
 **The shortcut `r` in detail**
 

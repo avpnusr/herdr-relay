@@ -117,7 +117,7 @@ test("1 waiting: the banner carries the request; the question is on the page exa
     assert.equal(byId(brief, "room-hero-message-lead")!.props.class, "r-btn", "Message stays, without the primary style");
     assert.equal(byId(hero, "room-hero-pager"), undefined);
     assert.equal(byId(hero, "room-hero-all"), undefined);
-    assert.equal(textOf(byId(tile(lead), "tile-status")!), "Needs you");
+    assert.equal(textOf(byId(tile(lead), "tile-status")!), "Waiting for input");
   }
   lastMessages.set(new Map());
 });
@@ -204,7 +204,7 @@ test("Working now holds working agents only; needs and waiting are tiles; nobody
   assert.deepEqual(computeLayout([lead, blocked, waits, work1], "all").ids, ["n:p5", "r:p1", "r:p2", "r:p4"]);
   assert.deepEqual(computeLayout([lead, blocked, waits], "all").ids.filter((i) => i.startsWith("n:")), [], "no room-now");
   assert.match(readFileSync(new URL("Roster.tsx", import.meta.url), "utf8"), /\{working\.length > 0 && \(\s*<section class="r-now" data-testid="room-now"/);
-  for (const [c, word] of [[blocked, "Needs you"], [waits, "Waiting"]] as const) {
+  for (const [c, word] of [[blocked, "Waiting for input"], [waits, "Waiting"]] as const) {
     const v = tile(c);
     assert.equal(textOf(byId(v, "tile-status")!), word);
     assert.equal(byId(v, "card-task"), undefined, "no request text on a tile");

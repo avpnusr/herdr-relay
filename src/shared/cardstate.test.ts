@@ -12,7 +12,7 @@ const av = (over: Partial<AssignmentView> = {}): AssignmentView => ({
 });
 const openA = av();
 const doneA = av({ state: "done", doneAt: NOW - 1000, kind: "review", doneSummary: "Done it", report: "r.md", verdict: "approved" });
-const inp = (over: Partial<CardStateInput> = {}): CardStateInput => ({ status: "idle", now: NOW, role: "backend", assigns: [], ...over });
+const inp = (over: Partial<CardStateInput> = {}): CardStateInput => ({ status: "idle", now: NOW, role: "backend", assigns: [], since: NOW, doneWindowMs: 600_000, ...over }); // done: just now
 const tv = (a: AssignmentView, more = 0, extra: Partial<CardTask> = {}): CardTask => ({
   task: a.task, title: a.title, assignedBy: a.from, recordedFor: a.recordedFor, since: a.at, kind: a.kind, more,
   ...(a.summary !== undefined ? { summary: a.summary } : {}),
@@ -36,8 +36,8 @@ const rows: Array<{ name: string; input: CardStateInput; want: CardState }> = [
   { name: "done + open -> finished current", input: inp({ status: "done", assigns: [openA] }), want: { variant: "finished", line: "current", bucket: "finished", task: tv(openA) } },
   { name: "done + done only -> finished last", input: inp({ status: "done", assigns: [doneA] }), want: { variant: "finished", line: "last", bucket: "finished", task: tv(doneA) } },
   { name: "idle + no assign -> idle available", input: inp({ status: "idle" }), want: { variant: "idle", line: "available", bucket: "idle" } },
-  { name: "idle + open -> idle next", input: inp({ status: "idle", assigns: [openA] }), want: { variant: "idle", line: "next", bucket: "idle", task: tv(openA) } },
-  { name: "idle + done only fresh -> idle last", input: inp({ status: "idle", assigns: [doneA] }), want: { variant: "idle", line: "last", bucket: "idle", task: tv(doneA) } },
+  { name: "idle + open -> idle next", input: inp({ status: "idle", assigns: [openA] }), want: { variant: "idle", line: "next", bucket: "idle", task: tv(openA), assigned: true } },
+  { name: "idle + done only fresh -> idle last", input: inp({ status: "idle", assigns: [doneA] }), want: { variant: "idle", line: "last", bucket: "idle", task: tv(doneA), completed: { title: doneA.title, at: doneA.doneAt! } } },
   { name: "unknown + no assign -> unknown available", input: inp({ status: "unknown" }), want: { variant: "unknown", line: "available", bucket: "idle" } },
   { name: "unknown + open -> unknown next", input: inp({ status: "unknown", assigns: [openA] }), want: { variant: "unknown", line: "next", bucket: "idle", task: tv(openA) } },
   { name: "unknown + done only fresh -> unknown last", input: inp({ status: "unknown", assigns: [doneA] }), want: { variant: "unknown", line: "last", bucket: "idle", task: tv(doneA) } },

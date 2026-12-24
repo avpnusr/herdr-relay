@@ -21,7 +21,13 @@ import {
   validTeamResult,
   validTeamModels,
   teamRequestProblem,
+  TEAM_MEMBERS_MAX,
+  TEAM_EXTRAS_MAX,
+  TEAM_EXTRA_STEP_MS,
+  validTeamExtras,
+  teamCeiling,
 } from "./team.ts";
+import { MEMBER_CODES } from "./membersview.ts";
 
 const role = (key: string, o: Partial<{ model: string; lane: string; available: boolean }> = {}) => ({
   key, model: o.model ?? "ollama-cloud/glm-5.3", lane: o.lane ?? "builds", available: o.available ?? true,
@@ -89,6 +95,16 @@ test("validCatalogRoles: at most 16 before elements, exact keys, patterns, clean
   assert.equal(validCatalogRoles([5]), undefined, "a non-object entry");
   assert.equal(validCatalogRoles("x"), undefined, "a non-array");
   assert.equal(validCatalogRoles([{ ...role("x"), model: "" }]), undefined, "an empty model");
+});
+
+test("[lc94 B3] validCatalogRoles accepts optional access read/write, refuses anything else", () => {
+  assert.deepEqual(validCatalogRoles([{ ...role("backend"), access: "write" }]), [{ ...role("backend"), access: "write" }]);
+  assert.deepEqual(validCatalogRoles([{ ...role("reviewer"), access: "read" }]), [{ ...role("reviewer"), access: "read" }]);
+  assert.equal(validCatalogRoles([{ ...role("backend"), access: "admin" }]), undefined, "access outside the enum");
+  assert.equal(validCatalogRoles([{ ...role("backend"), access: 5 }]), undefined, "non-string access");
+  assert.equal(validCatalogRoles([{ ...role("backend"), access: null }]), undefined, "null access");
+  assert.equal(validCatalogRoles([{ ...role("backend"), access: undefined }]), undefined, "undefined access is an extra key");
+  assert.equal(validCatalogRoles([{ ...role("x"), persona: "x" }]), undefined, "an extra field");
 });
 
 test("validTeamResult: started 0..16, at most 16 unique role keys, reason in the enum, no extras", () => {
@@ -176,4 +192,37 @@ test("validTeamModels: shape only, key = lead or in roles, value matches TEAM_MO
   assert.equal(validTeamModels(proto, ["__proto__"]), undefined, "__proto__ is not lead and not a role key");
   assert.equal(validTeamModels({ constructor: "x" }, ["backend"]), undefined, "constructor sits in the prototype");
   assert.deepEqual(validTeamModels(JSON.parse('{"backend":"ollama-cloud/glm-5.3"}'), ["backend"]), { backend: "ollama-cloud/glm-5.3" }, "a plain JSON object still passes");
+});
+
+
+// --- [lc94-p13] extras in a team request / result ---------------------------------------------
+test("[lc94-p13] extras: validTeamExtras, teamCeiling and TeamResult.extras validation", () => {
+  assert.equal(TEAM_EXTRAS_MAX, 24);
+  assert.equal(TEAM_MEMBERS_MAX, 24);
+  assert.equal(TEAM_EXTRA_STEP_MS, 90_000);
+  assert.deepEqual(validTeamExtras(["backend-developer", "my-template"]), ["backend-developer", "my-template"]);
+  assert.equal(validTeamExtras([]), undefined);
+  assert.equal(validTeamExtras(["backend-developer", "backend-developer"]), undefined);
+  assert.equal(validTeamExtras(["Bad Id"]), undefined);
+  assert.equal(validTeamExtras(["lead"]), undefined);
+  assert.equal(validTeamExtras(["x".repeat(41)]), undefined);
+  assert.equal(validTeamExtras("backend-developer"), undefined);
+  assert.equal(validTeamExtras(Array.from({ length: 25 }, (_, i) => `t${i}`)), undefined);
+  assert.equal(validTeamExtras(Array.from({ length: 24 }, (_, i) => `t${i}`))?.length, 24);
+  assert.equal(teamCeiling(0), TEAM_CEILING);
+  assert.equal(teamCeiling(1), TEAM_CEILING + 90_000);
+  assert.equal(teamCeiling(4), TEAM_CEILING + 360_000);
+  // result extras: strict entries and closed codes
+  const good = { started: 1, failed: [], extras: [{ id: "backend-developer", ok: true, key: "backend2", confirmed: true }, { id: "my-template", ok: false, code: "model" }] };
+  assert.deepEqual(validTeamResult(good), good);
+  assert.deepEqual(validTeamResult({ started: 0, failed: [], extras: [{ id: "my-template", ok: false, key: "my2", code: "failed" }] }), { started: 0, failed: [], extras: [{ id: "my-template", ok: false, key: "my2", code: "failed" }] });
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: false }] }), undefined, "failed extra needs code");
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: true, code: "failed" }] }), undefined, "ok extra cannot carry code");
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: true, key: "lead" }] }), undefined, "lead is not a member key");
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: false, code: "nope" }] }), undefined, "code outside MemberCode");
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: false, code: "failed", junk: 1 }] }), undefined);
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [{ id: "x", ok: false, code: "failed" }, { id: "x", ok: true }] }), undefined, "duplicate extra ids");
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: "x" }), undefined);
+  assert.equal(validTeamResult({ started: 0, failed: [], extras: [] }), undefined, "empty extras is refused");
+  assert.deepEqual([...MEMBER_CODES], ["off", "container", "no_lead", "many_leads", "busy", "rate", "cap", "full", "model", "name", "text", "changed", "working", "open_work", "lead", "gone", "start_failed", "not_confirmed", "pane_busy", "pane_text", "failed"]);
 });

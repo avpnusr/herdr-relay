@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ BOXDIAGRAM please
+
+
+ How it fits:
+
+ ```
+   ┌──────────┐     ┌──────────┐
+   │ web      │ --> │ server   │
+   └──────────┘     └──────────┘
+ ```
+
+ Done.
+
+
+ BOXTABLE please
+
+
+ ┌────────────────┐
+ │ step           │
+ ├────────────────┤
+ │ build the shop │
+ └────────────────┘
+
+ Done.
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.bzz6we/proj • shop.backend
+↑200 ↓2 0.1%/128k (auto)                                                                                       m1 • low

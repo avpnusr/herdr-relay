@@ -12,6 +12,7 @@ export { ROLE_RE };
 export const TIME_MAX = 8_640_000_000_000_000;
 export const QUEUE_WORKERS = ["backend", "frontend", "tests", "debugger"] as const;
 export const QUEUE_READ_ONLY_ROLES = ["architect", "planner", "explorer", "reviewer", "secrev"] as const;
+export const QUEUE_WORKERS_MAX = 24; // [lc94] queueable workers of one session (= MEMBERS_MAX)
 export const QUEUE_PER_WORKER = 20;
 export const QUEUE_PER_SESSION = 200;
 export const QUEUE_LINE_MAX = 4096;

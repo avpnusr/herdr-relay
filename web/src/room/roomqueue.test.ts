@@ -77,7 +77,7 @@ test("CSS: room-prefixed card, one column on a phone, a warning callout, no !imp
 test("source [lc76 3c]: the roster portrait, friendly role names, waiting and recently finished items are rendered", () => {
   assert.match(queue, /import \{ Avatar \} from "\.\/Avatar\.tsx"/);
   assert.match(queue, /<Avatar card=\{/);
-  assert.match(queue, /roleLabel\(w\.worker\)/);
+  assert.match(queue, /roleLabel\(roleIn\(session, w\.worker\)\)/);
   assert.match(queue, /w\.waiting/);
   assert.match(queue, /w\.recent/);
   assert.match(queue, /w\.recent\.map/);
@@ -87,8 +87,8 @@ test("source [lc76 3c]: the roster portrait, friendly role names, waiting and re
 test("source [lc76 p2]: the head shows the persona and role; the meta is one status word (pane text only when the pane is not ok)", () => {
   assert.match(queue, /import \{ chipWord \} from "\.\/roomchip\.ts"/);
   assert.match(queue, /import \{ roleLabel, roleLine \} from "\.\/rolelabel\.ts"/);
-  assert.match(queue, /const card = cardOf\(w\);/);
-  assert.match(queue, /const role = roleLine\(card\.label, w\.worker\);/);
+  assert.match(queue, /const card = portrait\(w\.worker\);/, "the agent's own card first: its status words [lc94]");
+  assert.match(queue, /const role = roleLine\(card\.label, card\.roleName \?\? roleIn\(session, w\.worker\)\);/);
   assert.match(queue, /const pane = w\.pane === "agent running" \? undefined : w\.pane;/);
   assert.match(queue, /<h3>\{card\.label\}\{role !== undefined && <> <span class="r-card-role">\{role\}<\/span><\/>\}<\/h3>/);
   assert.match(queue, /<p class="r-q-meta">\{chipWord\(card\)\}\{pane !== undefined && ` · \$\{pane\}`\}<\/p>/);

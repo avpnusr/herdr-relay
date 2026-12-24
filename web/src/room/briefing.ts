@@ -8,12 +8,13 @@ import { ageLabel } from "../lastmessage.ts";
 import { mdPlain } from "../md.ts";
 import { iso } from "./away.ts";
 import { countText, progressOf, progressView } from "./progressview.ts";
+import { nameIn } from "../members.ts";
 import { roleLabel } from "./rolelabel.ts";
 
 /** The lead the briefing messages and quotes: the TRUSTED card (the room page finds it by the feed's lead pane, from state.json) when there is one; only without it the card that calls itself "lead" (the name is the agent's own claim). */
 export const briefLead = <T extends { role: string }>(cards: readonly T[], trusted: T | undefined): T | undefined => trusted ?? cards.find((c) => c.role === "lead");
 export type BriefTone = "attn" | "wait" | "done" | "work" | "calm";
-export interface BriefCard { role: string; label: string; cs: CardState; paneId?: string; /** herdr's status word */ status?: string }
+export interface BriefCard { role: string; label: string; cs: CardState; paneId?: string; session?: string; /** herdr's status word */ status?: string }
 /** `pane`: the agent this action opens; without it the action is a link. */
 export interface BriefAction { key: "message" | "blocker" | "progress" | "results" | "ideas"; label: string; pane?: string }
 export interface Briefing {
@@ -55,13 +56,13 @@ function workingText(w: readonly BriefCard[]): string | undefined {
   return a !== undefined && b !== undefined ? `${names} on “${iso(a)}” and “${iso(b)}”` : names;
 }
 
-export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blocked agents: the one "needs you" number */ heroCount: number; assignments: readonly AssignmentView[]; quote?: { text: string; at?: number }; now: number; leadName?: string; /** this session's queue was read: only then "nothing needs your input" may be said */ asksKnown?: boolean; /** the banner is shown */ banner?: boolean; /** it holds an item of the lead's pane: the lead's last message is there */ heroLead?: boolean }): Briefing {
+export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blocked agents: the one "needs you" number */ heroCount: number; assignments: readonly AssignmentView[]; quote?: { text: string; at?: number }; now: number; leadName?: string; /** the lead is found by this pane, never by name (names can be chosen) */ leadPane?: string; /** this session's queue was read: only then "nothing needs your input" may be said */ asksKnown?: boolean; /** the banner is shown */ banner?: boolean; /** it holds an item of the lead's pane: the lead's last message is there */ heroLead?: boolean }): Briefing {
   const byRole = new Map<string, string>();
   for (const c of i.cards) if (!byRole.has(norm(c.role))) byRole.set(norm(c.role), c.label);
-  const nameOf = (role: string): string => byRole.get(norm(role)) ?? roleLabel(role);
+  const nameOf = (role: string): string => byRole.get(norm(role)) ?? nameIn(i.cards[0]?.session, role) ?? roleLabel(role);
   const inBucket = (b: CardState["bucket"]): BriefCard[] => i.cards.filter((c) => c.cs.bucket === b);
   const lead = i.leadName !== undefined && i.leadName !== "" ? i.leadName : undefined;
-  const leadCard = i.cards.find((c) => c.label === lead);
+  const leadCard = i.leadPane !== undefined ? i.cards.find((c) => c.paneId === i.leadPane) : i.cards.find((c) => c.role === "lead"); // briefLead's own fallback
 
   const blockers: Array<{ s: Sentence; c: BriefCard }> = [];
   if (i.heroCount === 0) for (const c of inBucket("needs").filter((c) => c.cs.variant === "needs")) blockers.push({ s: S(`${c.label} needs your approval`), c }); // with decisions the banner shows them; an asking lead shares the bucket, not the approval
@@ -130,7 +131,7 @@ export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blo
   // up to three lines: reported progress, what waits on whom, the newest result, what comes next
   const more: Sentence[] = [];
   if (prog !== undefined) more.push(S(`${[`${prog.c.label}: “\u2068${prog.p.label}\u2069”`, countText(prog.p)].filter((s) => s !== undefined).join(", ")} · ${prog.p.reported}${prog.p.by === "lead" ? ` (reported by ${lead ?? "the lead"})` : ""}`));
-  else if (first !== undefined && head.t === ownText) { const t = workingText(w.filter((c) => c.label !== lead)); if (t !== undefined) more.push(S(t)); }
+  else if (first !== undefined && head.t === ownText) { const t = workingText(w.filter((c) => c !== leadCard)); if (t !== undefined) more.push(S(t)); }
   more.push(...[...blockers.map((b) => b.s), ...waits].filter((s) => s !== head));
   if (newest !== undefined && head !== result) more.push(verdictLine(newest));
   if (next !== undefined) more.push(next.s);

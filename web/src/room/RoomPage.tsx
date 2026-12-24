@@ -34,6 +34,7 @@ import { cardLines, cardMsgLabels, leadNameOf } from "./cardlines.ts";
 import { cardTask } from "./taskview.ts";
 import type { DrawerTab } from "./DrawerHeader.tsx";
 import { cardsFor } from "./roomcards.ts";
+import { members } from "../members.ts";
 import { onOpenAgent, takePendingAgent } from "./openagent.ts";
 import { roomAsk } from "./roomrequest.ts";
 import { currentMissions } from "./workview.ts";
@@ -81,7 +82,8 @@ export function RoomPage({ session, view, onNewSession, dialogOpen = false }: { 
   const guard = useSignal(quotaGuard);
   const last = useSignal(lastMessages); // the lead's last message (the briefing holds it): a lead that waits for an answer is a hero item and `input` [fx9]
   const hidden = hiddenFor(useSignal(hiddenAsks), session); // the asks the owner already answered here (a confirmed send), until the server drops them [lc67 p5]
-  const cards = useMemo(() => cardsFor(tree, qa, session, now, { timeline, usage: u, guard, last, hidden, ...(feed !== undefined ? { feed } : {}) }), [tree, qa, session, now, timeline, u, guard, last, feed, hidden]); // the ONE set of cards: the roster, the hero, the toast, the chat and the drawer all read it
+  const team = useSignal(members); // names and faces [lc94]
+  const cards = useMemo(() => cardsFor(tree, qa, session, now, { timeline, usage: u, guard, last, hidden, ...(feed !== undefined ? { feed } : {}) }), [tree, qa, session, now, timeline, u, guard, last, feed, hidden, team]); // the ONE set of cards: the roster, the hero, the toast, the chat and the drawer all read it
   const snap = useSignal(timelineSnapshot);
   const leadPane = feed?.session === session ? feed.leadPane : undefined;
   const handoffs = useHandoffs({ session, now, cards, ...(qa !== undefined ? { qa } : {}), ...(snap !== undefined ? { snap } : {}), ...(feed !== undefined ? { feed } : {}), ...(leadPane !== undefined ? { leadPane } : {}) }); // the ONE handoff model: the live panel (in the roster) and the drawer read it
@@ -144,7 +146,8 @@ export function RoomPage({ session, view, onNewSession, dialogOpen = false }: { 
       if (view !== undefined) return; // on the other views the request waits for the view change (the sidebar navigates from them)
       const r = takePendingAgent();
       if (r !== undefined && r.session === session) {
-        if (r.key === undefined) reopen(r.pane); // a pane that is not in the tree is closed again by the vanished-pane effect
+        if (r.compose === true) setOpen(r.pane, true, `team-row-menu-${r.pane}`, "conversation"); // "Send message" [lc94-p10b]
+        else if (r.key === undefined) reopen(r.pane); // a pane that is not in the tree is closed again by the vanished-pane effect
         else { // a bookmark [lc89]: the conversation with that row at the top; a drawer already open is mounted again, so it goes there too
           // shortcut: a row older than the loaded page shows the latest messages and says so; load-until-found if that bites
           Object.assign(drawerPlace(session, r.pane).reading, { stuck: false, anchor: { key: r.key, offset: 0, scrollTop: 0 }, mark: r.key });

@@ -1,7 +1,7 @@
 // [lc41] T5: the ONE source-of-truth table for what each installer copies (decision 7).
 // sources.contract.test.ts pins each table against the REAL scripts: quota/ideas against
 // the bash `sources=(...)` arrays, team against what scripts/deploy-team-setup.sh
-// installs (its git ls-files pathspec: herdr-team-full.sh herdr-team-small.sh lib templates).
+// installs (its git ls-files pathspec: herdr-team-full.sh herdr-team-small.sh lib templates specialists.json personas).
 // The bakedFor() values ride into the fingerprints (decision 7): a changed node path,
 // config path or data dir makes the piece stale even when the files are identical.
 import { dirname } from "node:path";
@@ -12,17 +12,33 @@ export interface Sources {
   quota: readonly string[];
   /** the `sources=(...)` array of deploy/ideas/install.sh (includes SKILL.md) */
   ideas: readonly string[];
-  /** what scripts/deploy-team-setup.sh installs (herdr-team-*.sh + lib/ + templates/) */
+  /** what scripts/deploy-team-setup.sh installs (herdr-team-*.sh + lib/ + templates/ + specialists.json + personas/) */
   team: readonly string[];
 }
 
 /** The exact pathspec of deploy-team-setup.sh's `git ls-files -- ...`: the two scripts,
- *  every file under lib/ and every file under templates/ (deploy-team-setup.sh installs
- *  exactly those; tests/ and docs/ are NOT installed). */
+ *  every file under lib/, every file under templates/, specialists.json and every file
+ *  under personas/ (deploy-team-setup.sh installs exactly those; tests/ and docs/ are NOT installed). */
 const teamSetupFiles = (): readonly string[] => [
   "herdr-team-full.sh",
   "herdr-team-small.sh",
   "lib/herdr-team-lib.sh",
+  "specialists.json",
+  "personas/architect.md",
+  "personas/backend-developer.md",
+  "personas/code-reviewer.md",
+  "personas/debugger.md",
+  "personas/devops-engineer.md",
+  "personas/documentation-writer.md",
+  "personas/explorer.md",
+  "personas/frontend-developer.md",
+  "personas/fullstack-developer.md",
+  "personas/planner.md",
+  "personas/researcher.md",
+  "personas/security-reviewer.md",
+  "personas/senior-developer.md",
+  "personas/test-engineer.md",
+  "personas/ui-ux-designer.md",
   "templates/coord/board.md",
   "templates/coord/project.md",
   "templates/lead.md",
@@ -40,6 +56,13 @@ export const SOURCES: Sources = {
     "deploy/budget-guard/budget-guard.ts",
     "src/shared/modellink.ts",
     "deploy/model-switch/model-switch.ts",
+    "src/shared/members.ts",
+    "src/shared/team.ts",
+    "src/shared/teampresets.ts",
+    "src/shared/queue.ts",
+    "src/shared/queueassign.ts",
+    "deploy/team-member/member.ts",
+    "deploy/team-member/paths.ts",
   ],
   ideas: [
     "src/shared/ideas.ts",
@@ -53,6 +76,10 @@ export const SOURCES: Sources = {
     "deploy/queue/SKILL.md",
     "src/shared/queue.ts",
     "src/server/queuefile.ts",
+    "src/shared/members.ts",
+    "src/shared/team.ts",
+    "src/shared/teampresets.ts",
+    "src/shared/modellink.ts",
   ],
   team: teamSetupFiles(),
 };
@@ -73,6 +100,7 @@ export function bakedFor(feature: "quota" | "ideas" | "team", ctx: Pick<Ctx, "ho
       ollama: `${dir}/ollama-usage.json`,
       radius: `${dir}/radius-usage.json`,
       settings: `${ctx.configDir}/settings.json`,
+      teams: `${ctx.home}/.local/share/herdr-webui/teams`, // [lc94] the role extension's baked records dir
       node: ctx.bins.node ?? process.execPath,
     };
   }

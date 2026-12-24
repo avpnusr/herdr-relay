@@ -30,6 +30,32 @@ if [ -z "$fd" ]; then # plan mode
 fi
 case "$*" in
   "pane get "*) [ -f "$(pf "$3")" ] || err pane_not_found; printf '{"id":"cli:pane:get","result":{"pane":%s,"type":"pane_info"}}\n' "$(cat "$(pf "$3")")" ;;
+  "pane process-info --pane "*)
+    pane=""; prev=""; for a in "$@"; do [ "$prev" = --pane ] && pane="$a"; prev="$a"; done
+    [ -f "$(pf "$pane")" ] || err pane_not_found
+    [ -z "${FAKE_FAIL_PROC:-}" ] || err internal
+    [ -z "${FAKE_BAD_PROC:-}" ] || { echo '{"result":{}}'; exit 0; }
+    if [ -n "${FAKE_BUSY_AFTER_FAIL:-}" ] && [ -f "$fd/busy_after_fail" ]; then
+      busy=1
+    elif [ -n "${FAKE_BUSY_FROM:-}" ]; then
+      f="$fd/proccalls_${pane//:/_}"
+      n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+      [ "$n" -lt "${FAKE_BUSY_FROM}" ] && busy=0 || busy=1
+    elif [ "${FAKE_BUSY_PANE:-}" = "$pane" ]; then
+      busy=1
+      if [ -n "${FAKE_PROC_BUSY_N:-}" ]; then
+        f="$fd/procbusy_${pane//:/_}"
+        n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+        [ "$n" -le "${FAKE_PROC_BUSY_N}" ] || busy=0
+      fi
+    else
+      busy=0
+    fi
+    if [ "$busy" = 1 ]; then
+      printf '{"id":"cli:pane:process_info","result":{"process_info":{"foreground_processes":[{"pid":2222,"name":"sleep","cmdline":"sleep 30","argv":["sleep","30"]}],"pane_id":"%s","shell_pid":1111},"type":"pane_process_info"}}\n' "$pane"
+    else
+      printf '{"id":"cli:pane:process_info","result":{"process_info":{"foreground_processes":[{"pid":1111,"name":"bash","cmdline":"/bin/bash","argv":["/bin/bash"]}],"pane_id":"%s","shell_pid":1111},"type":"pane_process_info"}}\n' "$pane"
+    fi ;;
   "agent get "*) [ -f "$fd/agent/$3" ] || err agent_not_found; printf '{"id":"cli:agent:get","result":{"agent":%s,"type":"agent_info"}}\n' "$(cat "$fd/agent/$3")" ;;
   "agent list") printf '{"id":"cli:agent:list","result":{"agents":%s,"type":"agent_list"}}\n' "$(cat "$fd"/agent/* 2>/dev/null | jq -s '.')" ;;
   "tab create "*)
@@ -43,7 +69,7 @@ case "$*" in
     printf '{"id":"cli:pane:split","result":{"pane":%s,"type":"pane_info"}}\n' "$(cat "$(pf "$p")")" ;;
   "agent start "*)
     name="$3"; pane=""; prev=""; for a in "$@"; do [ "$prev" = --pane ] && pane="$a"; prev="$a"; done
-    [ "$name" = "${FAKE_FAIL_AGENT-}" ] && err timeout
+    [ "$name" = "${FAKE_FAIL_AGENT-}" ] && { [ -z "${FAKE_BUSY_AFTER_FAIL:-}" ] || : > "$fd/busy_after_fail"; err timeout; }
     [ -f "$(pf "$pane")" ] || err pane_not_found
     printf '{"name":"%s","pane_id":"%s","agent_status":"idle"}\n' "$name" "$pane" > "$fd/agent/$name"
     printf '{"id":"cli:agent:start","result":{"agent":%s,"type":"agent_started"}}\n' "$(cat "$fd/agent/$name")" ;;

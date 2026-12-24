@@ -64,7 +64,7 @@ const depsOf = (fx: Fx, over: Partial<WorkerQueueDeps> = {}): WorkerQueueDeps =>
   const hub: QueueHub = {
     sessions: () => [...fx.states].map(([name, state]) => ({ name, state })),
     tree: (name: string) => (fx.trees.has(name) ? fx.trees.get(name) : healthy(fx, name)),
-    screen: async () => "",
+    screen: async () => "──────────\n\n──────────",
     prompt: async (name, p, _instance, _gen, text) => { fx.prompts.push({ name, pane: p, text }); fx.onPrompt?.(); },
   };
   return {

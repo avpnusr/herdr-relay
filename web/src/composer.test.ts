@@ -105,6 +105,7 @@ test("every error code ends in the exact status and reason; none touches lastErr
     ["limit", "failed", "Too many prompts. Wait a moment."],
     ["bad_request", "failed", "Refused: empty, too long or the agent is not waiting."],
     ["failed", "failed", "Herdr could not take it. Not sent."],
+    ["draft", "failed", "The terminal has unsent text or an open dialog. Not sent. Finish it in the terminal first."],
     ["unconfirmed", "unconfirmed", UNCONFIRMED_TEXT],
     ["forbidden", "failed", "Herdr could not take it. Not sent."],
   ];
@@ -523,7 +524,7 @@ test("chip: a late result after unconfirmed -> sent, the draft untouched; nothin
 test("chip: refusals show the existing reasons (and keep the chip source)", () => {
   const table: [ErrorCode, string][] = [
     ["limit", "Too many prompts. Wait a moment."], ["bad_request", "Refused: empty, too long or the agent is not waiting."], ["blocked", "The agent is blocked. Answer in the terminal."],
-    ["not_found", "The pane changed, not sent."], ["failed", "Herdr could not take it. Not sent."],
+    ["not_found", "The pane changed, not sent."], ["failed", "Herdr could not take it. Not sent."], ["draft", "The terminal has unsent text or an open dialog. Not sent. Finish it in the terminal first."],
   ];
   for (const [code, reason] of table) {
     resetComposer();
@@ -669,4 +670,12 @@ test("[M1] a working pi agent takes a draft and a chip (the message is queued by
   sendPrompt(S, P);
   assert.equal(prompts().length, 1);
   assert.equal(composerState.get().status, "sending");
+});
+
+test("[lc94-p16] busy (a removal is running): the text stays and the reason says so", () => {
+  type("hello");
+  sendPrompt(S, P);
+  error(REF, "busy");
+  assert.deepEqual(composerState.get(), { status: "failed", reason: "Not sent: this agent is being removed from the team. Your text is kept.", key: `${S}/${P}` });
+  assert.equal(draftOf(S, P).text, "hello");
 });

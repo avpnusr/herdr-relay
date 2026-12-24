@@ -1,0 +1,40 @@
+  ░▒░▒░▒░▒░▒░▒░▒  pi v1.11.0
+  ▒█████████▒░▒░  escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+  ░███░▒░███░▒░▒  Press ctrl+o to show full startup help and loaded resources.
+  ▒██████░▒░███░
+  ░███░▒░▒░▒███▒
+  ▒░▒░▒░▒░▒░▒░▒░  Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+ TPS — · TTFT 0.1s · 0.1s · in 100 · out 1 · done 8:16 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ widget above: 3 jobs
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ widget below: 3 jobs
+ ── widget with its own rule ──
+ body
+░▒▓ 🤖 m1 🧠 low 📁 /tmp/l94.708K9l/proj 🌿 no-git 🪟 ctx 0.1%/128k 🕒 20:16

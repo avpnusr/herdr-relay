@@ -69,7 +69,7 @@ function setup() {
       tree: (name: string) => (name === "s1" ? tree : undefined),
       screen: async (name, p, instance) => {
         screens.push({ name, pane: p, instance });
-        return "idle prompt\n";
+        return "──────────\n\n──────────";
       },
       prompt: async (name, p, _instance, _gen, text) => {
         assert.equal(name, "s1");
@@ -124,7 +124,7 @@ test("integration: a free worker's notice is sent once and audited with exactly 
   await freeFlow(fx, q, "a");
   assert.equal(fx.leadPrompts().length, 1, "exactly one prompt to the lead pane");
   assert.equal(fx.leadPrompts()[0]!.text, "[queue] backend: free, queue empty. Run herdr-queue list.", "the exact noticeText");
-  assert.deepEqual(fx.screens, [{ name: "s1", pane: "w1:p1", instance: "I1" }], "one screen read of the lead pane");
+  assert.deepEqual(fx.screens.map((s) => s.pane), ["w1:p5", "w1:p1"], "one worker screen read for the delivery and one lead screen read for the notice");
   fx.addNow(11 * 60_000);
   await q.tick();
   assert.equal(fx.leadPrompts().length, 1, "no second prompt for the same episode");
@@ -177,7 +177,7 @@ test("integration: a restarted service seeds the sent episode, and a half-typed 
   fx.addNow(20 * 60_000);
   await q2.tick();
   assert.equal(fx.leadPrompts().length, 1, "the restarted service does not resend the seeded episode");
-  assert.equal(fx.screens.length, 1, "the seeded ticks never reach the screen gate");
+  assert.equal(fx.screens.filter((s) => s.pane === "w1:p1").length, 1, "the seeded ticks never reach the lead screen gate");
   // a NEW episode, but the owner typed into the lead pane after its idle period began
   const add = fx.run(["add", "backend", ".herdr-team/briefs/b.md"], "w1:p1");
   assert.equal(add.status, 0, add.stderr);

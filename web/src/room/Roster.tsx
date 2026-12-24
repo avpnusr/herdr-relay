@@ -7,6 +7,9 @@ import { activities, activityOf } from "../activitystore.ts";
 import type { FeedState } from "../feedstore.ts";
 import { browserStore } from "../sidebarwidth.ts";
 import { useSignal } from "../useSignal.ts";
+import { leadPaneFor } from "../memberadd.ts";
+import { members } from "../members.ts";
+import { awayLines, teamEntries, teamRows } from "../sidebarteam.ts";
 import { CollabPanel } from "./CollabPanel.tsx";
 import type { Handoff } from "./handoffmodel.ts";
 import { RosterCard } from "./RosterCard.tsx";
@@ -37,6 +40,8 @@ export function Roster({ session, tree, cards, handoffs, loaded, leadCard, queue
   useEffect(() => { if (takeRoomAsk("models", session)) setOverview(session); }, [asked, session]); // the command menu [lc89]
   useEffect(() => { if (modelsOpen) document.getElementById("model-center")?.scrollIntoView?.({ block: "nearest" }); }, [modelsOpen]);
   const filter = effectiveFilter(picked, cards);
+  const team = useSignal(members).get(session);
+  const away = awayLines(teamEntries(teamRows(cards, now), team, tree, leadPaneFor(tree, session, team)));
   const zone = useRef<HTMLDivElement>(null);
   const hold = openId !== undefined; // a drawer is open: the grid and the live panel keep still
   const { now: working, rest, pending, applyNow } = useStableLayout({ cards, filter, scope: session, hold, zoneRef: zone });
@@ -110,6 +115,11 @@ export function Roster({ session, tree, cards, handoffs, loaded, leadCard, queue
           </section>
         )}
         {working.length + rest.length === 0 && <p class="r-none" data-testid="room-filter-empty">Nobody matches this filter.</p>}
+        {away.length > 0 && (
+          <div data-testid="room-away">
+            {away.map((l) => <p key={l.head} class="r-none">{l.head}: {l.names.map((name, i) => <span key={`${i}:${name}`}>{i > 0 && ", "}<bdi>{name}</bdi></span>)}</p>)}
+          </div>
+        )}
       </div>
       </div>
     </>

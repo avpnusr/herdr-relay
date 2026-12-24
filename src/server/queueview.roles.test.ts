@@ -128,16 +128,16 @@ test("no team dir -> no roles; container and none answers unchanged", () => {
   assert.deepEqual(empty.view("s1"), emptyAnswer("none"));
 });
 
-test("roles are capped at 16 candidates and entries are unique", () => {
+test("roles are capped at 25 candidates and entries are unique", () => {
   const roles: Record<string, RoleSpec> = {};
-  for (let i = 0; i < 17; i++) roles[`r${i}`] = { pane: `w1:p${20 + i}`, terminal: `term_${i}`, started: NOW - 1000 };
+  for (let i = 0; i < 30; i++) roles[`r${i}`] = { pane: `w1:p${20 + i}`, terminal: `term_${i}`, started: NOW - 1000 };
   const fx = mk({ roles });
-  fx.write(Array.from({ length: 17 }, (_, i) =>
+  fx.write(Array.from({ length: 30 }, (_, i) =>
     line({ t: "wait", worker: `r${i}`, on: "lead", text: "x", dir: fx.dir, by: "worker", ts: NOW - i })).join(""));
   const a = fx.view("s1");
   assert.equal(a.state, "ok");
   assert.ok(a.roles !== undefined);
-  assert.ok(a.roles!.length <= 16, `roles length ${a.roles!.length}`);
+  assert.equal(a.roles!.length, 21, "25 candidates: the four built-in workers (not in this team, so no fact) and 21 roles");
   assert.equal(new Set(a.roles!.map((r) => r.role)).size, a.roles!.length);
   assert.ok(parseQueueAnswer(JSON.parse(JSON.stringify(a))));
 });

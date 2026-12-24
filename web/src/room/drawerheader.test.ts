@@ -42,7 +42,7 @@ function render(node: unknown, out: { els: El[]; text: string } = { els: [], tex
 const card: Card = { paneId: "p1", session: "s", persona: { file: "ada", name: "Ada" } as Card["persona"], role: "frontend", state: "idle", label: "Ada", model: "claude-haiku-4-5", cs: { variant: "idle", line: "available", bucket: "idle" } };
 const calls: unknown[][] = [];
 const log = (name: string) => (...a: unknown[]) => { calls.push([name, ...a]); };
-const props = { card, session: "s", tabId: "t1", narrow: false, closeRef: { current: null }, wide: false, onWide: log("wide"), pop: undefined, onPop: log("pop"), onTab: log("tab"), onClose: log("close"), queue: undefined };
+const props = { card, now: 1_000_000_000, session: "s", tabId: "t1", narrow: false, closeRef: { current: null }, wide: false, onWide: log("wide"), pop: undefined, onPop: log("pop"), onTab: log("tab"), onClose: log("close"), queue: undefined };
 const thread = (extra: object): void => { threads.set(new Map([[threadKey("s", "p1"), { key: threadKey("s", "p1"), status: "ok", entries: [], more: false, ...extra }]])); };
 const view = (more: object = {}) => render(DrawerHeader({ ...props, ...more }));
 const byId = (v: ReturnType<typeof view>, id: string): El | undefined => v.els.find((e) => e.props["data-testid"] === id);
@@ -53,6 +53,14 @@ const queue = (model: string) => ({ state: "ok" as const, holdAll: false, skippe
 const popover = (v: ReturnType<typeof view>): El => v.els.find((e) => e.name === "Popover")!;
 const trigger = (v: ReturnType<typeof view>) => render(popover(v).props.trigger);
 const panel = (v: ReturnType<typeof view>): string => render(popover(v).props.children).text;
+
+test("the Completed line under the status: only for an available agent with a record [lc94]", () => {
+  assert.equal(byId(view(), "drawer-completed"), undefined);
+  const done = { ...card, cs: { ...card.cs, completed: { title: "Responsive layout", at: 1_000_000_000 - 7_200_000 } } };
+  const line = byId(view({ card: done }), "drawer-completed")!;
+  assert.deepEqual(render(line.props.children).els[0]!.props.done, { title: "Responsive layout", age: "2 h ago" });
+  assert.equal(byId(view({ card: { ...done, state: "working" } }), "drawer-completed"), undefined);
+});
 
 test("model button: modelFacts drives it — `used` wins with its provider's mark; without it the configured model or 'Not confirmed', never a guessed logo", () => {
   thread({ used });

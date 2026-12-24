@@ -666,3 +666,29 @@ test("[lc67] hostile: an invalid assign line is skipped/counted, the rest of the
   assert.deepEqual(a.assignments?.map((x) => x.task), ["good"]);
   assert.equal(a.assignments![0]!.state, "open");
 });
+// [lc94-b29a] waiting reason from the delivery service
+test("waitingOf: adds waiting only on workers with queued entries and round-trips through the parser", () => {
+  const fx = mk();
+  writeLog(fx, addLine("aaaaaa01", "backend", "t0", 1000, fx.dir));
+  const view = createQueueView({
+    dir: fx.qdir, hub: hubOf(fx), isContainer: (s) => fx.containers.includes(s), now: () => NOW, uid: uid(),
+    waitingOf: (session, worker) => (session === "s1" && worker === "backend" ? "draft" : undefined),
+  });
+  const a = view("s1");
+  assert.equal(a.state, "ok");
+  assert.equal(a.workers.find((w) => w.worker === "backend")!.waiting, "draft");
+  assert.deepEqual(parseQueueAnswer(JSON.parse(JSON.stringify(a))), a);
+  const plain = viewOf(fx)("s1");
+  assert.equal(Object.hasOwn(plain.workers.find((w) => w.worker === "backend")!, "waiting"), false, "no dep: no key");
+
+  const fx2 = mk();
+  writeLog(fx2, holdLine("frontend"));
+  const view2 = createQueueView({
+    dir: fx2.qdir, hub: hubOf(fx2), isContainer: (s) => fx2.containers.includes(s), now: () => NOW, uid: uid(),
+    waitingOf: () => "no_editor",
+  });
+  const b = view2("s1");
+  const frontend = b.workers.find((w) => w.worker === "frontend")!;
+  assert.equal(frontend.queuedCount, 0);
+  assert.equal(Object.hasOwn(frontend, "waiting"), false, "held worker without queued entries has no waiting");
+});

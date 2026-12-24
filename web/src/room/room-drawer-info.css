@@ -2,6 +2,7 @@
 .r-ov, .r-ag { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
 .r-ov h3 { margin: 24px 0 8px; font-size: 0.8125rem; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
 .r-ov-status { margin: 4px 0 0; }
+.r-ov-own { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line); } /* no heading of its own: without this it reads as the last lines of the section above [lc94-p24] */
 .r-ov-ask { margin: 0 0 8px; white-space: pre-wrap; unicode-bidi: isolate; }
 .r-ov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .r-ov-who { display: flex; gap: 10px; align-items: flex-start; }
@@ -34,6 +35,8 @@
 /* [lc74 T8] the header: the model button and its popover. The menu is the shared one (ui/menu.css). */
 .r-dh-id { flex: 1; }
 .r-dh-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
+.r-dh > .r-dh-done { flex: 0 0 100%; min-width: 0; color: var(--muted); font-size: 0.8125rem; }
+.r-drawer[data-short] .r-dh-done { display: none; } /* a low window: the height is the conversation's; the roster and the sidebar still say it */
 @media (max-width: 719px) { .r-dh-line { flex-wrap: nowrap; } .r-dh-line > .r-chip { flex: none; } } /* one row: the model name is what gets cut */
 @media (max-width: 719px) { .r-dh-line .ui-mark-letter { display: none; } } /* the "?" beside "Not confirmed" says nothing: its room goes to the words [lc85] */
 .r-dh-model { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-pill); background: none; color: inherit; cursor: pointer; }

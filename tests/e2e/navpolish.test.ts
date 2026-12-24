@@ -65,7 +65,7 @@ test("navpolish (B): a My team row shows one word for the state and cuts nothing
   await kit.waitFor();
   const cut = () => page.locator(".side-tm").evaluateAll((rows) => rows.flatMap((r) => [...r.querySelectorAll<HTMLElement>(".side-tm-nm b, .side-tm-role, .side-tm-st")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent)));
   const word = async () => ((await kit.locator(".side-tm-st").textContent()) ?? "").trim();
-  for (const [state, want, long] of [["working", "Working", /Working/], ["blocked", "Needs you", /Needs your approval/]] as const) {
+  for (const [state, want, long] of [["working", "Working", /Working/], ["blocked", "Waiting for input", /Waiting for input/]] as const) {
     f.fx.markWithSession(f.s, f.kit.pane, state, f.kitFile);
     await waitUntil(`the row says ${want}`, async () => (await word()) === want, 30_000);
     assert.match((await kit.getAttribute("aria-label")) ?? "", long);

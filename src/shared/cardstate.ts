@@ -5,6 +5,7 @@ import type { QueueWaitView, WorkerStatus } from "./queueview.ts";
 export const WAITING_STUCK_MS = 15 * 60_000;       // "Waiting for N min" is shown as stuck context from here
 export const STARTED_FUTURE_SLACK_MS = 60_000;    // same slack as WAIT_FUTURE_SLACK_MS (web/src/room/waitlive.ts)
 export const DONE_LOOKBACK_MS = 24 * 3_600_000;
+export const COMPLETED_MAX_MS = 7 * 24 * 3_600_000; // the "Completed <title>" line of an available worker [lc94]
 
 export interface CardStateInput {
   status: WorkerStatus;
@@ -17,6 +18,9 @@ export interface CardStateInput {
   reportedDone?: { task: string; at: number };
   startedAt?: number;
   providerPausedUntil?: number;
+  /** when the pane entered its status (herdr `done` is "finished" only for `doneWindowMs` after it); unknown after a web-server restart */
+  since?: number;
+  doneWindowMs?: number;
 }
 export type CardVariant = "working" | "finished" | "waiting" | "idle" | "needs" | "paused" | "unknown";
 export type CardLine = "current" | "last" | "next" | "waiting" | "needs" | "available" | "unavailable";
@@ -32,6 +36,12 @@ export interface CardState {
   waitingFor?: { role: string; text?: string; since: number; via: "wait" | "dependsOn" };
   paused?: { until: number; kind: "waiting" | "neutral" };
   reportedDone?: true;
+  /** idle with an open assignment: never "available" */
+  assigned?: true;
+  /** a declared wait of WAITING_STUCK_MS or more */
+  stuck?: true;
+  /** what an available worker did last, from a queue record only */
+  completed?: { title: string; at: number };
 }
 
 const STATUSES: readonly WorkerStatus[] = ["idle", "done", "working", "blocked", "unknown"];
@@ -169,12 +179,13 @@ const rulePaused = (i: CardStateInput, c: Ctx): CardState | undefined => {
   const parts = c.status === "done" ? finishedParts(i, c) : idleParts(i, c);
   return { variant: "paused", bucket: "waiting", ...parts, paused: { until: c.pausedUntil!, kind: "waiting" } };
 };
-const ruleWaiting = (_i: CardStateInput, c: Ctx): CardState | undefined => {
+const ruleWaiting = (i: CardStateInput, c: Ctx): CardState | undefined => {
   if (c.wait === undefined && c.openDepRole === undefined) return undefined;
   const waitingFor = c.wait !== undefined
     ? { role: c.wait.on, ...(c.wait.text !== undefined ? { text: c.wait.text } : {}), since: c.wait.since, via: "wait" as const }
     : { role: c.openDepRole!, since: c.current!.at, via: "dependsOn" as const };
-  return { variant: "waiting", line: "waiting", bucket: "waiting", waitingFor };
+  const stuck = waitingFor.via === "wait" && isFin(i.now) && i.now - waitingFor.since >= WAITING_STUCK_MS;
+  return { variant: "waiting", line: "waiting", bucket: "waiting", waitingFor, ...(stuck ? { stuck: true as const } : {}) };
 };
 const ruleWorking = (i: CardStateInput, c: Ctx): CardState | undefined => {
   if (c.status !== "working") return undefined;
@@ -183,14 +194,19 @@ const ruleWorking = (i: CardStateInput, c: Ctx): CardState | undefined => {
   }
   return { variant: "working", line: "unavailable", bucket: "working" };
 };
+// A `since` a little ahead of `now` is the page's clock tick, not the future (age.ts has the same slack). No `since`, no claim that it just finished.
+const justDone = (i: CardStateInput): boolean =>
+  isFin(i.now) && isFin(i.since) && i.since >= 0 && i.since <= i.now + STARTED_FUTURE_SLACK_MS && isFin(i.doneWindowMs) && i.now - i.since <= i.doneWindowMs;
 const ruleFinished = (i: CardStateInput, c: Ctx): CardState | undefined => {
-  if (c.status !== "done") return undefined;
+  if (c.status !== "done" || !justDone(i)) return undefined;
   return { variant: "finished", bucket: "finished", ...finishedParts(i, c) };
 };
 const ruleIdleUnknown = (i: CardStateInput, c: Ctx): CardState | undefined => {
-  if (c.status !== "idle" && c.status !== "unknown") return undefined;
-  const variant: CardVariant = c.status === "unknown" ? "unknown" : "idle";
-  return { variant, bucket: "idle", ...idleParts(i, c) };
+  if (c.status !== "idle" && c.status !== "unknown" && c.status !== "done") return undefined; // done: past the window (ruleFinished)
+  if (c.status === "unknown") return { variant: "unknown", bucket: "idle", ...idleParts(i, c) };
+  const done = c.lastTask?.doneAt;
+  const completed = c.current === undefined && done !== undefined && isFin(i.now) && i.now - done <= COMPLETED_MAX_MS ? { title: c.lastTask!.title, at: done } : undefined;
+  return { variant: "idle", bucket: "idle", ...idleParts(i, c), ...(c.current !== undefined ? { assigned: true as const } : {}), ...(completed !== undefined ? { completed } : {}) };
 };
 const RULES: ReadonlyArray<(i: CardStateInput, c: Ctx) => CardState | undefined> = [
   ruleBlocked, rulePaused, ruleWaiting, ruleWorking, ruleFinished, ruleIdleUnknown,

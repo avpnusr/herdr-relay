@@ -104,12 +104,14 @@ export interface MenuItemProps {
   onClick: (e: MouseEvent) => void;
   "data-testid"?: string;
   children: ComponentChildren;
+  /** Takes something away: the word is red. */
+  danger?: boolean;
 }
 
-export function MenuItem({ icon, trail, checked, expanded, href, onClick, "data-testid": testid, children }: MenuItemProps) {
+export function MenuItem({ icon, trail, checked, expanded, danger, href, onClick, "data-testid": testid, children }: MenuItemProps) {
   const radio = checked !== undefined;
   const mark = radio ? (checked ? "check" : undefined) : icon;
-  const common = { class: "ui-menu-i", role: radio ? "menuitemradio" : "menuitem", tabIndex: -1, "aria-checked": checked, "aria-expanded": expanded, "data-testid": testid, onClick } as const;
+  const common = { class: danger === true ? "ui-menu-i ui-menu-danger" : "ui-menu-i", role: radio ? "menuitemradio" : "menuitem", tabIndex: -1, "aria-checked": checked, "aria-expanded": expanded, "data-testid": testid, onClick } as const;
   const inner = [
     <span key="i" class="ui-menu-ic">{mark !== undefined && <Icon name={mark} />}</span>,
     <span key="t" class="ui-menu-tx">{children}</span>,

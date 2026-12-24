@@ -30,6 +30,8 @@ import type { ViewRegistry } from "./views.ts";
 import type { TeamService } from "./team.ts";
 import type { ModelProbeService } from "./modelprobe.ts";
 import type { ModelLinkService } from "./modellink.ts";
+import type { MemberOps } from "./memberops.ts";
+import type { TemplatesService } from "./templateservice.ts";
 import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
 import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore } from "./ideasstore.ts";
@@ -57,6 +59,10 @@ export interface ServerDeps {
   models?: Pick<ModelProbeService, "get">;
   /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
   modelLink?: ModelLinkService;
+  /** [lc94-p5a] team membership operations; absent = members.get answers manageable off. */
+  members?: MemberOps;
+  /** [lc94-p7w] template library surface; absent = templates.* answer off. */
+  templates?: TemplatesService;
   ideas: IdeasStore; // the ideas store (ideas view spec): one per server
   backgrounds: BackgroundStore; // the background picture store (terminal backgrounds spec): one per server
   uploads: UploadStore; // the reply-picture store (attach picture spec): one per server
@@ -149,6 +155,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const bgRefusedAudit = createCodeAuditLimiter(audit, now); // background refusals: one line per second per code, so a thief's probing shows up without flooding the journal
   const uploadRefusedAudit = createCodeAuditLimiter(audit, now); // upload refusals: the same shape
   const uploadLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.uploadPerSec, perMin: limits.uploadPerMin }); // the FOURTH instance: reply-picture uploads have their own budget
+  const templatesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.templatesPerSec, perMin: limits.templatesPerMin }); // [lc94-p5b A] template.save/delete per login
   let uploadsInFlight = 0; // the server-wide memory bound: at most limits.uploadInflight bodies in flight
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
   const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
@@ -484,6 +491,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         team: deps.team,
         ...(deps.models !== undefined ? { models: deps.models } : {}), // [lc90-t2] the models.list surface
         ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
+        ...(deps.members !== undefined ? { members: deps.members } : {}), // [lc94-p5a] the membership surface
+        ...(deps.templates !== undefined ? { templates: deps.templates } : {}), // [lc94-p7w] the templates surface
         ideas: deps.ideas,
         ideasLimiter,
         activity: deps.activity,
@@ -498,6 +507,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.inputLog !== undefined ? { inputLog: deps.inputLog } : {}), // [lc58 N1] the input log
         prompts,
         settingsLimiter,
+        templatesLimiter,
         tabRenames,
         stillValid: () => store.valid(id),
         send, // the ONE send path with the 32 MiB whole-connection buffer cap

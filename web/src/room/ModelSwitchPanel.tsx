@@ -19,10 +19,12 @@ export interface ModelSwitchPanelProps {
   configured?: string;
   /** What else the header's popover knows (fallback, configured, last used): a phone has no hover. */
   notes?: readonly string[];
+  /** Start at the confirmation of this model ("Switch to configured model") once the agent's list is here [lc94-p10b]. */
+  initial?: { p: string; id: string };
   onClose: () => void;
 }
 
-export function ModelSwitchPanel({ target, name, working, configured, notes = [], onClose }: ModelSwitchPanelProps) {
+export function ModelSwitchPanel({ target, name, working, configured, notes = [], initial, onClose }: ModelSwitchPanelProps) {
   const s = switchOf(useSignal(switches), target.session, target.pane, target.gen);
   const [chosen, setChosen] = useState<ModelRow | undefined>(undefined);
   const [when, setWhen] = useState<When>("settled");
@@ -33,6 +35,14 @@ export function ModelSwitchPanel({ target, name, working, configured, notes = []
   const list = info?.list;
   const nameOfModel = (p: string, id: string): string => list?.models.find((m) => m.p === p && m.id === id)?.name ?? shortModel({ provider: p, model: id });
   const busy = info?.busy === true || working;
+  const preset = useRef(initial);
+  const offered = preset.current === undefined ? undefined : list?.models.find((m) => m.p === preset.current!.p && m.id === preset.current!.id);
+  const notOffered = initial !== undefined && list !== undefined && list.models.every((m) => m.p !== initial.p || m.id !== initial.id);
+  useEffect(() => {
+    if (offered === undefined || (current !== undefined && offered.p === current.provider && offered.id === current.model)) return;
+    preset.current = undefined; // once: "Back" goes to the list
+    setChosen(offered);
+  }, [offered]);
 
   useEffect(() => { // focus follows the step; the picker focuses its own rows when it appears
     const el = root.current;
@@ -78,6 +88,7 @@ export function ModelSwitchPanel({ target, name, working, configured, notes = []
             <>
               {row("Now:", current.provider, current.model)}
               {notes.map((n) => <p class="r-dp r-dim" dir="auto" key={n}>{n}</p>)}
+              {notOffered && <p class="r-ms-warn">The configured model is not in this agent's list. Choose another one.</p>}
               {s?.pending !== undefined && <p class="r-dp r-dim" dir="auto">A change to {shortModel(s.pending.to)} is waiting. A new one replaces it.</p>}
             </>
           )}

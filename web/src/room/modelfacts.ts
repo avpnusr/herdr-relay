@@ -62,3 +62,28 @@ export function configuredModelOf(queue: QueueAnswer | undefined, role: string):
 export function switchRows(switches: readonly ThreadSwitch[], now: number): { when: string; text: string; direction: "fallback" | "back home" | "changed through Relay" | undefined }[] {
   return [...switches].reverse().map((s) => ({ when: clock(s.at, now), text: `${s.provider} · ${s.model}`, direction: s.direction === "home" ? "back home" : s.direction === "owner" ? "changed through Relay" : s.direction }));
 }
+
+export interface Mismatch {
+  running: { provider: string; model: string };
+  configured: { provider?: string; model: string };
+  /** the configured string as recorded */
+  ref: string;
+  /** only from a switch record of the running model */
+  reason?: string;
+}
+
+/** [lc94-p10b] The confirmed running model against the configured one; undefined when they agree or either is not known. */
+export function mismatchOf(used: { provider: string; model: string } | undefined, configured: string | undefined, switches: readonly ThreadSwitch[] | undefined, now: number): Mismatch | undefined {
+  if (used === undefined || configured === undefined || norm(configured) === norm(used.model) || norm(configured) === norm(`${used.provider}/${used.model}`)) return undefined;
+  const cut = configured.indexOf("/");
+  const last = (switches ?? []).filter((s) => s.provider === used.provider && s.model === used.model).sort((a, b) => a.at - b.at).at(-1);
+  const reason = last === undefined || last.direction === "home" ? undefined
+    : last.direction === "owner" ? `You switched it here at ${clock(last.at, now)}.`
+      : last.direction === "fallback" ? `Fell back after an error at ${clock(last.at, now)}.` : "Changed outside Herdr Relay.";
+  return {
+    running: { provider: used.provider, model: used.model },
+    configured: cut > 0 ? { provider: configured.slice(0, cut), model: configured.slice(cut + 1) } : { model: configured },
+    ref: configured,
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}

@@ -123,7 +123,7 @@ const bootSocketServer = async (state: Record<string, unknown>) => {
   throw new Error("socket server did not come up");
 };
 
-const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService } = {}) => {
+const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService; memberWiring?: { teamStarted(name: string): void; sessionDeleted(name: string): void }; members?: { add(input: never): Promise<unknown> }; templates?: { state(): Promise<unknown>; text(id: string): Promise<unknown> } } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     sessionPath: "/usr/bin:/bin", sessionNamePrefix: o.prefix ?? "", teamAgentCap: 30,
@@ -232,6 +232,9 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
     owns: async () => { calls.push("owns"); return fl.ownsResult; },
     cgroupV2: () => fl.cgroupV2,
     ...(o.team !== undefined ? { team: o.team } : {}),
+    ...(o.memberWiring !== undefined ? { memberWiring: o.memberWiring } : {}),
+    ...(o.members !== undefined ? { members: o.members as never } : {}),
+    ...(o.templates !== undefined ? { templates: o.templates as never } : {}),
     ...(o.realPing ? {} : {
       ping: async () => {
         calls.push("ping");
@@ -442,6 +445,18 @@ test("stop of an idle name works while a create is hung", async () => {
   await assert.rejects(f.lc.stopSession("webui-test-1", "webui-test-1", "fp-3"), /busy/);
   await drain(f, 12_000);
   await createDone;
+});
+
+test("[lc94-p5c P1-3] Stop works while a membership operation holds the mutex", async () => {
+  const f = mk();
+  f.sessions.push(cliSession("webui-test-1", true));
+  let release!: () => void;
+  const held = f.lc.withMutex("webui-test-1", async () => new Promise<void>((res) => { release = res; }));
+  await until(() => release !== undefined, "the mutex is held");
+  await f.lc.stopSession("webui-test-1", "webui-test-1", "fp-1");
+  assert.deepEqual(f.stopCalls, ["webui-test-1"], "Stop went through during the member operation");
+  release();
+  await held;
 });
 
 test("cooldown 2 s between operations", async () => {
@@ -973,4 +988,465 @@ test("[lc90-t2] lifecycle refuses a bad model, model with team, and model with c
   assert.equal(f.spawnCalls.length, 0, "nothing spawned");
   assert.equal(f.agentCalls.length, 0);
   assert.ok(f.auditLines.some((l) => l.event === "session_new_refused" && l.fields.code === "bad_request"));
+});
+
+test("[lc94-p4b] host session delete calls memberWiring.sessionDeleted", async () => {
+  const deleted: string[] = [];
+  const w = { teamStarted: () => {}, sessionDeleted: (n: string) => deleted.push(n) };
+  const f = mk({ memberWiring: w });
+  f.sessions.push(cliSession("webui-test-1", false));
+  await f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+  assert.deepEqual(deleted, ["webui-test-1"]);
+  f.clock.t += 2001;
+  const g = mk({ memberWiring: w });
+  g.sessions.push(cliSession("webui-test-2", false));
+  await g.lc.deleteSession("webui-test-2", "webui-test-2", "fp-2");
+  assert.deepEqual(deleted, ["webui-test-1", "webui-test-2"]);
+});
+
+test("[lc94-r5fixb] S-P1-2/R7: sessionCreating before spawn; teamStarting before start, teamStarted after", async () => {
+  const events: string[] = [];
+  const team = {
+    ...withModels(),
+    enabled: () => true,
+    catalog: async () => [],
+    leadModel: async () => undefined,
+    prepare: async (roles: readonly string[]) => ({ ok: true as const, roles: [...roles] }),
+    take: () => ({ token: "t" } as never),
+    refund: () => {},
+    start: async () => {
+      events.push("team.start");
+      return { result: Promise.resolve({ code: 0, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false }), abort: async () => {} };
+    },
+  } as unknown as TeamService;
+  const w = {
+    sessionCreating: (n: string) => events.push(`sessionCreating:${n}`),
+    teamStarting: (n: string) => events.push(`teamStarting:${n}`),
+    teamStarted: (n: string) => events.push(`teamStarted:${n}`),
+    sessionDeleted: () => {},
+  };
+  const f = mk({ team, memberWiring: w });
+  const cwd = tmpDir("lc-r5fixb-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd);
+  f.enterable.add(cwd);
+  f.fl.onSpawn = () => events.push("spawn");
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: ["backend"] } }, f.P, "fp-1");
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await p;
+  const idx = (e: string) => events.indexOf(e);
+  assert.ok(idx("sessionCreating:webui-test-1") >= 0);
+  assert.ok(idx("sessionCreating:webui-test-1") < idx("spawn"), "stale record moved aside before the start");
+  assert.ok(idx("teamStarting:webui-test-1") >= 0 && idx("teamStarting:webui-test-1") < idx("team.start"), "skip set before the step");
+  assert.ok(idx("teamStarted:webui-test-1") > idx("team.start"), "cleared by teamStarted");
+});
+
+test("[lc94-p5b F5] withMutex holds the mutex, counts in runningOps, refuses a second op busy and releases on error", async () => {
+  const f = mk();
+  let release!: () => void;
+  const hold = new Promise<void>((r) => { release = r; });
+  const p = f.lc.withMutex("shop", async () => { await hold; return 7; });
+  const idle = f.lc.waitIdle(5);
+  f.timers.fire(5);
+  assert.equal(await idle, false, "counted in runningOps, still busy when waitIdle times out");
+  await assert.rejects(() => f.lc.withMutex("other", async () => 1), /busy/, "second op refused at once");
+  release();
+  assert.equal(await p, 7);
+  assert.equal(await f.lc.waitIdle(100), true, "mutex released, idle again");
+  await assert.rejects(() => f.lc.withMutex("shop", async () => { throw new Error("boom"); }), /boom/);
+  assert.equal(await f.lc.withMutex("shop", async () => 9), 9, "released after a throw");
+  f.lc.closing();
+  await assert.rejects(() => f.lc.withMutex("shop", async () => 1), /busy/, "refuses after closing");
+});
+
+
+// --- [lc94-p13] extra specialists at team creation ---------------------------------------------
+const extraTemplateState = {
+  t: "templates.state" as const,
+  builtins: [
+    { id: "backend-developer", base: "backend", role: "Backend developer", name: "Ada", avatar: "ada" as const, description: "Builds the APIs", access: "write" as const, model: "anthropic/m", thinking: "high" as const },
+    { id: "frontend", base: "frontend", role: "Frontend developer", name: "Kit", avatar: "kit" as const, description: "Builds the screens", access: "read" as const, model: "anthropic/m", thinking: "medium" as const },
+  ],
+  personal: [
+    { id: "my-template", rev: 1, name: "Lou", avatar: "lime" as const, role: "Researcher", description: "Looks things up", model: "anthropic/m", thinking: "low" as const, access: "read" as const },
+  ],
+};
+const extraTemplates = (text = "Build the work.") => ({
+  templateState: extraTemplateState,
+  templates: {
+    state: async () => extraTemplateState,
+    text: async (id: string) => ["backend-developer", "frontend", "my-template"].includes(id) ? { ok: true as const, text: `${id} text` } : { ok: false as const, code: "gone" as const },
+  },
+});
+const extraTeam = (log: string[], startCode = 0) => {
+  const team = {
+    ...withModels(),
+    enabled: () => true,
+    catalog: async () => [],
+    leadModel: async () => undefined,
+    prepare: async (roles: readonly string[]) => { log.push(`prepare:${roles.join(",")}`); return { ok: true as const, roles: [...roles] }; },
+    take: () => ({ token: "t" } as never),
+    refund: () => {},
+    start: async (o: { roles: readonly string[] }) => {
+      log.push(`start:${o.roles.join(",")}`);
+      return { result: Promise.resolve({ code: startCode, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false }), abort: async () => {} };
+    },
+  } as unknown as TeamService;
+  return team;
+};
+const finishNew = async (f: ReturnType<typeof mk>) => {
+  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
+  const t = tree("webui-test-1");
+  f.hub.state.summaries = [summary("webui-test-1", "running")];
+  f.hub.state.trees["webui-test-1"] = t;
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", t);
+};
+
+test("[lc94-p13] only extras chosen: normal one-pi session, no up script, Add per extra with --init-ready first, progress + result", async () => {
+  const { templates } = extraTemplates();
+  const log: string[] = [];
+  const adds: Array<{ session: string; instance: string; op: string; form: Record<string, unknown>; internal?: boolean }> = [];
+  const members = {
+    add: async (input: { session: string; instance: string; op: string; form: Record<string, unknown>; internal?: boolean }) => {
+      adds.push(input);
+      return input.form.template === "frontend" ? { op: input.op, ok: true, key: "frontend2", confirmed: true } : { op: input.op, ok: true, key: "my2", confirmed: true };
+    },
+  };
+  const f = mk({ team: extraTeam(log), templates, members: members as never });
+  const cwd = tmpDir("lc94-p13-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["frontend", "my-template"] } }, f.P, "fp-1");
+  await finishNew(f);
+  await p;
+  assert.deepEqual(log, [], "no catalogue prepare and no up script when only extras were chosen");
+  assert.equal(f.agentCalls.length, 1);
+  assert.deepEqual(f.agentModels, [{}], "normal pi session: no lead name and no team lead model");
+  assert.equal(adds.length, 2);
+  assert.equal(adds[0]!.session, "webui-test-1");
+  assert.equal(adds[0]!.instance, "boot-1");
+  assert.match(adds[0]!.op, /^[0-9a-f]{16}$/);
+  assert.equal(adds[0]!.internal, true, "called under the lifecycle mutex without re-acquiring it");
+  assert.equal(adds[0]!.form.text, "frontend text");
+  assert.deepEqual(
+    [adds[0]!.form.name, adds[0]!.form.avatar, adds[0]!.form.role, adds[0]!.form.description, adds[0]!.form.model, adds[0]!.form.access, adds[0]!.form.thinking, adds[0]!.form.template],
+    ["Kit", "kit", "Frontend developer", "Builds the screens", "anthropic/m", "read", "medium", "frontend"],
+  );
+  assert.equal(adds[1]!.form.text, "my-template text");
+  assert.equal(adds[1]!.form.template, "my-template");
+  assert.equal(adds[1]!.form.access, "read");
+  // progress steps: extra start, ok for each, done with team result extras
+  const extraSteps = f.progress.filter((x) => x.step === "extra");
+  assert.deepEqual(extraSteps.map((x) => [x.extra?.id, x.extra?.phase]), [
+    ["frontend", "start"], ["frontend", "done"], ["my-template", "start"], ["my-template", "done"],
+  ]);
+  assert.equal(extraSteps[1]!.extra?.key, "frontend2");
+  const done = f.progress.find((x) => x.step === "done")!;
+  assert.deepEqual(done.team, { started: 0, failed: [], extras: [{ id: "frontend", ok: true, key: "frontend2", confirmed: true }, { id: "my-template", ok: true, key: "my2", confirmed: true }] });
+});
+
+test("[lc94-p13] roles plus extras: up first, then Add one after another; a failed extra does not undo the team and is reported for Try again", async () => {
+  const { templates } = extraTemplates();
+  const log: string[] = [];
+  const members = {
+    add: async (input: { op: string; form: Record<string, unknown> }) => {
+      log.push(`add:${String(input.form.template)}`);
+      return input.form.template === "my-template" ? { op: input.op, ok: false, code: "model" } : { op: input.op, ok: true, key: "backend2", confirmed: false };
+    },
+  };
+  const f = mk({ team: extraTeam(log), templates, members: members as never });
+  const cwd = tmpDir("lc94-p13-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: ["backend"], extras: ["backend-developer", "my-template"] } }, f.P, "fp-1");
+  await finishNew(f);
+  await p;
+  assert.deepEqual(log, ["prepare:backend", "start:backend", "add:backend-developer", "add:my-template"]);
+  assert.equal(f.spawnCalls.length, 1, "the team is kept after a failed extra");
+  assert.equal(f.agentCalls.length, 1);
+  assert.deepEqual(f.agentModels, [{ leadName: "webui-test-1.lead" }]);
+  const failed = f.progress.find((x) => x.step === "extra" && x.extra?.phase === "failed")!;
+  assert.deepEqual(failed.extra, { id: "my-template", phase: "failed", code: "model" });
+  const done = f.progress.find((x) => x.step === "done")!;
+  assert.deepEqual(done.team, {
+    started: 1, failed: [],
+    extras: [{ id: "backend-developer", ok: true, key: "backend2", confirmed: false }, { id: "my-template", ok: false, code: "model" }],
+  });
+  assert.equal(f.progress.some((x) => x.step === "failed"), false, "the op ends done, not failed");
+});
+
+test("[lc94-p20] B2: extraModel overrides every extra's template model; invalid extraModel is refused with model", async () => {
+  const { templates } = extraTemplates();
+  const cwd = tmpDir("lc94-p13-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  for (const team of [
+    { roles: ["backend"], extras: ["backend-developer"], extraModel: "bad model" },
+    { roles: ["backend"], extraModel: "anthropic/big" },
+    { roles: ["backend"], extras: [], extraModel: "anthropic/big" },
+  ]) {
+    const bad = mk({ team: extraTeam([]), templates });
+    bad.dirs.add(cwd); bad.enterable.add(cwd);
+    const e = await bad.lc.newSession({ name: "webui-test-1", cwd, team } as never, bad.P, "fp-1").then(() => undefined, (x: Error & { why?: string }) => x);
+    assert.deepEqual([e?.message, e?.why, bad.spawnCalls.length], ["bad_request", "model", 0], JSON.stringify(team));
+  }
+  const adds: Array<Record<string, unknown>> = [];
+  const members = {
+    add: async (input: { op: string; form: Record<string, unknown> }) => {
+      adds.push(input.form);
+      return { op: input.op, ok: true, key: input.form.template === "frontend" ? "frontend2" : "backend2", confirmed: true };
+    },
+  };
+  const f = mk({ team: extraTeam([]), templates, members: members as never });
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["backend-developer", "frontend"], extraModel: "anthropic/big" } }, f.P, "fp-1");
+  await finishNew(f);
+  await p;
+  assert.deepEqual(adds.map((x) => x.model), ["anthropic/big", "anthropic/big"]);
+});
+
+test("[lc94-p13] the start ceiling grows by 90 s per extra", async () => {
+  const { templates } = extraTemplates();
+  let hold!: () => void;
+  const members = {
+    add: async (_input: unknown) => {
+      await new Promise<void>((r) => { hold = r; });
+      return { op: "0123456789abcdef", ok: true, key: "frontend2" };
+    },
+  };
+  const f = mk({ team: extraTeam([]), templates, members: members as never });
+  const cwd = tmpDir("lc94-p13-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["frontend"] } }, f.P, "fp-1");
+  const err = p.then(() => undefined, (e: Error) => e);
+  await finishNew(f);
+  await until(() => hold !== undefined, "the extra add started");
+  f.timers.fire(330_000); // the old team ceiling alone must not abort with one extra
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(f.progress.some((x) => x.step === "failed"), false, "330 s is not the ceiling with one extra");
+  f.timers.fire(90_000); // still no timer at 90 s
+  f.timers.fire(420_000); // TEAM_CEILING (330 s) + one 90 s step
+  const e = await err;
+  assert.equal(e?.message, "timeout");
+  hold();
+});
+
+
+test("[lc94-r11fix F5] Stop during an extra aborts the Add script, waits for it, and the script deadline is capped by the op end", async () => {
+  const { templates } = extraTemplates();
+  const events: string[] = [];
+  let deadline: number | undefined;
+  let aborted = false;
+  const members = {
+    add: async (input: { op: string; signal?: AbortSignal; deadlineMs?: number }) => {
+      deadline = input.deadlineMs;
+      await new Promise<void>((resolve) => {
+        const finish = (): void => { events.push("add-done"); resolve(); };
+        if (input.signal === undefined) { setTimeout(finish, 60); return; }
+        if (input.signal.aborted) { aborted = true; events.push("abort"); finish(); return; }
+        input.signal.addEventListener("abort", () => {
+          aborted = true;
+          events.push("abort");
+          setTimeout(finish, 20);
+        }, { once: true });
+      });
+      return { op: input.op, ok: false, code: "failed" as const };
+    },
+  };
+  const f = mk({ team: extraTeam([]), templates, members: members as never });
+  const cwd = tmpDir("lc94-r11fix-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["frontend"] } }, f.P, "fp-1");
+  // ceiling started at 10 s, one extra = 420 s -> ends at 430 s; now 250 s leaves 180 s (< 240 s)
+  f.clock.t = 250_000;
+  await finishNew(f);
+  await until(() => deadline !== undefined, "the extra add started");
+  assert.equal(deadline, 143_000, "deadline caps by h.endsAt() - now() minus TEAM_POST_RUN_MS and the 20 s confirm");
+  const stopP = f.lc.stopSession("webui-test-1", "webui-test-1", "fp-stop");
+  f.sessions.push(cliSession("webui-test-1", true));
+  await stopP;
+  assert.equal(aborted, true, "Stop aborted the running Add script");
+  await p;
+  assert.deepEqual(events, ["abort", "add-done"], "Stop waited for the Add to finish before stopping the session");
+  assert.ok(f.stopCalls.includes("webui-test-1"));
+});
+
+test("[lc94-r12fix R3] Stop during an extra waits at most 5 s for the Add and then proceeds", async () => {
+  const { templates } = extraTemplates();
+  let started = false;
+  let aborted = false;
+  let releaseAdd!: () => void;
+  const members = {
+    add: async (input: { op: string; signal?: AbortSignal }) => {
+      started = true;
+      await new Promise<void>((resolve) => {
+        releaseAdd = resolve;
+        if (input.signal !== undefined) {
+          if (input.signal.aborted) aborted = true;
+          else input.signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+        }
+      });
+      return { op: input.op, ok: false, code: "failed" as const };
+    },
+  };
+  const f = mk({ team: extraTeam([]), templates, members: members as never });
+  const cwd = tmpDir("lc94-r12fix-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["frontend"] } }, f.P, "fp-1");
+  await finishNew(f);
+  await until(() => started, "the extra add started");
+  const stopP = f.lc.stopSession("webui-test-1", "webui-test-1", "fp-stop");
+  f.sessions.push(cliSession("webui-test-1", true));
+  await until(() => aborted, "the Add abort reached the script");
+  f.timers.fire(5_000);
+  const bounded = await Promise.race([
+    stopP.then(() => true),
+    new Promise<boolean>((r) => setTimeout(() => r(false), 200)),
+  ]);
+  releaseAdd();
+  await p.catch(() => {});
+  assert.equal(bounded, true, "Stop did not wait for the member-remove undo");
+  assert.equal(f.stopCalls.includes("webui-test-1"), true);
+});
+
+test("[lc94-r11fix F5] the ceiling aborts the running extra script", async () => {
+  const { templates } = extraTemplates();
+  let aborted = false;
+  let started = false;
+  const members = {
+    add: async (input: { op: string; signal?: AbortSignal }) => {
+      started = true;
+      await new Promise<void>((resolve) => {
+        const finish = (): void => resolve();
+        if (input.signal === undefined) { setTimeout(finish, 80); return; }
+        input.signal.addEventListener("abort", () => { aborted = true; finish(); }, { once: true });
+      });
+      return { op: input.op, ok: false, code: "failed" as const };
+    },
+  };
+  const f = mk({ team: extraTeam([]), templates, members: members as never });
+  const cwd = tmpDir("lc94-r11fix-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["frontend"] } }, f.P, "fp-1");
+  const err = p.then(() => undefined, (e: Error) => e);
+  await finishNew(f);
+  await until(() => started, "the extra add started");
+  f.timers.fire(330_000);
+  f.timers.fire(420_000);
+  const e = await err;
+  assert.equal(e?.message, "timeout");
+  assert.equal(aborted, true, "ceiling abort reached the script");
+});
+
+
+const holdUpTeam = (log: string[]) => {
+  let releaseResult: (() => void) | undefined;
+  const team = {
+    ...withModels(),
+    enabled: () => true,
+    catalog: async () => [],
+    leadModel: async () => undefined,
+    prepare: async (roles: readonly string[]) => { log.push(`prepare:${roles.join(",")}`); return { ok: true as const, roles: [...roles] }; },
+    take: () => ({ token: "t" } as never),
+    refund: () => {},
+    start: async (_o: { roles: readonly string[] }) => {
+      log.push("start");
+      const result = new Promise<{ code: number | null; signal: string | null; timedOut: boolean; aborted: boolean; stdout: string; truncated: boolean }>((res) => {
+        releaseResult = () => res({ code: null, signal: null, timedOut: false, aborted: true, stdout: "", truncated: false });
+      });
+      return {
+        result,
+        abort: async () => { log.push("abort"); releaseResult?.(); },
+      };
+    },
+  } as unknown as TeamService;
+  return team;
+};
+
+for (const mode of ["stop", "cancel", "close"] as const) {
+  test(`[lc94-r11fix P1] ${mode} during the up step starts no extra member`, async () => {
+    const { templates } = extraTemplates();
+    const log: string[] = [];
+    const adds: unknown[] = [];
+    const members = { add: async (input: { op: string; form: Record<string, unknown> }) => { adds.push(input); return { op: input.op, ok: true, key: "x" }; } };
+    const f = mk({ team: holdUpTeam(log), templates, members: members as never });
+    const cwd = tmpDir("lc94-r11fix-p1-");
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    realDirs.push(cwd);
+    f.dirs.add(cwd); f.enterable.add(cwd);
+    const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: ["backend"], extras: ["frontend"] } }, f.P, "fp-1");
+    await finishNew(f);
+    await until(() => log.includes("start"), "the up step started");
+    if (mode === "stop") {
+      const sp = f.lc.stopSession("webui-test-1", "webui-test-1", "fp-stop");
+      f.sessions.push(cliSession("webui-test-1", true));
+      await sp;
+    } else if (mode === "cancel") {
+      await f.lc.cancelTeams();
+    } else {
+      f.lc.closing();
+    }
+    await p;
+    assert.equal(log.includes("abort"), true, "the up step was aborted");
+    assert.equal(adds.length, 0, "no member.add ran after the abort");
+  });
+}
+
+test("[lc94-r11fix P2] the up deadline reserves the extras' 90 s steps and an extra is refused when too little time is left", async () => {
+  const { templates } = extraTemplates();
+  let endsAt: number | undefined;
+  const team = {
+    ...withModels(),
+    enabled: () => true,
+    catalog: async () => [],
+    leadModel: async () => undefined,
+    prepare: async (roles: readonly string[]) => ({ ok: true as const, roles: [...roles] }),
+    take: () => ({ token: "t" } as never),
+    refund: () => {},
+    start: async (o: { roles: readonly string[]; endsAt: number }) => {
+      endsAt = o.endsAt;
+      return { result: Promise.resolve({ code: 0, signal: null, timedOut: false, aborted: false, stdout: "", truncated: false }), abort: async () => {} };
+    },
+  } as unknown as TeamService;
+  const adds: unknown[] = [];
+  const members = { add: async (input: { op: string; form: Record<string, unknown> }) => { adds.push(input); return { op: input.op, ok: true, key: "x" }; } };
+  const f = mk({ team, templates, members: members as never });
+  const cwd = tmpDir("lc94-r11fix-p2-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: ["backend"], extras: ["frontend"] } }, f.P, "fp-1");
+  await finishNew(f);
+  await p;
+  // started at 10 s, ceiling 330 s + one 90 s extra = 430 s; up reserves the extra's 90 s
+  assert.equal(endsAt, 340_000);
+
+  const adds2: unknown[] = [];
+  const members2 = { add: async (input: { op: string; form: Record<string, unknown> }) => { adds2.push(input); return { op: input.op, ok: true, key: "x" }; } };
+  const g = mk({ team: extraTeam([]), templates, members: members2 as never });
+  const cwd2 = tmpDir("lc94-r11fix-p2-");
+  mkdirSync(cwd2, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd2);
+  g.dirs.add(cwd2); g.enterable.add(cwd2);
+  const p2 = g.lc.newSession({ name: "webui-test-1", cwd: cwd2, team: { roles: [], extras: ["frontend"] } }, g.P, "fp-1");
+  g.clock.t = 400_000; // 30 s left until the 430 s end: too little for a 90 s extra step
+  await finishNew(g);
+  await p2;
+  assert.equal(adds2.length, 0, "no Add starts with too little time left");
+  const done = g.progress.find((x) => x.step === "done")!;
+  assert.deepEqual(done.team?.extras, [{ id: "frontend", ok: false, code: "failed" }]);
 });

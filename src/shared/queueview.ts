@@ -1,6 +1,6 @@
 // lc59 Q4a: the shared queue-page view types and the PURE builder buildWorkers.
 // Browser-safe and pure: imports ONLY ./queue.ts (no fs, no process, no timers).
-import { ENTRY_ID_RE, QUEUE_WORKERS, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
+import { ENTRY_ID_RE, QUEUE_WORKERS, QUEUE_WORKERS_MAX, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
 import { ROLE_RE, isAskOptions, isSummary } from "./queueassign.ts";
 import { parseAssignments, type AssignmentView } from "./assignview.ts";
 import { TEAM_MODEL_RE } from "./team.ts";
@@ -16,11 +16,13 @@ export const ASK_MAX_AGE_MS = 24 * 3_600_000;
 
 export type PaneView = "ok" | "absent" | "duplicate" | "unknown";
 export type WorkerStatus = "idle" | "done" | "working" | "blocked" | "unknown";
+export type QueueWaiting = "draft" | "no_editor";
 
 export interface EntryView { id: string; task: string; by: QueueBy; addedAt: number; sentAt?: number; doneAt?: number; dropped?: true }
 export interface QueueWorkerView {
   worker: string; held: boolean; pane: PaneView; status?: WorkerStatus; running?: EntryView;
   relaunched: boolean; queued: EntryView[]; queuedCount: number; doneCount: number; done: EntryView[];
+  waiting?: QueueWaiting;
 }
 export type QueueAnswerState = "ok" | "none" | "too_large" | "unknown" | "container";
 export interface RoleFact { role: string; started?: number; workedAt?: number; model?: string }
@@ -41,9 +43,14 @@ const view = (e: QueueEntry): EntryView => ({
   ...(e.dropped ? { dropped: true as const } : {}),
 });
 
-export function buildWorkers(q: QueueState, facts: Readonly<Record<string, WorkerPaneFacts>>): QueueWorkerView[] {
+export function buildWorkers(
+  q: QueueState,
+  facts: Readonly<Record<string, WorkerPaneFacts>>,
+  names: readonly string[] = QUEUE_WORKERS,
+  waitingOf?: (worker: string) => QueueWaiting | undefined,
+): QueueWorkerView[] {
   const out: QueueWorkerView[] = [];
-  for (const worker of QUEUE_WORKERS) {
+  for (const worker of names) {
     // listed only with an entry (any state) or a specific hold; holdAll alone lists nobody
     if (!q.entries.some((e) => e.worker === worker) && !q.holds.has(worker)) continue;
     const fact = Object.hasOwn(facts, worker) ? facts[worker] : undefined;
@@ -52,6 +59,8 @@ export function buildWorkers(q: QueueState, facts: Readonly<Record<string, Worke
     // running = the last sent entry when it has no doneAt (an older unacked sent one is not running)
     const running = ls !== undefined && ls.doneAt === undefined ? view(ls) : undefined;
     const open = openEntries(q, worker);
+    const waitRaw = open.length > 0 && waitingOf !== undefined ? waitingOf(worker) : undefined;
+    const waiting: QueueWaiting | undefined = waitRaw === "draft" || waitRaw === "no_editor" ? waitRaw : undefined;
     const doneAll = q.entries.filter((e) => e.worker === worker && e.doneAt !== undefined);
     // newest first by doneAt; ties: the entry later in q.entries first
     const newest = doneAll
@@ -70,6 +79,7 @@ export function buildWorkers(q: QueueState, facts: Readonly<Record<string, Worke
       queuedCount: open.length,
       doneCount: doneAll.length,
       done: newest.slice(0, QUEUE_DONE_SHOWN),
+      ...(waiting !== undefined ? { waiting } : {}),
     });
   }
   return out;
@@ -140,11 +150,11 @@ export const WORKER_STATUSES: readonly unknown[] = ["idle", "done", "working", "
 const COUNT_MAX = 1_000_000;
 export { TIME_MAX }; // the JS Date max (defined in queue.ts: the installed queue CLI copies queue.ts, not this file)
 const ENTRY_KEYS = ["id", "task", "by", "addedAt", "sentAt", "doneAt", "dropped"] as const;
-const WORKER_KEYS = ["worker", "held", "pane", "status", "running", "relaunched", "queued", "queuedCount", "doneCount", "done"] as const;
+const WORKER_KEYS = ["worker", "held", "pane", "status", "running", "relaunched", "queued", "queuedCount", "doneCount", "done", "waiting"] as const;
 const WAIT_KEYS = ["worker", "on", "text", "by", "since"] as const;
 const ROLE_FACT_KEYS = ["role", "started", "workedAt", "model"] as const;
 const ASK_KEYS = ["id", "text", "options", "task", "since"] as const;
-const ROLES_MAX = 16;
+export const ROLES_MAX = QUEUE_WORKERS_MAX + 1; // the workers and the lead
 
 const parseEntry = (raw: unknown): EntryView | undefined => {
   if (!isRec(raw) || !onlyKeys(raw, ENTRY_KEYS)) return undefined;
@@ -167,7 +177,7 @@ const parseEntry = (raw: unknown): EntryView | undefined => {
 const parseWorker = (raw: unknown, seen: Set<string>): QueueWorkerView | undefined => {
   if (!isRec(raw) || !onlyKeys(raw, WORKER_KEYS)) return undefined;
   const { worker, held, pane, relaunched, queued, queuedCount, doneCount, done } = raw;
-  if (typeof worker !== "string" || !(QUEUE_WORKERS as readonly string[]).includes(worker) || seen.has(worker)) return undefined;
+  if (typeof worker !== "string" || !ROLE_RE.test(worker) || worker === "lead" || seen.has(worker)) return undefined;
   if (typeof held !== "boolean" || typeof relaunched !== "boolean" || !PANE_VIEWS.includes(pane)) return undefined;
   if (!isSafeInt(queuedCount, COUNT_MAX) || !isSafeInt(doneCount, COUNT_MAX)) return undefined;
   if (!Array.isArray(queued) || queued.length > QUEUE_QUEUED_SHOWN || queuedCount < queued.length) return undefined;
@@ -184,6 +194,11 @@ const parseWorker = (raw: unknown, seen: Set<string>): QueueWorkerView | undefin
     if (running === undefined || running.doneAt !== undefined || running.sentAt === undefined) return undefined;
   }
   if (relaunched && (pane !== "ok" || running === undefined || running.sentAt === undefined)) return undefined;
+  let waiting: QueueWaiting | undefined;
+  if (own(raw, "waiting")) {
+    if (queuedCount === 0 || (raw.waiting !== "draft" && raw.waiting !== "no_editor")) return undefined;
+    waiting = raw.waiting;
+  }
   const qs: EntryView[] = [];
   for (const e of queued) {
     const p = parseEntry(e);
@@ -199,6 +214,7 @@ const parseWorker = (raw: unknown, seen: Set<string>): QueueWorkerView | undefin
     ...(status !== undefined ? { status } : {}),
     ...(running !== undefined ? { running } : {}),
     relaunched, queued: qs, queuedCount, doneCount, done: ds,
+    ...(waiting !== undefined ? { waiting } : {}),
   };
 };
 
@@ -254,7 +270,7 @@ export function parseQueueAnswer(v: unknown): QueueAnswer | undefined {
     if (!onlyKeys(v, ["state", "holdAll", "skipped", "workers", "waits", "assignments", "roles", "asks"])) return undefined;
     const { state, holdAll, skipped, workers } = v;
     if (!ANSWER_STATES.includes(state) || typeof holdAll !== "boolean" || !isSafeInt(skipped, COUNT_MAX)) return undefined;
-    if (!Array.isArray(workers) || workers.length > QUEUE_WORKERS.length) return undefined;
+    if (!Array.isArray(workers) || workers.length > QUEUE_WORKERS_MAX) return undefined;
     if (state !== "ok" && workers.length > 0) return undefined; // only an ok answer carries workers
     const seen = new Set<string>();
     const ws: QueueWorkerView[] = [];

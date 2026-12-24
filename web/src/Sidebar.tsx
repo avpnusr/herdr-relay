@@ -12,6 +12,7 @@ import { quotaGuard } from "./quotaguard.ts";
 import { hiddenAsks, hiddenFor } from "./room/askhide.ts";
 import { feedOf, feeds } from "./feedstore.ts";
 import { cardsFor } from "./room/roomcards.ts";
+import { members } from "./members.ts";
 import { todayAnswer } from "./room/roomtimeline.ts";
 import { timelineSnapshot } from "./timeline.ts";
 import { lastMessages } from "./lastmessage.ts";
@@ -55,6 +56,7 @@ export interface SidebarProps {
 /** The queue answer and the cards of "My team" (that session's tree only; undefined without one): the sidebar and the More sheet show the same. */
 export function useSideTeam(p: Pick<SidebarProps, "tree" | "navSession" | "now">) {
   const queue = useSignal(queueAnswer); // read only: the Shell owns the loop
+  useSignal(members); // names and faces [lc94]
   const u = useSignal(usage);
   const guard = useSignal(quotaGuard);
   const last = useSignal(lastMessages); // read only: the room holds it, so "Needs you" shows here while the room page is open; elsewhere no message, no claim
@@ -113,7 +115,7 @@ export function Sidebar(p: SidebarProps) {
         {cards !== undefined && session !== undefined && (
           <>
             <div class="side-rule" />
-            <SidebarTeam session={session} cards={cards} now={p.now} roomHome={onRoomHome(p.sel)} onNavigate={p.onNavigate} />
+            <SidebarTeam session={session} cards={cards} now={p.now} roomHome={onRoomHome(p.sel)} onNavigate={p.onNavigate} rail={p.rail} />
           </>
         )}
       </div>

@@ -1,7 +1,7 @@
 // [lc76 1b] MODEL RULES and secrules 16/19: the logo comes from the confirmed access provider only; nothing is guessed from a model name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configuredModelOf, modelFacts, switchRows } from "./modelfacts.ts";
+import { configuredModelOf, mismatchOf, modelFacts, switchRows } from "./modelfacts.ts";
 
 const used = (provider: string, model: string) => ({ pane: "p1", used: { provider, model } });
 
@@ -83,4 +83,20 @@ test("[lc90-t9] a requested switch is its own field: the confirmed model stays, 
   assert.equal(f.mark, "radius");
   assert.equal(modelFacts({ ...used("openai-codex", "gpt-6"), pending: to }, undefined).pending, undefined, "already in use");
   assert.equal(modelFacts({ pane: "p1", pending: to }, undefined).pending, "Changes to gpt-6 after this task");
+});
+
+test("[lc94-p10b] mismatchOf: only a confirmed running model that is not the configured one; the reason comes from a record or is not said", () => {
+  const used = { provider: "anthropic", model: "claude-opus" };
+  assert.equal(mismatchOf(undefined, "anthropic/m", undefined, 0), undefined, "nothing confirmed");
+  assert.equal(mismatchOf(used, undefined, undefined, 0), undefined);
+  assert.equal(mismatchOf(used, "anthropic/claude-opus", undefined, 0), undefined);
+  assert.equal(mismatchOf(used, "claude-opus", undefined, 0), undefined);
+  const m = mismatchOf(used, "openai/gpt", undefined, 0)!;
+  assert.deepEqual([m.running, m.configured, m.ref, m.reason], [used, { provider: "openai", model: "gpt" }, "openai/gpt", undefined]);
+  assert.equal(mismatchOf(used, "openrouter/anthropic/x", undefined, 0)!.configured.model, "anthropic/x");
+  const sw = (direction?: "fallback" | "home" | "owner") => [{ at: 1000, ...used, ...(direction !== undefined ? { direction } : {}) }];
+  assert.match(mismatchOf(used, "openai/gpt", sw("owner"), 2000)!.reason!, /^You switched it here at \d\d:\d\d\.$/);
+  assert.match(mismatchOf(used, "openai/gpt", sw("fallback"), 2000)!.reason!, /^Fell back after an error at \d\d:\d\d\.$/);
+  assert.equal(mismatchOf(used, "openai/gpt", sw(), 2000)!.reason, "Changed outside Herdr Relay.");
+  assert.equal(mismatchOf(used, "openai/gpt", [{ at: 1000, provider: "openai", model: "other", direction: "owner" }], 2000)!.reason, undefined, "a record about another model says nothing");
 });

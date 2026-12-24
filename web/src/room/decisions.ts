@@ -4,7 +4,8 @@ import type { PaneNode, SessionSummary, SessionTree } from "../../../src/shared/
 import type { AskView, QueueAnswer } from "../../../src/shared/queueview.ts";
 import { paneLabel } from "../panes.ts";
 import { askKeyOf, asksFor, asksOf } from "./askview.ts";
-import { personaFor, type Persona } from "./personas.ts";
+import { personaIn } from "../members.ts";
+import type { Persona } from "./personas.ts";
 
 export interface Decision { key: string; kind: "ask" | "blocked"; session: string; pane?: string; since?: number; ask?: AskView }
 type Qa = { a: QueueAnswer; session: string } | undefined;
@@ -29,7 +30,7 @@ export const guardKey = (items: readonly Decision[], known: boolean): string | u
   items.length === 0 ? undefined : [known, ...items.map((d) => `${d.key}:${d.pane ?? ""}`)].join();
 
 /** Who an item is from. A question is the lead's; a blocked agent nobody has a persona for keeps its pane's name. */
-export function whoOf(kind: Decision["kind"], persona: Persona | undefined, pane: PaneNode | undefined): { persona: Persona; name: string } {
-  const p = persona ?? (kind === "ask" ? personaFor("lead") : undefined);
-  return p !== undefined ? { persona: p, name: p.name } : { persona: personaFor(undefined), name: pane === undefined ? "agent" : paneLabel(pane) };
+export function whoOf(kind: Decision["kind"], persona: Persona | undefined, pane: PaneNode | undefined, session?: string): { persona: Persona; name: string } {
+  const p = persona ?? (kind === "ask" ? personaIn(session, "lead") : undefined);
+  return p !== undefined ? { persona: p, name: p.name } : { persona: personaIn(undefined, undefined), name: pane === undefined ? "agent" : paneLabel(pane) };
 }

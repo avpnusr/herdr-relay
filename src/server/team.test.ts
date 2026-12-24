@@ -136,6 +136,25 @@ test("parseRolesJson: exactly the seven keys, the vocabulary shapes, anything of
   assert.equal(parseRolesJson("not json"), undefined);
 });
 
+test("[lc94 B3] parseRolesJson accepts the 7-field and 8-field forms; access is optional read/write", () => {
+  const seven = parseRolesJson(catalogueJson())!;
+  assert.deepEqual(seven.roles[0]!.access, undefined, "7-field form has no access");
+  const withAccess = JSON.stringify({ roles: [0, 1].map((i) => ({
+    key: ["a", "b"][i], persona: "p", model: "m", thinking: "high", tab: "design", lane: "l", available: true,
+    access: i === 0 ? "read" : "write",
+  })) });
+  const eight = parseRolesJson(withAccess)!;
+  assert.equal(eight.roles[0]!.access, "read");
+  assert.equal(eight.roles[1]!.access, "write");
+  const badAccess = JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "l", available: true, access: "admin" }] });
+  assert.equal(parseRolesJson(badAccess), undefined, "invalid access refuses whole");
+  const extra = JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "l", available: true, access: "read", extra: 1 }] });
+  assert.equal(parseRolesJson(extra), undefined, "9 fields refused");
+  assert.equal("access" in seven.roles[0]!, false, "7-field form gains no access key");
+  const nullAccess = JSON.stringify({ roles: [{ key: "a", persona: "p", model: "m", thinking: "high", tab: "design", lane: "l", available: true, access: null }] });
+  assert.equal(parseRolesJson(nullAccess), undefined, "null access refuses whole");
+});
+
 test("teamEnv: the childEnv allowlist plus PATH and HERDR_BIN; HERDR_* and HERDR_TEAM_* never survive", () => {
   const env = teamEnv(
     { HOME: "/home/u", PATH: "/should-not-leak", HERDR_SESSION: "evil", HERDR_TEAM_TEST_UID: "5", HERDR_TEAM_AGENTS_DIR: "/x", HERDR_TEAM_MODEL_BACKEND: "evil-model", LANG: "C.UTF-8" } as NodeJS.ProcessEnv,

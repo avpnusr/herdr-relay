@@ -10,6 +10,7 @@ import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { ServerMsg } from "../../src/shared/protocol.ts";
 import { connection, markStreamClosed, nextSid, registerTerminal, send, trees, unregisterTerminal } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
+import { members } from "./members.ts";
 import {
   batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, deskAtBottom, dimsAtFont, fillFontFor, terminalFont, termTitleKey, refitOnNewLease, controlError, endControl, fitStep, CELL_STAGE_MARGIN, growUsed, hintVisible, holdTitle, keySeq, MAX_PASTE, maxFontFor, MIN_FONT,
   PASTE_CHUNK, canType, fillAskEnded, fillEligible, fillFont, fillRetryDelay, parseFill, cursorHidden, cursorViewRow, nextFont, preparePaste, stageOf, STAGE_MARGIN, shouldStream, tailRows, termTheme, visibleRows, type BatchedSend, type ControlState, type FitCap, type ExtraKey, type PaneVariant,
@@ -115,6 +116,7 @@ export interface PaneTerminalProps {
 }
 
 export function PaneTerminal({ session, pane, variant, focused, hidden: offscreen, controlledElsewhere, onFocus, onZoom, onControlChange }: PaneTerminalProps) {
+  useSignal(members); // the header face [lc94]
   const conn = useSignal(connection);
   const all = useSignal(trees);
   const [mode, setMode] = useState<"observe" | "control">("observe");

@@ -1,0 +1,41 @@
+/* [lc94-p11b] The specialists (SpecialistPicker.tsx) and "Manage templates" (TemplateManager.tsx) inside the member dialog: a horizontal row on a narrow window, a column beside the form on a wide one. */
+.r-md-cols { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.r-tp { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.r-tp legend { margin-bottom: var(--space-2); padding: 0; font-size: var(--fs-sm); font-weight: 600; }
+.r-tp input[type="search"] { width: 100%; min-width: 0; }
+.r-tp-row { display: flex; align-items: stretch; gap: var(--space-4); min-width: 0; padding: 3px; overflow-x: auto; }
+.r-tp-group { display: flex; flex-direction: column; flex: none; gap: var(--space-1); }
+.r-tp-head { color: var(--muted); font-size: var(--fs-xs); }
+.r-tp-tiles { display: flex; flex: 1; gap: var(--space-2); }
+.r-tp-one { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); flex: none; width: 9rem; min-height: var(--tap); margin: 0; padding: calc(var(--space-2) + 2px); border: 1px solid var(--line); border-radius: var(--r-1); text-align: center; cursor: pointer; }
+.r-tp-one img, .r-tp-new { flex: none; width: 2.5rem; height: 2.5rem; }
+.r-tp-new { display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--surface-2); }
+.r-tp-text { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.r-tp-name, .r-tp-desc { color: var(--muted); font-size: var(--fs-xs); }
+.r-tp-desc { display: none; }
+.r-tp-tag { align-self: center; padding: 0 var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font-size: var(--fs-xs); }
+@media (hover: hover) { .r-tp-one:hover { background: var(--hover); } }
+.r-tp-one:has(:checked) { padding: var(--space-2); border-width: 3px; border-color: var(--accent); background: var(--accent-bg); }
+.r-tp-one:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 0; }
+.r-tp button.r-tp-manage { align-self: flex-start; min-height: var(--tap); }
+.r-md-save { display: flex; align-items: center; gap: var(--space-2); min-height: var(--tap); margin: 0; }
+.r-md-save input { flex: none; width: 1.25rem; height: 1.25rem; }
+.r-tm, .r-tm form { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.r-tm[hidden] { display: none; }
+.r-tm:focus { outline: none; } /* focused only so that Escape stays inside */
+.r-tm h3 { margin: var(--space-2) 0 0; font-size: var(--fs-sm); }
+.r-tm-new { align-self: flex-start; }
+.r-tm-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.r-tm-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--r-1); }
+.r-tm-list img { flex: none; width: 2.5rem; height: 2.5rem; }
+.r-tm-list .r-tp-text { flex: 1 1 8rem; } /* the buttons wrap under the name instead of squeezing it */
+.r-tp-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; }
+@media (min-width: 700px) {
+  .r-md.dialog { max-width: 60rem; }
+  .r-md-cols { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); align-items: start; }
+  .r-tp-row { flex-direction: column; overflow-x: visible; }
+  .r-tp-tiles { flex-direction: column; }
+  .r-tp-one { flex-direction: row; width: auto; text-align: start; }
+  .r-tp-desc { display: block; }
+  .r-tp-tag { align-self: flex-start; }
+}

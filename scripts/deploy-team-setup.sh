@@ -6,7 +6,7 @@ src="$(cd "$(dirname "$0")/../team-setup" && pwd)"
 dest="${1:-$HOME/.local/share/herdr-team-setup}"
 rev="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" rev-parse --short HEAD)"
 tmp="$(mktemp -d "$dest.new.XXXXXX")"
-git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates | while read -r f; do
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates specialists.json personas | while read -r f; do
   install -D -m 0644 "$src/$f" "$tmp/$f"
 done
 chmod 0755 "$tmp/herdr-team-full.sh" "$tmp/herdr-team-small.sh"

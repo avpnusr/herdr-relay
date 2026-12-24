@@ -1,0 +1,40 @@
+
+
+ [earlier messages compacted]
+
+ Messages before this point (101 tokens) were compacted into the summary below. /tree shows the full history.
+
+
+ ok
+
+
+ [compaction]
+
+ Compacted from 101 tokens (ctrl+o to expand)
+
+
+
+ queued during compaction
+
+
+
+ SLOW four
+
+
+ Operation aborted
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+steer: also check docs
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.HXMXqV/proj • shop.backend
+↑800 ↓8 ?/128k (auto)                                                                                          m1 • low

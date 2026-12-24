@@ -11,9 +11,11 @@ import { LIST_ID, headerAt, moveActive, optionId, resultsText } from "./commandv
 import { queueAnswer } from "./queueview.ts";
 import { Icon } from "./room/Icon.tsx";
 import { useSignal } from "./useSignal.ts";
+import { members } from "./members.ts";
 
 export function CommandPalette({ sources, deps }: { sources: Omit<CommandSources, "queue">; deps: RunDeps }) {
   const queue = useSignal(queueAnswer); // read only: the Shell owns the loop
+  useSignal(members); // names [lc94]
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);

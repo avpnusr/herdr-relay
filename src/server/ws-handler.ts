@@ -10,6 +10,8 @@ import { ERROR_CODES, modelRef, parseClientMsg, type ClientMsg, type ErrorCode, 
 import { TEAM_MODEL_RE } from "../shared/team.ts";
 import type { LinkRef } from "../shared/modellink.ts";
 import type { ModelLinkService } from "./modellink.ts";
+import type { MemberOps } from "./memberops.ts";
+import type { TemplatesService, TemplateResultBody, TemplateTextResult } from "./templateservice.ts";
 import { createBudget, type Budget } from "./notify.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
@@ -35,7 +37,7 @@ import type { ActivityStore } from "./activitystore.ts";
 import { normalizePrompt, promptRef } from "../shared/prompt.ts";
 import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
 import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
-import { feedFrame, threadFrame, threadPageFrame } from "../shared/teamfeed.ts";
+import { feedFrame, threadFrame, formerThreadFrame, threadPageFrame } from "../shared/teamfeed.ts";
 import { activityFrame } from "../shared/teamactivity.ts";
 import type { ActivityService } from "./activityservice.ts";
 
@@ -69,6 +71,8 @@ export interface Limits {
   uploadPerSec: number; // reply-picture uploads per login-session per second (attach picture spec)
   uploadPerMin: number; // reply-picture uploads per login-session per minute
   uploadInflight: number; // server-wide concurrent reply-picture uploads in flight (memory bound)
+  templatesPerSec: number; // [lc94-p5b A] template.save/delete per login-session per second
+  templatesPerMin: number; // template.save/delete per login-session per minute
 }
 
 /** ONE predicate for sub AND writes: a running or disconnected session can use the ideas view. */
@@ -104,6 +108,8 @@ export const DEFAULT_LIMITS: Limits = {
   uploadPerSec: 2,
   uploadPerMin: 6,
   uploadInflight: 4,
+  templatesPerSec: 2,
+  templatesPerMin: 30,
 };
 
 export interface Connection {
@@ -249,12 +255,18 @@ export function runConnection(ws: WebSocket, ctx: {
   models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<import("./modelprobe.ts").ModelProbeReply> };
   /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
   modelLink?: ModelLinkService;
+  /** [lc94-p5a] team membership operations; absent = members.get answers manageable off and member.add off. */
+  members?: MemberOps;
+  /** [lc94-p7w] personal + built-in templates; absent = templates.get answers off, template.* answer off. */
+  templates?: TemplatesService;
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
   /** Session-name prefixes left out of the session list sent to the browser (cfg.hideSessions); absent = none. */
   hideSessions?: readonly string[];
   /** [lc58 N1] the owner's input log: absent = not tracked. */
   inputLog?: { touch(session: string, pane: string): void };
   settingsLimiter: SettingsLimiter; // the server's ONE settings budget (settings.order and settings.put share it)
+  /** [lc94-p5b A] ONE template write budget per login, shared by template.save and template.delete. */
+  templatesLimiter: SettingsLimiter;
   ideas: IdeasStore; // the ideas store (ideas view spec)
   /** [lc35 T18] the container feature: absent = every containers.* answer says why 'off' */
   containers?: import("./containers.ts").Containers;
@@ -350,6 +362,23 @@ export function runConnection(ws: WebSocket, ctx: {
   const budgetAskAllowed = askWindow("budget.get", 4);
   // [lc59] queue.get has its OWN counter, never shared with the budget window
   const queueAskAllowed = askWindow("queue.get", 4);
+  // [lc94-p7w] members.get and template.* each own a 4/s ask window (B15 / r6 P2-5)
+  const membersGetAllowed = askWindow("members.get", 4);
+  const memberTextAllowed = askWindow("member.text", 4); // [lc94-p5b] B15 cooldown for role text reads
+  const checkAllowed = askWindow("member.check", 4); // [lc94-p5c] B15 cooldown for the confirm facts read
+  const templatesGetAllowed = askWindow("templates.get", 4);
+  const templateTextAllowed = askWindow("template.text", 4);
+  // [lc94-p5b A] save/delete share a per-login limiter (ctx.templatesLimiter), not a per-connection window
+  const templateSaveAllowed = (): boolean => {
+    if (ctx.templatesLimiter.take(ctx.browserFp)) return true;
+    send({ t: "error", code: "limit", ref: "template.save" });
+    return false;
+  };
+  const templateDeleteAllowed = (): boolean => {
+    if (ctx.templatesLimiter.take(ctx.browserFp)) return true;
+    send({ t: "error", code: "limit", ref: "template.delete" });
+    return false;
+  };
   // per-connection settings.set budget (fixed window, like the message budget)
   let setWindowStart = 0;
   let setCount = 0;
@@ -367,6 +396,10 @@ export function runConnection(ws: WebSocket, ctx: {
   // tab rename: one rename in flight per connection
   let renameInFlight = false;
   const treeUnsubs = new Map<string, () => void>();
+  const memberSubs = new Map<string, () => void>(); // [lc94-p5a] members.get subscriptions per session
+  let templatesUnsub: (() => void) | undefined; // [lc94-p7w] ONE templates.get subscription per connection
+  let templateTextInFlight = 0; // [lc94-p7w] B15 in-flight cap for template.text
+  let memberTextInFlight = 0; // [lc94-p5b] B15 in-flight cap for member.text
   // ideas: the per-connection subscriptions and the sha256 of the last push per session
   const ideaSubs = new Map<string, () => void>();
   const ideaLast = new Map<string, string>();
@@ -407,6 +440,10 @@ export function runConnection(ws: WebSocket, ctx: {
     ctx.views.clear(viewId);
     for (const u of treeUnsubs.values()) u();
     treeUnsubs.clear();
+    for (const u of memberSubs.values()) u();
+    memberSubs.clear();
+    templatesUnsub?.();
+    templatesUnsub = undefined;
     for (const u of ideaSubs.values()) u();
     ideaSubs.clear();
     ideaLast.clear();
@@ -618,45 +655,61 @@ export function runConnection(ws: WebSocket, ctx: {
         return;
       }
       case "pane.thread": {
-        // team conversations [lc64]: the service owns parsing/caching; this handler limits
-        // and relays only. No side effects beyond the counters.
-        const tkey = `${m.session}\u0000${m.pane}`;
-        const tref = `thread:${m.session}/${m.pane}`;
+        // team conversations [lc64] and former members [lc94-p5c]: the service owns parsing/caching;
+        // this handler limits and relays only. No side effects beyond the counters.
+        const isFormer = "former" in m;
+        const fkey = isFormer ? `former:${m.former}` : m.pane;
+        const tkey = `${m.session}\u0000${fkey}`;
+        const tref = isFormer ? `thread:${m.session}/former/${m.former}` : `thread:${m.session}/${m.pane}`;
+        const sendFrame = isFormer
+          ? (body: Parameters<typeof formerThreadFrame>[2]) => formerThreadFrame(m.session, m.former, body)
+          : (body: Parameters<typeof threadFrame>[2]) => threadFrame(m.session, m.pane, body);
         for (const [k, at] of [...threadBy]) if (ctx.now() - at >= THREAD_COOLDOWN_MS) threadBy.delete(k);
         const tlast = threadBy.get(tkey);
         if (tlast !== undefined && ctx.now() - tlast < THREAD_COOLDOWN_MS) return send({ t: "error", code: "limit", ref: tref });
         if (ctx.conversation?.thread === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
-        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
-        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
-        threadBy.set(tkey, ctx.now());
         const thread = ctx.conversation.thread;
-        const hit = thread.peek(path);
-        if (hit !== undefined) {
-          if (m.version !== undefined && m.version === hit.version) send(threadFrame(m.session, m.pane, { same: true, version: hit.version }));
-          else send(threadFrame(m.session, m.pane, { entries: hit.entries, more: hit.more, version: hit.version, used: hit.used, home: hit.home, switches: hit.switches, switchesPartial: hit.switchesPartial }));
+        const handleThread = (path: string): void => {
+          threadBy.set(tkey, ctx.now());
+          const hit = thread.peek(path);
+          if (hit !== undefined) {
+            if (m.version !== undefined && m.version === hit.version) send(sendFrame({ same: true, version: hit.version }));
+            else send(sendFrame({ entries: hit.entries, more: hit.more, version: hit.version, used: hit.used, home: hit.home, switches: hit.switches, switchesPartial: hit.switchesPartial }));
+            return;
+          }
+          if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: tref });
+          const thInFlight = threadReads.get(ctx.hub) ?? 0;
+          if (thInFlight >= THREAD_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: tref });
+          historyInFlight++;
+          threadReads.set(ctx.hub, thInFlight + 1);
+          const doneThread = (): void => {
+            historyInFlight--;
+            threadReads.set(ctx.hub, Math.max(0, (threadReads.get(ctx.hub) ?? 1) - 1));
+          };
+          void thread.get(path).then(
+            (r) => {
+              doneThread();
+              if (!r.ok) return send({ t: "error", code: "no_conversation", ref: tref }); // never any detail
+              if (m.version !== undefined && m.version === r.version) send(sendFrame({ same: true, version: r.version }));
+              else send(sendFrame({ entries: r.entries, more: r.more, version: r.version, used: r.used, home: r.home, switches: r.switches, switchesPartial: r.switchesPartial }));
+            },
+            () => {
+              doneThread();
+              send({ t: "error", code: "failed", ref: tref });
+            },
+          );
+        };
+        if (isFormer) {
+          if (ctx.members?.formerPath === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
+          void ctx.members.formerPath(m.session, m.former).then(
+            (fp) => { if (!fp.ok) return send({ t: "error", code: "no_conversation", ref: tref }); handleThread(fp.path); },
+            () => send({ t: "error", code: "failed", ref: tref }),
+          );
           return;
         }
-        if (historyInFlight >= HISTORY_IN_FLIGHT_MAX) return send({ t: "error", code: "limit", ref: tref });
-        const thInFlight = threadReads.get(ctx.hub) ?? 0;
-        if (thInFlight >= THREAD_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: tref });
-        historyInFlight++;
-        threadReads.set(ctx.hub, thInFlight + 1);
-        const doneThread = (): void => {
-          historyInFlight--;
-          threadReads.set(ctx.hub, Math.max(0, (threadReads.get(ctx.hub) ?? 1) - 1));
-        };
-        void thread.get(path).then(
-          (r) => {
-            doneThread();
-            if (!r.ok) return send({ t: "error", code: "no_conversation", ref: tref }); // never any detail
-            if (m.version !== undefined && m.version === r.version) send(threadFrame(m.session, m.pane, { same: true, version: r.version }));
-            else send(threadFrame(m.session, m.pane, { entries: r.entries, more: r.more, version: r.version, used: r.used, home: r.home, switches: r.switches, switchesPartial: r.switchesPartial }));
-          },
-          () => {
-            doneThread();
-            send({ t: "error", code: "failed", ref: tref });
-          },
-        );
+        const path = ctx.hub.agentSessionPath(m.session, m.pane, m.instance);
+        if (path === undefined) return send({ t: "error", code: "no_conversation", ref: tref });
+        handleThread(path);
         return;
       }
       case "pane.thread.page": {
@@ -848,6 +901,175 @@ export function runConnection(ws: WebSocket, ctx: {
         if (!diagAskAllowed()) return;
         const d = ctx.diag(); // collectDiag never throws (T3), but the send path is the ONE safe path anyway
         send({ t: "diag", diag: d });
+        return;
+      }
+      case "members.get": {
+        // [lc94-p5a] subscribe to this session's members.state push; the initial state comes from the service
+        if (!membersGetAllowed()) return;
+        memberSubs.get(m.session)?.();
+        memberSubs.delete(m.session);
+        if (ctx.members === undefined) {
+          send({ t: "members.state", session: m.session, rev: 0, manageable: "off", members: [], former: [], history: [], order: [], sort: "manual" });
+          return;
+        }
+        if (memberSubs.size >= limits.maxTreeSubs) return send({ t: "error", code: "limit", ref: `members:${m.session}` });
+        try {
+          memberSubs.set(m.session, ctx.members.subscribe(m.session, (s) => send(s)));
+        } catch {
+          send({ t: "members.state", session: m.session, rev: 0, manageable: "failed", members: [], former: [], history: [], order: [], sort: "manual" });
+        }
+        return;
+      }
+      case "member.add": {
+        // [lc94-p5a] progress + one result to this connection; the state push goes to every subscribers' connection
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.add({
+          session: m.session, instance: m.instance, op: m.op, form: m.form, fp: ctx.browserFp,
+          onProgress: (p) => send({ t: "member.progress", ...p }),
+        }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.edit": { // [lc94-p5b]
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.edit({
+          session: m.session, instance: m.instance, op: m.op, key: m.key, rev: m.rev, patch: m.patch, fp: ctx.browserFp,
+        }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.text": { // [lc94-p5b]
+        if (!memberTextAllowed()) return;
+        if (ctx.members === undefined) return send({ t: "member.text", session: m.session, key: m.key, ok: false, code: "off" });
+        if (memberTextInFlight >= 4) return send({ t: "error", code: "limit", ref: "member.text" });
+        let pending: Promise<import("./memberops.ts").MemberTextResult>;
+        try { pending = ctx.members.text(m.session, m.key); } catch {
+          return send({ t: "member.text", session: m.session, key: m.key, ok: false, code: "failed" });
+        }
+        memberTextInFlight++;
+        void pending.then(
+          (r) => {
+            memberTextInFlight--;
+            if (r.ok) send({ t: "member.text", session: m.session, key: m.key, ok: true, text: r.text });
+            else send({ t: "member.text", session: m.session, key: m.key, ok: false, code: r.code });
+          },
+          () => {
+            memberTextInFlight--;
+            send({ t: "member.text", session: m.session, key: m.key, ok: false, code: "failed" });
+          },
+        );
+        return;
+      }
+      case "member.check": { // [lc94-p5c]
+        if (!checkAllowed()) return;
+        if (ctx.members === undefined) return send({ t: "member.facts", session: m.session, key: m.key, ok: false, code: "off" });
+        void ctx.members.check({ session: m.session, instance: m.instance, key: m.key }).then(
+          (r) => send(r),
+          () => send({ t: "member.facts", session: m.session, key: m.key, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.remove": { // [lc94-p5c]
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.remove({ session: m.session, instance: m.instance, op: m.op, key: m.key, facts: m.facts, mode: m.mode, ...(m.moveTo !== undefined ? { moveTo: m.moveTo } : {}), fp: ctx.browserFp }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.keep": { // [lc94-p5c]
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.keep({ session: m.session, op: m.op, key: m.key }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.activate": { // [lc94-p5b]
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.activate({ session: m.session, instance: m.instance, op: m.op }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "member.restart": { // [lc94-p5b]
+        if (ctx.members === undefined) return send({ t: "member.result", op: m.op, ok: false, code: "off" });
+        void ctx.members.restart({ session: m.session, instance: m.instance, op: m.op, key: m.key }).then(
+          (r) => send({ t: "member.result", ...r }),
+          () => send({ t: "member.result", op: m.op, ok: false, code: "failed" }),
+        );
+        return;
+      }
+      case "team.order": { // [lc94-p5b]
+        if (!ctx.settingsLimiter.take(ctx.browserFp)) return send({ t: "error", code: "limit", ref: "team.order" }); // [r9 P2-3]
+        if (ctx.members === undefined) return send({ t: "error", code: "failed", ref: "team.order" });
+        void ctx.members.order({ session: m.session, rev: m.rev, sort: m.sort, order: m.order }).then(
+          (r) => { if (!r.ok) send({ t: "error", code: r.code === "bad_request" ? "bad_request" : "failed", ref: "team.order" }); },
+          () => send({ t: "error", code: "failed", ref: "team.order" }),
+        );
+        return;
+      }
+      case "templates.get": { // [lc94-p7w]
+        // subscribe once per connection; the initial templates.state comes from the service
+        if (!templatesGetAllowed()) return;
+        templatesUnsub?.();
+        templatesUnsub = undefined;
+        if (ctx.templates === undefined) {
+          send({ t: "templates.state", builtins: [], personal: [], builtinsWhy: "off" });
+          return;
+        }
+        try {
+          templatesUnsub = ctx.templates.subscribe((s) => send(s));
+        } catch {
+          send({ t: "templates.state", builtins: [], personal: [], builtinsWhy: "off" });
+        }
+        return;
+      }
+      case "template.text": { // [lc94-p7w]
+        if (!templateTextAllowed()) return;
+        if (ctx.templates === undefined) return send({ t: "template.text", id: m.id, ok: false, code: "off" });
+        if (templateTextInFlight >= 4) return send({ t: "error", code: "limit", ref: "template.text" });
+        let pending: Promise<TemplateTextResult>;
+        try { pending = ctx.templates.text(m.id); } catch {
+          return send({ t: "template.text", id: m.id, ok: false, code: "failed" });
+        }
+        templateTextInFlight++;
+        void pending.then(
+          (r) => {
+            templateTextInFlight--;
+            if (r.ok) send({ t: "template.text", id: m.id, ok: true, text: r.text });
+            else send({ t: "template.text", id: m.id, ok: false, code: r.code });
+          },
+          () => {
+            templateTextInFlight--;
+            send({ t: "template.text", id: m.id, ok: false, code: "failed" });
+          },
+        );
+        return;
+      }
+      case "template.save": { // [lc94-p7w]
+        if (!templateSaveAllowed()) return;
+        if (ctx.templates === undefined) return send({ t: "template.result", op: m.op, ok: false, code: "off" });
+        let r: TemplateResultBody;
+        try {
+          r = ctx.templates.save({ op: m.op, ...(m.id !== undefined && m.rev !== undefined ? { id: m.id, rev: m.rev } : {}), template: m.template });
+        } catch {
+          r = { op: m.op, ok: false, code: "failed" };
+        }
+        send({ t: "template.result", ...r });
+        return;
+      }
+      case "template.delete": { // [lc94-p7w]
+        if (!templateDeleteAllowed()) return;
+        if (ctx.templates === undefined) return send({ t: "template.result", id: m.id, ok: false, code: "off" });
+        let r: TemplateResultBody;
+        try { r = ctx.templates.delete({ id: m.id, rev: m.rev }); } catch { r = { id: m.id, ok: false, code: "failed" }; }
+        send({ t: "template.result", ...r });
         return;
       }
       case "team.catalog": {
@@ -1098,6 +1320,10 @@ export function runConnection(ws: WebSocket, ctx: {
           }
           return send({ t: "error", code: "limit", ref });
         }
+        if (ctx.members?.paused?.(m.session, m.pane) === true) { // [lc94-p5c] replies paused while the pane is being removed
+          audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: norm.text.length, result: "busy" }, ctx.browserFp);
+          return send({ t: "error", code: "busy", ref });
+        }
         const gate = ctx.hub.promptGate(m.session, m.pane, m.instance, m.gen); // (5)
         if (!gate.ok) {
           audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: norm.text.length, result: gate.code }, ctx.browserFp);
@@ -1110,7 +1336,7 @@ export function runConnection(ws: WebSocket, ctx: {
         try { ctx.inputLog?.touch(m.session, m.pane); } catch { /* never breaks a prompt */ } // [lc58 N1] accepted prompt = owner typed
         promptInFlight = true; // (7)
         const text = norm.text;
-        void ctx.hub.prompt(m.session, m.pane, m.instance, m.gen, text).then(
+        void ctx.hub.prompt(m.session, m.pane, m.instance, m.gen, text, { paused: () => ctx.members?.paused?.(m.session, m.pane) === true }).then(
           () => {
             promptInFlight = false;
             audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: text.length, result: "ok" }, ctx.browserFp);

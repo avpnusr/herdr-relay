@@ -90,7 +90,7 @@ export interface ConvHandle { goTo: (key: string) => void; hold: () => void; toB
 /** What to mark while the search is open. */
 export interface ConvMarks { query: string; hits: readonly string[]; hit: string | undefined }
 
-export function ConversationView({ session, pane, tree, feed, label, position, fallback, search, handle }: { session: string; pane: string; tree: SessionTree; feed: FeedState | undefined; label: string; position?: ReadPos; fallback?: ComponentChildren; search?: ConvMarks; handle?: RefObject<ConvHandle | null> }) {
+export function ConversationView({ session, pane, tree, feed, label, position, fallback, search, handle, readOnly, face: former }: { session: string; pane: string; tree: SessionTree; feed: FeedState | undefined; label: string; position?: ReadPos; fallback?: ComponentChildren; search?: ConvMarks; handle?: RefObject<ConvHandle | null>; /** a former member's [lc94-p12]: no bookmarks, no older pages, nothing marked as read */ readOnly?: boolean; /** the stored face of an agent that has no pane any more */ face?: Parameters<typeof avatarUrl>[0] }) {
   useThreadHold(session, pane);
   const t = threadOf(useSignal(threads), session, pane);
   const body = convBody(t);
@@ -115,7 +115,7 @@ export function ConversationView({ session, pane, tree, feed, label, position, f
   const hit = search?.hit;
   const hits = search?.hits ?? [];
   const newest = items[items.length - 1]?.at;
-  useEffect(() => { if (newest !== undefined) markSeen(session, pane, newest); }, [session, pane, newest]);
+  useEffect(() => { if (newest !== undefined && readOnly !== true) markSeen(session, pane, newest); }, [session, pane, newest]);
   const goTo = (key: string): void => {
     const el = root.current?.closest<HTMLElement>(".r-body");
     const row = [...(root.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((r) => r.dataset.row === key);
@@ -137,6 +137,7 @@ export function ConversationView({ session, pane, tree, feed, label, position, f
   }, [find, query, hits.join(), sig, mode, hit]);
   const found = (key: string): string => (find && key === hit ? " is-hit" : find && query.trim() !== "" && hits.includes(key) ? " is-match" : "");
   const mark = (key: string, when: number, i: number) => {
+    if (readOnly === true) return null;
     const on = marks.some((m) => m.key === key);
     return <button type="button" class="r-conv-mark" data-testid={`conv-mark-${i}`} aria-pressed={on} aria-label={on ? "Remove bookmark" : "Bookmark this message"} onClick={() => toggleMark(session, { pane, key, at: when })}><Icon name="bookmark" /></button>;
   };
@@ -163,11 +164,12 @@ export function ConversationView({ session, pane, tree, feed, label, position, f
   const lost = lostMarkText(wanted, keys, t?.more === true && t.entries.length < THREAD_HELD_MAX);
   const heads = groupHeads(items);
   const personas = personasOf(tree);
-  const face = personas.get(pane);
+  const face = former ?? personas.get(pane);
   return (
     <div class="r-conv" data-testid="conv-view" ref={root}>
       <div class="r-conv-list" role="region" aria-label={`Conversation with ${label}`}>
         {t?.more !== true ? <p class="r-conv-note r-conv-top">No earlier messages available</p>
+          : readOnly === true ? <p class="r-conv-note r-conv-top">Only the latest messages are shown</p>
           : t.entries.length >= THREAD_HELD_MAX ? <p class="r-conv-note r-conv-top">{`Only the latest ${THREAD_HELD_MAX} messages are kept here`}</p>
           : (
             <>

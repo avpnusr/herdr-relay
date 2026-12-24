@@ -150,7 +150,7 @@ test("needs-you (2): a blocked pane says that it needs the owner, the session ro
   await waitCards(page, 2);
   // [lc67] the rank of the blocked pane (it was above the done one in the sidebar's list) has no surface any more.
   // [lc90] the blocked agent is a roster tile (one-word chip, no task box); the banner carries the reason
-  assert.equal((await card(page, blocked.pane).locator(".r-chip").innerText()).trim(), "Needs you", "the blocked pane says that it needs the owner");
+  assert.equal((await card(page, blocked.pane).locator(".r-chip").innerText()).trim(), "Waiting for input", "the blocked pane says that it needs the owner");
   assert.equal(await page.locator(".r-tile").filter({ has: card(page, blocked.pane) }).count(), 1, "the blocked agent is a roster tile");
   assert.equal(await card(page, blocked.pane).getByTestId("card-task").count(), 0, "a roster tile carries no task text");
   assert.equal(await card(page, blocked.pane).getByTestId("card-task-title").count(), 0, "no task title is invented");
@@ -296,9 +296,9 @@ test("needs-you (3): after a service restart a pane that was already done has no
   await waitCards(page, 1);
   await sleep(1500);
   // [lc67] the rank of the fresh pane (it was above the old one in the sidebar's list) has no surface any more.
-  assert.equal(await drawerStatus(page, old.pane), "Finished", "no age for a pane whose transition the service never saw");
+  assert.equal(await drawerStatus(page, old.pane), "Available", "a done pane whose transition the service never saw is not called freshly finished [lc94]");
   const fresh = await agentTab(t, "ny3-fresh", "done"); // finishes after the start: tree order is old, fresh
   await waitCards(page, 2);
   await waitDrawerAge(page, fresh.pane, /^Finished \d+ min ago$/);
-  assert.equal(await drawerStatus(page, old.pane), "Finished", "still no age for the old one");
+  assert.equal(await drawerStatus(page, old.pane), "Available", "still no age for the old one");
 });

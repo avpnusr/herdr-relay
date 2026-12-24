@@ -4,7 +4,7 @@ import { countsOf, filterCards, mode, nowCards, restCards, visibleFilters, type 
 import type { Card } from "./roomview.ts";
 
 export type Section = "now" | "rest";
-export const FILTER_LABEL: Record<FilterKey, string> = { all: "All", working: "Working", needs: "Needs me", waiting: "Waiting", finished: "Finished", idle: "Idle" };
+export const FILTER_LABEL: Record<FilterKey, string> = { all: "All", working: "Working", needs: "Needs me", waiting: "Waiting", finished: "Finished", idle: "Available" };
 
 export const layoutId = (s: Section, paneId: string): string => `${s === "now" ? "n" : "r"}:${paneId}`;
 

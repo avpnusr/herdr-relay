@@ -58,7 +58,7 @@ export const formProblems = (name: string, dir: string, existing: string[], team
   return { ...(n !== undefined ? { name: n } : {}), ...(d !== undefined ? { dir: d } : {}) };
 };
 
-type Prog = { step: "server" | "workspace" | "agent" | "team" | "failed"; code?: string; path?: string };
+type Prog = { step: "server" | "workspace" | "agent" | "team" | "extra" | "failed"; code?: string; path?: string };
 
 /** The server resolved the typed directory to another one (a symlink): the user confirms by resending that path. */
 export const confirmPath = (p: Prog | undefined, typed: string): string | undefined =>
@@ -72,8 +72,8 @@ export function phase(submitted: boolean, entry: Prog | undefined, finished: boo
   return entry !== undefined && up ? "running" : "lost";
 }
 
-export const stepText = (step: "server" | "workspace" | "agent" | "team"): string =>
-  step === "server" ? "starting server" : step === "workspace" ? "opening workspace" : step === "agent" ? "starting pi" : "starting the team";
+export const stepText = (step: "server" | "workspace" | "agent" | "team" | "extra"): string =>
+  step === "server" ? "starting server" : step === "workspace" ? "opening workspace" : step === "agent" ? "starting pi" : step === "team" ? "starting the team" : "adding specialists";
 
 const TEAM_REFUSALS: Record<TeamWhy, string> = {
   off: "Teams are not set up on this server.",

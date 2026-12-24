@@ -1,0 +1,40 @@
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒  Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+ TPS — · TTFT 0.1s · 0.1s · in 100 · out 1 · done 8:17 PM
+
+
+ SUBAGENT please
+
+
+
+ subagent delegate [async]
+ [fresh] Run fan-out: 1/64 used, 63 remaining · 6 lines
+   Press ctrl+o for full output
+
+
+ TPS — · TTFT 0.0s · 0.1s · in 100 · out 1
+
+ ok
+
+ TPS — · TTFT 0.0s · 0.0s · in 100 · out 1 · done 8:17 PM
+
+ async subagent · background
+   ⠏ delegate [fresh] (fake/m1) · running
+     task: SLOW look at the shop
+     ⎿  active now
+     Press ctrl+o for live detail
+     output: /tmp/pi-subagents-uid-1000/async-subagent-runs/6aec8dda-a05d-4219-9af9-9cf20c3b9de1/output-0.log
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  1 active agent · ↓ 0 tokens · ↓/← to inspect
+░▒▓ 🤖 m1 🧠 low 📁 /tmp/l94.SjRdxD/proj 🌿 no-git 🪟 ctx 0.1%/128k 🕒 20:17

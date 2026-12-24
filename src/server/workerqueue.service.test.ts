@@ -81,7 +81,7 @@ const hubOf = (fx: ReturnType<typeof mk>): QueueHub => ({
     fx.treeDuringPrompt = fx.treeDuringPrompt || fx.inPrompt; // a tree read while a prompt is in flight = concurrent ticks
     return fx.trees.get(name);
   },
-  screen: async () => "",
+  screen: async () => "──────────\n\n──────────",
   prompt: async (name: string, pane: string, instance: string, gen: string, text: string) => {
     fx.inPrompt = true;
     try {
@@ -758,4 +758,43 @@ test("a too-large s1 log does not stop s2 from delivering in the same tick", asy
   appendFileSync(`${fx.qdir}/s1.jsonl`, " ".repeat(2_200_000));
   await createWorkerQueue(depsOf(fx)).tick();
   assert.deepEqual(fx.prompts.map((p) => p.name), ["s2"]);
+});
+
+// [lc94-r10fix] P2-7 / N2: ticks stay non-blocking on removal and re-check the removal pause inside the hub prompt.
+test("[lc94-r10fix P2-7] tick does not await a hanging settleLeaving", async () => {
+  const fx = mk();
+  add(fx, "s1", "a");
+  let calls = 0;
+  const q = createWorkerQueue(depsOf(fx, {
+    settleLeaving: () => { calls++; return new Promise<void>(() => {}); },
+  }));
+  const returned = await Promise.race([
+    q.tick().then(() => true),
+    new Promise<boolean>((r) => setTimeout(() => r(false), 200)),
+  ]);
+  assert.equal(returned, true, "tick returned although settleLeaving never resolves");
+  assert.equal(calls, 1);
+  assert.equal(fx.prompts.length, 1);
+});
+
+test("[lc94-r10fix N2] a pause starting during the hub screen read refuses the delivery as busy and keeps the brief open", async () => {
+  const fx = mk();
+  add(fx, "s1", "a");
+  let calls = 0;
+  const hub = hubOf(fx);
+  const pausing = depsOf(fx, {
+    paused: () => { calls++; return calls >= 2; },
+    hub: {
+      ...hub,
+      prompt: async (_name, _pane, _instance, _gen, text, opts) => {
+        if (opts?.paused?.() === true) throw new Error("busy");
+        fx.prompts.push({ name: "s1", pane: "w1:p5", instance: "I1", gen: "", text });
+      },
+    },
+  });
+  await createWorkerQueue(pausing).tick();
+  assert.equal(fx.prompts.length, 0, "nothing was typed while paused");
+  assert.equal(logText(fx, "s1").includes('"t":"unsent"'), true, "the sent line was rolled back");
+  await createWorkerQueue(depsOf(fx, { paused: () => false })).tick();
+  assert.equal(fx.prompts.length, 1, "the brief is delivered on a later tick");
 });

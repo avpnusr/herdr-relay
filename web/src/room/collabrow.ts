@@ -9,7 +9,8 @@ import type { Step } from "./lifecycle.ts";
 import { handoffLabel, handoffSentence } from "./handoffsentence.ts";
 import type { Handoff, HandoffState } from "./handoffmodel.ts";
 import type { IconName } from "./icons.ts";
-import { personaFor, type Persona } from "./personas.ts";
+import { nameIn, personaIn } from "../members.ts";
+import type { Persona } from "./personas.ts";
 import type { Card } from "./roomview.ts";
 
 const NAME_MAX = 40;
@@ -34,8 +35,8 @@ export interface RowView {
   older?: true;
 }
 
-export const nameOf = (c: Card | undefined, role: string): string => {
-  const raw = c !== undefined && typeof c.label === "string" ? c.label : role;
+export const nameOf = (c: Card | undefined, role: string, session?: string): string => {
+  const raw = c !== undefined && typeof c.label === "string" ? c.label : nameIn(session, role) ?? role; // a former member keeps the name [lc94]
   return sanitizeLabel(typeof raw === "string" ? raw : "").replace(/[<>]/g, "").trim().slice(0, NAME_MAX) || "an agent";
 };
 
@@ -56,21 +57,22 @@ export function rowView(h: Handoff, cards: readonly Card[], now: number, stuck: 
   const id = typeof h?.id === "string" ? h.id : "";
   const ca = cardOf(cards, from);
   const cb = cardOf(cards, to);
-  const toName = nameOf(cb, to);
+  const session = cards?.[0]?.session;
+  const toName = nameOf(cb, to, session);
   const at = typeof h?.at === "number" && Number.isFinite(h.at) ? h.at : now;
   const changes = changesAsked(h);
   const steps = h?.life?.steps ?? [];
-  const history = steps.length < 2 ? undefined : steps.map((s) => `${fmtWhen(s.at, now)} · ${STEP[s.kind](iso(nameOf(cardOf(cards, s.who), s.who)))}`);
+  const history = steps.length < 2 ? undefined : steps.map((s) => `${fmtWhen(s.at, now)} · ${STEP[s.kind](iso(nameOf(cardOf(cards, s.who), s.who, session)))}`);
   return {
     id, key: `${id}|${state}`, state,
     ...(changes ? { changes: true as const } : {}),
     ...(history !== undefined ? { history, ...(h?.life?.older === true ? { older: true as const } : {}) } : {}),
-    sentence: handoffSentence(h, nameOf(ca, from), toName),
+    sentence: handoffSentence(h, nameOf(ca, from, session), toName),
     label: stuck ? stuckLabel(h, now) : handoffLabel(h),
     icon: changes ? "circle" : ICON[state] ?? "circle",
     when: stuck ? "" : whenOf(at, now),
-    ...(stuck && state === "assigned" ? { sub: `${toName} is idle` } : {}),
-    a: ca?.persona ?? personaFor(from), b: cb?.persona ?? personaFor(to),
+    ...(stuck && state === "assigned" ? { sub: `${toName} has not started` } : {}),
+    a: ca?.persona ?? personaIn(session, from), b: cb?.persona ?? personaIn(session, to),
     ...(cb !== undefined ? { open: cb } : {}),
     stuck,
   };

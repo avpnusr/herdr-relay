@@ -1,0 +1,8 @@
+ ok
+
+────────────────────────────────────────
+a draft that is long enough to wrap in
+a narrow pane for sure
+────────────────────────────────────────
+/tmp/l94.2icOU7/proj • shop.backend
+↑400 ↓4 0.1%/128k (auto)        m1 • low

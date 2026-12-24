@@ -33,12 +33,26 @@ export function patchThreadModel(session: string, pane: string, used: ThreadUsed
   put({ ...rest, used });
 }
 
+/** [lc94-p12] A former member's conversation is held under this name in place of a pane id (no pane id has a "/"). */
+export const formerPane = (key: string): string => `former/${key}`;
+const formerKeyOf = (pane: string): string | undefined => (pane.startsWith("former/") ? pane.slice("former/".length) : undefined);
+const refused = new Set<string>(); // former conversations the server will not give: not asked again while held
+
 const none = (key: string): ThreadState => ({ key, status: "none", entries: [], more: false });
 const setNone = (key: string): void => { const c = threads.get().get(key); if (c === undefined || c.status !== "none" || c.entries.length > 0) put(none(key)); };
 
 /** Asks for the conversation. Only for a pi pane of a host session with a known instance (anything else would earn a bare bad_request): otherwise `none` and nothing sent. */
 function ask(key: string): boolean {
   const [session = "", pane = ""] = key.split("\u0000");
+  const former = formerKeyOf(pane);
+  if (former !== undefined) { // read once: nothing is added to it any more
+    const cur = threads.get().get(key);
+    if (cur?.status === "ok" || refused.has(key)) return false;
+    if (cur === undefined) put({ key, status: "loading", entries: [], more: false });
+    const sent = send({ t: "pane.thread", session, former });
+    if (!sent) toNone(key);
+    return sent;
+  }
   const tree = trees.get().get(session);
   if (tree === undefined || tree.instance === "" || defaultView(tree.panes[pane]?.agent, isContainerSession(containersStatus.get(), session)) !== "conversation") { setNone(key); return false; }
   const cur = threads.get().get(key);
@@ -49,7 +63,7 @@ function ask(key: string): boolean {
   return sent;
 }
 
-const poller = createPoller({ ms: THREAD_POLL_MS, ask, wantsAsk: (key) => threads.get().get(key)?.status !== "ok", clear: (key) => { if (threads.get().has(key)) { const next = new Map(threads.get()); next.delete(key); threads.set(next); } } });
+const poller = createPoller({ ms: THREAD_POLL_MS, ask, wantsAsk: (key) => threads.get().get(key)?.status !== "ok", clear: (key) => { refused.delete(key); if (threads.get().has(key)) { const next = new Map(threads.get()); next.delete(key); threads.set(next); } } });
 
 /** Counted users of one key; the ONLY start site of the poller. */
 export const holdThread = (session: string, pane: string): (() => void) => poller.hold(threadKey(session, pane));
@@ -73,7 +87,8 @@ function toNone(only?: string): void {
 }
 
 threadHooks.answer = (m) => {
-  const key = threadKey(m.session, m.pane);
+  const former = (m as { former?: unknown }).former;
+  const key = threadKey(m.session, typeof former === "string" ? formerPane(former) : m.pane);
   if (!poller.holds(key)) return; // a late frame for a key nobody holds
   poller.settle(key);
   const cur = threads.get().get(key);
@@ -99,7 +114,7 @@ threadHooks.answer = (m) => {
 /** Asks the server for the page before the oldest held entry (only when more exists and nothing older is in flight). */
 export function loadOlder(session: string, pane: string): void {
   const key = threadKey(session, pane);
-  if (!poller.holds(key)) return;
+  if (!poller.holds(key) || formerKeyOf(pane) !== undefined) return;
   const cur = threads.get().get(key);
   if (cur === undefined || cur.status !== "ok" || !cur.more || cur.entries.length === 0 || cur.entries.length >= THREAD_HELD_MAX || cur.older === "loading") return;
   const tree = trees.get().get(session);
@@ -143,7 +158,8 @@ threadHooks.error = (ref: string, code: ErrorCode) => {
   const key = refKey(ref);
   if (key === undefined || !poller.holds(key)) return;
   poller.settle(key);
+  if (key.includes("\u0000former/")) refused.add(key);
   if (code === "no_conversation") put(none(key)); else toNone(key);
 };
 threadHooks.down = () => { poller.settleAll(); toNone(); failOlder(); };
-threadHooks.reset = () => { poller.stop(); if (threads.get().size > 0) threads.set(new Map()); };
+threadHooks.reset = () => { poller.stop(); refused.clear(); if (threads.get().size > 0) threads.set(new Map()); };

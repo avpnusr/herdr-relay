@@ -86,7 +86,7 @@ const runTwiceTicks = async (fx: ReturnType<typeof setup>, withView: boolean) =>
   const hub: QueueHub = {
     sessions: () => [{ name: "s1", state: "running" }],
     tree: (name: string) => (name === "s1" ? fx.tree : undefined),
-    screen: async () => "idle prompt\n",
+    screen: async () => "──────────\n\n──────────",
     prompt: async (name, pane, instance, gen, text) => { prompts.push({ name, pane, instance, gen, text }); },
   };
   const inputLog = createInputLog(() => now);

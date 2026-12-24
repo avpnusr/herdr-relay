@@ -73,10 +73,10 @@ test("the card of an asking lead: state input (chip, status line, sidebar status
   const cards = cardsFor(t, undefined, "team", NOW, { last: mapOf(msg(l, Q)) });
   const lead = cards.find((c) => c.paneId === l.paneId)!;
   assert.equal(lead.state, "input");
-  assert.equal(chipText(lead), "Needs you"); // one word for blocked and asking; the status line says which [lc85]
-  assert.equal(statusLabel(lead, NOW), "Needs your answer");
+  assert.equal(chipText(lead), "Waiting for input"); // one word for blocked and asking [lc94]
+  assert.equal(statusLabel(lead, NOW), "Waiting for input");
   const row = teamRows(cards, NOW).find((r) => r.paneId === l.paneId)!;
-  assert.deepEqual([row.status, row.badge], ["Needs your answer", "attn"]);
+  assert.deepEqual([row.status, row.badge], ["Waiting for input", "attn"]);
   assert.equal(cards.find((c) => c.role === "backend")!.state, "idle", "the worker is untouched");
   const calm = cardsFor(t, undefined, "team", NOW, { last: mapOf(msg(l, "ok")) }).find((c) => c.paneId === l.paneId)!;
   assert.equal(calm.state, "idle");

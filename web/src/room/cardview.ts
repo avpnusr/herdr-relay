@@ -4,6 +4,7 @@ import type { FeedState } from "../feedstore.ts";
 import type { CardState as Truth, CardVariant } from "../../../src/shared/cardstate.ts";
 import { ageText } from "../age.ts";
 import { ageLabel } from "../lastmessage.ts";
+import { roleIn } from "../members.ts";
 import { roleLabel } from "./rolelabel.ts";
 
 export type LineTone = "work" | "done" | "wait" | "attn" | "pause" | "quiet";
@@ -25,14 +26,15 @@ const TONE: Readonly<Record<CardVariant, LineTone>> = { working: "work", finishe
 const hhmm = (ms: number): string => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const join = (...p: Array<string | undefined>): string | undefined => { const s = p.filter((x): x is string => x !== undefined).join(" · "); return s === "" ? undefined : s; };
 
-export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: LineCtx = {}): CardLineView {
+export function cardLine(card: { cs: Truth; label: string; session?: string }, now: number, ctx: LineCtx = {}): CardLineView {
   const cs = card.cs;
+  const roleName = (r: string): string => roleLabel(roleIn(card.session, r));
   if (cs === null || typeof cs !== "object") return { label: "", tone: "quiet" };
   if (ctx.asks === true) return { label: "Needs your answer", tone: "attn" };
   const lead = ctx.leadName ?? "the lead";
   const t = cs.task;
   const out: CardLineView = { label: "", tone: TONE[cs.variant] ?? "quiet" };
-  const who = t === undefined || t.leadSelf === true ? undefined : t.workerMade ? `Assigned by ${roleLabel(t.assignedBy)}` : t.recordedFor ? `Recorded by ${lead} for ${roleLabel(t.assignedBy)}` : `Assigned by ${lead}`;
+  const who = t === undefined || t.leadSelf === true ? undefined : t.workerMade ? `Assigned by ${roleName(t.assignedBy)}` : t.recordedFor ? `Recorded by ${lead} for ${roleName(t.assignedBy)}` : `Assigned by ${lead}`;
   const assigned = t === undefined ? undefined : join(who, ageLabel(t.since, now));
   switch (cs.line) {
     case "current":
@@ -53,13 +55,13 @@ export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: L
       const w = cs.waitingFor;
       if (w === undefined) return { ...out, ...unavailable(cs, ctx, lead) };
       const d = ageText(now - w.since);
-      Object.assign(out, { label: `Waiting for ${roleLabel(w.role)}`, ...(w.text !== undefined ? { title: w.text } : {}), sub: d === "now" ? "Just started waiting" : `Waiting for ${d}` });
+      Object.assign(out, { label: `Waiting for ${roleName(w.role)}`, ...(w.text !== undefined ? { title: w.text } : {}), sub: d === "now" ? "Just started waiting" : `Waiting for ${d}` });
       break;
     }
     case "needs":
       Object.assign(out, { label: "Needs your approval", ...(t !== undefined ? { title: t.title } : {}) });
       break;
-    case "available": out.label = cs.variant === "paused" ? "Paused" : "Available for assignments"; break; // a paused agent cannot take work: the pause line below is the whole message
+    case "available": out.label = cs.variant === "paused" ? "Blocked" : cs.variant === "unknown" ? "" : "Available for assignments"; break; // a paused agent cannot take work: the pause line below is the whole message
     default: Object.assign(out, unavailable(cs, ctx, lead));
   }
   if (t !== undefined && t.more > 0 && cs.line !== "needs") out.more = `+${t.more} open`;
@@ -70,6 +72,13 @@ export function cardLine(card: { cs: Truth; label: string }, now: number, ctx: L
     out.pause = p.kind === "waiting" ? `Waiting for quota reset in ${d === "now" ? "under 1 min" : d}` : `Provider paused until ${hhmm(p.until)}`;
   }
   return out;
+}
+
+/** "Completed <title> · 2 h ago" under an agent whose word is Available [lc94]: only from a queue record (cardState sets it, 7 days). */
+export function completedLine(card: { state: string; cs: Truth }, now: number): { title: string; age: string } | undefined {
+  const c = card.cs.completed;
+  const age = card.state === "idle" && c !== undefined ? ageLabel(c.at, now) : undefined;
+  return age === undefined ? undefined : { title: c!.title, age };
 }
 
 /** No recorded assignment: a working agent says only that (the lead: that it leads), anybody else nothing [lc76 L3]; a lead message (the lc66 brief) is only a quote or a small note, never a task. */

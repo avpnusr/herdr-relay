@@ -80,7 +80,7 @@ test("effectiveFilter: a chip that is gone (Waiting at zero) falls back to All; 
   assert.equal(effectiveFilter("waiting", [card("q", "waiting")]), "waiting");
 });
 test("FILTER_LABEL: the words of the chips", () => {
-  assert.deepEqual(FILTER_LABEL, { all: "All", working: "Working", needs: "Needs me", waiting: "Waiting", finished: "Finished", idle: "Idle" });
+  assert.deepEqual(FILTER_LABEL, { all: "All", working: "Working", needs: "Needs me", waiting: "Waiting", finished: "Finished", idle: "Available" });
 });
 test("sameCardProps: equal content in new objects is equal; any changed content, clock or callback is not", () => {
   const f = (): void => undefined;

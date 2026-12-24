@@ -15,22 +15,25 @@ import { cardOf, defaultZoom, fitZoom, groupOptions, linkTouches, noticesOf, ope
 import { useMedia } from "./usemedia.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
+import { TeamChanges } from "./TeamHistory.tsx";
 import { Avatar } from "./room/Avatar.tsx";
-import { personaFor } from "./room/personas.ts";
+import { members, personaIn, roleIn } from "./members.ts";
 import { roleLine } from "./room/rolelabel.ts";
 import type { Card } from "./room/roomview.ts";
 
 const NARROW = PHONE_QUERY; // the drawer breakpoint (chrome.css)
 const FALLBACK_VIEWPORT = 800;
 
-function laneCard(role: string): Card {
-  const persona = personaFor(role);
+/** The session whose team names a lane [lc94]: a plain group is no team. */
+const laneSession = (l: { group: string; plain?: boolean } | undefined): string | undefined => (l === undefined || l.plain === true ? undefined : l.group);
+function laneCard(role: string, session: string | undefined): Card {
+  const persona = personaIn(session, role);
   return { paneId: "", session: "", persona, role, label: persona.name, state: "idle", cs: { variant: "idle", line: "available", bucket: "idle" } };
 }
 
-function laneLabel(role: string): { card: Card; name: string; role?: string } {
-  const card = laneCard(role);
-  const line = roleLine(card.label, role);
+function laneLabel(role: string, session: string | undefined): { card: Card; name: string; role?: string } {
+  const card = laneCard(role, session);
+  const line = roleLine(card.label, roleIn(session, role));
   return line === undefined ? { card, name: card.label } : { card, name: card.label, role: line };
 }
 
@@ -44,6 +47,7 @@ const NOTICE_TEXT: Record<Notice, { id: string; text: string }> = {
 };
 
 export function TimelineView() {
+  useSignal(members);
   const snap = useSignal(timelineSnapshot);
   const state = useSignal(timelineState);
   const range = useSignal(timelineRange);
@@ -79,11 +83,12 @@ export function TimelineView() {
   const ppm = pxPerMs(zoom, vw);
   const choices = answer === undefined ? [] : groupChoices(answer);
   const picked = pickGroup(groupVal, choices, phone);
+  const changes = picked !== undefined && picked.plain !== true ? picked.group : qa?.session; // no group picked: the team of the session you came from
   const groupRows: Row[] = answer === undefined ? [] : buildRows(answer, picked?.group, picked?.plain);
-  const agents = groupRows.flatMap((r) => { const l = r.kind === "lane" ? answer?.lanes[r.lane] : undefined; return r.kind === "lane" && l !== undefined ? [{ lane: r.lane, key: laneKey(l), group: l.group, plain: l.plain === true, name: laneLabel(l.role).name }] : []; });
+  const agents = groupRows.flatMap((r) => { const l = r.kind === "lane" ? answer?.lanes[r.lane] : undefined; return r.kind === "lane" && l !== undefined ? [{ lane: r.lane, key: laneKey(l), group: l.group, plain: l.plain === true, name: laneLabel(l.role, laneSession(l)).name }] : []; });
   const agent = agents.find((a) => a.key === agentVal); // gone with a group or range change: everyone again
   const rows = agent === undefined ? groupRows : oneLaneRows(groupRows, agent.lane);
-  const nameOf = (lane: number): string => laneLabel(answer?.lanes[lane]?.role ?? "").name;
+  const nameOf = (lane: number): string => laneLabel(answer?.lanes[lane]?.role ?? "", laneSession(answer?.lanes[lane])).name;
   const shown = new Set(agent === undefined ? agents.map((a) => a.lane) : [agent.lane]);
   const feed = mode === "list" && answer !== undefined ? feedOf(answer, shown, kind) : undefined;
   const worked = answer === undefined ? 0 : workedCount(answer, shown);
@@ -181,7 +186,7 @@ export function TimelineView() {
             {feed.events.map((e) => {
               const l = answer.lanes[e.lane]!;
               const href = openPaneHref(l, treeMap);
-              const label = laneLabel(l.role);
+              const label = laneLabel(l.role, laneSession(l));
               return (
                 <li key={`${e.kind}:${e.lane}:${e.to ?? ""}:${e.ts}`} class={`tl-event tl-event-${e.kind}`}>
                   <span class="tl-lane-av" aria-hidden="true"><Avatar card={label.card} size={24} /></span>
@@ -201,7 +206,7 @@ export function TimelineView() {
             <div class="tl-label-axis" />
             {rows.map((r) => {
               if (r.kind === "group") return <div key={`g${r.y}`} class="tl-label tl-label-group">{groupText(r.group, r.plain)}</div>;
-              const l = laneLabel(answer.lanes[r.lane]?.role ?? "");
+              const l = laneLabel(answer.lanes[r.lane]?.role ?? "", laneSession(answer.lanes[r.lane]));
               return <div key={`l${r.lane}`} class="tl-label tl-label-lane" data-testid="timeline-lane"><span class="tl-lane-av" aria-hidden="true"><Avatar card={l.card} size={24} /></span><span class="tl-lane-name"><span class="tl-lane-person">{l.name}</span>{l.role !== undefined && <> <span class="tl-lane-role">{l.role}</span></>}</span></div>;
             })}
           </div>
@@ -273,6 +278,7 @@ export function TimelineView() {
           {answer.lanes.map((l, i) => <li key={i}>{`${l.group}.${l.role}: ${l.bars.length === 0 ? "no work" : l.bars.map(barLabel).join("; ")}`}</li>)}
         </ul>
       )}
+      {answer !== undefined && kind === "all" && agent === undefined && changes !== undefined && <TeamChanges session={changes} from={answer.from} now={now} />}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 // [lc59 F3] The queue sentences (pageView), shared by the room queue view [lc63 T6: the Classic QueuePage.tsx is gone].
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import type { AssignmentView } from "../../src/shared/assignview.ts";
 import type { EntryView, QueueAnswer, QueueWorkerView } from "../../src/shared/queueview.ts";
@@ -204,4 +205,12 @@ test("[lc76 fx5] waiting uses an open dependency of another worker with the same
     ],
   });
   assert.equal(queued.waiting, undefined, "a queued brief is not waiting yet");
+});
+
+test("[lc94 b29b] why a queued brief is not sent: one warning for unsent text, one for a hidden input box", () => {
+  const queued = { queued: [ent("bbbbbbbb", "t2")], queuedCount: 1 };
+  assert.deepEqual(one({ ...queued, waiting: "draft" }).warnings, ["Waiting: unsent text or an open dialog in this agent's terminal."]);
+  assert.deepEqual(one({ ...queued, waiting: "no_editor" }).warnings, ["Waiting: this agent's input box is not visible (scrolled, or something is open)."]);
+  assert.deepEqual(one(queued).warnings, []);
+  assert.match(readFileSync(new URL("room/RoomQueue.tsx", import.meta.url), "utf8"), /room-queue-unsent-\$\{w\.worker\}/);
 });

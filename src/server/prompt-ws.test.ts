@@ -221,6 +221,19 @@ test("malformed pane.prompt: valid ids give the pane ref, an invalid pane the ba
   assert.equal(f.hubF.calls.prompt.length, 0, "nothing ever reached the hub");
 });
 
+test("draft: the hub rejection answers draft with the prompt ref and audits the code only", async () => {
+  const f = await start();
+  const c = await wsOpen(f);
+  f.hubF.promptOutcome = "draft";
+  sendPrompt(c, MARKER);
+  const fr = await c.waitFor((x) => x.t === "error" && x.ref === "prompt:webui-test-1/w1:p1");
+  assert.equal(fr.code, "draft");
+  assert.equal(f.hubF.calls.prompt.length, 1);
+  const line = promptSentLines(f).at(-1)!;
+  assert.ok(line.includes('"result":"draft"'), "audit carries the code");
+  assert.ok(!line.includes(MARKER), "the text never reaches the audit line");
+});
+
 test("text scan: the marker never appears in any audit line, any frame to any client or any console call; error frames stay lean", async () => {
   const cap: string[] = [];
   const orig = { log: console.log, error: console.error, warn: console.warn, info: console.info };

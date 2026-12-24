@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+
+→ Auto-compact                      true
+  Show images                       true
+  Image width                       60
+  Auto-resize images                true
+  Block images                      false
+  Skill commands                    true
+  Show hardware cursor              false
+  Editor padding                    0
+  Output padding                    1
+  Autocomplete max items            5
+  (1/35)
+
+  Automatically compact context when it gets too large
+
+  Type to search · enter/space to change · escape/ctrl+c to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.SJPbmy/proj • shop.backend
+↑200 ↓2 0.1%/128k (auto)                                                                                       m1 • low

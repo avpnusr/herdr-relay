@@ -1,7 +1,7 @@
 // One agent of the Team roster [lc76 ROSTER CARD]: a fixed-size tile. The card button (portrait, name, role, [model], status, footer: every row one line, always there) opens the drawer;
 // the provider logo and Message are its SIBLINGS in the two top corners. No task text, no badge. Everything from herdr or an agent is a text node.
 import { Avatar } from "./Avatar.tsx";
-import { cardLine, tileFooter } from "./cardview.ts";
+import { cardLine, completedLine, tileFooter } from "./cardview.ts";
 import type { DrawerTab } from "./DrawerHeader.tsx";
 import { Icon } from "./Icon.tsx";
 import { ModelLine, ProviderLogo } from "./ProviderLogo.tsx";
@@ -16,10 +16,17 @@ export interface TileProps { card: Card; now: number; running: boolean; showMode
 export function tileText(card: Card, now: number, activity: { at?: number } | undefined) {
   const footer = tileFooter(card.cs, activity, now);
   const pause = cardLine(card, now).pause;
+  const done = completedLine(card, now);
+  const said = done === undefined ? "" : `, Completed ${done.title}, ${done.age}`;
   return {
-    role: roleLine(card.label, card.role), word: chipWord(card), footer,
-    aria: `${card.label}, ${roleLabel(card.role)}, ${statusLabel(card, now)}${pause !== undefined ? `. ${pause}` : footer === "" ? "" : `, ${footer}`}. Open details.`,
+    role: roleLine(card.label, card.roleName ?? card.role), word: chipWord(card), footer, done,
+    aria: `${card.label}, ${roleLabel(card.roleName ?? card.role)}, ${statusLabel(card, now)}${said}${pause !== undefined ? `. ${pause}` : footer === "" ? "" : `, ${footer}`}. Open details.`,
   };
+}
+
+/** "Completed <title> · 2 h ago": the title is cut, never the age. The title is the queue's text: a text node. */
+export function CompletedLine({ done }: { done: { title: string; age: string } }) {
+  return <span class="r-done" title={done.title}><span class="r-done-t" dir="auto">Completed {done.title}</span><span class="r-done-age"><span class="r-done-sep">&nbsp;·&nbsp;</span>{done.age}</span></span>;
 }
 
 export function MessageButton({ card, running, onMessage }: { card: Card; running: boolean; onMessage?: (c: Card) => void }) {
@@ -37,7 +44,7 @@ export function RosterTile({ card, now, running, showModels, facts, activity, pi
         <span class={`r-tile-role${t.role === undefined ? "" : " r-card-role"}`} data-testid="tile-role" dir="auto">{t.role}</span>
         {showModels && <ModelLine facts={facts} />}
         <span class="r-tile-status" data-testid="tile-status"><span class={`r-chip r-s-${card.state}`}><i aria-hidden="true" />{t.word}</span></span>
-        <span class="r-tile-foot" data-testid="tile-footer">{t.footer || "\u00a0"}</span>
+        <span class="r-tile-foot" data-testid="tile-footer">{t.done !== undefined && card.cs.paused === undefined ? <CompletedLine done={t.done} /> : t.footer || "\u00a0"}</span>
       </button>
       <ProviderLogo facts={facts} agent={card.label} />
       <MessageButton card={card} running={running} {...(onMessage !== undefined ? { onMessage } : {})} />

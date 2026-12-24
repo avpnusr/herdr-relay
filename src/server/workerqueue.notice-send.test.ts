@@ -50,7 +50,7 @@ const mk = (sessions: string[] = ["s1"], extra: string[] = []) => {
     instance: "I1",
     leadOver: {} as Partial<PaneNode>,
     workerOver: {} as Record<string, Partial<PaneNode>>,
-    screenText: "● ready\n\n> \n" as unknown,
+    screenText: "──────────\n\n──────────" as unknown,
     screenThrows: false,
     screenCalls: [] as { name: string; pane: string; instance: string }[],
     onScreen: undefined as (() => void) | undefined,
@@ -300,7 +300,7 @@ test("a delivery and a notice candidate in one tick give ONE prompt (the GO); th
   await q.tick();
   assert.equal(fx.prompts.length, 1);
   assert.match(fx.prompts[0]!.text, /^GO b:/);
-  assert.equal(fx.screenCalls.length, 0);
+  assert.deepEqual(fx.screenCalls, [{ name: "s1", pane: "w1:p6", instance: "I1" }], "the delivery gate reads the worker's screen, not the lead's");
   assert.equal(fx.ns.lastAttempt("s1"), undefined);
   await q.tick();
   assert.equal(fx.prompts.length, 2);

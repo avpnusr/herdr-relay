@@ -2,7 +2,10 @@
 // then changes roles and models freely ("Custom"). Everything the catalogue says (key, lane, model ids) is rendered as TEXT NODES only; no markup, no style attribute. State lives in the dialog.
 import { useState } from "preact/hooks";
 import type { ModelList } from "../../src/shared/models.ts";
-import type { TeamRole } from "../../src/shared/team.ts";
+import { TEAM_MEMBERS_MAX, type TeamRole } from "../../src/shared/team.ts";
+import type { TemplateChoice } from "./memberadd.ts";
+import { avatarUrl } from "./room/personas.ts";
+import { MoreSpecialists } from "./TeamExtras.tsx";
 import { ModelButton } from "./ModelPicker.tsx";
 import { refOf, startReason } from "./modelpicker.ts";
 import { applyPreset, pickedRoles, PRESET_CARDS, presetMembers, presetOf, skippedByPreset, toggleRole, type PickerState } from "./team.ts";
@@ -22,9 +25,13 @@ export interface TeamPickerProps {
   lead?: string;
   /** Opens the host's picker for "lead", a role key or "all"; undefined = models cannot be chosen here (a container team). */
   onModel?(slot: string, from: EventTarget | null): void;
+  /** [lc94-p13w] "More specialists"; undefined = not offered here (a container team). `extras` = the chosen ids, in the order chosen. */
+  specialists?: readonly TemplateChoice[];
+  extras?: readonly string[];
+  onExtras?(ids: string[]): void;
 }
 
-export function TeamPicker({ catalog, state, onChange, list, lead, onModel }: TeamPickerProps) {
+export function TeamPicker({ catalog, state, onChange, list, lead, onModel, specialists, extras = [], onExtras }: TeamPickerProps) {
   const menus = onModel !== undefined;
   const preset = presetOf(state, catalog);
   const [used, setUsed] = useState<(Applied & { name: string }) | undefined>(); // the saved preset applied last
@@ -33,7 +40,11 @@ export function TeamPicker({ catalog, state, onChange, list, lead, onModel }: Te
   const chosen = (key: string, def: string | undefined): string | undefined => (Object.hasOwn(state.models, key) ? state.models[key] : def);
   const skipped = preset !== undefined ? skippedByPreset(preset, catalog).map(roleLabel) : [];
   const lost = used?.skippedModels.filter((m) => picked.includes(m.key) || m.key === "lead").filter((m) => !Object.hasOwn(state.models, m.key)) ?? []; // once the owner picks another model it is no news
-  const status = picked.length === 0 ? "Choose a team size to continue." : used?.state === state ? `Saved preset: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.` : preset === undefined ? `Custom: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.` : `${PRESET_CARDS.find((c) => c.id === preset)!.name}: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.`;
+  const chosenExtras = extras.flatMap((id) => specialists?.find((t) => t.id === id) ?? []);
+  const only = picked.length === 0 && chosenExtras.length > 0; // the lead is then a plain pi: no model to choose
+  const all = picked.length + chosenExtras.length + (lead !== undefined && picked.length > 0 ? 1 : 0); // what "one model for all" sets
+  const size = only ? `Specialists only: ${chosenExtras.length}.` : picked.length === 0 ? "Choose a team size to continue." : used?.state === state ? `Saved preset: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.` : preset === undefined ? `Custom: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.` : `${PRESET_CARDS.find((c) => c.id === preset)!.name}: ${picked.length} ${picked.length === 1 ? "worker" : "workers"}.`;
+  const status = only || picked.length === 0 || chosenExtras.length === 0 ? size : `${size} Plus ${chosenExtras.length} more ${chosenExtras.length === 1 ? "specialist" : "specialists"}.`;
   return (
     <div class="team-picker" data-testid="team-picker">
       <div class="team-presets" role="group" aria-label="Team size">
@@ -71,15 +82,21 @@ export function TeamPicker({ catalog, state, onChange, list, lead, onModel }: Te
             <span>{roleLabel(key)}</span>
           </span>
         ))}
+        {chosenExtras.map((t) => (
+          <span key={t.id} class="team-compose-item">
+            <span class="team-row-av" aria-hidden="true"><img src={avatarUrl({ file: t.avatar })} alt="" width={24} height={24} /></span>
+            <span dir="auto">{t.role}</span>
+          </span>
+        ))}
       </div>
-      {menus && picked.length > 0 && (
-        <button type="button" class="mp-all" data-testid="team-model-all" onClick={(e) => onModel("all", e.currentTarget)}>Use one model for all {picked.length + (lead !== undefined ? 1 : 0)}…</button>
+      {menus && all > 0 && (
+        <button type="button" class="mp-all" data-testid="team-model-all" onClick={(e) => onModel("all", e.currentTarget)}>{all === 1 ? "Choose the specialist's model…" : `Use one model for all ${all}…`}</button>
       )}
       <div class="team-roles" role="group" aria-label="Roles">
         {menus && lead !== undefined && (
           <div class="team-row team-row-lead">
-            <span class="team-row-pick"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={28} /></span><span class="team-row-name">Lead</span> <span class="team-row-lane">plans and coordinates the team</span></span>
-            <ModelButton testid="team-model-lead" label="the lead" value={chosen("lead", lead)} isDefault={chosen("lead", lead) === lead} list={list} onClick={(e) => onModel("lead", e.currentTarget)} />
+            <span class="team-row-pick"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={28} /></span><span class="team-row-name">Lead</span> <span class="team-row-lane">{only ? "starts with pi's default model" : "plans and coordinates the team"}</span></span>
+            <ModelButton testid="team-model-lead" label="the lead" disabled={only} value={only ? undefined : chosen("lead", lead)} isDefault={only || chosen("lead", lead) === lead} list={list} onClick={(e) => onModel("lead", e.currentTarget)} />
           </div>
         )}
         {catalog.map((r) => {
@@ -104,6 +121,7 @@ export function TeamPicker({ catalog, state, onChange, list, lead, onModel }: Te
           );
         })}
       </div>
+      {specialists !== undefined && <MoreSpecialists list={specialists} chosen={chosenExtras.map((t) => t.id)} room={TEAM_MEMBERS_MAX - picked.length} model={state.extraModel} onChange={(ids) => onExtras?.(ids)} />}
     </div>
   );
 }

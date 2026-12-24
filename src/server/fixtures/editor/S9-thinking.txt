@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+ No stored credentials to remove. /logout only removes credentials saved by /login; environment variables and
+ models.json config are unchanged.
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Thinking Level
+
+Shift+Tab cycles thinking levels in-session
+
+>
+
+    off       No reasoning
+    minimal   Very brief reasoning
+→ ✓ low       Light reasoning · default
+    medium    Moderate reasoning
+    high      Deep reasoning
+
+  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.SJPbmy/proj • shop.backend
+↑200 ↓2 0.1%/128k (auto)                                                                                       m1 • low

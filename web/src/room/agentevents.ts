@@ -41,7 +41,7 @@ export function agentEvents(a: AgentEventsInput): AgentEvent[] {
     seen.set(base, n + 1);
     out.push({ key: `${base}#${n}`, at, kind, text, ...more });
   };
-  const name = (role: string): string => nameOf(cardOf(a.cards, role), role);
+  const name = (role: string): string => nameOf(cardOf(a.cards, role), role, a.session);
 
   const own = new Set<string>(); // "worker|task" of this agent's assignments: their handoffs say the same thing again
   for (const x of a.assignments ?? []) {

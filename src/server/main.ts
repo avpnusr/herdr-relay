@@ -40,6 +40,11 @@ import { createQuietGate } from "./quietgate.ts";
 import { createUsageAlerts } from "./usagealert.ts";
 import { createServer } from "./http.ts";
 import { createTeamService } from "./team.ts";
+import { createMemberStore } from "./memberstore.ts";
+import { createMemberWiring } from "./memberwiring.ts";
+import { createMemberOps, type MemberOps } from "./memberops.ts";
+import { createTemplateService } from "./templateservice.ts";
+import { templatesFileFor } from "./templatestore.ts";
 import { createModelProbe } from "./modelprobe.ts";
 import { createModelLink } from "./modellink.ts";
 import { createIdeasStore } from "./ideasstore.ts";
@@ -123,7 +128,37 @@ async function serve(): Promise<void> {
   // [lc90-t2] ONE model probe for the whole server: the team start gate and models.list share it; never periodic
   const modelProbe = createModelProbe({ systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath });
   const team = createTeamService({ cfg, env: process.env, now: Date.now, audit, models: modelProbe, ...(containers !== undefined ? { overlaps: (dir: string) => containers.runtime.overlapsDir?.(dir) === true } : {}) }); // [lc40] T6-FIX 6, decision 2] the runtime's own overlap predicate (in depth)
-  const lifecycle = createLifecycle({ cfg, hub, audit, team, ...(containers !== undefined ? { containers: containers.runtime } : {}) });
+  const teamsDir = join(dirname(queueDir(homedir())), "teams");
+  const memberStore = createMemberStore({ dir: teamsDir, log: (event, fields) => audit.log(event, fields) });
+  let memberOps: MemberOps;
+  // [lc94-p7w] r6 P2-2: ONE overlap predicate for the wiring and member operations: corrupt modes count as overlap
+  const memberOverlaps = (dir: string): boolean => containers?.modes.state() === "corrupt" || containers?.runtime.overlapsDir?.(dir) === true;
+  const memberWiring = createMemberWiring({
+    hub, store: memberStore, teamsDir, cfg, audit,
+    catalog: () => team.catalog(),
+    env: process.env,
+    isContainer: (n: string) => containers?.reachOf(n) !== undefined,
+    ...(containers !== undefined ? { overlaps: memberOverlaps } : {}),
+    onChange: (s) => memberOps.notifyChange?.(s),
+  });
+  // [lc94-p7w] personal templates + trusted built-in specialists on the websocket
+  const templates = createTemplateService({
+    file: templatesFileFor(homedir()),
+    cfg,
+    catalog: () => team.catalog(),
+    audit,
+  });
+  const lifecycle = createLifecycle({
+    cfg, hub, audit, team, memberWiring, templates,
+    members: { add: (input) => memberOps.add({ ...input, internal: true }) },
+    ...(containers !== undefined ? { containers: containers.runtime } : {}),
+  });
+  memberOps = createMemberOps({
+    hub, store: memberStore, teamsDir, cfg, catalog: () => team.catalog(), models: modelProbe, modelLink, lifecycle, templates, audit,
+    env: process.env, queueDir: queueDir(homedir()),
+    isContainer: (n: string) => containers?.reachOf(n) !== undefined,
+    ...(containers !== undefined ? { containers: containers.runtime, overlaps: memberOverlaps } : {}),
+  });
   // [lc58] when the owner last typed into a pane: the lead notice never lands on a half-typed draft
   const inputLog = createInputLog(Date.now);
   const streams = createStreamManager({
@@ -270,16 +305,18 @@ async function serve(): Promise<void> {
     pausedSessions: () => budgetService.pausedSessions(),
     audit: (event, fields) => audit.log(event, fields),
     inputLog,
+    paused: (s, p) => memberOps.paused?.(s, p) === true,
+    settleLeaving: (s) => memberOps.settleLeaving?.(s) ?? Promise.resolve(),
   });
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
-  const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, inputAt: (s, p) => inputLog.at(s, p) });
+  const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, inputAt: (s, p) => inputLog.at(s, p), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
   const convReader = createConversationReader();
   const threadService = createThreadService({ reader: convReader, root: sessionsRoot, now: Date.now });
   const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now, pending: (session, pane) => modelLink.pendingOf(session, pane) });
   const activityService = createActivityService({ scanner: createActivityScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
+    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }
@@ -288,6 +325,8 @@ async function serve(): Promise<void> {
   // [T17-fix m5] the startup reconcile runs AFTER listen, IN THE BACKGROUND: the 10 s
   // unit-state runners must not delay the listen; the status says why 'net' until adopt ran
   if (containers !== undefined) void containers.reconcile().catch(() => { /* the app still serves; the status says why */ });
+  const stopMemberWiring = memberWiring.start(); // [lc94-p4b] event-driven seeding/adopt for running host sessions
+  void memberOps.settleJoining().catch(() => { /* boot settle is best effort; a later start or reconnect settles */ });
 
   let stopping = false;
   const stop = async () => {
@@ -309,6 +348,7 @@ async function serve(): Promise<void> {
     budgetService.close(); // and the settings subscription goes with it
     stopWorkerQueue(); // [lc56] the queue timer stops; close makes later ticks no-ops (before the hub closes)
     workerQueue.close();
+    stopMemberWiring();
     try { server.closeWebSockets(); } catch { /* already closed */ }
     try { server.close(); } catch { /* already closed */ }
     try { server.closeAllConnections(); } catch { /* already closed */ }

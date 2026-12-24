@@ -195,7 +195,8 @@ Your herdr sessions keep running while the web UI restarts.
 1. In the checkout: `git pull`, then `npm ci --ignore-scripts && npm run build`.
 2. `deploy/install.sh`. The unit file is **generated** from the template `deploy/herdr-webui.service` and the script reloads systemd; it is harmless
    when nothing changed.
-3. `systemctl --user restart herdr-webui`.
+3. If you use [teams](New-sessions-and-teams.md), run `scripts/deploy-team-setup.sh` **before** the restart, so the new server does not work with the old team script.
+   Then `systemctl --user restart herdr-webui`.
 4. Look at the `token_fingerprint` line of the journal (`journalctl --user -u herdr-webui | grep token_fingerprint`). It is the first 8 characters of a
    hash of your token hash. If it changed and you did not run `rotate`, someone replaced the token: see [Security model](Security-model.md).
 5. If you installed the extras, run their installers again, because they install **copies**: `bash deploy/quota-guard/install.sh` and

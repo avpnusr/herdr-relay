@@ -13,6 +13,7 @@ import { goToAgent } from "./room/openagent.ts";
 import { personasOf } from "./room/roomview.ts";
 import { connection, trees } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
+import { members } from "./members.ts";
 import "./ideas.css";
 
 const PRIORITY_TEXT: Record<IdeaPriority, string> = { high: "High", normal: "Normal", low: "Low" };
@@ -25,6 +26,7 @@ const FIELD: Record<EditField, { label: string; max: number; ok(v: string): bool
 };
 
 export function IdeasView({ session }: { session: string }) {
+  useSignal(members); // names [lc94]
   const list = useSignal(ideaLists).get(session);
   const st = useSignal(ideaStatus).get(session);
   const up = useSignal(connection) === "up";

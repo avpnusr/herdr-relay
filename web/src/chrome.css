@@ -77,6 +77,8 @@ a.tab { display: inline-flex; align-items: center; text-decoration: none; }
 .steps li[data-state="done"]::before { content: "✓ "; color: var(--st-done); }
 .steps li[data-state="active"] { color: var(--fg); }
 .steps li[data-state="active"]::before { content: "● "; color: var(--accent); }
+.steps li[data-state="failed"] { color: var(--fg); }
+.steps li[data-state="failed"]::before { content: "✗ "; color: var(--danger); }
 .dialog .hint { margin: 0; }
 .reply-text { width: 100%; min-height: 6lh; max-height: 40dvh; resize: vertical; padding: var(--space-2) var(--space-3); font: inherit; font-size: max(16px, 1em); /* 16px keeps iOS from zooming */ color: var(--fg); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
 .reply-last { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }

@@ -5,7 +5,7 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { realpathSync, statSync } from "node:fs";
-import { addEntry, appendQueue, callerOf, ensureQueueDir, readQueue, readTeam, type Team } from "../../src/server/queuefile.ts";
+import { LEAVING_WHY, OTHER_PROJECT_RECORD, otherProjectWhy, UNUSABLE_RECORD, addEntry, appendQueue, callerOf, ensureQueueDir, readQueue, readRecord, readTeam, type Team } from "../../src/server/queuefile.ts";
 import { assignEntry, doneExtras, pickAssign, progressEntry } from "../../src/server/assignfile.ts";
 import { isSessionName } from "../../src/server/ids.ts";
 import { ENTRY_ID_RE, PROJECT_DIR_RE, ROLE_RE, TASK_RE, WAIT_TEXT_RE, type QueueEntry, type QueueEvent, type QueueState } from "../../src/shared/queue.ts";
@@ -277,6 +277,10 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         if (who === undefined) return fail(1, "not allowed: this pane is not part of the team of this session");
         const worker = p.rest[0]!;
         const task = p.rest[1]!;
+        const rec = readRecord(dir, session, who.dir, c.uid);
+        if (rec === UNUSABLE_RECORD) return fail(1, "team record unusable");
+        if (rec === OTHER_PROJECT_RECORD) return fail(1, otherProjectWhy(dir, session));
+        if (rec?.members.some((m) => m.key === worker && m.state === "leaving")) return fail(1, LEAVING_WHY);
         const summary = p.flags.get("summary");
         const mission = p.flags.get("mission");
         const kind = p.flags.get("kind");

@@ -20,16 +20,18 @@ export interface ModelButtonProps {
   usually?: string;
   list: ModelList | undefined;
   disabled?: boolean;
+  /** The id of a message about this choice. */
+  describedBy?: string;
   onClick(e: Event): void;
 }
 
-export function ModelButton({ testid, label, value, isDefault, usually, list, disabled, onClick }: ModelButtonProps) {
+export function ModelButton({ testid, label, value, isDefault, usually, list, disabled, describedBy, onClick }: ModelButtonProps) {
   const ref = splitRef(value);
   const note = buttonNote(list, value, isDefault);
   const nameOf = (r: string) => findModel(list, splitRef(r))?.name ?? modelLabel(r);
   const shown = value ?? usually;
   return (
-    <button type="button" class="mp-button" data-testid={testid} disabled={disabled} onClick={onClick}>
+    <button type="button" class="mp-button" data-testid={testid} disabled={disabled} aria-describedby={describedBy} onClick={onClick}>
       {ref !== undefined && <ProviderMark provider={ref.p} />}
       <span class="mp-text">
         <span class="sr-only">Model for {label}: </span>

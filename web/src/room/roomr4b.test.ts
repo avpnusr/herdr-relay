@@ -144,6 +144,6 @@ test("R4c: the phone hero is shorter", () => {
 
 test("the hero names the role in words and hides it when it only repeats the name [lc76]", () => {
   const src = readFileSync(new URL("./AttentionCard.tsx", import.meta.url), "utf8");
-  assert.match(src, /const role = roleLine\(card\.label, card\.role\);/);
+  assert.match(src, /const role = roleLine\(card\.label, card\.roleName \?\? card\.role\);/);
   assert.match(src, /<b>\{card\.label\}<\/b>\{role !== undefined && <span>· \{role\}<\/span>\}/);
 });

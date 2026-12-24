@@ -94,6 +94,7 @@ test("markup: says where other sessions' questions are; answers only for the ope
   assert.match(src, />No recorded questions or blocked agents\.</);
   assert.match(src, />Not everything can be read right now\.</);
   assert.match(src, /disabled=\{rv\.chipsDisabled\}/);
+  assert.match(src, /mine\.status === "failed" && mine\.reason !== undefined && <p class="error" role="alert" data-testid=\{`decision-error-\$\{i\}`\}>\{mine\.reason\}<\/p>/, "a refused option tap says why [lc94 b29b]");
   assert.doesNotMatch(src, /innerHTML|dangerouslySetInnerHTML|\sstyle=|setInterval|setTimeout|sendQuick|queue\.get/);
 });
 

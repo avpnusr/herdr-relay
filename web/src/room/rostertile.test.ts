@@ -79,9 +79,9 @@ test("tile: the model line only with Show models; a role that repeats the name l
   assert.ok(!cls(byId(odd, "tile-role")!).includes("r-card-role"));
   assert.equal(byId(tile({ running: false }), "room-card-message-p1"), undefined);
 });
-test("tile: paused: the chip says Paused, the footer the reset, the accessible name the whole sentence", () => {
+test("tile: paused: the chip says Blocked, the footer the reset, the accessible name the whole sentence", () => {
   const v = tile({ card: { ...card, state: "paused", cs: { variant: "paused", line: "available", bucket: "idle", paused: { until: NOW + 12 * 60_000, kind: "waiting" } } } });
-  assert.equal(textOf(byId(v, "tile-status")!), "Paused");
+  assert.equal(textOf(byId(v, "tile-status")!), "Blocked");
   assert.equal(textOf(byId(v, "tile-footer")!), "Resets in 12 min");
   assert.match(byId(v, "room-card-p1")!.props["aria-label"], /Waiting for quota reset in 12 min\. Open details\.$/);
 });

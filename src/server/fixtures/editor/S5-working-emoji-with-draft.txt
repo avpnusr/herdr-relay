@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+
+ SLOW one
+
+
+ ok
+
+
+ SLOW two
+
+
+ ok
+
+
+ SLOW three
+
+
+
+
+
+
+
+
+
+
+
+── ⠼ 🛠️ building the shop 🚀 ──────────────────────────────────────────────────────────────────────────────────────────
+draft while working
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.HXMXqV/proj • shop.backend
+↑300 ↓3 0.1%/128k (auto)                                                                                       m1 • low

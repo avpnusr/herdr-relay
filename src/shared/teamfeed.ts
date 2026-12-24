@@ -204,22 +204,27 @@ export function isFeedEntry(v: unknown): v is FeedEntry {
 // --- lc64 F2b: the shared pane.thread frame builder (closed, key-by-key literals) ----------
 
 export type ThreadFrame =
-  | { t: "pane.thread"; session: string; pane: string; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
-  | { t: "pane.thread"; session: string; pane: string; same: true; version: string };
+  | { t: "pane.thread"; session: string; pane: string; former?: string; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
+  | { t: "pane.thread"; session: string; pane: string; former?: string; same: true; version: string };
+type ThreadFrameOut = Omit<Extract<ThreadFrame, { entries: ThreadEntry[] }>, "pane" | "former"> & { pane?: string; former?: string };
+type ThreadFrameSameOut = Omit<Extract<ThreadFrame, { same: true }>, "pane" | "former"> & { pane?: string; former?: string };
 
-export function threadFrame(
-  session: string,
-  pane: string,
-  a: { entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true } | { same: true; version: string },
-): ThreadFrame {
-  if ("same" in a) return { t: "pane.thread", session, pane, same: true, version: a.version };
-  const frame: Extract<ThreadFrame, { entries: ThreadEntry[] }> = { t: "pane.thread", session, pane, entries: a.entries, more: a.more, version: a.version };
+type ThreadBody = { entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true } | { same: true; version: string };
+function threadFrameWith(key: { pane: string } | { former: string }, session: string, a: ThreadBody): ThreadFrame {
+  if ("same" in a) return { t: "pane.thread", session, ...key, same: true, version: a.version } as unknown as ThreadFrame;
+  const frame: ThreadFrameOut = { t: "pane.thread", session, ...key, entries: a.entries, more: a.more, version: a.version };
   if (a.used !== undefined) frame.used = { provider: a.used.provider, model: a.used.model };
   if (a.home !== undefined) frame.home = { provider: a.home.provider, model: a.home.model, at: a.home.at };
   const switches = a.switches !== undefined ? validThreadSwitches(a.switches) : undefined;
   if (switches !== undefined) frame.switches = switches;
   if (a.switchesPartial === true) frame.switchesPartial = true;
-  return frame;
+  return frame as ThreadFrame;
+}
+export function threadFrame(session: string, pane: string, a: ThreadBody): ThreadFrame {
+  return threadFrameWith({ pane }, session, a);
+}
+export function formerThreadFrame(session: string, former: string, a: ThreadBody): ThreadFrame {
+  return threadFrameWith({ former }, session, a);
 }
 
 // --- lc74: the older-messages page frame builder (closed, key-by-key literals) --------------------

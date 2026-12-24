@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+
+
+ warmup
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   Session Tree
+  ↑/↓ move · ←/→ page · ctrl+←/→ branch · ctrl+x copy · shift+l label · shift+t label time · filters ctrl+d/t/u/l/a
+  cycle ctrl+o/shift+ctrl+o
+  Type to search:
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  • [system]
+  • user: warmup
+  • assistant: ok
+  • user: second turn
+› • assistant: ok
+  (5/5)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.SJPbmy/proj • shop.backend
+↑200 ↓2 0.1%/128k (auto)                                                                                       m1 • low

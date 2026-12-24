@@ -8,7 +8,8 @@ import { browserStore } from "../sidebarwidth.ts";
 import { awayUpdates, cameBack, leftAway, markRead, provenEmpty } from "./away.ts";
 import { cardOf } from "./collabview.ts";
 import type { DrawerTab } from "./DrawerHeader.tsx";
-import { avatarUrl, personaFor } from "./personas.ts";
+import { nameIn, personaIn } from "../members.ts";
+import { avatarUrl } from "./personas.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 
@@ -18,7 +19,7 @@ export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, que
   const [marked, setMarked] = useState(false);
   const done = useRef<HTMLParagraphElement>(null);
   const empty = useRef(false); // nothing happened, and the answer is new enough to say so
-  const nameOf = (role: string): string => cardOf(cards, role)?.label ?? roleLabel(role);
+  const nameOf = (role: string): string => cardOf(cards, role)?.label ?? nameIn(session, role) ?? roleLabel(role);
   const u = away === undefined || queue === undefined ? undefined : awayUpdates({ ...away, nameOf, asks: queue.asks, waits: queue.waits, assignments: queue.assignments });
   empty.current = away !== undefined && provenEmpty(u?.count, queue?.state, queueAt, away.to);
   useEffect(() => {
@@ -59,7 +60,7 @@ export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, que
               const card = l.ask === true ? leadCard ?? cardOf(cards, l.role) : cardOf(cards, l.role);
               const body = (
                 <>
-                  <img class="r-av is-idle" src={avatarUrl(card?.persona ?? personaFor(l.role))} alt="" width={28} height={28} draggable={false} />
+                  <img class="r-av is-idle" src={avatarUrl(card?.persona ?? personaIn(session, l.role))} alt="" width={28} height={28} draggable={false} />
                   <span class="r-away-text" dir="auto"><b>{card?.label ?? nameOf(l.role)}</b> {l.text}{l.more > 0 && <small> and {l.more} more</small>}</span>
                 </>
               );

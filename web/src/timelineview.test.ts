@@ -122,7 +122,7 @@ test("[lc76 3c/p2] timeline rows use the roster portrait, the persona name and t
   const css = readFileSync(new URL("pages.css", import.meta.url), "utf8");
   assert.match(view, /import \{ Avatar \} from "\.\/room\/Avatar\.tsx"/);
   assert.match(view, /import \{ roleLine \} from "\.\/room\/rolelabel\.ts"/);
-  assert.match(view, /const l = laneLabel\(answer\.lanes\[r\.lane\]\?\.role \?\? ""\);/);
+  assert.match(view, /const l = laneLabel\(answer\.lanes\[r\.lane\]\?\.role \?\? "", laneSession\(answer\.lanes\[r\.lane\]\)\);/);
   assert.match(view, /<span class="tl-lane-av" aria-hidden="true"><Avatar card=\{l\.card\} size=\{24\} \/><\/span>/);
   assert.match(view, /<span class="tl-lane-name"><span class="tl-lane-person">\{l\.name\}<\/span>\{l\.role !== undefined && <> <span class="tl-lane-role">\{l\.role\}<\/span><\/>\}<\/span>/);
   assert.match(css, /\.tl-lane-person\s*{[^}]*font-weight:/);

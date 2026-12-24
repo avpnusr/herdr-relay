@@ -28,7 +28,7 @@
 //   * the panes' shell prompt is `$ ` (own .bashrc), their cwd is /tmp/demo/projects/<name>, the agent output is canned text, the Claude usage is a fake file;
 //   * the real herdr config dir and its sessions are never touched (it prints the real `session list` names before and after as proof).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -382,6 +382,12 @@ try {
   const cfg = join(DEMO, "webui", "config.json");
   stub = makeTeamStub(); // the Team dialog's catalogue: a stub script dir under /tmp (mode 0700), a private bin dir with a stub `pi`; personas under the DEMO home
   stub.installPersonas(DEMO);
+  // what deploy-team-setup.sh also installs, so "More specialists" shows the built-ins; the app refuses group-writable files (umask 002 checkouts)
+  mkdirSync(join(stub.dir, "personas"), { mode: 0o700 });
+  for (const f of ["specialists.json", ...readdirSync(join(REPO, "team-setup", "personas")).map((n) => join("personas", n))]) {
+    copyFileSync(join(REPO, "team-setup", f), join(stub.dir, f));
+    chmodSync(join(stub.dir, f), 0o600);
+  }
   writeFileSync(cfg, JSON.stringify({ port, cookieSecure: false, herdrBin, pushSubject: "mailto:demo@example.com", sessionPath: stub.sessionPath, teamSetupDir: stub.dir, teamAgentCap: 0 }));
   const appEnv = { ...demoEnv, HERDR_WEBUI_CONFIG: cfg };
   const main = join(REPO, "src", "server", "main.ts");

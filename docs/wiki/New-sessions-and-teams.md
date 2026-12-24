@@ -36,7 +36,7 @@ A [session](Home.md#session) is one herdr server with its [spaces](Home.md#space
 
 The two pictures show the dialog with the **Team** choice and the confirm screen that follows it.
 
-![The new session dialog with the Team choice: the three preset cards Small (5 members), Medium (7 members) and Full (10 members, picked here), the status line Full: 9 workers., the Saved presets section, the Use one model for all 10… button, and one row per role with a checkbox, a short description and its model button showing the provider, model id and default](../screenshots/team-dialog.png)
+![The new session dialog with the Team choice: the three preset cards Small (5 members), Medium (7 members) and Full (10 members, picked here), the status line Full: 9 workers., the Saved presets section, the Use one model for all 10… button, one row per role with a checkbox, a short description and its model button showing the provider, model id and default, and below them More specialists with the built-in specialists](../screenshots/team-dialog.png)
 
 ![The confirm screen: Start 10 agents (the lead + 9 workers)? with the model tally, the list of every role and its model, and the Back and Start 10 agents buttons](../screenshots/team-confirm.png)
 
@@ -44,7 +44,7 @@ The two pictures show the dialog with the **Team** choice and the confirm screen
 
 1. Tap the model button: **Model** in a Solo start, or the button of a role or of the Lead in a team.
 2. Pick a provider, then a model; both lists have a search field. A row shows the model's name and id and, when pi reports them, its context size, **Reasoning** and **Images**. A provider whose usage limit is used up says **Quota used up**.
-3. In a team, **Use one model for all N…** sets the lead and every picked worker at once.
+3. In a team, **Use one model for all N…** sets the lead, every picked worker and the chosen **More specialists** at once. Without it each specialist keeps its own template model; if that model is not in pi's list, that specialist is not added, and **Try again** in the result lets you choose another model for it.
 4. **Use the default** goes back to the default.
 
 A Solo start you have not touched reads "pi's default (usually <model>)": that comes from pi's global settings, and a project may set its own. Picking a model, also that same one, starts pi with exactly that model.
@@ -82,7 +82,7 @@ The list is what **your pi has set up**, so it depends on your pi sign-ins and k
 
   A role the server cannot offer is grayed out ("not available on this server"); a preset skips it and the status line says so.
 - **The senior developer** is a role of its own, in any team. The team rules tell the main developer and the frontend developer: after **two failed attempts at the same task** (tests still red, or the reviewer rejected it twice), hand the task to the senior over intercom with what was tried and the error, and tell the lead. The senior takes it over and does not escalate further. With no senior in the team they tell the lead. This is a rule in the team's rule file, not something the server enforces.
-- **Models.** The server checks every chosen model against pi's list before anything starts; a role's own default always passes. A model that is not in the list refuses the whole start with "That model is not available. Pick another one." For a team the browser sends only the choices that differ from the defaults.
+- **Models.** The server checks every chosen model against pi's list before anything starts; a role's own default always passes. A model that is not in the list refuses the whole start with "That model is not available. Pick another one." A specialist's own model is checked when the specialist is added instead: without **Use one model for all N…**, a specialist whose template model is not in the list is not added, and the result offers **Try again** so you can choose another model. For a team the browser sends only the choices that differ from the defaults.
 - **The lead's model.** Every team start starts the lead on the catalogue's lead model (Sonnet 5.5), or on the one you pick. A Solo start uses pi's default unless you pick a model.
 - **Relaunch keeps your models.** The script records each role's model when the team starts, and `relaunch` reuses it unless you pass `--model`.
 - **Containers.** A session or team in a container uses the default models; you cannot choose one there, and the running agents cannot change it.
@@ -115,6 +115,7 @@ All keys are described in the [Configuration reference](Configuration-reference.
 
 ## See also
 
+- [Managing your team](Managing-your-team.md): add, edit and remove members later, and **More specialists** at the start
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
 - [Replying to agents](Replying-to-agents.md)
 - [Container sessions](Container-sessions.md)

@@ -5,7 +5,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { statSync } from "node:fs";
 import type { Audit } from "./audit.ts";
 import type { Config } from "./config.ts";
-import { checkTeamTrust, TEAM_SCRIPT, type TrustFail, type TrustFs } from "./teamtrust.ts";
+import { checkTeamTrust, gateTeam, TEAM_SCRIPT, type GateFail, type TrustFail, type TrustFs } from "./teamtrust.ts";
 import { runScript, type Run } from "./teamrun.ts";
 import { TEAM_MIN_MS, TEAM_POST_RUN_MS } from "../shared/team.ts"; // the ONE timing constants module (no lifecycle import: it imports us)
 import { childEnv } from "./herdr/env.ts";
@@ -57,12 +57,18 @@ export function parseRolesJson(stdout: string): { roles: CatalogRole[]; lead?: s
   for (const e of top.roles) {
     if (typeof e !== "object" || e === null || Array.isArray(e)) return undefined;
     const r = e as Record<string, unknown>;
-    if (Object.keys(r).length !== 7) return undefined; // exactly the seven fields
+    const rkeys = Object.keys(r);
+    if (rkeys.length !== 7 && rkeys.length !== 8) return undefined; // seven fields, or eight with optional access (B3)
     if (typeof r.persona !== "string" || !PERSONA_RE.test(r.persona)) return undefined;
     if (typeof r.tab !== "string" || !PERSONA_RE.test(r.tab)) return undefined;
     if (typeof r.thinking !== "string" || !THINKINGS.has(r.thinking)) return undefined;
+    const hasAccess = rkeys.length === 8;
+    if (hasAccess && r.access !== "read" && r.access !== "write") return undefined; // access outside the enum refuses whole
     // the shared four (key model lane available) via the browser validator
-    const four = validCatalogRoles([{ key: r.key, model: r.model, lane: r.lane, available: r.available }]);
+    const base = hasAccess
+      ? { key: r.key, model: r.model, lane: r.lane, available: r.available, access: r.access }
+      : { key: r.key, model: r.model, lane: r.lane, available: r.available };
+    const four = validCatalogRoles([base]);
     if (four === undefined || four.length !== 1) return undefined;
     out.push({ ...four[0]!, persona: r.persona, thinking: r.thinking, tab: r.tab });
   }
@@ -157,12 +163,24 @@ export function createTeamService(d: {
     d.audit.log("team_unavailable", { why });
   };
 
-  const trustWith = async (personaFiles: readonly string[]): Promise<{ ok: true } | { ok: false; reason: TrustFail }> =>
-    checkTeamTrust({
-      dir: d.cfg.teamSetupDir!, pathDirs, uid,
+  const trustWith = async (personaFiles: readonly string[], host = true, projectDir?: string): Promise<{ ok: true } | { ok: false; reason: GateFail }> => {
+    if (!host) { // a container runner's script is not run on the host; keep the prep trust check
+      const r = await checkTeamTrust({
+        dir: d.cfg.teamSetupDir!, pathDirs, uid,
+        ...(personaFiles.length > 0 ? { home: env.HOME, personaFiles } : {}),
+        ...(d.fs !== undefined ? { fs: d.fs } : {}),
+      });
+      return r.ok ? r : { ok: false, reason: r.reason as TrustFail };
+    }
+    const g = await gateTeam({
+      host: true, dir: d.cfg.teamSetupDir!, pathDirs, uid,
+      ...(projectDir !== undefined ? { projectDir } : {}),
       ...(personaFiles.length > 0 ? { home: env.HOME, personaFiles } : {}),
       ...(d.fs !== undefined ? { fs: d.fs } : {}),
+      ...(d.overlaps !== undefined ? { overlaps: (real: string) => d.overlaps!(real) === true } : {}),
     });
+    return g.ok ? { ok: true } : { ok: false, reason: g.reason };
+  };
 
   const run = (args: readonly string[], deadlineMs: number, keepStdout?: number, up?: { session: string; pane: string }): Run | undefined =>
     script === undefined ? undefined : runScript({
@@ -343,7 +361,7 @@ export function createTeamService(d: {
           if (r === undefined) return undefined; // the lifecycle's prepare already validated this
           personas.push(personaFileOf(env.HOME ?? "", r.persona));
         }
-        const trust = await trustWith(personas);
+        const trust = await trustWith(personas, o.runner === undefined, o.dir);
         if (!trust.ok) { unavailable(trust.reason); return undefined; }
         // the child deadline is computed AFTER the prep (catalogue + trust): it can never
         // exceed the planned op end, and it KEEPS the post-run budget (kill+grace+refresh+

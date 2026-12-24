@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
-import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkMessage, type LinkMessage, type LinkPending, type LinkRef, type LinkRequest, type LinkThinking } from "../shared/modellink.ts";
+import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkMessage, type LinkMember, type LinkMessage, type LinkPending, type LinkRef, type LinkRequest, type LinkThinking } from "../shared/modellink.ts";
 import { parseModelList, type ModelList } from "../shared/models.ts";
 import { markerPending, type ThreadPending } from "../shared/teamfeed.ts";
 import type { ModelSwitchCode } from "../shared/protocol.ts";
@@ -29,6 +29,8 @@ export interface ModelWireState {
   readonly busy: boolean;
   readonly tokens: number | null;
   readonly pending?: LinkPending;
+  /** [lc94-p5a] the extension's membership report; server-internal, never sent to the browser */
+  readonly member?: LinkMember;
   readonly list: ModelList;
 }
 
@@ -50,6 +52,8 @@ export interface ModelLinkService {
   /** Resolves when the switch is final (or refused); onEvent gets pending (settled) then the final event. */
   set(input: ModelSetInput, cb: { fp: string; onEvent: (ev: ModelSetEvent) => void }): Promise<void>;
   cancel(input: ModelTarget & { id: string }, fp: string): Promise<ModelSwitchCode>;
+  /** [lc94-p5c] cancel whatever settled switch waits on this pane (whatever its id). */
+  cancelPane?(session: string, pane: string, fp: string): Promise<ModelSwitchCode>;
   /** The pending settled switch this server holds for a pane (feed's PaneModel.pending). */
   pendingOf(session: string, pane: string): ThreadPending | undefined;
   close(): void;
@@ -78,7 +82,8 @@ function parseWireLine(line: string): LinkMessage<ModelList> | undefined {
 function stateOf(msg: Extract<LinkMessage<ModelList>, { t: "state" }>): ModelWireState {
   return {
     link: msg.link, session: msg.session, current: msg.current, thinking: msg.thinking, busy: msg.busy, tokens: msg.tokens,
-    ...(msg.pending !== undefined ? { pending: msg.pending } : {}), list: msg.list,
+    ...(msg.pending !== undefined ? { pending: msg.pending } : {}),
+    ...(msg.member !== undefined ? { member: msg.member } : {}), list: msg.list,
   };
 }
 
@@ -181,7 +186,7 @@ const openWire = (path: string, connectTimeoutMs: number): Promise<{ ok: true; c
 
 interface PendingRecord {
   id: string; to: LinkRef; when: "settled"; at: number;
-  session: string; pane: string; link: string; conn: WireConn;
+  session: string; pane: string; instance: string; gen: string; link: string; conn: WireConn;
   finalize: (ev: ModelSetEvent) => void;
 }
 
@@ -332,7 +337,7 @@ export function createModelLink(o: {
               const at = o.now();
               const rec: PendingRecord = {
                 id: input.id, to: input.to, when: "settled", at,
-                session: input.session, pane: input.pane, link: "", conn: conn!,
+                session: input.session, pane: input.pane, instance: input.instance, gen: input.gen, link: "", conn: conn!,
                 finalize: (ev) => finalize(ev),
               };
               pendingRec = rec;
@@ -393,6 +398,48 @@ export function createModelLink(o: {
             return;
           }
           if (msg.t === "failed" && msg.id === input.id) return finish(msg.code);
+          return finish("failed");
+        });
+        conn.onClose(() => finish(stage === "get" ? "failed" : "lost"));
+        timer = setTimeout(() => finish("failed"), getMs);
+        if (!conn.send({ t: "get" })) finish("failed");
+      });
+    },
+
+    async cancelPane(session, pane, fp) {
+      const rec = pendingByPane.get(paneKey(session, pane));
+      if (rec === undefined) return "changed";
+      const pre = precheck(session, pane, rec.instance, rec.gen);
+      if (!pre.ok) return pre.code;
+      const opened = await openWire(pre.path, getMs);
+      if (!opened.ok) return opened.code;
+      const conn = opened.conn;
+      return await new Promise<ModelSwitchCode>((resolve) => {
+        let done = false;
+        let stage: "get" | "cancel" = "get";
+        let timer: NodeJS.Timeout | undefined;
+        const finish = (code: ModelSwitchCode): void => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          conn.close();
+          resolve(code);
+        };
+        conn.onLine((line) => {
+          if (done) return;
+          const msg = parseWireLine(line);
+          if (msg === undefined) return finish("failed");
+          if (stage === "get") {
+            if (msg.t !== "state") return finish("failed");
+            const state = stateOf(msg);
+            if (state.session === null || state.session !== pre.expected) return finish("not_loaded");
+            stage = "cancel";
+            if (timer !== undefined) clearTimeout(timer);
+            timer = setTimeout(() => finish("failed"), setMs);
+            if (!conn.send({ t: "cancel", id: rec.id, link: state.link })) finish("failed");
+            return;
+          }
+          if (msg.t === "failed" && msg.id === rec.id) return finish(msg.code);
           return finish("failed");
         });
         conn.onClose(() => finish(stage === "get" ? "failed" : "lost"));

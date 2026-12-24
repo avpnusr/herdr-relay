@@ -15,7 +15,10 @@ import { join } from "node:path";
 export const TEAM_IMAGE_REV = 2;
 export const TEAM_IMAGE_LABEL = "herdr-webui.image-rev";
 /** The exact deployed shape of teamSetupDir (scripts/deploy-team-setup.sh), nothing else. */
-export const TEAM_DIR_ENTRIES = ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "templates"] as const;
+export const TEAM_DIR_ENTRIES = ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "personas", "specialists.json", "templates"] as const;
+/** B20: the personas dir is walked by the capability check: plain .md names, bounded count. */
+const PERSONA_NAME_RE = /^[a-z][a-z0-9-]{0,40}\.md$/;
+const PERSONAS_MAX = 64;
 /** [decision 3] crun is refused until a fixed version is MEASURED and recorded here
  *  (T0 found none on the reference host; undefined = refuse every crun). */
 export const MIN_CRUN: string | undefined = undefined;
@@ -83,9 +86,9 @@ export interface TeamCapDeps {
   exec(args: readonly string[]): Promise<{ code: number; stdout: string }>;
   /** The tree package stats (never cached). */
   exists(p: string): Promise<boolean>;
-  /** [secrev m6] the deploy file stats (never cached): undefined when missing. */
+  /** [secrev m6] the deploy entry stats (never cached): undefined when missing. */
   stat(p: string): Promise<{ uid: number; mode: number; isFile: boolean } | undefined>;
-  /** teamSetupDir's entry names, and lib/'s (never cached). */
+  /** teamSetupDir's entry names, lib/'s and personas/'s (never cached). */
   readdir(p: string): Promise<string[]>;
   /** checkTeamTrust wrapped by the caller (never cached). */
   trust(): Promise<boolean>;
@@ -146,12 +149,29 @@ export function createTeamCapability(cfg: ContainersConfig, teamSetupDir: string
       try { names = await deps.readdir(teamSetupDir); } catch { return refuse("root", "teamdir"); }
       if (!teamDirShapeOk(names)) return refuse("root", "teamdir");
       // [secrev m6] the deploy files themselves: regular, ours-or-root, no group/world
-      // write (the name list alone cannot see a symlink or a foreign file); and lib/
+      // write (the name list alone cannot see a symlink or a foreign file); B20 adds
+      // specialists.json, personas/ (a trusted dir of trusted .md files); and lib/
       // holds EXACTLY herdr-team-lib.sh
       const ours = process.getuid?.() ?? -1;
-      for (const f of ["DEPLOYED_FROM", "herdr-team-small.sh"]) {
+      const ownerOk = (uid: number): boolean => uid === ours || uid === 0;
+      const modeOk = (mode: number): boolean => (mode & 0o022) === 0;
+      const typeOf = (mode: number): number => mode & 0o170000;
+      const dirOk = (st: { uid: number; mode: number; isFile: boolean }): boolean =>
+        !st.isFile && (typeOf(st.mode) === 0 || typeOf(st.mode) === 0o040000) && ownerOk(st.uid) && modeOk(st.mode);
+      for (const f of ["DEPLOYED_FROM", "herdr-team-small.sh", "specialists.json"]) {
         const st = await deps.stat(join(teamSetupDir, f)).catch(() => undefined);
-        if (st === undefined || !st.isFile || !(st.uid === ours || st.uid === 0) || (st.mode & 0o022) !== 0) return refuse("root", "teamdir");
+        if (st === undefined || !st.isFile || !ownerOk(st.uid) || !modeOk(st.mode)) return refuse("root", "teamdir");
+      }
+      const personasDir = join(teamSetupDir, "personas");
+      const pst = await deps.stat(personasDir).catch(() => undefined);
+      if (pst === undefined || !dirOk(pst)) return refuse("root", "teamdir");
+      let personaNames: string[];
+      try { personaNames = await deps.readdir(personasDir); } catch { return refuse("root", "teamdir"); }
+      if (personaNames.length === 0 || personaNames.length > PERSONAS_MAX) return refuse("root", "teamdir");
+      for (const name of personaNames) {
+        if (!PERSONA_NAME_RE.test(name)) return refuse("root", "teamdir");
+        const st = await deps.stat(join(personasDir, name)).catch(() => undefined);
+        if (st === undefined || !st.isFile || !ownerOk(st.uid) || !modeOk(st.mode)) return refuse("root", "teamdir");
       }
       let libNames: string[];
       try { libNames = await deps.readdir(join(teamSetupDir, "lib")); } catch { return refuse("root", "teamdir"); }

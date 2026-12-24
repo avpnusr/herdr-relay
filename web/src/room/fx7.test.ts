@@ -1,4 +1,4 @@
-// lc67 fx7: ONE word family for a provider pause: the card, its chip, the status line, the sidebar's "My team" and the hero all say "Paused" (the truth table's `cs` is the only source).
+// lc67 fx7: ONE word family for a provider pause: the card, its chip, the status line, the sidebar's "My team" and the hero all say the same word ("Blocked" since lc94; the briefing still says paused) (the truth table's `cs` is the only source).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -22,16 +22,16 @@ const usage: Usage = { ollama: { state: "unconfigured" }, claude: { state: "ok",
 const cards = cardsFor(T, undefined, "team", NOW, { timeline: TL, usage, guard: { on: true, percent: 97 } });
 const by = Object.fromEntries(cards.map((c) => [c.role, c]));
 
-test("the card: chip and status line say Paused, the task box says Paused (not Available)", () => {
+test("the card: chip and status line say Blocked until the reset, the task box says Blocked (not Available)", () => {
   assert.equal(by.backend!.state, "paused");
-  assert.equal(chipText(by.backend!), "Paused");
-  assert.equal(statusLabel(by.backend!, NOW), "Paused");
+  assert.match(chipText(by.backend!), /^Blocked until \d\d:\d\d$/); // local time
+  assert.equal(statusLabel(by.backend!, NOW), chipText(by.backend!));
 });
 
-test("the sidebar's My team: a paused card is Paused there too, because the sidebar passes the room's timeline (the model) to cardsFor", () => {
+test("the sidebar's My team: a paused card is Blocked there too, because the sidebar passes the room's timeline (the model) to cardsFor", () => {
   const rows = teamRows(cards, NOW);
-  assert.equal(rows.find((r) => r.role === "backend")!.status, "Paused");
-  assert.equal(rows.find((r) => r.role === "lead")!.status, "Idle", "no model, no pause");
+  assert.match(rows.find((r) => r.role === "backend")!.status, /^Blocked until \d\d:\d\d$/);
+  assert.equal(rows.find((r) => r.role === "lead")!.status, "Available", "no model, no pause");
   const side = read("../Sidebar.tsx");
   assert.match(side, /todayAnswer\(useSignal\(timelineSnapshot\)\)/);
   assert.match(side, /cardsFor\(p\.tree, queue, session, p\.now, \{ timeline, usage: u, guard, last, hidden, \.\.\.\(feed !== undefined \? \{ feed \} : \{\}\) \}\)/);
@@ -50,14 +50,14 @@ test("the hero: N paused agents are 'paused', never 'waiting'; a mixed team says
   assert.equal(briefingOf({ ...base, cards: [lead, waiting("reviewer", "Remy"), waiting("tests", "Pip")] }).title, "2 agents are waiting");
 });
 
-test("the hero says 'Needs your approval' for a herdr blocked agent (chip and region); the card chip stays 'Needs you'", () => {
+test("the hero says 'Needs your approval' for a herdr blocked agent (chip and region); the card chip says 'Waiting for input'", () => {
   const hero = read("AttentionCard.tsx");
   assert.match(hero, /i\.kind === "blocked" \? "Needs your approval" : i\.kind === "ask" \|\| card\.state === "input" \? "Needs your answer" : "Finished"/, "[lc85] a finished lead that asks nothing is named as finished, it is no decision");
   assert.match(hero, /const needs = needsOf\(item, card\);/);
   assert.match(hero, /aria-label=\{needs\}/);
   assert.match(hero, /<i aria-hidden="true" \/>\{needs\}<\/span>/);
   assert.doesNotMatch(hero, /Needs approval/);
-  assert.equal(chipText({ ...by.backend!, state: "blocked" }), "Needs you");
+  assert.equal(chipText({ ...by.backend!, state: "blocked" }), "Waiting for input");
 });
 
 test("the card's name and role are clamped by CSS to two lines (no hard cut in the markup) [lc85], the role line is left out when it repeats the name, dir=auto stays", () => {
@@ -66,7 +66,7 @@ test("the card's name and role are clamped by CSS to two lines (no hard cut in t
   const card = read("RosterCard.tsx");
   assert.match(card, /<b class="r-card-name" dir="auto" title=\{card\.label\}>/);
   assert.match(card, /role !== undefined && <span class="r-card-role" dir="auto">\{role\}<\/span>/);
-  assert.match(card, /const role = roleLine\(card\.label, card\.role\)/);
+  assert.match(card, /const role = roleLine\(card\.label, card\.roleName \?\? card\.role\)/);
 });
 
 const flat = (f: string): string => read(f).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
@@ -91,6 +91,6 @@ test("the panel's state line: 32 px avatars and a 8 px gap give the words room (
 test("the sidebar row leaves out the role line when it only repeats the name (like the card)", () => {
   const row = read("../SidebarTeam.tsx");
   assert.match(row, /import \{ roleLine \} from "\.\/room\/rolelabel\.ts";/);
-  assert.match(row, /const role = roleLine\(r\.label, r\.role\);/);
+  assert.match(row, /const role = roleLine\(e\.label, e\.role\);/);
   assert.match(row, /\{role !== undefined && <span class="side-tm-role" dir="auto">\{role\}<\/span>\}/);
 });

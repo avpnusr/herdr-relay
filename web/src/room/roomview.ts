@@ -13,7 +13,8 @@ import { ageOf, ageText } from "../age.ts";
 import { attentionItems, DONE_WINDOW_MS } from "../attention.ts";
 import { lastMessageOf, type LastMessage } from "../lastmessage.ts";
 import { isAgentPane } from "../panes.ts";
-import { PERSONAS, fixedIndex, personaFor, type Persona } from "./personas.ts";
+import { PERSONAS, fixedIndex, type Persona } from "./personas.ts";
+import { memberOf, personaIn, roleIn } from "../members.ts";
 import { isWaitLive } from "./waitlive.ts";
 import { mdPlain } from "../md.ts";
 import type { AskView } from "../../../src/shared/queueview.ts";
@@ -21,7 +22,8 @@ import type { PaneAsk } from "./askview.ts";
 
 export type CardState = "working" | "input" | "waiting" | "idle" | "done" | "blocked" | "paused" | "unknown"; // herdr has no error state; `input` is kept for later; `queued` is retired [lc67 D3b]
 /** `cs` is the truth table result (shared cardState); `state` is DERIVED from it in ONE table (STATE_OF), so the app has one truth. */
-export interface Card { paneId: string; session: string; persona: Persona; role: string; state: CardState; cs: CardTruth; label: string; status?: AgentStatus; agent?: string; task?: string; waiting?: { on: string; text: string; since: number }; sinceMs?: number; model?: string }
+/** `roleName`: the role label the team record gives this member [lc94]; absent = roleLabel(role). */
+export interface Card { roleName?: string; paneId: string; session: string; persona: Persona; role: string; state: CardState; cs: CardTruth; label: string; status?: AgentStatus; agent?: string; task?: string; waiting?: { on: string; text: string; since: number }; sinceMs?: number; model?: string }
 export interface Wait { worker: string; on: string; text: string; since: number }
 
 const ROLE_MAX = 32;
@@ -78,10 +80,11 @@ function orderedAgents(tree: SessionTree): { p: PaneNode; role: string }[] {
 
 /** paneId -> the person of that agent pane: the ONE mapping of the app (room cards, pane headers); `taken` grows in output order, so two agents never share a spare. */
 export function personasOf(tree: SessionTree): Map<string, Persona> {
-  const taken = new Set<string>();
+  const agents = orderedAgents(tree);
+  const taken = new Set<string>(agents.flatMap(({ role }) => memberOf(tree.name, role)?.avatar ?? [])); // chosen faces are not handed out again [lc94]
   const out = new Map<string, Persona>();
-  for (const { p, role } of orderedAgents(tree)) {
-    const persona = personaFor(role, taken);
+  for (const { p, role } of agents) {
+    const persona = personaIn(tree.name, role, taken);
     taken.add(persona.file);
     out.set(p.paneId, persona);
   }
@@ -102,7 +105,8 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
   const roles = listOf(f?.roles ?? q?.roles).filter((x) => x !== null && typeof x === "object" && typeof x.role === "string");
   const timeline = f?.timeline ?? a.timeline;
   return agents.map(({ p, role }): Card => {
-    const persona = personas.get(p.paneId) ?? personaFor(role);
+    const persona = personas.get(p.paneId) ?? personaIn(a.tree.name, role);
+    const roleName = memberOf(a.tree.name, role)?.role;
     const key = roleKey(role);
     const w = q?.workers.find((x) => roleKey(x.worker) === key);
     const wait = liveWait(a.waits ?? [], key, a.now);
@@ -119,6 +123,8 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
       ...(fact?.workedAt !== undefined ? { startedAt: fact.workedAt } : {}),
       ...(reported !== undefined ? { reportedDone: reported } : {}),
       ...(until !== undefined ? { providerPausedUntil: until } : {}),
+      ...(p.since !== undefined ? { since: p.since } : {}),
+      doneWindowMs: DONE_WINDOW_MS,
     });
     const asks = f?.asks?.(p.paneId) === true; // a lead that waits for the owner's answer is `input` whatever herdr says (done or idle) ...
     const cs = asks ? { ...truth, bucket: "needs" as const } : truth; // ... and counts under "Needs me" [lc85]
@@ -126,6 +132,7 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
     const waiting = cs.variant === "waiting" && cs.waitingFor?.via === "wait" ? { on: cs.waitingFor.role, text: cs.waitingFor.text ?? "", since: cs.waitingFor.since } : undefined; // a declared wait only (the card's own words); a dependency shows through `cs`
     return {
       paneId: p.paneId, session: a.tree.name, persona, role, state, cs, label: persona.name,
+      ...(roleName !== undefined ? { roleName } : {}),
       ...(p.status !== undefined ? { status: p.status } : {}), // the raw herdr status and agent kind: the message gate reads them, not the derived `state`
       ...(typeof p.agent === "string" ? { agent: p.agent } : {}),
       ...(task !== undefined ? { task } : {}),
@@ -140,17 +147,21 @@ export function buildCards(a: { tree: SessionTree; queue?: QueueAnswer; waits?: 
 /** Who a waiting card waits for: the declared wait's target, else the role of the open dependency. */
 export const waitingOn = (c: Card): string | undefined => c.waiting?.on ?? c.cs.waitingFor?.role;
 
+const hhmm = (ms: number): string => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+/** The status words [lc94], shared by statusLabel and roomchip.ts. A member without a running agent has no card: Offline, Joining and Leaving are in sidebarteam.ts. */
+export const idleWord = (c: Card): string => (c.cs.assigned === true ? "Assigned, not started" : "Available");
+export const blockedUntil = (c: Card): string => (c.cs.paused === undefined ? "Blocked" : `Blocked until ${hhmm(c.cs.paused.until)}`);
+
 /** The status line of a card: "Working for 12 min", "Finished 4 min ago" (under a minute reads as 1 min), "Waiting for <the role's label>". */
 export function statusLabel(c: Card, now: number): string {
   const mins = c.sinceMs === undefined ? undefined : ageText(Math.max(MIN, now - c.sinceMs));
   switch (c.state) {
     case "working": return mins === undefined ? "Working" : `Working for ${mins}`;
     case "done": return mins === undefined ? "Finished" : `Finished ${mins} ago`;
-    case "waiting": { const on = waitingOn(c); return on === undefined ? "Waiting" : `Waiting for ${roleLabel(on)}`; }
-    case "blocked": return "Needs your approval";
-    case "input": return "Needs your answer";
-    case "paused": return "Paused";
-    case "idle": return "Idle";
+    case "waiting": { const on = waitingOn(c); return on === undefined ? "Waiting" : `${c.cs.stuck === true ? "Blocked, waiting" : "Waiting"} for ${roleLabel(roleIn(c.session, on))}`; }
+    case "blocked": case "input": return "Waiting for input";
+    case "paused": return blockedUntil(c);
+    case "idle": return idleWord(c);
     case "unknown": return "Unknown";
   }
 }

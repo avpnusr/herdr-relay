@@ -9,7 +9,7 @@ import { createConnection, createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkRequest } from "../../src/shared/modellink.ts";
-import type { LinkFailCode, LinkRef, LinkRequest } from "../../src/shared/modellink.ts";
+import type { LinkFailCode, LinkMember, LinkRef, LinkRequest } from "../../src/shared/modellink.ts";
 import { PATHS } from "./paths.ts";
 
 export interface RegisterOpts {
@@ -54,6 +54,20 @@ export function register(pi: any, o: RegisterOpts): void {
   let pending: { id: string; from: LinkRef; to: LinkRef; conn: Socket } | undefined;
   let redo: LinkRef | undefined; // switched during a run: set again once it has ended
   let applying = false;
+  let member: LinkMember | undefined;
+  const MEMBER_KEY_RE = /^[a-z][a-z0-9]{0,19}$/;
+  try {
+    pi.events?.on?.("herdr:member", (d: unknown) => {
+      if (d === null || typeof d !== "object" || Array.isArray(d)) return;
+      const r = d as Record<string, unknown>;
+      const { key, promptRev, rosterRev, applied } = r;
+      if (typeof key !== "string" || !MEMBER_KEY_RE.test(key)) return;
+      if (typeof promptRev !== "number" || !Number.isSafeInteger(promptRev) || promptRev < 0 || promptRev > 1e12) return;
+      if (typeof rosterRev !== "number" || !Number.isSafeInteger(rosterRev) || rosterRev < 0 || rosterRev > 1e12) return;
+      if (typeof applied !== "boolean") return;
+      member = { key, promptRev, rosterRev, applied };
+    });
+  } catch { /* no event bus: member stays absent */ }
 
   const send = (conn: Socket, message: unknown): void => {
     if (conn.destroyed) return;
@@ -113,6 +127,7 @@ export function register(pi: any, o: RegisterOpts): void {
       t: "state", link, session: ctx.sessionManager.getSessionFile() ?? null, current: refOf(ctx.model),
       thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), tokens: Number.isInteger(usage?.tokens) ? usage.tokens : null,
       ...(pending ? { pending: { id: pending.id, to: pending.to, when: "settled" } } : {}),
+      ...(member ? { member } : {}),
     };
     let left = LINK_MESSAGE_MAX - Buffer.byteLength(JSON.stringify({ ...head, providers: providersOf(rows), models: [] })) - 64;
     let kept = 0;
@@ -207,6 +222,7 @@ export function register(pi: any, o: RegisterOpts): void {
 
   on("session_start", async () => {
     close();
+    member = undefined;
     const { HERDR_SESSION: session, HERDR_PANE_ID: pane } = env;
     if (ctx.mode !== "tui" || !session || !SESSION_RE.test(session) || session.includes("..") || !pane || !PANE_RE.test(pane)) return;
     link = randomBytes(16).toString("hex");

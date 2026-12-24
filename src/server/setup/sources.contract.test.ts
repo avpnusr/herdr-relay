@@ -1,7 +1,7 @@
 // [lc41] T5: the sources contract (decision 7). SOURCES.quota equals the bash
 // `sources=(...)` array of deploy/quota-guard/install.sh; SOURCES.ideas equals the
 // array of deploy/ideas/install.sh; SOURCES.team equals what scripts/deploy-team-setup.sh
-// installs (its `git ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates`
+// installs (its `git ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates specialists.json personas`
 // pathspec, resolved against the tracked files of team-setup/).
 import { tmpDir } from "../testtmp.ts";
 import { test } from "node:test";
@@ -86,7 +86,7 @@ test("bakedFor('ideas') bakes the node, the ideas data dir AND the queue data di
 });
 
 test("SOURCES.team equals what scripts/deploy-team-setup.sh installs (the git ls-files pathspec)", () => {
-  // the pathspec of the deploy script: herdr-team-full.sh herdr-team-small.sh lib templates
+  // the pathspec of the deploy script: herdr-team-full.sh herdr-team-small.sh lib templates specialists.json personas
   const spec = readFileSync(join(repo, "scripts", "deploy-team-setup.sh"), "utf8");
   const m = /git (?:-c [^ ]+ )*?-C "\$src" ls-files -- ([^|]+)\|/.exec(spec);
   assert.ok(m !== null, "the ls-files pathspec is found in the script");

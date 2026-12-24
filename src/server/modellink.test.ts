@@ -342,3 +342,21 @@ test("[lc90-t5b] 33rd pending settled set is refused with limit; cancel uses get
     await Promise.allSettled(finals);
   } finally { await a.cleanup(); }
 });
+
+test("[lc94-p5a] member from the agent state is passed through (never dropped, never guessed)", async () => {
+  const member = { key: "frontend", promptRev: 2, rosterRev: 5, applied: true };
+  const a = await fakeAgent({ onLine: (req, sock) => { if (req.t === "get") sock.write(stateLine({ member }) + "\n"); } });
+  try {
+    const svc = createModelLink({ hub: hubFor(), linkDir: a.dir, now: () => 1000, getTimeoutMs: 100, setTimeoutMs: 100 });
+    const r = await svc.get("fp", { session: S, pane: P, instance: I, gen: GEN });
+    assert.ok(r.ok);
+    assert.deepEqual(r.state.member, member, "the link member is visible to the server");
+    const none = await fakeAgent({ onLine: (req, sock) => { if (req.t === "get") sock.write(stateLine() + "\n"); } });
+    try {
+      const svc2 = createModelLink({ hub: hubFor(), linkDir: none.dir, now: () => 1000, getTimeoutMs: 100, setTimeoutMs: 100 });
+      const r2 = await svc2.get("fp", { session: S, pane: P, instance: I, gen: GEN });
+      assert.ok(r2.ok);
+      assert.equal(Object.hasOwn(r2.state, "member"), false, "absent stays absent");
+    } finally { await none.cleanup(); }
+  } finally { await a.cleanup(); }
+});

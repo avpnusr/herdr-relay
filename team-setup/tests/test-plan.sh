@@ -8,7 +8,26 @@ mkdir -p "$TMP/agents" "$TMP/proj" "$TMP/home"
 for p in architect planner explorer backend-developer frontend-developer test-engineer code-reviewer security-reviewer debugger senior-developer; do echo "# $p" > "$TMP/agents/$p.md"; done
 export FAKE_HERDR_LOG="$TMP/herdr.log" FAKE_CWD="$TMP/proj" HERDR_TEAM_AGENTS_DIR="$TMP/agents" HOME="$TMP/home"
 REAL_GIT="$(command -v git)"; export REAL_GIT   # the fake git in tests/fakebin execs it
-export PATH="$HERE/fakebin:$PATH"
+# relaunch looks at the editor before /quit: a running pi shows an empty one; a pane without an agent shows its shell prompt
+mkdir -p "$TMP/ed"
+cat > "$TMP/ed/herdr" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"pane read "*" --source visible"*)
+    pane=""; prev=""; for a in "\$@"; do [ "\$prev" = read ] && pane="\$a"; prev="\$a"; done
+    "$HERE/fakebin/herdr" "\$@" >/dev/null 2>&1 || true
+    if [ -n "\${FAKE_DIR:-}" ] && [ -n "\$pane" ] && grep -qs "\"pane_id\":\"\$pane\"" "\$FAKE_DIR"/agent/* 2>/dev/null; then
+      printf '──────\n\n──────\n'
+    else
+      printf 'user@host:~\$ \n'
+    fi
+    exit 0 ;;
+esac
+exec "$HERE/fakebin/herdr" "\$@"
+EOF
+chmod +x "$TMP/ed/herdr"
+mkdir -p "$TMP/nosleep"; printf '#!/bin/sh\nexit 0\n' > "$TMP/nosleep/sleep"; chmod +x "$TMP/nosleep/sleep"
+export PATH="$TMP/ed:$TMP/nosleep:$HERE/fakebin:$PATH"
 unset ${!HERDR_TEAM_MODEL_@}
 unset HERDR_BIN HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_ENV
 export HERDR_SESSION="ht-test-leaked-env"   # must never reach herdr
@@ -157,7 +176,9 @@ rc0 "roles --json exits 0 with no session at all"
 RJ="$out"
 jq -e . >/dev/null 2>&1 <<<"$RJ" && ok "roles --json: stdout parses (stderr merged in)" || bad "roles --json is not JSON: ${RJ:0:200}"
 [ "$(jq -r '.roles | map(.key) | join(" ")' <<<"$RJ")" = "architect planner explorer backend frontend tests senior reviewer secrev debugger" ] && ok "roles --json: 10 roles in table order" || bad "role keys: $(jq -c '[.roles[].key]' <<<"$RJ")"
-[ "$(jq -r '[.roles[] | keys | join(",")] | unique | join(";")' <<<"$RJ")" = "available,key,lane,model,persona,tab,thinking" ] && ok "roles --json: every entry has exactly the seven fields" || bad "fields: $(jq -c '[.roles[] | keys] | unique' <<<"$RJ")"
+[ "$(jq -r '[.roles[] | keys | join(",")] | unique | join(";")' <<<"$RJ")" = "access,available,key,lane,model,persona,tab,thinking" ] && ok "roles --json: every entry has exactly the eight fields" || bad "fields: $(jq -c '[.roles[] | keys] | unique' <<<"$RJ")"
+[ "$(jq -r '.roles[] | select(.key=="backend") | .access' <<<"$RJ")" = write ] && ok "roles --json: open role access write" || bad "backend access"
+[ "$(jq -r '.roles[] | select(.key=="reviewer") | .access' <<<"$RJ")" = read ] && ok "roles --json: read-only role access read" || bad "reviewer access"
 [ "$(jq -r '[.roles[].available] | all' <<<"$RJ")" = true ] && ok "roles --json: all available with the test personas" || bad "available: $(jq -c '[.roles[].available]' <<<"$RJ")"
 [ "$(jq -r '[.roles[].tab] | join(" ")' <<<"$RJ")" = "design design design build build build build verify verify verify" ] && ok "roles --json: tabs design x3, build x4, verify x3" || bad "tabs: $(jq -c '[.roles[].tab]' <<<"$RJ")"
 [ "$(jq -r '.roles[] | select(.key == "backend") | .model' <<<"$RJ")" = "ollama-cloud/deepseek-v4.1-flash:1214" ] && ok "roles --json: backend model from the table" || bad "backend model"

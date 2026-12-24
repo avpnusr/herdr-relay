@@ -11,6 +11,7 @@ import type { IconName } from "./room/icons.ts";
 import type { Card } from "./room/roomview.ts";
 import { ideasHref, roomQueueHref, usageHref } from "./route.ts";
 import { TABS } from "./settingstabs.ts";
+import { roleIn } from "./members.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 import { teamRows } from "./sidebarteam.ts";
 import { terminalsEntry, workspaceEntries } from "./sidebarview.ts";
@@ -66,12 +67,12 @@ export function buildItems(i: CommandInput): CommandItem[] {
     ...(s.current ? { hint: "current" } : s.dot === "disconnected" ? { hint: "disconnected" } : {}),
   }));
   const agents = session === undefined ? [] : teamRows(i.cards.slice(0, CARD_CAP), i.now).map((r): CommandItem => ({
-    id: `agent:${r.paneId}`, group: "Agents", label: cleanLabel(r.label, "Agent"), icon: "team", keywords: cleanLabel(r.role, ""),
+    id: `agent:${r.paneId}`, group: "Agents", label: cleanLabel(r.label, "Agent"), icon: "team", keywords: cleanLabel(`${r.card.role} ${r.role}`, ""), // the key stays searchable beside a role label
     ...hintOf(`${roleLabel(r.role)} · ${r.status}`), run: { call: "agent", session, pane: r.paneId },
   }));
   const assignments = session === undefined ? [] : (i.assignments ?? []).slice(0, CARD_CAP).map((a, n): CommandItem => ({
     id: `asg:${n}:${a.task}`, group: "Assignments", label: cleanLabel(a.title, cleanLabel(a.task, "Assignment")), icon: "check", keywords: cleanLabel(`${a.task} ${a.worker}`, ""),
-    ...hintOf(`${a.kind === "review" ? "Review" : "Task"} · ${roleLabel(a.worker)} · ${a.state}${a.verdict === "changes" ? ", changes requested" : ""} · Worker queue`), run: { href: roomQueueHref(session) },
+    ...hintOf(`${a.kind === "review" ? "Review" : "Task"} · ${roleLabel(roleIn(session, a.worker))} · ${a.state}${a.verdict === "changes" ? ", changes requested" : ""} · Worker queue`), run: { href: roomQueueHref(session) },
   }));
   const settings = TABS.map((t): CommandItem => ({ id: `set:${t.sections[0]}`, group: "Settings", label: `${t.title} settings`, icon: "settings", run: { call: "panel", arg: t.sections[0]! } }));
   // [lc89 §15] reports, the latest review, the model overview, bookmarks

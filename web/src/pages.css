@@ -126,6 +126,9 @@
 .timeline-view .tl-about .ui-pop p { color: var(--fg); font-size: var(--fs-sm); }
 .tl-feed { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .tl-event { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--tap); padding: var(--space-1) var(--space-3); border-top: 1px solid var(--line); font-size: var(--fs-sm); }
+.tl-team { margin-bottom: var(--space-3); }
+.tl-team h3 { margin: var(--space-3) 0 var(--space-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.tl-team-av { flex: none; border-radius: var(--radius-sm); background: var(--surface-2); }
 .tl-event:first-child { border-top: 0; }
 .tl-event-who { font-weight: 650; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .tl-event-what { flex: 1 1 12ch; min-width: 0; }
@@ -252,7 +255,7 @@
 
 /* team picker [lc76 3c]: the roster portrait beside presets and roles, plus a composition row; the existing settings.css team rules still lay out the form. */
 .team-row-av { flex: none; display: inline-flex; align-items: center; }
-.team-row-av .r-av { width: 1.75rem; height: 1.75rem; object-fit: contain; }
+.team-row-av .r-av, .team-row-av img { width: 1.75rem; height: 1.75rem; object-fit: contain; }
 .team-compose-item .r-av { width: 1.5rem; height: 1.5rem; }
 .team-compose { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .team-compose-item { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; padding: 0 var(--space-2) 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg); font-size: var(--fs-xs); font-weight: 600; }

@@ -235,3 +235,41 @@ test("lc85-f2 CLI: assign and add accept --mission; bad mission is refused; old 
   const old = q(f.dir)!.assigns.find((x) => x.task === "c")!;
   assert.equal("mission" in old, false, "old calls leave mission absent");
 });
+
+test("[lc94] assign to a leaving member is refused; read-only and active members are not", () => {
+  const f = mk();
+  const member = (key: string, over: Record<string, unknown> = {}) => ({
+    key, name: `N ${key}`, avatar: "kit", role: "Dev", access: "write", model: "a/b", thinking: "low",
+    prompt: { from: "own" }, promptRev: 0, state: "active", joinedAt: 1, ...over,
+  });
+  const recDir = join(f.home, "teams", "s1"); // the sibling of the queue dir
+  mkdirSync(recDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(recDir, "record.json"), JSON.stringify({
+    v: 1, session: "s1", dir: f.proj, prefix: "team", rev: 1, order: [], sort: "manual",
+    lead: { name: "Lead", avatar: "ada", pane: "w1:p1", rules: true },
+    members: [member("tests", { state: "leaving" }), member("frontend", { access: "read" })], former: [], history: [],
+  }), { mode: 0o600 });
+  deny(f, ["assign", "tests", "t1", "--title", "New work"], "w1:p1", /this member is leaving: assign nothing new/, "New work");
+  deny(f, ["assign", "tests", "t1", "--title", "New work"], "w1:p5", /this member is leaving/);
+  assert.equal(runQ(["assign", "frontend", "t2", "--title", "Review"], f, "w1:p1").code, 0, "read-only roles take assignments as before");
+  assert.equal(runQ(["assign", "backend", "t3", "--title", "Build"], f, "w1:p1").code, 0);
+});
+
+test("[lc94-r5fix P1-2] add and assign refuse another project's record with the move hint and no other path", () => {
+  const f = mk();
+  const recDir = join(f.home, "teams", "s1");
+  mkdirSync(recDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(recDir, "record.json"), JSON.stringify({
+    v: 1, session: "s1", dir: `${f.proj}2`, prefix: "team", rev: 1, order: [], sort: "manual",
+    lead: { name: "Lead", avatar: "ada", pane: "w1:p1", rules: true }, members: [], former: [], history: [],
+  }), { mode: 0o600 });
+  const msg = `record belongs to another project: move ${recDir} aside`;
+  for (const argv of [["add", "backend", "a.md"], ["assign", "backend", "t1", "--title", "T"]]) {
+    const r = runQ(argv, f, "w1:p1", { cwd: join(f.proj, ".herdr-team", "briefs") });
+    assert.equal(r.code, 1, JSON.stringify(argv));
+    assert.equal(r.out, "");
+    assert.equal(r.err, `herdr-queue: ${msg}\n`, JSON.stringify(argv));
+    assert.equal(r.err.includes(f.proj) || r.err.includes(f.dir), false, "no project or queue path in stderr");
+    assert.equal(q(f.dir)?.assigns.length ?? 0, 0, "nothing appended");
+  }
+});

@@ -321,7 +321,7 @@ test("rostergeometry-ui (7): a 'Needs you' and a 'Waiting' tile keep the geometr
   const waiting = page.getByTestId(`room-card-${panes.senior}`);
   const blocked = page.getByTestId(`room-card-${panes.debugger}`);
   await waitUntil("the waiting tile", async () => (await waiting.locator('[data-testid="tile-status"]').innerText()).trim() === "Waiting", 30_000);
-  assert.equal((await blocked.locator('[data-testid="tile-status"]').innerText()).trim(), "Needs you", "the blocked tile says that it needs the owner");
+  assert.equal((await blocked.locator('[data-testid="tile-status"]').innerText()).trim(), "Waiting for input", "the blocked tile says that it needs the owner");
   assert.equal(await page.locator(".r-tile").filter({ has: waiting }).count(), 1, "the waiting agent is a roster tile");
   assert.equal(await page.locator(".r-tile").filter({ has: blocked }).count(), 1, "the blocked agent is a roster tile");
   const toggle = page.getByTestId("roster-models");

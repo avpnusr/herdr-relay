@@ -5,6 +5,8 @@
 // (like /tmp): a pathDirs entry may never be group/world-writable, sticky or not.
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { readTeam, type Team } from "./queuefile.ts";
+import { createMemberStore } from "./memberstore.ts";
 
 export type TrustFail = "dir" | "script" | "lib" | "templates" | "persona" | "path";
 
@@ -198,4 +200,141 @@ export async function checkTeamTrust(o: {
   }
 
   return { ok: true };
+}
+
+/** [lc94-p4b] The ONE gate before any team script verb the server runs and before seeding/adopting a record:
+ *  host sessions only, the script/lib/templates trust chain, persona files (catalogue roles from state + record),
+ *  the realpath passed as dir (the caller must use `real` for readTeam/install dirs), the runtime overlap predicate
+ *  on that realpath, state only through readTeam, and owner+mode of the record's prompt files and prompts/ dir. */
+export type GateFail = TrustFail | "host" | "overlap" | "state" | "record" | "prompts";
+
+export interface GateTeamOpts {
+  host: boolean;
+  /** the trusted script/lib/templates dir (teamSetupDir); defaults to projectDir when omitted */
+  dir: string;
+  /** the project dir readTeam/state.json and the record belong to (defaults to dir) */
+  projectDir?: string;
+  pathDirs: readonly string[];
+  uid: number;
+  home?: string;
+  personaFiles?: readonly string[];
+  session?: string;
+  teamsDir?: string;
+  /** catalogue roles: state role keys (through state.rename) pick their persona file to trust */
+  catalog?: readonly { key: string; persona: string }[];
+  /** true = state.json must be valid; false = a MISSING state is allowed (team start), an INVALID one still refused */
+  requireState?: boolean;
+  fs?: TrustFs;
+  overlaps?: (real: string) => boolean;
+}
+
+const PERSONA_NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;
+
+export async function gateTeam(o: GateTeamOpts): Promise<{ ok: true; real: string; state?: Team } | { ok: false; reason: GateFail }> {
+  if (o.host !== true) return { ok: false, reason: "host" };
+  const f: TrustFs = o.fs ?? { lstat: async (p) => lstat(p), realpath: async (p) => realpath(p) };
+  let trustReal: string;
+  try {
+    trustReal = await f.realpath(o.dir);
+  } catch {
+    return { ok: false, reason: "dir" };
+  }
+  if (typeof trustReal !== "string" || trustReal.length === 0 || trustReal[0] !== "/") return { ok: false, reason: "dir" };
+  let real: string;
+  if (o.projectDir !== undefined) {
+    try {
+      real = await f.realpath(o.projectDir);
+    } catch {
+      return { ok: false, reason: "dir" };
+    }
+    if (typeof real !== "string" || real.length === 0 || real[0] !== "/") return { ok: false, reason: "dir" };
+  } else {
+    real = trustReal;
+  }
+  if (o.overlaps !== undefined && o.overlaps(real)) return { ok: false, reason: "overlap" };
+
+  const basePersonas = [...(o.personaFiles ?? [])];
+  const base = await checkTeamTrust({
+    dir: o.dir, pathDirs: o.pathDirs, uid: o.uid, // configured path: checkTeamTrust refuses a symlinked teamSetupDir
+    ...(basePersonas.length > 0 ? { home: o.home, personaFiles: basePersonas } : {}),
+    fs: o.fs,
+  });
+  if (!base.ok) return { ok: false, reason: base.reason };
+
+  let state: Team | undefined;
+  if (o.session !== undefined) {
+    const st = readTeam(real, o.session, { uid: o.uid });
+    if (st.ok) state = st;
+    else {
+      let exists = true;
+      try {
+        await f.lstat(`${real}/.herdr-team/state.json`);
+      } catch (e) {
+        exists = !(isErr(e, "ENOENT"));
+      }
+      if (exists || o.requireState !== false) return { ok: false, reason: "state" };
+    }
+  }
+
+  const extraPersonas = new Set<string>();
+  let personaBad = false;
+  const addPersona = (persona: unknown): void => {
+    if (typeof persona !== "string" || !PERSONA_NAME_RE.test(persona) || o.home === undefined) { personaBad = true; return; }
+    extraPersonas.add(`${o.home}/.pi/agent/agents/${persona}.md`);
+  };
+  if (state !== undefined) {
+    const inverse = new Map<string, string>();
+    for (const [orig, next] of Object.entries(state.rename ?? {})) inverse.set(next, orig);
+    for (const key of Object.keys(state.roles)) {
+      const orig = inverse.get(key) ?? key;
+      const c = o.catalog?.find((r) => r.key === orig);
+      if (c !== undefined) addPersona(c.persona);
+    }
+  }
+  if (personaBad) return { ok: false, reason: "persona" };
+
+  if (state !== undefined && o.session !== undefined && o.teamsDir !== undefined) {
+    const store = createMemberStore({ dir: o.teamsDir, uid: o.uid });
+    const rr = store.read(o.session, real);
+    if (rr.ok) {
+      const rec = rr.record;
+      const own = rec.members.filter((m) => m.foreign !== true && m.prompt.from === "own");
+      for (const m of rec.members) {
+        if (m.foreign !== true && m.prompt.from === "persona") addPersona(m.prompt.persona);
+      }
+      if (personaBad) return { ok: false, reason: "persona" };
+      const promptsDir = `${o.teamsDir}/${o.session}/prompts`;
+      let dirExists = false;
+      try {
+        const pst = await f.lstat(promptsDir);
+        dirExists = true;
+        if (!pst.isDirectory() || pst.isSymbolicLink() || pst.uid !== o.uid || (pst.mode & WRITE_BITS) !== 0) return { ok: false, reason: "prompts" };
+        if ((await f.realpath(promptsDir)) !== promptsDir) return { ok: false, reason: "prompts" };
+      } catch (e) {
+        if (!isErr(e, "ENOENT")) return { ok: false, reason: "prompts" };
+      }
+      if (own.length > 0 && !dirExists) return { ok: false, reason: "prompts" };
+      for (const m of own) {
+        const file = `${promptsDir}/${m.key}.md`;
+        const r = await statOf(f, file);
+        if (!r.ok || !r.st.isFile() || r.st.isSymbolicLink() || r.st.uid !== o.uid || (r.st.mode & WRITE_BITS) !== 0) {
+          return { ok: false, reason: "prompts" };
+        }
+        try {
+          if ((await f.realpath(file)) !== file) return { ok: false, reason: "prompts" };
+        } catch {
+          return { ok: false, reason: "prompts" };
+        }
+      }
+    } else if (rr.code === "corrupt" || rr.code === "other_project") {
+      return { ok: false, reason: "record" };
+    }
+  }
+
+  const baseSet = new Set(basePersonas);
+  for (const file of extraPersonas) {
+    if (baseSet.has(file)) continue;
+    if (o.home === undefined || !(await personaOk(f, o.home, file, o.uid))) return { ok: false, reason: "persona" };
+  }
+  return { ok: true, real, ...(state !== undefined ? { state } : {}) };
 }

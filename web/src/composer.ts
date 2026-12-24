@@ -121,8 +121,10 @@ const REASONS: Record<string, string> = {
   blocked: "The agent is blocked. Answer in the terminal.",
   not_found: "The pane changed, not sent.",
   limit: "Too many prompts. Wait a moment.",
+  busy: "Not sent: this agent is being removed from the team. Your text is kept.",
   bad_request: "Refused: empty, too long or the agent is not waiting.",
   failed: "Herdr could not take it. Not sent.",
+  draft: "The terminal has unsent text or an open dialog. Not sent. Finish it in the terminal first.",
 };
 
 const unconfirm = (): void => {

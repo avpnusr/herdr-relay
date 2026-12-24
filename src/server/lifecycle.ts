@@ -12,9 +12,14 @@ import type { Audit } from "./audit.ts";
 import type { Config } from "./config.ts";
 import { ERROR_CODES, PROTOCOL, isCwd, type ErrorCode, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import {
-  OP_CEILING_MS, TEAM_CEILING, TEAM_GRACE_MS, TEAM_MODEL_RE, TEAM_POST_RUN_MS,
-  type TeamRequest, type TeamResult, type TeamWhy,
+  OP_CEILING_MS, TEAM_CEILING, TEAM_EXTRA_STEP_MS, TEAM_GRACE_MS, TEAM_MODEL_RE, TEAM_POST_RUN_MS, teamCeiling, validTeamExtraModel,
+  type TeamExtraProgress, type TeamExtraResult, type TeamRequest, type TeamResult, type TeamWhy,
 } from "../shared/team.ts";
+import type { TeamExtraCode } from "../shared/team.ts";
+import { MEMBER_ADD_DEADLINE_MS, type MemberAddInput, type MemberResultBody } from "./memberops.ts";
+import type { TemplatesState } from "../shared/templates.ts";
+import type { TemplateTextResult } from "./templateservice.ts";
+import { randomBytes } from "node:crypto";
 import type { TeamService } from "./team.ts";
 import { teamPreflight } from "./teampreflight.ts";
 import { teamEnv, type TakeToken } from "./team.ts";
@@ -26,7 +31,7 @@ import { existsSync } from "node:fs";
 import { readFile, readdir, readlink } from "node:fs/promises";
 
 export interface SessionProgress {
-  step: "server" | "workspace" | "agent" | "team" | "done" | "failed";
+  step: "server" | "workspace" | "agent" | "team" | "extra" | "done" | "failed";
   code?: ErrorCode;
   path?: string;
   why?: TeamWhy | ContainerWhy; // the fixed refusal token (start team spec + the container refusals)
@@ -34,6 +39,8 @@ export interface SessionProgress {
    *  client must not read a team text for a container refusal (T19 writes the texts). */
   container?: true;
   team?: TeamResult; // the team step's outcome on done
+  /** [lc94-p13] one chosen extra specialist's step (start/done/failed), emitted in order. */
+  extra?: TeamExtraProgress;
 }
 
 type ProgressFn = (p: SessionProgress) => void;
@@ -43,6 +50,7 @@ type ProgressFn = (p: SessionProgress) => void;
 type HubLike = {
   sessions(): SessionSummary[];
   tree(name: string): SessionTree | undefined;
+  instanceOf?(name: string): string | undefined;
   refresh(): void;
   onList(fn: (s: SessionSummary[]) => void): () => void;
   onTree(name: string, fn: (t: SessionTree | { disconnected: true }) => void): () => void;
@@ -66,6 +74,10 @@ export interface Lifecycle {
   stopSession(name: string, typedName: string, browserFp: string): Promise<void>;
   /** Aborts every running team start (Stop's kill switch, logout-all, shutdown); resolves when they are gone. */
   cancelTeams(): Promise<void>;
+  /** [lc94-p5b] Run a short non-lifecycle operation under the process-wide mutex (one at a time)
+   *  and count it in runningOps, so waitIdle/shutdown and other operations see it. Throws busy
+   *  at once when another operation holds the mutex. */
+  withMutex<T>(name: string, fn: () => Promise<T>): Promise<T>;
   /** Awaits every in-flight operation, bounded by timeoutMs (main.ts drains on SIGTERM). */
   waitIdle(timeoutMs: number): Promise<boolean>;
   /** ONE-WAY: new operations refuse busy while main.ts drains in-flight ones on shutdown. */
@@ -197,6 +209,17 @@ export function createLifecycle(deps: {
   team?: TeamService;
   /** [lc35] The container runtime (T7's seam): absent = the host behaviour, byte for byte. */
   containers?: ContainerRuntime;
+  /** [lc94-p13] extras at team creation: run the same member.add checks under this op's mutex. */
+  members?: { add(input: MemberAddInput): Promise<MemberResultBody> };
+  /** [lc94-p13] extras at team creation: resolve a template id to its fields and role text. */
+  templates?: { state(): Promise<TemplatesState>; text(id: string): Promise<TemplateTextResult> };
+  /** [lc94-p4b] the member wiring: seed after a team start finished, remove a host session's teams dir on delete. */
+  memberWiring?: {
+    teamStarting?(name: string): void;
+    teamStarted(name: string): void;
+    sessionCreating?(name: string): void;
+    sessionDeleted(name: string): void;
+  };
 }): Lifecycle {
   const { cfg, hub, audit, containers } = deps; // containers: the T7 seam, undefined = host-only
   const teamSvc = deps.team;
@@ -347,9 +370,9 @@ export function createLifecycle(deps: {
       await new Promise<void>((resolve, reject) => {
         ceiling = setTimer(() => {
           token.aborted = true; // the late body may only stop its own unit from now on
-          release(token, name); // the mutex must be free even if the body is stuck
           const abort = teamAbort.get(name);
           if (abort !== undefined) void abort().catch(() => {}); // the ceiling kills a team start too
+          release(token, name); // the mutex must be free even if the body is stuck
           ctx.step = "ceiling";
           h.finish({ step: "failed", code: "timeout" });
           reject(new Error("timeout"));
@@ -549,6 +572,40 @@ export function createLifecycle(deps: {
     }
   };
 
+  // [lc94-p13] one chosen extra: resolve template metadata + text on the server, then the same member.add
+  const extraCode = (c: string): TeamExtraCode => c === "off" || c === "gone" || c === "changed" ? c : "failed";
+  const runExtra = async (
+    session: string, id: string, op: string, h: OpHandles,
+    extra: { signal: AbortSignal; onRun: (abort: () => Promise<void>) => void; model?: string },
+  ): Promise<MemberResultBody> => {
+    const members = deps.members, templates = deps.templates;
+    if (members === undefined || templates === undefined) return { op, ok: false, code: "failed" };
+    if (extra.signal.aborted || h.aborted()) return { op, ok: false, code: "failed" };
+    const st = await templates.state().catch(() => undefined);
+    if (st === undefined || extra.signal.aborted || h.aborted()) return { op, ok: false, code: "failed" };
+    const personal = st.personal.find((x) => x.id === id);
+    const builtin = personal === undefined ? st.builtins.find((x) => x.id === id) : undefined;
+    const meta = personal ?? builtin;
+    if (meta === undefined) return { op, ok: false, code: "gone" };
+    const tx = await templates.text(id).catch(() => undefined);
+    if (tx === undefined || !tx.ok) return { op, ok: false, code: tx !== undefined && !tx.ok ? extraCode(tx.code) : "failed" };
+    if (extra.signal.aborted || h.aborted()) return { op, ok: false, code: "failed" };
+    const tree = hub.tree(session);
+    if (tree === undefined) return { op, ok: false, code: "failed" };
+    const instance = hub.instanceOf?.(session) ?? tree.instance;
+    const thinking = "thinking" in meta && meta.thinking !== undefined ? meta.thinking : "medium";
+    const form = {
+      name: meta.name, avatar: meta.avatar, role: meta.role,
+      ...(meta.description !== undefined ? { description: meta.description } : {}),
+      model: extra.model ?? ("model" in meta && typeof meta.model === "string" ? meta.model : ""),
+      text: tx.text, template: id, access: meta.access, thinking,
+    };
+    // [lc94-r11fix F5] cap the Add script deadline by the op's remaining ceiling and hand its abort to the marker
+    // [lc94-r12fix R2] leave room for the kill delay, the 20 s confirm and the undo within the ceiling
+    const deadlineMs = Math.max(0, Math.min(MEMBER_ADD_DEADLINE_MS, h.endsAt() - now() - TEAM_POST_RUN_MS - 20_000));
+    return await members.add({ session, instance, op, form, internal: true, signal: extra.signal, deadlineMs, onRun: extra.onRun });
+  };
+
   return {
     async newSession(req, onProgress, fp) {
       // a fixed-token refusal: the code reaches the ws layer, the why reaches the client (B5)
@@ -633,22 +690,41 @@ export function createLifecycle(deps: {
         if (req.team !== undefined) {
           teamReq = req.team;
           if (teamSvcRef === undefined || !teamSvcRef.enabled()) refuse("bad_request", "off");
-          const prep = await teamSvcRef!.prepare(teamReq.roles, teamReq.models);
-          guard();
-          if (!prep.ok) refuse("bad_request", prep.why);
+          const extras = teamReq.extras ?? [];
+          // [lc94-p20] extraModel: allowed only with extras and only in TEAM_MODEL_RE shape (direct callers too)
+          let extraModel: string | undefined;
+          if (teamReq.extraModel !== undefined) {
+            extraModel = validTeamExtraModel(teamReq.extraModel, extras);
+            if (extraModel === undefined) refuse("bad_request", "model");
+          }
+          let roles = teamReq.roles;
+          if (roles.length > 0) {
+            const prep = await teamSvcRef!.prepare(roles, teamReq.models);
+            guard();
+            if (!prep.ok) refuse("bad_request", prep.why);
+            roles = (prep as { roles: string[] }).roles;
+            teamLead = (prep as { lead?: string }).lead;
+            const models = (prep as { models?: Record<string, string> }).models;
+            // canonicalised: what the confirm screen showed (roles + the surviving model deviations)
+            teamReq = { roles, ...(models !== undefined ? { models } : {}), ...(extras.length > 0 ? { extras } : {}), ...(extraModel !== undefined ? { extraModel } : {}) };
+            // [lc51 t4b] a CONTAINER team runs the presets' defaults only: the check reads the
+            // canonical deviations (defaults already stripped), still BEFORE take/begin
+            if (req.container === true && teamReq.models !== undefined && Object.keys(teamReq.models).length > 0) refuse("bad_request", "model", true);
+          } else if (extras.length > 0) {
+            if (deps.members === undefined || deps.templates === undefined) refuse("bad_request", "off");
+            if (teamReq.models !== undefined) refuse("bad_request", "model"); // [lc94-r11fix F7] direct callers: never drop models silently
+            teamReq = { roles: [], ...(extras.length > 0 ? { extras } : {}), ...(extraModel !== undefined ? { extraModel } : {}) };
+          } else {
+            // unreachable through the parser (an empty team is refused); fail closed
+            refuse("bad_request", "roles");
+          }
           const why = req.container === true
             ? teamNamePathWhy(req.name, resolved)
             : await teamPreflight({ name: req.name, dir: resolved, uid: process.getuid?.() ?? 0, env: teamEnv(env, cfg) });
           guard();
           if (why !== undefined) refuse("bad_request", why);
           const cap = cfg.teamAgentCap; // the config key (0 = the resource guard is off)
-          if (cap > 0 && agentsRunningWith(hub.sessions(), containers) + (prep as { roles: string[] }).roles.length + 1 > cap) refuse("limit", "cap");
-          // canonicalised: what the confirm screen showed (roles + the surviving model deviations)
-          teamReq = { roles: (prep as { roles: string[] }).roles, ...((prep as { models?: Record<string, string> }).models !== undefined ? { models: (prep as { models?: Record<string, string> }).models } : {}) };
-          teamLead = (prep as { lead?: string }).lead;
-          // [lc51 t4b] a CONTAINER team runs the presets' defaults only: the check reads the
-          // canonical deviations (defaults already stripped), still BEFORE take/begin
-          if (req.container === true && teamReq.models !== undefined && Object.keys(teamReq.models).length > 0) refuse("bad_request", "model", true);
+          if (cap > 0 && agentsRunningWith(hub.sessions(), containers) + roles.length + extras.length + 1 > cap) refuse("limit", "cap");
         }
 
         // a solo model gets the team start's list check: pi would fuzzy-match an unknown id to
@@ -696,6 +772,8 @@ export function createLifecycle(deps: {
             throw Object.assign(err as Error, { container: true }); // [T7-fix m1] the discriminator rides the why channel
           }
         }
+        // [lc94-r5fixb] S-P1-2: a NEW session of this name never inherits a stale teams/<name>/ record
+        deps.memberWiring?.sessionCreating?.(req.name);
         h.armed(); // from here on the op started something: the cooldown applies
         try {
           await cli.spawnServer(c !== undefined ? { ...spawnOpts(req.name, unit), container: c.spec, containerDataDir: c.dataDir } : spawnOpts(req.name, unit));
@@ -732,8 +810,9 @@ export function createLifecycle(deps: {
             // [lc51 t4b] the lead's model was resolved ONCE by prepare (the request's override
             // else the catalogue default); [lc90-t2] a solo start passes its chosen model
             // [lc90-t13] a team lead's herdr agent is named `lead` (recognised by teamnames/queue)
-            const modelArg = teamReq !== undefined ? teamLead : req.model;
-            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, teamReq !== undefined ? "lead" : "pi", AGENT_MS, teamReq !== undefined ? `${req.name}.lead` : undefined, reach, modelArg), AGENT_MS);
+            const hasTableRoles = teamReq !== undefined && teamReq.roles.length > 0;
+            const modelArg = hasTableRoles ? teamLead : req.model;
+            await withTimeout(cli.agentStart(cfg.herdrBin, req.name, ws.rootPane, hasTableRoles ? "lead" : "pi", AGENT_MS, hasTableRoles ? `${req.name}.lead` : undefined, reach, modelArg), AGENT_MS);
           } catch (err) {
             throw codeOf(err) === "timeout" ? err : new Error("agent_unavailable");
           }
@@ -773,9 +852,13 @@ export function createLifecycle(deps: {
         // resolved. OUTSIDE the agentOk try: the session and its lead are healthy by now,
         // and NO cleanup path is reachable from here, whatever the script does.
         if (teamReq !== undefined && teamSvc !== undefined) {
+          // [lc94-r5fixb] R7: the wiring skips this session until the web team step finished
+          if (req.container !== true) deps.memberWiring?.teamStarting?.(req.name);
           const roles = teamReq.roles;
+          const extras = teamReq.extras ?? [];
           const workers = roles.length;
-          const result: TeamResult = { started: 0, failed: [...roles], reason: "script_failed" };
+          const result: TeamResult = roles.length > 0 ? { started: 0, failed: [...roles], reason: "script_failed" } : { started: 0, failed: [] };
+          let teamCancelled = false; // [lc94-r11fix P1] survives the up block so extras see Stop/logout/close
           const tallyResult = async (r: { aborted: boolean; timedOut: boolean; code: number | null }): Promise<void> => {
             if (r.code === 0) {
               result.started = workers;
@@ -794,7 +877,7 @@ export function createLifecycle(deps: {
             result.failed = roles.filter((k) => !present.has(k));
             result.started = workers - result.failed.length;
           };
-          try {
+          if (roles.length > 0) try {
             guard();
             { // (F1) no pre-check: start() refuses below TEAM_MIN_MS itself, with a distinct marker
               h.step("team");
@@ -802,7 +885,6 @@ export function createLifecycle(deps: {
               // (m2) register a PENDING abort BEFORE start(): the catalogue/trust phase can take
               // seconds, and Stop/logout-all must reach it. The pending abort resolves only after
               // start() returned AND the Run's abort settled (m-c): cli.stopSession waits behind it.
-              let cancelled = false;
               let pendingAbort: (() => void) | undefined;
               let startDone: (() => void) | undefined;
               const started = new Promise<void>((res) => { startDone = res; });
@@ -817,7 +899,7 @@ export function createLifecycle(deps: {
                 return abortOnce ?? Promise.resolve();
               };
               teamAbort.set(req.name, async () => {
-                cancelled = true;
+                teamCancelled = true;
                 pendingAbort?.();
                 await started; // (m-c) never before start() returned
                 await abortNow(); // (m-c) and never before the spawned run is gone
@@ -827,7 +909,7 @@ export function createLifecycle(deps: {
                 // [lc40] T6] a CONTAINER session hands the run to the exec runner (spec 4.1:
                 // a missing execTeam = the runner answering undefined = script_failed; the
                 // late marker and the prep are TeamService's own, unchanged)
-                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt(), ...(teamReq.models !== undefined ? { models: teamReq.models } : {}), ...(req.container !== true && leadPane !== undefined ? { leadPane } : {}), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
+                run = await teamSvc.start({ name: req.name, dir: resolved, roles, endsAt: h.endsAt() - extras.length * TEAM_EXTRA_STEP_MS, ...(teamReq.models !== undefined ? { models: teamReq.models } : {}), ...(req.container !== true && leadPane !== undefined ? { leadPane } : {}), ...(req.container === true ? { runner: (o) => containers?.execTeam !== undefined ? containers.execTeam(req.name, o) : Promise.resolve(undefined) } : {}) });
               } finally {
                 theRun = run !== undefined && "late" in run ? undefined : run; // (only a real Run is abortable)
                 teamAbort.delete(req.name); // (the pending entry hands over to the run entry below)
@@ -841,7 +923,7 @@ export function createLifecycle(deps: {
                 // the run phase re-registers ONLY when not cancelled (m-d): after a cancelled
                 // start the abort already ran through the pending entry; a later Stop must not
                 // take the bypass again
-                if (!cancelled) teamAbort.set(req.name, async () => abortNow());
+                if (!teamCancelled) teamAbort.set(req.name, async () => { teamCancelled = true; await abortNow(); });
                 pendingAbort = () => { void abortNow(); };
                 try {
                   const r = await run.result;
@@ -855,6 +937,65 @@ export function createLifecycle(deps: {
           } catch {
             result.reason = "script_failed"; // the step NEVER throws: the op still ends done
           }
+          // [lc94-p13] extras: Add one after the other; a failed extra does not undo the team
+          if (extras.length > 0) {
+            const extraOut: TeamExtraResult[] = [];
+            let extraStopped = teamCancelled || closedForOps; // [lc94-r11fix P1] stopped during up / closing
+            let extraCtl: AbortController | undefined;
+            let extraInFlight: Promise<MemberResultBody> | undefined;
+            let extraAbortScript: (() => Promise<void>) | undefined;
+            // [lc94-r11fix F5] abort the running Add script and await the Add, as the table team step awaits its Run abort
+            const extraMarker = async (): Promise<void> => {
+              extraStopped = true;
+              extraCtl?.abort();
+              const abortScript = extraAbortScript;
+              if (abortScript !== undefined) { try { await abortScript(); } catch { /* best effort */ } }
+              const inflight = extraInFlight;
+              if (inflight !== undefined) {
+                // [lc94-r12fix R3] bound the wait: a left joining entry is settled by settleJoining
+                try { await withTimeout(inflight.catch(() => {}), TEAM_GRACE_MS); } catch { /* best effort */ }
+              }
+            };
+            teamAbort.set(req.name, extraMarker); // Stop bypasses the busy mutex while an extra runs
+            try {
+              for (const id of extras) {
+                h.emit({ step: "extra", extra: { id, phase: "start" } });
+                if (extraStopped || h.aborted() || closedForOps || h.endsAt() - now() < TEAM_EXTRA_STEP_MS) {
+                  extraOut.push({ id, ok: false, code: "failed" });
+                  h.emit({ step: "extra", extra: { id, phase: "failed", code: "failed" } });
+                  continue;
+                }
+                const op = randomBytes(8).toString("hex");
+                const ctl = new AbortController();
+                extraCtl = ctl;
+                extraAbortScript = undefined;
+                let rr: MemberResultBody;
+                const p = runExtra(req.name, id, op, h, { signal: ctl.signal, onRun: (abort) => { extraAbortScript = abort; }, ...(teamReq.extraModel !== undefined ? { model: teamReq.extraModel } : {}) });
+                extraInFlight = p;
+                try {
+                  rr = await p;
+                } catch {
+                  rr = { op, ok: false, code: "failed" };
+                } finally {
+                  extraInFlight = undefined;
+                  extraAbortScript = undefined;
+                  if (extraCtl === ctl) extraCtl = undefined;
+                }
+                if (rr.ok && !extraStopped) {
+                  const e: TeamExtraResult = { id, ok: true, ...(rr.key !== undefined ? { key: rr.key } : {}), ...(rr.confirmed !== undefined ? { confirmed: rr.confirmed } : {}) };
+                  extraOut.push(e);
+                  h.emit({ step: "extra", extra: { id, phase: "done", ...(rr.key !== undefined ? { key: rr.key } : {}) } });
+                } else {
+                  const code: TeamExtraCode = rr.ok ? "failed" : (rr.code ?? "failed");
+                  extraOut.push({ id, ok: false, code });
+                  h.emit({ step: "extra", extra: { id, phase: "failed", code } });
+                }
+              }
+            } finally {
+              if (teamAbort.get(req.name) === extraMarker) teamAbort.delete(req.name);
+            }
+            result.extras = extraOut;
+          }
           // the audit line: fixed fields only, never a path or an argument line
           // [lc40] T6] container: 1 ONLY for a container session (the host line is byte for byte)
           audit.log("team_start", {
@@ -864,10 +1005,11 @@ export function createLifecycle(deps: {
             ...(teamReq.models !== undefined ? { models: [...teamReq.roles.filter((k) => Object.hasOwn(teamReq.models!, k)).map((k) => `${k}=${teamReq.models![k]}`), ...(["lead"].filter((k) => Object.hasOwn(teamReq.models!, k)).map((k) => `lead=${(teamReq.models as Record<string, string>).lead}`))].join(",") } : {}),
             ...(req.container === true ? { container: 1 } : {}),
           }, fp);
+          if (req.container !== true) deps.memberWiring?.teamStarted(req.name); // [lc94-p4b] seed after the team start finished
           return { team: result };
         }
         return undefined;
-      }, req.team !== undefined ? TEAM_CEILING : CEILING_MS));
+      }, req.team !== undefined ? teamCeiling((req.team.extras ?? []).length) : CEILING_MS));
     },
 
     async startSession(name, onProgress, fp) {
@@ -963,6 +1105,7 @@ export function createLifecycle(deps: {
           await containers.remove(name); // the dirs first, the mode entry LAST (remove's contract)
         } else {
           await cli.deleteSession(cfg.herdrBin, name);
+          if (mode === "host") deps.memberWiring?.sessionDeleted(name); // [lc94-p4b] the host record goes too; a container session's nothing
           if (containers !== undefined) await containers.forget(name).catch(() => {}); // a stale entry of a host name, LAST
         }
         hub.refresh(); // the list must show the deletion at once
@@ -1042,6 +1185,25 @@ export function createLifecycle(deps: {
     closing(): void {
       closedForOps = true;
       void cancelTeamsInternal(); // the kill switch fires BEFORE the drain begins
+    },
+
+    async withMutex<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      let token: { aborted: boolean };
+      try { token = acquire(name); } catch (err) { throw err; }
+      // [lc94-p5c P1-3] a member op holds no session start to abort, but Stop must still work:
+      // register the same bypass so stopSession does not answer busy behind the mutex.
+      const prevAbort = teamAbort.get(name);
+      const marker = async (): Promise<void> => {};
+      teamAbort.set(name, marker);
+      const op = (async () => {
+        try { return await fn(); } finally {
+          if (teamAbort.get(name) === marker) {
+            if (prevAbort !== undefined) teamAbort.set(name, prevAbort); else teamAbort.delete(name);
+          }
+          release(token, name);
+        }
+      })();
+      return await track(op);
     },
 
     async waitIdle(timeoutMs: number): Promise<boolean> {

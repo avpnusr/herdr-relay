@@ -1,0 +1,40 @@
+
+ warmup
+
+
+ ok
+
+ Reloaded keybindings, extensions, skills, prompts, themes, and context files
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+→ settings       Open settings menu
+  model          <provider/model> — Select model (opens selector UI)
+  tree           Navigate session tree (switch branches)
+  thinking       <level> — Set thinking level
+  scoped-models  Enable/disable models for Ctrl+P cycling
+  (1/31)
+/tmp/l94.sEfQwk/proj • shop.backend
+↑100 ↓1 0.1%/128k (auto)                                                                                       m1 • low

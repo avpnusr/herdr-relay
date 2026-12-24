@@ -25,7 +25,16 @@ import { overviewScrollTop, trapIndex } from "./drawer.ts";
 import { DrawerFoot } from "./DrawerFoot.tsx";
 import { DrawerHeader, type DrawerPop, type DrawerTab } from "./DrawerHeader.tsx";
 import type { Handoff } from "./handoffmodel.ts";
-import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+import { configuredModelOf, mismatchOf, modelFacts } from "./modelfacts.ts";
+import { ModelMismatch } from "./ModelMismatch.tsx";
+import { CODE_TEXT as TEAM_CODE_TEXT, leadPaneFor, usedFaces } from "../memberadd.ts";
+import { keepMember, openDuplicate, openEdit, saveModel, teamOp } from "../memberedit.ts";
+import { openRemove } from "../memberremove.ts";
+import { members } from "../members.ts";
+import { splitRef } from "../modelpicker.ts";
+import { changeable, memberActions, teamEntries, teamRows, type ActionId } from "../sidebarteam.ts";
+import { draftFromMember } from "../templatedraft.ts";
+import { templatesUnsupported } from "../templatestate.ts";
 import { ModelSwitchLine, ModelSwitchPanel } from "./ModelSwitchPanel.tsx";
 import { OverviewTab } from "./OverviewTab.tsx";
 import type { Card } from "./roomview.ts";
@@ -75,6 +84,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
   const [modelOpen, setModelOpen] = useState(false);
   const picking = modelOpen && target !== undefined; // the picker takes the tab content's place: still one scroller
   const pickingRef = useLatest(picking);
+  const [preset, setPreset] = useState<{ p: string; id: string }>(); // "Switch to configured model": the picker starts at its confirmation
   // the search of the conversation [lc85 D3, lc91-b]: its toolbar stands between the tabs and the body; the view marks and scrolls
   const conv = useRef<ConvHandle>(null);
   const search = useConvSearch({ session, pane, viewing: tab === "conversation" && !picking, thread, feed, tree, label: card.label, ...assignedTimes(queue, card.role) });
@@ -90,9 +100,19 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
   const used = recorded?.used ?? said.current.used;
   const line = switchLine(modelState, fed?.pending, used, card.label);
   const facts = modelFacts({ pane, ...recorded, ...(used !== undefined ? { used } : {}) }, configuredModelOf(queue, card.role), card.model);
+  // [lc94-p10b] this agent in the team record, if there is one
+  const team = useSignal(members).get(session);
+  const leadPane = leadPaneFor(tree, session, team);
+  const own = teamEntries(teamRows([card], now), team, tree, leadPane).find((e) => e.row?.paneId === pane);
+  const member = own?.member;
+  const instructions = own?.key === "lead" ? team?.lead?.instructions : member?.instructions;
+  const templatesOk = !useSignal(templatesUnsupported);
+  const op = useSignal(teamOp);
+  const mismatch = line === undefined ? mismatchOf(used, member?.model ?? configuredModelOf(queue, card.role), thread?.switches, now) : undefined; // a running switch says it itself
   const dropModel = (): void => { setModelOpen(false); dropAsk(session, pane); };
-  const openModel = (): void => {
+  const openModel = (initial?: { p: string; id: string }): void => {
     if (target === undefined) return;
+    setPreset(initial);
     if (!picking && body.current !== null) savePlace(body.current, place);
     setPop(undefined); search.close(); setWrite(false);
     askForPicker(target);
@@ -115,6 +135,18 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
     asked.current = key;
     if (wantsModelOnOpen(modelState, thread.used ?? fed?.used, fed?.pending)) askModel(target);
   }, [ready, session, pane, node?.gen]);
+  const run = (id: ActionId): void => {
+    if (id === "message") { show("conversation"); setWrite(true); return; }
+    if (own === undefined) return;
+    if (id === "keep") { keepMember(session, own.key!); return; }
+    if (id === "remove" && tree.instance === "") return;
+    onClose(); // the member dialog must not lie under the drawer
+    if (id === "duplicate") openDuplicate(session, member!, usedFaces(team));
+    else if (id === "template") draftFromMember(session, member!);
+    else if (id === "remove") openRemove(session, own.key!, tree.instance);
+    else openEdit(session, own.key!, team, used === undefined ? undefined : `${used.provider}/${used.model}`, id === "model");
+  };
+  const actions = own === undefined ? [] : memberActions(own, { state: team, canMessage: canMsg, templates: templatesOk, drawer: true });
   const show = (to: DrawerTab, withDetails = false): void => {
     if (!picking && body.current !== null) savePlace(body.current, place);
     if (modelOpen) dropModel();
@@ -216,22 +248,36 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
     <>
       <div class="r-scrim" data-testid="room-drawer-scrim" onClick={onClose} />
       <div class={`r-drawer${wide ? " is-wide" : ""}`} ref={root} role="dialog" aria-modal="true" aria-labelledby="r-drawer-title" data-testid="room-drawer" onWheel={onWheel}>
-        <DrawerHeader card={card} session={session} tabId={tabId} narrow={narrow} closeRef={closeBtn} wide={wide} onWide={onWide} queue={queue} pop={pop} onPop={setPop} onTab={show} onDetails={() => show("overview", true)} find={search.shown} onFind={toFind} onMode={() => conv.current?.hold()} onClose={onClose} {...(target !== undefined ? { onModel: openModel } : { noModel })} {...(said.current.used !== undefined ? { said: said.current.used } : {})} />
+        <DrawerHeader card={card} now={now} session={session} tabId={tabId} narrow={narrow} closeRef={closeBtn} wide={wide} onWide={onWide} queue={queue} pop={pop} onPop={setPop} onTab={show} onDetails={() => show("overview", true)} find={search.shown} onFind={toFind} onMode={() => conv.current?.hold()} onClose={onClose} {...(target !== undefined ? { onModel: () => openModel() } : { noModel })} {...(said.current.used !== undefined ? { said: said.current.used } : {})} team={{ actions, run }} />
         <div class="r-dt" role="tablist" aria-label={`${card.label}: views`} onKeyDown={tabKey}>
           {TABS.map(([id, name]) => <button key={id} type="button" role="tab" id={`r-tab-${id}`} data-testid={`room-drawer-tab-${id}`} aria-selected={tab === id} aria-controls="r-drawer-body" tabIndex={tab === id ? 0 : -1} onClick={() => show(id)}>{name}</button>)}
         </div>
         {search.shown && <ConvFind search={search} onStep={(dir) => { const to = search.step(dir); if (to !== undefined) conv.current?.goTo(to); }} onOlder={() => { conv.current?.hold(); loadOlder(session, pane); }}
           onJump={(j) => { if (j.key !== undefined) { search.unhit(); conv.current?.goTo(j.key); } else if (j.id === "latest") conv.current?.toBottom(); }} onClose={closeSearch} />}
+        {member?.state === "leaving" && (
+          <div class="r-leaving" role="status" data-testid="drawer-leaving">
+            <span>Leaving when done
+              {op?.kind === "keep" && op.key === member.key && op.phase === "refused" && <> Not cancelled. {TEAM_CODE_TEXT[op.code ?? "failed"]}</>}
+              {op?.kind === "keep" && op.key === member.key && op.phase === "lost" && <> No answer came back, so the result is unknown.</>}
+            </span>
+            {member.foreign !== true && changeable(team) && <button type="button" class="r-btn" data-testid="drawer-keep" disabled={op?.phase === "sending"} onClick={() => { closeBtn.current?.focus(); keepMember(session, member.key); }}>Cancel removal</button>}
+          </div>
+        )}
         <ModelSwitchLine line={line} onCancel={() => { if (target !== undefined) cancelSwitch(target); }} onDismiss={() => dismissOutcome(session, pane)} />
+        {!picking && mismatch !== undefined && (
+          <ModelMismatch key={pane} mismatch={mismatch} unsaved={member?.modelRecorded === true} op={op?.kind === "model" && op.session === session && op.key === member?.key ? op : undefined}
+            {...(target !== undefined ? { onChoose: () => openModel(), ...(member?.modelRecorded !== true && splitRef(mismatch.ref) !== undefined ? { onSwitch: () => openModel(splitRef(mismatch.ref)) } : {}) } : {})}
+            {...(member !== undefined && member.foreign !== true && changeable(team) && tree.instance !== "" ? { onKeep: () => saveModel(session, tree.instance, member.key, team!.rev, `${mismatch.running.provider}/${mismatch.running.model}`) } : {})} />
+        )}
         {tab !== "overview" && <TaskStrip card={card} session={session} tabId={tabId} leadName={leadName} now={now} {...(asks[0] !== undefined && !askBelow ? { ask: asks[0].text } : {})} collapsed={stripCollapsed} onToggle={() => setStripCollapsed(!stripCollapsed)} onOpen={toOverview} />}
         {/* keyed by the tab: each view starts at its own beginning (the conversation then goes to its latest message) */}
         <div key={picking ? "model" : tab} class="r-body" ref={body} id="r-drawer-body" role="tabpanel" aria-labelledby={`r-tab-${tab}`} tabIndex={0} data-testid="room-drawer-body">
           <div class="r-body-in">
-            {picking ? <ModelSwitchPanel key={target!.gen} target={target!} name={card.label} working={paneStatus === "working"} {...(configuredModelOf(queue, card.role) !== undefined ? { configured: configuredModelOf(queue, card.role)! } : {})} notes={[...(facts.fallback !== undefined ? [facts.fallback] : []), ...(facts.configured !== undefined ? [`Configured: ${facts.configured}`] : [])]} onClose={closeModel} /> : <>
+            {picking ? <ModelSwitchPanel key={target!.gen} target={target!} name={card.label} working={paneStatus === "working"} {...(configuredModelOf(queue, card.role) !== undefined ? { configured: configuredModelOf(queue, card.role)! } : {})} notes={[...(facts.fallback !== undefined ? [facts.fallback] : []), ...(facts.configured !== undefined ? [`Configured: ${facts.configured}`] : [])]} {...(preset !== undefined ? { initial: preset } : {})} onClose={closeModel} /> : <>
             {tab === "conversation" && <ConversationView session={session} pane={pane} tree={tree} feed={feed} label={card.label} position={place.reading} fallback={lastView !== undefined ? lastMessage : undefined} handle={conv} {...(search.shown ? { search: { query: search.query, hits: search.hits, hit: search.hit } } : {})} />}
             {tab === "activity" && <ActivityTab position={place.activity} onConversation={toConversation} card={card} session={session} cards={cards} now={now} {...(queue?.state === "ok" && queue.assignments !== undefined ? { assignments: queue.assignments } : {})} handoffs={handoffs} {...(entries !== undefined ? { entries } : {})} tree={tree} {...(feed !== undefined ? { feed } : {})} {...(timeline !== undefined ? { timeline } : {})} />}
             {/* a new key per "View technical details": the details open again after the owner closed them */}
-            {tab === "overview" && <OverviewTab key={details} onConversation={() => toConversation()} card={card} session={session} now={now} leadName={leadName} cards={cards} handoffs={handoffs} queue={queue} {...(task !== undefined ? { task } : {})} {...(msgs !== undefined ? { msgs } : {})} asks={asks.map((a) => a.text)} {...(thread?.switches !== undefined ? { switches: thread.switches } : {})} {...(thread?.switchesPartial === true ? { switchesPartial: true as const } : {})} terminalHref={tabHref(session, tabId, pane)} detailsOpen={details > 0} />}
+            {tab === "overview" && <OverviewTab key={details} onConversation={() => toConversation()} card={card} session={session} now={now} leadName={leadName} cards={cards} handoffs={handoffs} queue={queue} {...(task !== undefined ? { task } : {})} {...(msgs !== undefined ? { msgs } : {})} asks={asks.map((a) => a.text)} {...(thread?.switches !== undefined ? { switches: thread.switches } : {})} {...(thread?.switchesPartial === true ? { switchesPartial: true as const } : {})} terminalHref={tabHref(session, tabId, pane)} detailsOpen={details > 0} {...(instructions !== undefined ? { instructions } : {})} />}
             </>}
           </div>
         </div>

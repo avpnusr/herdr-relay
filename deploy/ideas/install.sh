@@ -42,7 +42,7 @@ done
 "$node_bin" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' \
   || die "Node >= 22.18 is required (the command runs .ts directly), found $("$node_bin" -p process.versions.node 2>/dev/null || echo unknown)"
 
-sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md deploy/queue/install.sh deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/shared/queue.ts src/server/queuefile.ts)
+sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md deploy/queue/install.sh deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/shared/queue.ts src/server/queuefile.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/modellink.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced
@@ -56,13 +56,19 @@ for d in "$prog" "$skill"; do
 done
 if [ -L "$data" ] || { [ -e "$data" ] && [ ! -d "$data" ]; }; then die "$data exists and is not a plain directory: not using it"; fi
 
-mkdir -p "$home/.local/share/herdr-webui" "$home/.local/bin" "$home/.pi/agent/skills"
+share="$home/.local/share/herdr-webui"
+if [ -L "$share" ] || { [ -e "$share" ] && { [ ! -d "$share" ] || [ ! -O "$share" ]; }; }; then
+  die "$share exists and is not a directory owned by you: not using it"
+fi
+mkdir -p "$share" "$home/.local/bin" "$home/.pi/agent/skills"
+chmod 700 "$share"
 stage="$(mktemp -d "$home/.local/share/herdr-webui/.ideas-install.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
 # ---- the program: a copy of the tree, the baked dir, a package.json for ESM
 mkdir -p "$stage/p/src/shared" "$stage/p/src/server" "$stage/p/deploy/ideas"
 cp "$repo/src/shared/ideas.ts" "$stage/p/src/shared/ideas.ts"
+for f in members team teampresets modellink; do cp "$repo/src/shared/$f.ts" "$stage/p/src/shared/$f.ts"; done
 cp "$repo/src/server/ideasfile.ts" "$stage/p/src/server/ideasfile.ts"
 cp "$repo/src/server/ids.ts" "$stage/p/src/server/ids.ts"
 cp "$repo/deploy/ideas/herdr-ideas.ts" "$stage/p/deploy/ideas/herdr-ideas.ts"
@@ -70,7 +76,7 @@ printf '// written by deploy/ideas/install.sh: the absolute ideas dir this insta
 printf '{"type":"module"}\n' > "$stage/p/package.json"
 printf 'herdr-webui ideas command (installed by deploy/ideas/install.sh)\n' > "$stage/p/$marker"
 chmod 755 "$stage/p" "$stage/p/src" "$stage/p/src/shared" "$stage/p/src/server" "$stage/p/deploy" "$stage/p/deploy/ideas"
-chmod 644 "$stage/p/src/shared/ideas.ts" "$stage/p/src/server/ideasfile.ts" "$stage/p/src/server/ids.ts" "$stage/p/deploy/ideas/herdr-ideas.ts" "$stage/p/deploy/ideas/dir.ts" "$stage/p/package.json" "$stage/p/$marker"
+chmod 644 "$stage/p/src/shared/ideas.ts" "$stage/p/src/shared/members.ts" "$stage/p/src/shared/team.ts" "$stage/p/src/shared/teampresets.ts" "$stage/p/src/shared/modellink.ts" "$stage/p/src/server/ideasfile.ts" "$stage/p/src/server/ids.ts" "$stage/p/deploy/ideas/herdr-ideas.ts" "$stage/p/deploy/ideas/dir.ts" "$stage/p/package.json" "$stage/p/$marker"
 
 # ---- the skill
 mkdir -p "$stage/s"

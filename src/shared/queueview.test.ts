@@ -258,7 +258,9 @@ test("parseQueueAnswer: refuses every shape violation", () => {
     ["extra entry key", (o) => { o.workers[0].running.extra = 1; return o; }],
     ["full frame with t and session", (o) => ({ t: "queue", session: "s1", ...o })],
     ["missing required key", (o) => { delete o.skipped; return o; }],
-    ["worker architect", (o) => { o.workers[0].worker = "architect"; return o; }],
+    ["worker lead", (o) => { o.workers[0].worker = "lead"; return o; }],
+    ["worker with a space", (o) => { o.workers[0].worker = "front end"; return o; }],
+    ["worker not a string", (o) => { o.workers[0].worker = 1; return o; }],
     ["duplicate worker", (o) => { o.workers[1] = JSON.parse(JSON.stringify(o.workers[0])); return o; }],
     ["bad task <b>x</b>", (o) => { o.workers[0].running.task = "<b>x</b>"; return o; }],
     ["bad task -x", (o) => { o.workers[0].running.task = "-x"; return o; }],
@@ -607,4 +609,23 @@ test("[lc67] parseQueueAnswer: assignments refusals (empty, state none, bad item
   assert.equal(parseQueueAnswer(extra), undefined, "unknown top-level key");
   const noKey = parseQueueAnswer(JSON.parse(JSON.stringify(sampleAnswer())))!;
   assert.equal(Object.hasOwn(noKey, "assignments"), false, "old answer has no assignments key");
+});
+
+test("[lc94] buildWorkers lists the given workers in the given order", () => {
+  const q = fold(addLine("aaaaaa01", "backend", "t1", 1000), addLine("aaaaaa02", "frontend2", "t2", 1000));
+  assert.deepEqual(buildWorkers(q, {}).map((w) => w.worker), ["backend"], "default: today's four");
+  assert.deepEqual(buildWorkers(q, {}, ["frontend2", "backend"]).map((w) => w.worker), ["frontend2", "backend"]);
+});
+
+test("[lc94] parseQueueAnswer: up to 24 workers and 25 roles, any role name", () => {
+  const names = Array.from({ length: 25 }, (_, i) => `m${i}`);
+  const answer = (n: number): unknown => ({
+    state: "ok", holdAll: false, skipped: 0,
+    workers: names.slice(0, n).map((worker) => ({ worker, held: true, pane: "unknown", relaunched: false, queued: [], queuedCount: 0, doneCount: 0, done: [] })),
+  });
+  assert.equal(parseQueueAnswer(answer(24))?.workers.length, 24);
+  assert.equal(parseQueueAnswer(answer(25)), undefined);
+  const roles = (n: number): unknown => ({ state: "ok", holdAll: false, skipped: 0, workers: [], roles: Array.from({ length: n }, (_, i) => ({ role: `r${i}`, started: 1 })) });
+  assert.equal(parseQueueAnswer(roles(25))?.roles?.length, 25);
+  assert.equal(parseQueueAnswer(roles(26)), undefined);
 });

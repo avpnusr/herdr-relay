@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AgentStatus, PaneNode, SessionTree } from "../../src/shared/protocol.ts";
 import { buildCards } from "./room/roomview.ts";
-import { TEAM_KEY, badgeFor, commitTeamOpen, readTeamOpen, teamRows } from "./sidebarteam.ts";
+import { TEAM_KEY, badgeFor, commitTeamOpen, filterRows, readTeamOpen, teamRows } from "./sidebarteam.ts";
 
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
 const src = read("SidebarTeam.tsx");
@@ -37,8 +37,8 @@ test("teamRows [lc76-p3]: the row shows the tile's one word so it is not cut; th
   const [w, b] = teamRows([done as never, cards.find((c) => c.paneId === "w1:p2")!], NOW);
   assert.equal(w!.word, "Waiting");
   assert.match(w!.name, /, Waiting for .+\. Open details\.$/);
-  assert.equal(b!.word, "Needs you");
-  assert.match(b!.name, /, Needs your approval\. Open details\.$/);
+  assert.equal(b!.word, "Waiting for input");
+  assert.match(b!.name, /, Waiting for input\. Open details\.$/);
   assert.match(src, /<span class="side-tm-st">\{r\.word\}<\/span>/);
 });
 
@@ -98,10 +98,49 @@ test("SidebarTeam.tsx: rows are buttons that call openAgent and go to the room u
 
 test("SidebarTeam.tsx: text only, no style attribute, no innerHTML; the role is bidi-safe", () => {
   assert.doesNotMatch(src, /\sstyle=|innerHTML|dangerouslySetInnerHTML/);
-  assert.match(src, /const role = roleLine\(r\.label, r\.role\);/);
+  assert.match(src, /const role = roleLine\(e\.label, e\.role\);/);
   assert.match(src, /<span class="side-tm-role" dir="auto">\{role\}<\/span>/, "[lc76-2b] the friendly name is what is shown");
 });
 
 test("SidebarTeam.tsx: mounted once by the Sidebar, with the room's cards", () => {
   assert.equal((read("Sidebar.tsx").match(/<SidebarTeam\b/g) ?? []).length, 1);
+});
+
+// [lc94-p10a] the header count and the filter
+const rowsOf = (...ps: PaneNode[]) => teamRows(buildCards({ tree: tree(...ps), now: NOW }), NOW);
+
+test("filterRows [lc94-p10a]: matches the person's name, the role as shown and the role key, any case; the lead stays only when it matches; an empty query keeps every row", () => {
+  const rows = rowsOf(pane("w1:p1", undefined, "idle"), pane("w1:p2", "backend", "working"), pane("w1:p3", "secrev", "blocked"));
+  const ids = (q: string) => filterRows(rows, q).map((r) => r.paneId).sort();
+  assert.deepEqual(ids(""), ["w1:p1", "w1:p2", "w1:p3"]);
+  assert.deepEqual(ids("   "), ["w1:p1", "w1:p2", "w1:p3"]);
+  assert.deepEqual(ids("KIT"), ["w1:p2"], "name");
+  assert.deepEqual(ids("security rev"), ["w1:p3"], "role label");
+  assert.deepEqual(ids("secrev"), ["w1:p3"], "role key");
+  assert.deepEqual(ids("developer"), ["w1:p2"], "the lead is not kept without a match");
+  assert.deepEqual(ids("milo"), ["w1:p1"]);
+  assert.deepEqual(ids("working"), [], "the state word and the spoken sentence are not searched");
+  assert.deepEqual(ids("open details"), []);
+});
+
+test("SidebarTeam.tsx [lc94-p10a]: the header counts every row, the lead and the away members included", () => {
+  assert.match(src, /<span class="side-bdg" data-testid="team-count">\{all\.length\}<\/span>/);
+  assert.match(src, /const all = teamEntries\(teamRows\(cards, now\), state, tree, leadPane\);/);
+});
+
+test("SidebarTeam.tsx [lc94-p10a]: a magnifier from FILTER_FROM rows opens a labelled search field; Escape closes it and gives the focus back", () => {
+  assert.match(src, /const filterable = open && all\.length >= FILTER_FROM;/);
+  assert.match(src, /const filtering = finding && filterable;/);
+  assert.match(src, /\{filterable && <button [^>]*data-testid="team-find"[^>]*aria-expanded=\{filtering\}[^>]*aria-label="Filter my team"/);
+  assert.match(src, /<Icon name="search" \/>/);
+  assert.match(src, /useLayoutEffect\(\(\) => \{ if \(filtering\) field\.current\?\.focus\(\); \}, \[filtering\]\);/, "before the paint: the next key belongs to the field");
+  assert.match(src, /\{filtering && <input [^>]*type="search" [^>]*class="side-filter"[^>]*data-testid="team-filter"[^>]*aria-label="Filter my team by name or role"/);
+  assert.match(src, /if \(e\.key !== "Escape" \|\| \(!filtering && order === undefined\)\) return;/);
+  assert.match(src, /e\.stopPropagation\(\);/, "the drawer behind must not close too");
+  assert.match(src, /setFinding\(false\);\s*setQuery\(""\);\s*findButton\.current\?\.focus\(\);/);
+  assert.match(src, /filtering \? filterEntries\(listed, query\) : listed;/);
+  assert.match(src, /No team member matches/);
+  assert.match(src, /useEffect\(\(\) => \{ setFinding\(false\); setQuery\(""\); [^\n]*\}, \[rail\]\);/, "the rail hides the field: it must not keep filtering");
+  assert.match(read("Sidebar.tsx"), /<SidebarTeam [^>]*rail=\{p\.rail\}/);
+  assert.doesNotMatch(read("shell.css"), /#side-team-list \{[^}]*overflow|\.side-team \{[^}]*overflow/, "no own scroller");
 });

@@ -1,0 +1,40 @@
+
+ SLOW one
+
+
+ ok
+
+
+ SLOW two
+
+
+ ok
+
+
+ SLOW three
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+
+ third turn
+
+
+ ok
+
+ Queued message for after compaction
+
+ Steering: queued during compaction
+ ↳ Alt+Up to edit all queued messages
+
+── ⠇ Compacting context... (escape to cancel) ─────────────────────────────────────────────────────────────────────────
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.HXMXqV/proj • shop.backend
+↑600 ↓6 0.1%/128k (auto)                                                                                       m1 • low

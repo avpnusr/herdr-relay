@@ -17,7 +17,7 @@ test("1, 2: the model row has its own full-width line under the whole header; th
   assert.match(body(".r-dh > .r-dh-mrow"), /flex: 0 0 100%;[^}]*flex-wrap: wrap;/);
   assert.match(body(".r-dh-mrow .r-mdl"), /height: auto;[^}]*white-space: normal;/);
   assert.match(body(".r-dh-mrow .r-mdl-nm"), /overflow-wrap: anywhere;/);
-  assert.match(src("DrawerHeader.tsx"), /\n {6}<\/div>\n {6}\{\/\*[^\n]*\*\/\}\n {6}<div class="r-dh-line r-dh-mrow">/, "a child of the header, not of the name column");
+  assert.match(src("DrawerHeader.tsx"), /\n {6}<\/div>\n(?: {6}\{done [^\n]*\n)? {6}\{\/\*[^\n]*\*\/\}\n {6}<div class="r-dh-line r-dh-mrow">/, "a child of the header, not of the name column");
 });
 
 test("1: a wrapped model name starts at the left of its chip (a button centres text by default)", () => {

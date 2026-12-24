@@ -14,7 +14,7 @@ const C = { provider: "fake", model: "c" };
 const env = { HERDR_SESSION: "shop", HERDR_PANE_ID: "w1:p1" };
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-function harness(o: { mode?: string; env?: Record<string, string | undefined>; idleMs?: number; dir?: string; models?: any[]; setModel?: (m: any) => Promise<boolean> } = {}) {
+function harness(o: { mode?: string; env?: Record<string, string | undefined>; idleMs?: number; dir?: string; models?: any[]; setModel?: (m: any) => Promise<boolean>; withEvents?: boolean } = {}) {
   const root = tmpDir("hw-ms-");
   const dir = o.dir ?? join(root, "agent-links");
   const handlers = new Map<string, (e: any, ctx: any) => any>();
@@ -29,6 +29,11 @@ function harness(o: { mode?: string; env?: Record<string, string | undefined>; i
     modelRegistry: { find: (p: string, id: string) => models.find((m) => m.provider === p && m.id === id), getAvailable: () => models, getProviderDisplayName: (p: string) => `The ${p}` },
   };
   const emit = async (ev: string, e: unknown = {}) => { await handlers.get(ev)?.(e, ctx); };
+  const bus = o.withEvents ? {
+    on: (_channel: string, fn: (d: unknown) => void) => { memberHandlers.push(fn); return () => {}; },
+  } : undefined;
+  const memberHandlers: Array<(d: unknown) => void> = [];
+  const fire = (channel: string, data: unknown) => { if (channel === "herdr:member") for (const fn of memberHandlers) fn(data); };
   const pi = {
     on: (ev: string, fn: any) => { handlers.set(ev, fn); },
     getThinkingLevel: () => st.thinking,
@@ -44,10 +49,11 @@ function harness(o: { mode?: string; env?: Record<string, string | undefined>; i
       if (previousModel.id !== m.id) await emit("model_select", { model: m, previousModel });
       return true;
     },
+    ...(bus ? { events: { ...bus, emit: fire } } : {}),
   };
   register(pi, { paths: { links: dir }, env: o.env ?? env, ...(o.idleMs !== undefined ? { idleMs: o.idleMs } : {}) });
   const path = linkPath(dir, env.HERDR_SESSION, env.HERDR_PANE_ID);
-  return { root, dir, path, st, emit, handlers, start: () => emit("session_start"), end: async () => { await emit("session_shutdown"); rmSync(root, { recursive: true, force: true }); } };
+  return { root, dir, path, st, emit, handlers, fire, start: () => emit("session_start"), end: async () => { await emit("session_shutdown"); rmSync(root, { recursive: true, force: true }); } };
 }
 
 /** A client of the socket: send(obj) and next() parsed answers. */
@@ -459,4 +465,27 @@ test("handlers never throw into pi", async () => {
   const h = harness();
   for (const ev of ["session_start", "model_select", "agent_settled", "session_compact", "session_compact_failed", "session_shutdown"]) await h.handlers.get(ev)!(null, null);
   await h.end();
+});
+
+test("[lc94-p2] state carries the last herdr:member report; absent without events, ignored when invalid, cleared on new session", async () => {
+  const { h, s } = await up();
+  assert.equal("member" in s, false, "no events bus: no member field");
+  await h.end();
+
+  const m = harness({ withEvents: true });
+  await m.start();
+  const first = await get(m.path);
+  assert.equal("member" in first, false);
+  m.fire("herdr:member", { key: "frontend", promptRev: 3, rosterRev: 7, applied: true });
+  assert.deepEqual((await get(m.path)).member, { key: "frontend", promptRev: 3, rosterRev: 7, applied: true });
+  m.fire("herdr:member", { key: "lead", promptRev: 0, rosterRev: 8, applied: false });
+  assert.deepEqual((await get(m.path)).member, { key: "lead", promptRev: 0, rosterRev: 8, applied: false });
+  for (const bad of [null, "x", [], {}, { key: "frontend", promptRev: 3, rosterRev: 7 }, { key: "Bad!", promptRev: 0, rosterRev: 0, applied: true }, { key: "frontend", promptRev: -1, rosterRev: 0, applied: true }, { key: "frontend", promptRev: 0, rosterRev: 0, applied: 1 }]) {
+    m.fire("herdr:member", bad);
+    assert.deepEqual((await get(m.path)).member, { key: "lead", promptRev: 0, rosterRev: 8, applied: false }, JSON.stringify(bad));
+  }
+  await m.emit("session_shutdown");
+  await m.start();
+  assert.equal("member" in (await get(m.path)), false, "cleared on a new session_start");
+  await m.end();
 });

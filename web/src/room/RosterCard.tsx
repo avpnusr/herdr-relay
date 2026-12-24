@@ -21,7 +21,7 @@ interface Props { card: Card; now: number; running: boolean; leadName: string; s
 
 function RosterCardView({ card, now, running, leadName, showModels, facts, isLead, ping, brief, activity, progress, onOpen, onMessage }: Props) {
   const status = statusLabel(card, now);
-  const role = roleLine(card.label, card.role);
+  const role = roleLine(card.label, card.roleName ?? card.role);
   const line = cardLine(card, now, { leadName, ...(brief?.src !== undefined ? { quote: brief.title } : {}), asks: card.state === "input", isLead });
   const seen = lastSeen(activity, now);
   const label = line.label;
@@ -31,7 +31,7 @@ function RosterCardView({ card, now, running, leadName, showModels, facts, isLea
     <div class="r-cell">
     <button
       type="button" class="r-card" data-testid={`room-card-${card.paneId}`} data-av={card.persona.file}
-      aria-label={`${card.label}, ${roleLabel(card.role)}, ${status}. Open details.`} aria-describedby={progress !== undefined ? `r-pr-${card.paneId}` : undefined} onClick={(e) => onOpen?.(card, cardTab(e.target))}
+      aria-label={`${card.label}, ${roleLabel(card.roleName ?? card.role)}, ${status}. Open details.`} aria-describedby={progress !== undefined ? `r-pr-${card.paneId}` : undefined} onClick={(e) => onOpen?.(card, cardTab(e.target))}
     >
       <Avatar card={card} size={112} {...(ping !== undefined ? { ping } : {})} />
       <span class="r-card-id">

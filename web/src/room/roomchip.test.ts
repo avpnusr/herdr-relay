@@ -7,7 +7,7 @@ import type { Card, CardState } from "./roomview.ts";
 const card = (state: CardState, over: Partial<Card> = {}): Card => ({ paneId: "w1:p1", session: "s", persona: personaFor("backend"), role: "backend", state, cs: { variant: "idle", line: "available", bucket: "idle" }, label: "Kit", ...over });
 
 test("chipText: a short label for every state", () => {
-  const want: Record<CardState, string> = { working: "Working", blocked: "Needs you", idle: "Idle", done: "Finished", waiting: "Waiting", paused: "Paused", unknown: "Unknown", input: "Needs you" };
+  const want: Record<CardState, string> = { working: "Working", blocked: "Waiting for input", idle: "Available", done: "Finished", waiting: "Waiting", paused: "Blocked", unknown: "Unknown", input: "Waiting for input" };
   for (const [s, t] of Object.entries(want)) assert.equal(chipText(card(s as CardState)), t, s);
 });
 test("chipText: a waiting card names who it waits for, as declared", () => {

@@ -67,7 +67,7 @@ async function openSearch(page: Page): Promise<void> {
 }
 
 /** Every entry of the open menu, asked at its centre: the element on top there must be the entry. */
-async function covered(page: Page): Promise<{ items: number; bad: string[] }> {
+async function covered(page: Page): Promise<{ items: (string | undefined)[]; bad: string[] }> {
   return page.evaluate(() => {
     const items = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"]')];
     const bad = items.flatMap((el) => {
@@ -75,7 +75,7 @@ async function covered(page: Page): Promise<{ items: number; bad: string[] }> {
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return top !== null && el.contains(top) ? [] : [`${el.dataset.testid} is under <${top?.tagName.toLowerCase()} class="${top?.getAttribute("class")}">`];
     });
-    return { items: items.length, bad };
+    return { items: items.map((el) => el.dataset.testid), bad };
   });
 }
 
@@ -89,7 +89,8 @@ for (const [name, vp, wide] of [["1440x900", DESKTOP, false], ["1440x900 expande
       await page.getByTestId("room-drawer-menu").click();
       await page.getByTestId("room-drawer-menu-reading").click();
       const got = await covered(page);
-      assert.equal(got.items, 7, "reading mode, its three modes, details, diagnostics, terminal");
+      assert.deepEqual(got.items, ["room-drawer-menu-reading", "conv-mode-clean", "conv-mode-detailed", "conv-mode-technical",
+        "member-menu-message", "room-drawer-menu-details", "room-drawer-menu-diagnostics", "room-drawer-menu-terminal"]);
       assert.deepEqual(got.bad, [], `filters ${filters ? "open" : "closed"}`);
       await page.keyboard.press("Escape");
     }

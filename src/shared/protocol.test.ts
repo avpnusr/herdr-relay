@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg } from "./protocol.ts";
+import { ERROR_CODES, parseClientMsg, type ClientMsg, type ErrorCode, type MemberAddForm, type ServerMsg } from "./protocol.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
 import type { Diag } from "./diag.ts";
 
@@ -230,11 +230,12 @@ test("pane.prompt rejects malformed shapes", () => {
   bad(JSON.stringify({ ...base, text: "a".repeat(16001) })); // over the raw ceiling
 });
 
-test("ERROR_CODES contains blocked and unconfirmed; the ErrorCode union is exactly the list", () => {
+test("ERROR_CODES contains blocked, unconfirmed and draft; the ErrorCode union is exactly the list", () => {
   assert.ok(ERROR_CODES.includes("blocked"));
   assert.ok(ERROR_CODES.includes("unconfirmed"));
+  assert.ok(ERROR_CODES.includes("draft"), "lc94-b29a: draft is a protocol error code");
   // compile-time: every ErrorCode literal is in this list (add one there -> tsc fails here)
-  const all = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "full", "no_conversation"] as const;
+  const all = ["bad_request", "forbidden", "not_found", "busy", "limit", "failed", "incompatible", "exists", "agent_unavailable", "timeout", "blocked", "unconfirmed", "draft", "full", "no_conversation"] as const;
   type Missing = Exclude<ErrorCode, (typeof all)[number]>;
   const _missing: Missing extends never ? true : never = true;
   assert.ok(_missing);
@@ -663,4 +664,215 @@ test("lc85-e3 parseClientMsg: ideas.add/set accept the new optional fields and r
   bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","title":"a","text":"t"}');
   bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":true,"status":"done"}');
   bad('{"t":"ideas.set","session":"s1","id":"a1b2c3d4","archived":true,"junk":1}');
+});
+
+// --- [lc94-p5a] members.get and member.add -------------------------------------------------------
+const ADD_FORM: MemberAddForm = { name: "Pixel", avatar: "ada", role: "Frontend developer", model: "anthropic/m", text: "Build the screens." };
+const ADD: ClientMsg = { t: "member.add", session: "webui-test-1", instance: "inst-1", op: "0123456789abcdef", form: ADD_FORM };
+test("[lc94-p5a] parseClientMsg: members.get and member.add round-trip strictly", () => {
+  ok('{"t":"members.get","session":"webui-test-1"}', { t: "members.get", session: "webui-test-1" });
+  bad('{"t":"members.get"}');
+  bad('{"t":"members.get","session":"webui-test-1","x":1}');
+  bad('{"t":"members.get","session":"../x"}');
+  ok(JSON.stringify(ADD), ADD);
+  const full: ClientMsg = { ...ADD, form: { ...ADD_FORM, description: "Screens and layout.", template: "frontend", access: "read", thinking: "high" } };
+  ok(JSON.stringify(full), full);
+  bad(JSON.stringify({ ...ADD, extra: 1 }));
+  bad(JSON.stringify({ ...ADD, op: "0123456789ABCDEF" }));
+  bad(JSON.stringify({ ...ADD, op: "0123456789abcde" }));
+  bad(JSON.stringify({ ...ADD, instance: "" }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, extra: 1 } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, name: "" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, avatar: "owner" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, role: "<lead>" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, model: "bad model" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, model: "" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, text: "" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, text: "x".repeat(16001) } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, text: "line\r\nnext" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, text: "bad </addendum>" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, description: "x".repeat(201) } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, template: "Bad Id" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, access: "admin" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, thinking: "max" } }));
+  for (const k of ["name", "avatar", "role", "model", "text"] as const) {
+    const f: Record<string, unknown> = { ...ADD_FORM }; delete f[k];
+    bad(JSON.stringify({ ...ADD, form: f }));
+  }
+  bad(JSON.stringify({ ...ADD, form: [] }));
+});
+
+// --- [lc94-p7w] templates ------------------------------------------------------------------------
+const TPL_FIELDS = {
+  name: "Shop builder", avatar: "kit", role: "Backend developer", description: "Builds the APIs",
+  text: "# Identity\nYou build the server.", model: "claude-bridge/claude-sonnet-5-6", thinking: "high", access: "write",
+} as const;
+test("[lc94-p7w] parseClientMsg: templates.get, template.text, template.save, template.delete strict shapes", () => {
+  ok('{"t":"templates.get"}', { t: "templates.get" });
+  bad('{"t":"templates.get","x":1}');
+  ok('{"t":"template.text","id":"architect"}', { t: "template.text", id: "architect" });
+  bad('{"t":"template.text"}');
+  bad('{"t":"template.text","id":"Bad Id"}');
+  bad('{"t":"template.text","id":"architect","x":1}');
+  const create: ClientMsg = { t: "template.save", op: "0123456789abcdef", template: TPL_FIELDS };
+  ok(JSON.stringify(create), create);
+  const update: ClientMsg = {
+    t: "template.save", op: "fedcba9876543210", id: "shop-builder", rev: 2,
+    template: { name: "Shop builder", avatar: "kit", role: "Backend developer", text: "# Identity\nYou build the server.", model: "claude-bridge/claude-sonnet-5-6", thinking: "high", access: "write" },
+  };
+  ok(JSON.stringify(update), update);
+  ok('{"t":"template.delete","id":"shop-builder","rev":2}', { t: "template.delete", id: "shop-builder", rev: 2 });
+  const bads: unknown[] = [
+    { ...create, op: "0123456789ABCDEF" }, { ...create, op: "0123456789abcde" }, { ...create, extra: 1 },
+    { ...create, id: "shop-builder" }, { ...create, rev: 1 }, { ...create, id: "shop-builder", rev: 0 },
+    { ...create, id: "Bad Id", rev: 1 }, { ...create, id: "shop-builder", rev: 1.5 },
+    { ...create, template: { ...TPL_FIELDS, extra: 1 } }, { ...create, template: { ...TPL_FIELDS, text: "" } },
+    { ...create, template: { ...TPL_FIELDS, text: "bad </addendum>" } }, { ...create, template: { ...TPL_FIELDS, name: "A<b" } },
+    { t: "template.delete", id: "shop-builder" }, { t: "template.delete", id: "shop-builder", rev: 0 },
+    { t: "template.delete", id: "Bad Id", rev: 1 }, { t: "template.delete", id: "shop-builder", rev: 1, extra: 1 },
+  ];
+  for (const m of bads) bad(JSON.stringify(m));
+});
+
+// --- [lc94-p5b] edit, text, activate, restart, order --------------------------------------------
+test("[lc94-p5b] parseClientMsg: member.edit/text/activate/restart and team.order strict shapes", () => {
+  const op = "0123456789abcdef";
+  const edit: ClientMsg = { t: "member.edit", session: "shop", instance: "inst-1", op, key: "frontend", rev: 2, patch: { name: "Ada", avatar: "ada", role: "Frontend developer", description: "Builds screens", text: "Role text.", model: "anthropic/m" } };
+  ok(JSON.stringify(edit), edit);
+  const leadEdit: ClientMsg = { t: "member.edit", session: "shop", instance: "inst-1", op, key: "lead", rev: 0, patch: { name: "Milo", model: "anthropic/m" } };
+  ok(JSON.stringify(leadEdit), leadEdit);
+  // description may be empty; empty patch refused
+  assert.ok(parseClientMsg(JSON.stringify({ ...edit, patch: { description: "" } })));
+  bad(JSON.stringify({ ...edit, patch: {} }));
+  bad(JSON.stringify({ ...edit, patch: [] }));
+  bad(JSON.stringify({ ...edit, patch: { extra: 1 } }));
+  bad(JSON.stringify({ ...edit, patch: { name: "A<b" } }));
+  bad(JSON.stringify({ ...edit, patch: { role: "" } }));
+  bad(JSON.stringify({ ...edit, patch: { avatar: "owner" } }));
+  bad(JSON.stringify({ ...edit, patch: { description: "x".repeat(201) } }));
+  bad(JSON.stringify({ ...edit, patch: { text: "" } }));
+  bad(JSON.stringify({ ...edit, patch: { text: "bad </addendum>" } }));
+  bad(JSON.stringify({ ...edit, patch: { model: "bad model" } }));
+  bad(JSON.stringify({ ...edit, rev: -1 }));
+  bad(JSON.stringify({ ...edit, rev: 1.5 }));
+  bad(JSON.stringify({ ...edit, key: "bad key" }));
+  bad(JSON.stringify({ ...edit, op: "ABCDEF0123456789" }));
+  bad(JSON.stringify({ ...edit, extra: 1 }));
+  ok('{"t":"member.text","session":"shop","key":"frontend"}', { t: "member.text", session: "shop", key: "frontend" });
+  ok('{"t":"member.text","session":"shop","key":"lead"}', { t: "member.text", session: "shop", key: "lead" });
+  bad('{"t":"member.text","session":"shop"}');
+  bad('{"t":"member.text","session":"shop","key":"bad key"}');
+  bad('{"t":"member.text","session":"shop","key":"frontend","x":1}');
+  ok(JSON.stringify({ t: "member.activate", session: "shop", instance: "inst-1", op }), { t: "member.activate", session: "shop", instance: "inst-1", op });
+  bad(JSON.stringify({ t: "member.activate", session: "shop", instance: "inst-1", op, x: 1 }));
+  ok(JSON.stringify({ t: "member.restart", session: "shop", instance: "inst-1", op, key: "frontend" }), { t: "member.restart", session: "shop", instance: "inst-1", op, key: "frontend" });
+  bad(JSON.stringify({ t: "member.restart", session: "shop", instance: "inst-1", op, key: "bad key" }));
+  bad(JSON.stringify({ t: "member.restart", session: "shop", instance: "inst-1", op }));
+  const order: ClientMsg = { t: "team.order", session: "shop", rev: 3, sort: "name", order: ["frontend", "backend"] };
+  ok(JSON.stringify(order), order);
+  ok(JSON.stringify({ t: "team.order", session: "shop", rev: 0, sort: "manual", order: [] }), { t: "team.order", session: "shop", rev: 0, sort: "manual", order: [] });
+  bad(JSON.stringify({ ...order, sort: "size" }));
+  bad(JSON.stringify({ ...order, rev: -1 }));
+  bad(JSON.stringify({ ...order, order: ["frontend", "frontend"] }));
+  bad(JSON.stringify({ ...order, order: ["bad key"] }));
+  bad(JSON.stringify({ ...order, order: "frontend" }));
+  bad(JSON.stringify({ ...order, extra: 1 }));
+});
+
+
+// --- [lc94-p5c] check, remove, keep, former thread, copyOf ---------------------------------------
+test("[lc94-p5c] parseClientMsg: member.check/remove/keep, former pane.thread and copyOf strict shapes", () => {
+  const op = "0123456789abcdef";
+  const facts = "a".repeat(64);
+  const check: ClientMsg = { t: "member.check", session: "shop", instance: "inst-1", key: "frontend" };
+  ok(JSON.stringify(check), check);
+  ok(JSON.stringify({ ...check, key: "lead" }), { ...check, key: "lead" });
+  bad(JSON.stringify({ ...check, extra: 1 }));
+  bad(JSON.stringify({ ...check, key: "bad key" }));
+  bad(JSON.stringify({ ...check, instance: "" }));
+  const remove: ClientMsg = { t: "member.remove", session: "shop", instance: "inst-1", op, key: "frontend", facts, mode: "now" };
+  ok(JSON.stringify(remove), remove);
+  const whenFree: ClientMsg = { ...remove, mode: "when_free" };
+  ok(JSON.stringify(whenFree), whenFree);
+  const nowMove: ClientMsg = { ...remove, moveTo: "backend" };
+  ok(JSON.stringify(nowMove), nowMove);
+  bad(JSON.stringify({ ...whenFree, moveTo: "backend" }));
+  bad(JSON.stringify({ ...nowMove, moveTo: "bad key" }));
+  bad(JSON.stringify({ ...remove, facts: "a".repeat(63) }));
+  bad(JSON.stringify({ ...remove, facts: "A".repeat(64) }));
+  bad(JSON.stringify({ ...remove, mode: "later" }));
+  bad(JSON.stringify({ ...remove, moveTo: "lead" }));
+  bad(JSON.stringify({ ...remove, extra: 1 }));
+  bad(JSON.stringify({ ...remove, key: "bad key" }));
+
+  const keep: ClientMsg = { t: "member.keep", session: "shop", op, key: "frontend" };
+  ok(JSON.stringify(keep), keep);
+  bad(JSON.stringify({ ...keep, instance: "inst-1" }));
+  bad(JSON.stringify({ ...keep, op: "short" }));
+  bad(JSON.stringify({ ...keep, key: "bad key" }));
+  const former: ClientMsg = { t: "pane.thread", session: "shop", former: "frontend" };
+  ok(JSON.stringify(former), former);
+  ok(JSON.stringify({ ...former, version: "abc123" }), { ...former, version: "abc123" });
+  bad(JSON.stringify({ ...former, pane: "w1:p1" }));
+  bad(JSON.stringify({ ...former, instance: "inst-1" }));
+  bad(JSON.stringify({ ...former, former: "lead" }));
+  bad(JSON.stringify({ ...former, former: "bad key" }));
+  bad(JSON.stringify({ ...former, version: "zz" }));
+  const copy: ClientMsg = { ...ADD, form: { ...ADD_FORM, copyOf: "frontend" } };
+  ok(JSON.stringify(copy), copy);
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, copyOf: "lead" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, copyOf: "bad key" } }));
+  bad(JSON.stringify({ ...ADD, form: { ...ADD_FORM, copyOf: 1 } }));
+});
+
+
+// --- [lc94-p13] team extras in session.new ------------------------------------------------------
+test("[lc94-p13] parseClientMsg: session.new team extras (with roles, empty roles, limits, strict keys)", () => {
+  const base = { t: "session.new", name: "shop", cwd: "/shop" };
+  const team = { roles: ["backend"], extras: ["backend-developer", "my-template"] };
+  const withExtras: ClientMsg = { ...base, team } as ClientMsg;
+  ok(JSON.stringify(withExtras), withExtras);
+  const onlyExtras: ClientMsg = { ...base, team: { roles: [], extras: ["my-template"] } } as ClientMsg;
+  ok(JSON.stringify(onlyExtras), onlyExtras);
+  // [lc94-r11fix F7] models are refused with roles: [] (they would be silently dropped)
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m" } } }));
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { backend: "anthropic/m" } } }));
+  // old shapes unchanged
+  ok(JSON.stringify({ ...base, team: { roles: ["backend"] } }), { ...base, team: { roles: ["backend"] } } as ClientMsg);
+  // no empty roles without extras
+  bad(JSON.stringify({ ...base, team: { roles: [] } }));
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: [] } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: [] } }));
+  // extras strict shape
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: "backend-developer" } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: ["Bad Id"] } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: ["backend-developer", "backend-developer"] } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: ["x".repeat(41)] } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: [1] } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: ["a"], extra: ["b"] } }));
+  // total members (table roles + extras) capped at 24
+  bad(JSON.stringify({ ...base, team: { roles: Array.from({ length: 16 }, (_, i) => `r${i}`), extras: Array.from({ length: 9 }, (_, i) => `t${i}`) } }));
+  const maxTeam: ClientMsg = { ...base, team: { roles: Array.from({ length: 16 }, (_, i) => `r${i}`), extras: Array.from({ length: 8 }, (_, i) => `t${i}`) } } as ClientMsg;
+  ok(JSON.stringify(maxTeam), maxTeam);
+  const onlyMax: ClientMsg = { ...base, team: { roles: [], extras: Array.from({ length: 24 }, (_, i) => `t${i}`) } } as ClientMsg;
+  ok(JSON.stringify(onlyMax), onlyMax);
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: Array.from({ length: 25 }, (_, i) => `t${i}`) } }));
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: {} } }));
+  // container + extras parses (the server reports/refuses the extras per container rule)
+  ok(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"] }, container: true }), { ...base, team: { roles: [], extras: ["my-template"] }, container: true } as ClientMsg);
+});
+
+test("[lc94-p20] parseClientMsg: team.extraModel is a model id, allowed only with non-empty extras", () => {
+  const base = { t: "session.new", name: "shop", cwd: "/shop" };
+  const withExtras: ClientMsg = { ...base, team: { roles: ["backend"], extras: ["backend-developer"], extraModel: "anthropic/m" } } as ClientMsg;
+  ok(JSON.stringify({ ...base, team: { roles: ["backend"], extras: ["backend-developer"], extraModel: "anthropic/m" } }), withExtras);
+  const onlyExtras: ClientMsg = { ...base, team: { roles: [], extras: ["my-template"], extraModel: "ollama-cloud/glm-5.3" } } as ClientMsg;
+  ok(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], extraModel: "ollama-cloud/glm-5.3" } }), onlyExtras);
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extraModel: "anthropic/m" } }));
+  bad(JSON.stringify({ ...base, team: { roles: ["backend"], extras: [], extraModel: "anthropic/m" } }));
+  bad(JSON.stringify({ ...base, team: { roles: [], extraModel: "anthropic/m" } }));
+  for (const extraModel of ["", null, 1, "bad model", "x".repeat(102)]) {
+    bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], extraModel } }));
+  }
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], extraModel: "anthropic/m", extra: 1 } }));
 });

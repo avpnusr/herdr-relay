@@ -3,18 +3,19 @@
 // These checks are the feature's security boundary. The log mechanics are the SHARED ideas
 // helpers (readLogText / appendIdeaLine / ensureIdeasDir) with the queue dir; this file
 // never calls herdr, a process or the network, and never echoes a raw path in a `why`.
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { closeSync, constants as fsConst, fstatSync, lstatSync, openSync, readdirSync, realpathSync, readSync } from "node:fs";
 import { isPaneId, isSessionName } from "./ids.ts";
 import { newId } from "../shared/ideas.ts";
 import {
   BRIEF_MAX_BYTES, BRIEF_NAME_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
-  QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, ROLE_RE, TASK_RE, TIME_MAX, encodeQueueEvent,
-  foldQueue, openEntries, type QueueBy, type QueueEvent, type QueueState,
+  QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, QUEUE_WORKERS_MAX, ROLE_RE, TASK_RE, TIME_MAX, encodeQueueEvent,
+  foldQueue, openEntries, parseQueueLine, type QueueBy, type QueueEvent, type QueueState,
 } from "../shared/queue.ts";
 import { appendIdeaLine, ensureIdeasDir, readLogText } from "./ideasfile.ts";
 import { isDepends, isKind, isMission, isSummary, isTitle } from "../shared/queueassign.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
+import { RECORD_MAX_BYTES, parseRecord, type TeamRecord } from "../shared/members.ts";
 
 const isTask = (s: unknown): s is string => typeof s === "string" && TASK_RE.test(s);
 
@@ -46,6 +47,7 @@ const encoder = new TextEncoder();
 export const appendQueue = (dir: string, session: string, e: QueueEvent): "ok" | "full" | "failed" => {
   const line = encodeQueueEvent(e);
   if (encoder.encode(line).length > QUEUE_LINE_MAX) return "failed";
+  if (parseQueueLine(line) === undefined) return "failed"; // [lc94-r11fix P0] never write a line the fold would skip
   return appendIdeaLine(dir, session, line, e.t === "add" ? "add" : "other");
 };
 
@@ -137,7 +139,14 @@ export function checkBrief(path: string, o?: { uid?: number; gid?: number }): Br
   return checkDoc(path, "briefs", o);
 }
 
-export interface Team { leadPane: string; leadTerminal: string; prefix: string; roles: Record<string, { pane: string; terminal: string; started?: number; model?: string }> }
+export interface Team {
+  leadPane: string; leadTerminal: string; prefix: string;
+  roles: Record<string, { pane: string; terminal: string; started?: number; model?: string }>;
+  // [lc94-p4b] optional state.json fields the wiring needs; validated strictly when present.
+  variant?: "full" | "small";
+  rename?: Record<string, string>;
+  createdSession?: boolean;
+}
 
 /** [lc62 W1.4] Who is this pane in the team? Pure: the lead wins, else the FIRST own role key
  *  whose pane matches. Non-string / empty panes and strangers give undefined. */
@@ -220,13 +229,116 @@ export function readTeam(dir: string, session: string, o?: { uid?: number }): ({
         ...(model !== undefined ? { model } : {}), // a bad model drops the field only, never the read
       };
     }
-    return { ok: true, leadPane: s.lead_pane, leadTerminal: s.lead_terminal, prefix: s.prefix, roles };
+    let variant: Team["variant"];
+    if (s.variant !== undefined) {
+      if (s.variant !== "full" && s.variant !== "small") return { ok: false, why: "bad variant in state.json" };
+      variant = s.variant;
+    }
+    let createdSession: boolean | undefined;
+    if (s.created_session !== undefined) {
+      if (typeof s.created_session !== "boolean") return { ok: false, why: "bad created_session in state.json" };
+      createdSession = s.created_session;
+    }
+    let rename: Record<string, string> | undefined;
+    if (s.rename !== undefined) {
+      if (typeof s.rename !== "object" || s.rename === null || Array.isArray(s.rename) || Object.getPrototypeOf(s.rename) !== Object.prototype) {
+        return { ok: false, why: "bad rename in state.json" };
+      }
+      const entries = Object.entries(s.rename as Record<string, unknown>);
+      if (entries.length > 16) return { ok: false, why: "bad rename in state.json" };
+      const out: Record<string, string> = {};
+      const seen = new Set<string>();
+      for (const [k, v] of entries) {
+        if (!ROLE_RE.test(k) || k === "lead" || typeof v !== "string" || !ROLE_RE.test(v) || v === "lead" || seen.has(v)) {
+          return { ok: false, why: "bad rename in state.json" };
+        }
+        seen.add(v);
+        out[k] = v;
+      }
+      rename = out;
+    }
+    return {
+      ok: true, leadPane: s.lead_pane, leadTerminal: s.lead_terminal, prefix: s.prefix, roles,
+      ...(variant !== undefined ? { variant } : {}),
+      ...(rename !== undefined ? { rename } : {}),
+      ...(createdSession !== undefined ? { createdSession } : {}),
+    };
   } catch {
     return { ok: false, why: "state.json unreadable" };
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
   }
 }
+
+/** [lc94] The team record beside the queue dir (<data>/teams/<session>/record.json), read with the queue log's file
+ *  rules: no symlink anywhere, own uid, never group/world-writable, capped. A record of another project dir is
+ *  OTHER_PROJECT_RECORD (its own refusal); another session or an untrusted file is UNUSABLE_RECORD (P2-8).
+ *  null = MISSING record, so only the four built-in workers are queueable; the two refusal values queue nothing. */
+export const UNUSABLE_RECORD = "unusable" as const;
+export const OTHER_PROJECT_RECORD = "other-project" as const;
+export type RecordRead = TeamRecord | null | typeof UNUSABLE_RECORD | typeof OTHER_PROJECT_RECORD;
+
+/** [lc94-r5fix P1-2] The only owner-facing refusal for another project's record; names only the teams dir/session. */
+export const otherProjectWhy = (dir: string, session: string): string =>
+  `record belongs to another project: move ${dirname(dir)}/teams/${session} aside`;
+
+const missingErr = (e: unknown): boolean => typeof e === "object" && e !== null && (e as NodeJS.ErrnoException).code === "ENOENT";
+
+export function readRecord(dir: string, session: string, projectDir: string | undefined, uid: number = process.getuid?.() ?? 0): RecordRead {
+  if (!isSessionName(session)) return UNUSABLE_RECORD;
+  let fd: number | undefined;
+  try {
+    const teams = `${dirname(dir)}/teams`;
+    const own = `${teams}/${session}`;
+    // Only a missing teams/ or session dir (or a missing record.json in a real session dir) is "missing".
+    let stTeams;
+    try { stTeams = lstatSync(teams); } catch (e) { return missingErr(e) ? null : UNUSABLE_RECORD; }
+    if (!stTeams.isDirectory() || stTeams.isSymbolicLink() || stTeams.uid !== uid || (stTeams.mode & 0o022) !== 0) return UNUSABLE_RECORD;
+    let stOwn;
+    try { stOwn = lstatSync(own); } catch (e) { return missingErr(e) ? null : UNUSABLE_RECORD; }
+    if (!stOwn.isDirectory() || stOwn.isSymbolicLink() || stOwn.uid !== uid || (stOwn.mode & 0o022) !== 0) return UNUSABLE_RECORD;
+    if (realpathSync(own) !== own) return UNUSABLE_RECORD;
+    try {
+      fd = openSync(`${own}/record.json`, fsConst.O_RDONLY | fsConst.O_NOFOLLOW | fsConst.O_NONBLOCK);
+    } catch (e) {
+      return missingErr(e) ? null : UNUSABLE_RECORD; // ELOOP (symlink), EACCES, EPERM, EIO = unusable
+    }
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.uid !== uid || (st.mode & 0o022) !== 0 || st.size > RECORD_MAX_BYTES) return UNUSABLE_RECORD;
+    const buf = Buffer.alloc(st.size);
+    let read = 0;
+    while (read < st.size) {
+      const n = readSync(fd, buf, read, st.size - read, read);
+      if (n <= 0) break;
+      read += n;
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(buf.toString("utf8", 0, read)); } catch { return UNUSABLE_RECORD; }
+    const record = parseRecord(parsed);
+    if (record === null || record.session !== session) return UNUSABLE_RECORD;
+    if (projectDir === undefined) return UNUSABLE_RECORD;
+    if (record.dir !== projectDir) return OTHER_PROJECT_RECORD; // another project's record: its own refusal
+    return record;
+  } catch {
+    return UNUSABLE_RECORD;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* never fatal */ } }
+  }
+}
+
+/** [lc94] The workers whose queue is delivered and shown: the built-in four for a MISSING record, none for an
+ *  unusable record, else the record's write members in its order. A leaving member stays: what was queued before is
+ *  still delivered. */
+export function queueWorkers(record: RecordRead): string[] {
+  if (record === UNUSABLE_RECORD || record === OTHER_PROJECT_RECORD) return []; // P2-8/P1-2: never fall back to the built-in four
+  if (record === null) return [...QUEUE_WORKERS];
+  const takes = (m: TeamRecord["members"][number]): boolean => m.access === "write" && m.foreign !== true; // B27: nothing touches a foreign agent
+  const old = QUEUE_WORKERS.filter((k) => !record.former.some((f) => f.key === k) && record.members.every((m) => m.key !== k || takes(m)));
+  const added = [...record.order, ...record.members.map((m) => m.key)].filter((k) => record.members.some((m) => m.key === k && takes(m)));
+  return [...new Set<string>([...old, ...added])].slice(0, QUEUE_WORKERS_MAX);
+}
+
+export const LEAVING_WHY = "this member is leaving: assign nothing new";
 
 /** The ONE writer for a queue entry. Order: (1) role (2) checkBrief (3) readTeam (3b) lead pane (4) roles (5) caps (6) append. */
 export interface AddEntryArgs {
@@ -257,8 +369,16 @@ export interface AddEntryArgs {
  */
 export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: false; why: string; code: "refused" | "full" | "failed" } {
   if (a.worker === "lead") return { ok: false, why: "lead cannot be queued", code: "refused" };
-  if ((QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) return { ok: false, why: "read-only roles cannot run herdr-queue done", code: "refused" };
-  if (!(QUEUE_WORKERS as readonly string[]).includes(a.worker)) return { ok: false, why: "unknown role", code: "refused" };
+  // the record entry wins over the built-in role lists; the project dir is re-proved by checkBrief below
+  const record = readRecord(a.dir, a.session, /^(.+)\/\.herdr-team\/briefs\/[^/]+$/.exec(a.briefPath)?.[1], a.uid);
+  if (record === UNUSABLE_RECORD) return { ok: false, why: "team record unusable", code: "refused" };
+  if (record === OTHER_PROJECT_RECORD) return { ok: false, why: otherProjectWhy(a.dir, a.session), code: "refused" };
+  const member = record?.members.find((m) => m.key === a.worker);
+  if (member !== undefined ? member.access === "read" : (QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) {
+    return { ok: false, why: "read-only roles cannot run herdr-queue done", code: "refused" };
+  }
+  if (member?.state === "leaving") return { ok: false, why: LEAVING_WHY, code: "refused" };
+  if (!queueWorkers(record).includes(a.worker)) return { ok: false, why: "unknown role", code: "refused" }; // the same list as delivery
   const hasExtras = a.title !== undefined || a.summary !== undefined || a.mission !== undefined || a.kind !== undefined || a.dependsOn !== undefined;
   if (hasExtras) {
     if (a.title === undefined) return { ok: false, why: "a title is required", code: "refused" };

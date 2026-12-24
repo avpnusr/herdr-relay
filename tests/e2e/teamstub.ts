@@ -40,6 +40,8 @@ export interface TeamStub {
   sessionPath: string;
   /** every `up` call so far, as argv arrays (without the script name) */
   calls(): string[][];
+  /** every `member-add` and `member-remove` call so far (lc94-p14a), as argv arrays (without the script name) */
+  memberCalls(): string[][];
   setMode(m: StubMode): void;
   /** a unique-per-run string: the argv0 of the sleeping process in `sleep` mode (pgrep -f finds it) */
   sleepMarker: string;
@@ -61,7 +63,7 @@ function assertTrustedPath(sessionPath: string): void {
 
 /**
  * `shape: "deployed"` ([lc40] T9, the container team e2e): the team dir holds ONLY what scripts/deploy-team-setup.sh deploys (`herdr-team-full.sh`, `herdr-team-small.sh`,
- * `lib/herdr-team-lib.sh`, `templates/`, `DEPLOYED_FROM`; nothing else, so the container team capability check accepts it) and is mounted read-only at /opt/hw/team.
+ * `lib/herdr-team-lib.sh`, `templates/`, `specialists.json`, `personas/`, `DEPLOYED_FROM`; nothing else, so the container team capability check accepts it) and is mounted read-only at /opt/hw/team.
  * `roles --json` (run by the APP on the host) prints the catalogue embedded in the script; `up` (run INSIDE the container by team-run.sh) appends its argv, as one JSON line
  * (`jq -cn '$ARGS.positional' --args -- "$@"`), to `$PWD/.hw-team-calls.log` (the project, rw in the container) and behaves by the file `$PWD/.hw-stub-mode`
  * (`sleep` = a non-exec'd `sleep 60`, anything else = exit 0). Because the script runs in the container, `calls()` is always empty and `setMode` throws: read the project's
@@ -77,6 +79,9 @@ export function makeTeamStub(opts: { roles?: StubRole[]; shape?: "plain" | "depl
   mkdirSync(join(dir, "lib"), { mode: 0o700 });
   mkdirSync(join(dir, "templates"), { mode: 0o700 });
   mkdirSync(join(dir, "bin"), { mode: 0o700 });
+  mkdirSync(join(dir, "member-bin"), { mode: 0o700 });
+  writeFileSync(join(dir, "member-bin", "pi"), "#!/bin/bash\nwhile IFS= read -r line; do :; done\n", { mode: 0o755 });
+  chmodSync(join(dir, "member-bin", "pi"), 0o755);
   writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: the e2e never sources this\n", { mode: 0o600 });
   writeFileSync(join(dir, "catalog.json"), JSON.stringify({ roles, lead: { model: LEAD_MODEL } }), { mode: 0o600 }); // [lc51] the catalogue carries the lead's default
   writeFileSync(join(dir, "mode"), "ok\n", { mode: 0o600 });
@@ -96,6 +101,39 @@ case "$1" in
       sleep) exec -a "${sleepMarker}" sleep 60 ;;
       *) exit 3 ;;
     esac ;;
+  member-add)
+    jq -cn '$ARGS.positional' --args -- "$@" >> "$D/member-calls.log"
+    case "$(cat "$D/mode" 2>/dev/null)" in
+      fail) echo "${stderrMarker}" >&2; exit 1 ;;
+    esac
+    shift
+    S=""; DIRARG=""; LP=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --session) S="$2"; shift 2 ;;
+        --dir) DIRARG="$2"; shift 2 ;;
+        --lead-pane) LP="$2"; shift 2 ;;
+        --prefix) shift 2 ;;
+        --init) shift ;;
+        *) shift ;;
+      esac
+    done
+    # an existing team passes no --lead-pane (the real script reads state.json)
+    [ -n "$LP" ] || LP="$(jq -r '.lead_pane // empty' "$DIRARG/.herdr-team/state.json" 2>/dev/null)"
+    [ -n "$S" ] && [ -n "$DIRARG" ] && [ -n "$LP" ] || exit 2
+    J="$("$HERDR_BIN" --session "$S" pane get "$LP" 2>/dev/null)" || exit 1
+    WS="$(printf '%s' "$J" | jq -r '.result.pane.workspace_id // empty')"
+    [ -n "$WS" ] || exit 1
+    C="$("$HERDR_BIN" --session "$S" tab create --workspace "$WS" --cwd "$DIRARG" --label more --no-focus 2>/dev/null)" || exit 1
+    PANE="$(printf '%s' "$C" | jq -r '.result.root_pane.pane_id // empty')"
+    TAB="$(printf '%s' "$C" | jq -r '.result.tab.tab_id // empty')"
+    [ -n "$PANE" ] && [ -n "$TAB" ] || exit 1
+    "$HERDR_BIN" --session "$S" pane run "$PANE" "$D/member-bin/pi -v" >/dev/null 2>&1 || exit 1
+    printf '{"pane":"%s","tab":"%s"}\n' "$PANE" "$TAB"
+    exit 0 ;;
+  member-remove)
+    jq -cn '$ARGS.positional' --args -- "$@" >> "$D/member-calls.log"
+    exit 0 ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
@@ -106,6 +144,10 @@ esac
     dir, sessionPath, sleepMarker, stderrMarker,
     calls: () => {
       const f = join(dir, "calls.log");
+      return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : [];
+    },
+    memberCalls: () => {
+      const f = join(dir, "member-calls.log");
       return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : [];
     },
     setMode: (m) => writeFileSync(join(dir, "mode"), `${m}\n`),
@@ -130,7 +172,10 @@ function makeDeployedStub(roles: StubRole[]): TeamStub {
   chmodSync(join(binDir, "pi"), 0o755);
   mkdirSync(join(dir, "lib"), { mode: 0o700 });
   mkdirSync(join(dir, "templates"), { mode: 0o700 });
+  mkdirSync(join(dir, "personas"), { mode: 0o700 });
   writeFileSync(join(dir, "lib", "herdr-team-lib.sh"), "# stub: never sourced\n", { mode: 0o600 });
+  writeFileSync(join(dir, "specialists.json"), JSON.stringify({ v: 1, specialists: [] }) + "\n", { mode: 0o600 });
+  for (const r of roles) if (/^[a-z][a-z0-9-]{0,40}$/.test(r.persona)) writeFileSync(join(dir, "personas", `${r.persona}.md`), `# ${r.persona}\n`, { mode: 0o600 });
   writeFileSync(join(dir, "DEPLOYED_FROM"), "from stub\n", { mode: 0o600 });
   // the DEPLOYED shape keeps the old catalogue (no lead entry): its team start must not hand a model to the container's lead pi (the container e2e runs a pi without credentials)
   const catalog = JSON.stringify({ roles }).replace(/'/g, "'\\''");
@@ -159,6 +204,7 @@ esac
   return {
     dir, sessionPath, sleepMarker: "", stderrMarker: "",
     calls: () => [],
+    memberCalls: () => [],
     setMode: () => { throw new Error("deployed shape: the script runs in the container; write <project>/.hw-stub-mode instead"); },
     installPersonas: home0,
     cleanup: () => { rmSync(dir, { recursive: true, force: true }); rmSync(binDir, { recursive: true, force: true }); },

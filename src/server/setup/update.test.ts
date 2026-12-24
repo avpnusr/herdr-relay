@@ -28,6 +28,7 @@ const quotaMarkers: Record<string, FakeEntry> = {
 };
 const quotaSources: Record<string, FakeEntry> = Object.fromEntries([
   "src/shared/quotaguard.ts", "src/shared/usage.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts", "deploy/budget-guard/budget-guard.ts", "src/shared/modellink.ts", "deploy/model-switch/model-switch.ts",
+  "src/shared/members.ts", "src/shared/team.ts", "src/shared/teampresets.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "deploy/team-member/member.ts", "deploy/team-member/paths.ts",
 ].map((rel) => [`/home/u/dev/herdr-webui/${rel}`, { kind: "file", mode: 0o644, uid: 1000, content: "v1" }]));
 
 /** [bug 9] The invariant: after EVERY writeState the file re-parses with the strict

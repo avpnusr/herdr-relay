@@ -10,9 +10,10 @@ import { personasOf } from "./roomview.ts";
 export interface MsgRow { id: string; at: number; time: string; head: string; tag?: "unconfirmed" | "sent"; text: string; truncated: boolean; avatar?: Persona }
 
 export function messageRows(feed: FeedState | undefined, tree: SessionTree | undefined, pane: string | undefined, now: number): MsgRow[] {
-  const personas = tree === undefined ? [] : [...personasOf(tree).values()];
+  const personas = tree === undefined ? undefined : personasOf(tree);
+  const senders = new Map((feed?.status === "ok" ? feed.entries : []).map((x) => [x.id, x.fromPane]));
   return feedRows(feed, tree, pane, now).reverse().map((r): MsgRow => {
-    const avatar = r.state !== "unconfirmed" && r.fromPersona !== undefined ? personas.find((p) => p.name === r.fromPersona) : undefined; // persona names are unique within a tree
+    const avatar = r.fromPersona !== undefined ? personas?.get(senders.get(r.id)!) : undefined; // by pane: names need not be unique; fromPersona is only set for a confirmed sender
     return {
       id: r.id, at: r.at, time: fmtClock(r.at), head: r.toLabel !== undefined ? `${r.fromLabel} → ${r.toLabel}` : r.fromLabel,
       ...(r.state !== "confirmed" ? { tag: r.state } : {}), text: r.text, truncated: r.truncated, ...(avatar !== undefined ? { avatar } : {}),

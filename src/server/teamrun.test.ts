@@ -66,6 +66,15 @@ test("keepStdout caps the output; a 10 MB flood on both streams neither hangs no
   assert.ok(flood.stdout.length <= 65536, "stdout capped");
 });
 
+test("[lc94-p20] keepStderr keeps stderr separate from stdout and bounded", async () => {
+  const r = await runScript({ script: script("err.sh", 'printf "out"; printf "err" >&2'), args: [], env: { HOME: dir }, deadlineMs: 5000, keepStdout: 10, keepStderr: 10 }).result;
+  assert.equal(r.stdout, "out");
+  assert.equal(r.stderr, "err");
+  const big = await runScript({ script: script("bigerr.sh", 'printf "e%.0s" {1..20} >&2; printf ok'), args: [], env: { HOME: dir }, deadlineMs: 5000, keepStdout: 10, keepStderr: 5 }).result;
+  assert.equal(big.stdout, "ok");
+  assert.equal(big.stderr, "eeeee");
+});
+
 test("the deadline kills the process GROUP: the script and its child are both gone", async () => {
   const child = script("spawn.sh", 'sleep 30 & printf "%s" $! > "' + join(dir, "child.pid") + '"; wait');
   const run = runScript({ script: child, args: [], env: { HOME: dir }, deadlineMs: 500, killDelayMs: 500 });

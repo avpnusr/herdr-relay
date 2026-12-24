@@ -25,9 +25,9 @@ test("an explicit ask shows on the lead: card, sidebar row and filter counts agr
   assert.equal(lead.cs.bucket, "needs", "counted under 'Needs me', not 'Idle'");
   assert.deepEqual([countsOf(cards).needs, countsOf(cards).idle], [1, 1]);
   const row = teamRows(cards, NOW)[0]!;
-  assert.deepEqual([row.word, row.status], ["Needs you", "Needs your answer"]);
-  assert.equal(chipText(lead), "Needs you");
-  assert.equal(statusLabel(lead, NOW), "Needs your answer");
+  assert.deepEqual([row.word, row.status], ["Waiting for input", "Waiting for input"]);
+  assert.equal(chipText(lead), "Waiting for input");
+  assert.equal(statusLabel(lead, NOW), "Waiting for input");
   assert.equal(cardLine(lead, NOW, { asks: true }).label, "Needs your answer");
 });
 test("an answered ask is gone", () => {
@@ -74,7 +74,7 @@ test("[problem 15] a custom role's long name takes the empty role row too; the t
   const roster = read("room-roster.css");
   assert.match(roster, /\.r-tile-name:has\(\+ \.r-tile-role:empty\) \{ grid-area: 2 \/ 1 \/ span 2;[^}]*-webkit-line-clamp: 2;/);
   assert.match(roster, /\.r-tile-role:empty \{ grid-area: 3 \/ 1; \}/);
-  assert.match(roster, /grid-template-rows: minmax\(0, 1fr\) 1\.5rem 1\.25rem 1\.75rem 2rem;/);
+  assert.match(roster, /grid-template-rows: minmax\(0, 1fr\) 1\.5rem 1\.25rem 1\.75rem 3rem;/);
 });
 
 test("[problem 17] the '?' badge says what is unknown on hover too", () => {

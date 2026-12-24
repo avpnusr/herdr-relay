@@ -6,6 +6,7 @@ import type { AgentStatus, PaneNode, SessionState, SessionSummary, SessionTree }
 import type { Idea } from "../../src/shared/ideas.ts";
 import { ICON_PATHS } from "./room/icons.ts";
 import { buildCards } from "./room/roomview.ts";
+import { feedMembers, resetMembers } from "./members.ts";
 import { CARD_CAP, GROUPS, LABEL_MAX, buildItems, cleanLabel, type CommandInput, type CommandItem } from "./commanditems.ts";
 import { rank } from "./commandmatch.ts";
 import { ideasHref, roomQueueHref, roomHref, timelineHref, usageHref } from "./route.ts";
@@ -192,4 +193,16 @@ test("[lc89] reports, the latest review, model assignments and bookmarked messag
   assert.match(marks[0]!.label, /^Bookmarked message: /);
   const none = buildItems({ ...base, cards: [], assignments: [] });
   assert.equal(none.some((x) => x.id === "act:latest-review" || x.id === "act:models" || x.group === "Bookmarks" || x.group === "Reports"), false);
+});
+
+test("an agent stays findable by its key once the team gives it a role label [lc94 R5]", () => {
+  const t = tree(pane("w1:p1", undefined, "idle"), pane("w1:p2", "secrev", "idle"));
+  const member = { key: "secrev", name: "Sable", avatar: "slate", role: "Security reviewer", access: "read", model: "anthropic/m", thinking: "off", prompt: { from: "own" }, promptRev: 0, state: "active", joinedAt: 1 };
+  feedMembers({ t: "members.state", session: "alpha", rev: 1, manageable: true, order: [], sort: "manual", history: [], former: [], members: [member] });
+  try {
+    const items = buildItems(input({ cards: buildCards({ tree: t, now: NOW }) }));
+    const sable = by(items, "Agents").find((i) => i.label === "Sable")!;
+    assert.equal(sable.keywords, "secrev Security reviewer");
+    assert.equal(rank(items, "secrev").find((i) => i.group === "Agents")?.id, "agent:w1:p2");
+  } finally { resetMembers(); }
 });

@@ -37,6 +37,13 @@ import { initPanel, openPanel, panelOpen } from "./panelstate.ts";
 import { assignHash, type RunDeps } from "./commandrun.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NewSessionDialog } from "./NewSessionDialog.tsx";
+import { MemberDialog } from "./MemberDialog.tsx";
+import { RemoveDialog } from "./RemoveDialog.tsx";
+import { TeamHistory } from "./TeamHistory.tsx";
+import { addShown } from "./memberadd.ts";
+import { editing } from "./memberedit.ts";
+import { manager } from "./templatedraft.ts";
+import { requestMembers } from "./members.ts";
 import { codeText, requestErrorText, suggestDirs } from "./lifecycle.ts";
 import { failedProgress } from "./sessions.ts";
 import { startBadgeSync, realBadgeEnv } from "./badge.ts";
@@ -188,6 +195,10 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const ideaItems = useSignal(ideaLists).get(navName ?? "")?.items;
   const ideaSession = showable(list, navName) ? navName : undefined; // the server answers a stopped session with an error
   useEffect(() => (ideaSession === undefined ? undefined : startQueue(ideaSession)), [ideaSession]); // the ONE queue loop of the app (a singleton): the room, the queue page and the sidebar badge only read its answer
+  const adds = useSignal(addShown); // "Add team member" is hosted here: it must outlive the phone drawer and the More sheet [lc94-p11a]
+  const edits = useSignal(editing) !== undefined; // the same dialog for editing and for the templates alone [p10b]
+  const templatesOnly = useSignal(manager).only === true;
+  useEffect(() => { if (conn === "up" && ideaSession !== undefined) requestMembers(ideaSession); }, [conn, ideaSession]);
   useEffect(() => followIdeas(ideaSession), [ideaSession]); // follows the list of the selected session while the page is visible (the sidebar's Ideas count, the view)
   useEffect(() => closeRenameUnlessRoute(sel.session, sel.tab), [sel.session, sel.tab]); // the rename field goes with its tab
   const tree = navName !== undefined ? all.get(navName) : undefined;
@@ -222,7 +233,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   };
 
   const newDialog = newOpen && ( // the dialog opens over the room as well as over the terminals
-    <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m, one) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m, one)} onCancel={() => setNewOpen(false)} />
+    <NewSessionDialog existing={list.map((s) => s.name)} dirs={suggestDirs(all)} onSubmit={(n, d, r, c, m, one, extras, extraModel) => sendNewSession(n, d, r, containerFlag(c === true, cstatus), m, one, extras, extraModel)} onCancel={() => setNewOpen(false)} />
   );
 
   const side: SidebarProps = {
@@ -293,6 +304,9 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
         />
       )}
       {newDialog}
+      {(adds || edits || templatesOnly) && <MemberDialog />}
+      <RemoveDialog />
+      <TeamHistory />
     </div>
     {open && <SettingsPanel />}
     {cmd && <CommandPalette sources={{ sessions: list, order, sel, ideasCount: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), tree, ideas: ideaItems ?? [], now }} deps={deps} />}

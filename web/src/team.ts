@@ -3,6 +3,8 @@
 // the catalogue default only (that is also exactly what goes on the wire).
 import { roleLabel } from "./room/rolelabel.ts";
 import { TEAM_MODEL_RE, type TeamResult, type TeamRole } from "../../src/shared/team.ts";
+import type { TemplatesState } from "../../src/shared/templates.ts";
+import type { TemplateChoice } from "./memberadd.ts";
 import { formProblems } from "./lifecycle.ts";
 
 export type Preset = "small" | "medium" | "full";
@@ -20,7 +22,7 @@ export const PRESET_CARDS: readonly { id: Preset; name: string; face: string; us
   { id: "full", name: "Full", face: "architect", use: "Large jobs: design, planning, debugging." },
 ];
 
-export interface PickerState { selected: string[]; models: Record<string, string> } // models: key = role or "lead", value = a model id that differs from the default
+export interface PickerState { selected: string[]; models: Record<string, string>; extraModel?: string } // models: key = role or "lead", value = a model id that differs from the default; extraModel: one model for all "More specialists" [lc94-p20w]
 
 export const pickerInit = (): PickerState => ({ selected: [], models: {} });
 
@@ -54,7 +56,7 @@ export function toggleRole(s: PickerState, key: string, catalog: readonly TeamRo
   if (!usable(key, catalog)) return s;
   if (!s.selected.includes(key)) return { ...s, selected: [...s.selected, key] };
   const { [key]: _gone, ...models } = s.models;
-  return { selected: s.selected.filter((k) => k !== key), models };
+  return { ...s, selected: s.selected.filter((k) => k !== key), models };
 }
 
 /**
@@ -67,6 +69,15 @@ export function setModel(s: PickerState, key: string, model: string, defaults: {
   if (def === undefined) return s;
   const { [key]: _old, ...rest } = s.models;
   return { ...s, models: model === def ? rest : { ...rest, [key]: model } };
+}
+
+/** "Use one model for all": the lead and every picked role, plus the specialists when some are chosen (`extras`); with specialists only the lead stays on pi's default. */
+export function setModelForAll(s: PickerState, model: string, defaults: { roles: readonly TeamRole[]; lead?: string }, extras: boolean): PickerState {
+  if (!TEAM_MODEL_RE.test(model)) return s;
+  const roles = pickedRoles(s, defaults.roles);
+  const keys = roles.length > 0 && defaults.lead !== undefined ? ["lead", ...roles] : roles;
+  const { extraModel: _old, ...next } = keys.reduce((n, key) => setModel(n, key, model, defaults), s);
+  return extras ? { ...next, extraModel: model } : next;
 }
 
 /** The roles to start: catalogue order, available only (a key the catalogue no longer has is dropped); empty = Solo. */
@@ -84,6 +95,10 @@ export function modelsToSend(s: PickerState, catalog: readonly TeamRole[]): Reco
   return Object.keys(out).length === 0 ? undefined : out;
 }
 
+/** [lc94-p13w] "More specialists": the built-ins the script table has no row for, then My templates. */
+export const extraChoices = (offered: TemplatesState | undefined, catalog: readonly TeamRole[]): TemplateChoice[] =>
+  offered === undefined ? [] : [...offered.builtins.filter((b) => !catalog.some((r) => r.key === b.base)), ...offered.personal];
+
 /** The last path segment of a model id (`ollama-cloud/glm-5.3-flash` -> `glm-5.3-flash`). */
 export const modelLabel = (model: string): string => model.slice(model.lastIndexOf("/") + 1);
 export const modelFamily = (model: string): "opus" | "sonnet" | "other" => {
@@ -95,44 +110,48 @@ export const modelFamily = (model: string): "opus" | "sonnet" | "other" => {
  * The confirm screen: the count INCLUDES the lead (workers + 1), so it is never lower than the agents that will run. `lines` = "<label>: <model>" for the lead (when its model
  * is known) and every role, with the CHOSEN model; the tally counts the chosen worker models.
  */
-export function confirmView(roles: readonly string[], models: Readonly<Record<string, string>> | undefined, catalog: readonly TeamRole[], lead?: string): { agents: number; text: string; lines: string[] } {
+export function confirmView(roles: readonly string[], models: Readonly<Record<string, string>> | undefined, catalog: readonly TeamRole[], lead?: string, extras: readonly TemplateChoice[] = [], extraModel?: string): { agents: number; text: string; lines: string[] } {
   const chosen = (key: string): string => (models !== undefined && Object.hasOwn(models, key) ? models[key]! : catalog.find((r) => r.key === key)?.model ?? "");
   const tally = { opus: 0, sonnet: 0, other: 0 };
   for (const key of roles) tally[modelFamily(chosen(key))] += 1;
+  for (const t of extras) tally[modelFamily(extraModel ?? t.model ?? "")] += 1;
   const counts = ([["Opus", tally.opus], ["Sonnet", tally.sonnet], ["other", tally.other]] as const).filter(([, n]) => n > 0).map(([k, n]) => `${k} x${n}`).join(", ");
-  const agents = roles.length + 1;
-  const leadModel = models !== undefined && Object.hasOwn(models, "lead") ? models.lead : lead;
-  const lines = [...(leadModel === undefined ? [] : [`Lead: ${leadModel}`]), ...roles.map((key) => `${roleLabel(key)}: ${chosen(key)}`)];
-  return { agents, lines, text: `Start ${agents} agents (the lead + ${roles.length} ${roles.length === 1 ? "worker" : "workers"})? Models: ${counts} (+ the lead). They cost money while they work.` };
+  const workers = roles.length + extras.length;
+  const agents = workers + 1;
+  // specialists only: the server starts a plain pi as lead, so no model can be chosen for it
+  const leadModel = roles.length === 0 ? "pi's default model" : models !== undefined && Object.hasOwn(models, "lead") ? models.lead : lead;
+  const lines = [...(leadModel === undefined ? [] : [`Lead: ${leadModel}`]), ...roles.map((key) => `${roleLabel(key)}: ${chosen(key)}`), ...extras.map((t) => `${t.role} (${t.name}): ${extraModel ?? t.model}`)];
+  return { agents, lines, text: `Start ${agents} agents (the lead + ${workers} ${workers === 1 ? "worker" : "workers"})? Models: ${counts} (+ the lead). They cost money while they work.` };
 }
 
 export const GUIDELINES_LINE = "Ask the lead to read .herdr-team/lead.md.";
 
 /** The result panel's lines (plain strings, rendered as text nodes). The guidelines line is last and only when workers started (`up` writes the file only then). */
-export function teamResultText(r: TeamResult): { lines: string[] } {
+export function teamResultText(r: TeamResult, added: readonly string[] = []): { lines: string[] } {
   const lines: string[] = [];
   if (r.failed.length > 0) lines.push(`These roles did not start: ${r.failed.join(", ")}. The session and its lead are fine.`);
-  else if (r.reason === undefined) lines.push(`Team started: ${r.started} ${r.started === 1 ? "worker" : "workers"}.`);
+  else if (r.reason === undefined && (r.started > 0 || r.extras === undefined)) lines.push(`Team started: ${r.started} ${r.started === 1 ? "worker" : "workers"}.`);
   if (r.reason === "timeout") lines.push("The team start ran out of time.");
   else if (r.reason === "script_failed") lines.push("The team script reported a failure.");
   else if (r.reason === "stopped") lines.push("The team start was stopped.");
+  if (r.extras !== undefined) lines.push(`Specialists added: ${r.extras.filter((e) => e.ok || added.includes(e.id)).length} of ${r.extras.length}.`);
   if (r.started > 0) lines.push(GUIDELINES_LINE);
   return { lines };
 }
 
 /** A team start keeps the dialog open on `done` (the result panel); Solo closes and navigates as before. */
-export const closeOnDone = (submittedRoles: readonly string[] | undefined): boolean => submittedRoles === undefined || submittedRoles.length === 0;
+export const closeOnDone = (submittedRoles: readonly string[] | undefined, extras?: readonly unknown[]): boolean => (submittedRoles?.length ?? 0) === 0 && (extras?.length ?? 0) === 0;
 
 /**
  * "Use this path" after the server resolved a symlinked directory: the SAME request on the resolved path, roles and models included (a team request must never turn into a
  * silent Solo start, and a model choice must never be dropped). The team path rule is checked again on the resolved path; a problem comes back instead of the request.
  */
-export function resendArgs(submitted: { name: string; cwd: string; roles?: string[]; models?: Record<string, string> }, resolved: string):
+export function resendArgs(submitted: { name: string; cwd: string; roles?: string[]; models?: Record<string, string>; extras?: readonly unknown[] }, resolved: string):
   { ok: true; name: string; cwd: string; roles?: string[]; models?: Record<string, string> } | { ok: false; problems: { name?: string; dir?: string } } {
-  const team = submitted.roles !== undefined && submitted.roles.length > 0;
+  const team = !closeOnDone(submitted.roles, submitted.extras);
   const problems = formProblems(submitted.name, resolved, [], team);
   if (problems.name !== undefined || problems.dir !== undefined) return { ok: false, problems };
-  if (!team) return { ok: true, name: submitted.name, cwd: resolved };
+  if (submitted.roles === undefined || submitted.roles.length === 0) return { ok: true, name: submitted.name, cwd: resolved }; // Solo, or specialists only: the caller keeps those
   const withModels = submitted.models !== undefined && Object.keys(submitted.models).length > 0;
-  return withModels ? { ok: true, name: submitted.name, cwd: resolved, roles: submitted.roles!, models: submitted.models! } : { ok: true, name: submitted.name, cwd: resolved, roles: submitted.roles! };
+  return withModels ? { ok: true, name: submitted.name, cwd: resolved, roles: submitted.roles, models: submitted.models! } : { ok: true, name: submitted.name, cwd: resolved, roles: submitted.roles };
 }

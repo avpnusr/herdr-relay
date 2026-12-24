@@ -15,6 +15,7 @@ export interface RunOpts {
   deadlineMs: number;
   killDelayMs?: number; // 2000
   keepStdout?: number; // bytes; default 0 = discard
+  keepStderr?: number; // bytes; default 0 = discard
   spawn?: typeof nodeSpawn;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (h: unknown) => void;
@@ -26,6 +27,7 @@ export interface RunResult {
   timedOut: boolean;
   aborted: boolean;
   stdout: string;
+  stderr?: string; // [lc94-p20] only kept when keepStderr is set
   truncated: boolean;
 }
 
@@ -39,6 +41,7 @@ export function runScript(o: RunOpts): Run {
   const bash = o.bash ?? TEAM_BASH;
   const killDelayMs = o.killDelayMs ?? 2000;
   const keep = o.keepStdout ?? 0;
+  const keepErr = o.keepStderr ?? 0;
   const setTimer = o.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearTimer = o.clearTimer ?? ((h: unknown) => clearTimeout(h as NodeJS.Timeout));
   const spawn = o.spawn ?? nodeSpawn;
@@ -47,6 +50,8 @@ export function runScript(o: RunOpts): Run {
   let child: ChildProcess | undefined;
   let chunks: Buffer[] = []; // stdout, capped by `keep`
   let kept = 0;
+  let errChunks: Buffer[] = []; // stderr, capped by `keepErr`
+  let errKept = 0;
   let truncated = false;
   let settled: ((r: RunResult) => void) | undefined;
   const result = new Promise<RunResult>((resolve) => { settled = resolve; });
@@ -59,8 +64,9 @@ export function runScript(o: RunOpts): Run {
     closed = true;
     if (deadlineTimer !== undefined) clearTimer(deadlineTimer);
     if (killTimer !== undefined) clearTimer(killTimer);
-    settled!({ code, signal, timedOut, aborted, stdout: Buffer.concat(chunks).toString("utf8"), truncated });
+    settled!({ code, signal, timedOut, aborted, stdout: Buffer.concat(chunks).toString("utf8"), stderr: Buffer.concat(errChunks).toString("utf8"), truncated });
     chunks = [];
+    errChunks = [];
   };
 
   const killGroup = (sig: "SIGTERM" | "SIGKILL"): void => {
@@ -87,7 +93,16 @@ export function runScript(o: RunOpts): Run {
       } else if (d.length > 0) truncated = true;
     });
   }
-  if (proc.stderr !== null && proc.stderr !== undefined) proc.stderr.resume(); // drained and discarded
+  if (proc.stderr !== null && proc.stderr !== undefined) {
+    if (keepErr === 0) proc.stderr.resume(); // drained and discarded
+    else proc.stderr.on("data", (d: Buffer) => {
+      const room = keepErr - errKept;
+      if (d.length > room) truncated = true;
+      if (room <= 0) return;
+      errChunks.push(d.subarray(0, room));
+      errKept += Math.min(d.length, room);
+    });
+  }
 
   deadlineTimer = setTimer(() => {
     if (closed) return;

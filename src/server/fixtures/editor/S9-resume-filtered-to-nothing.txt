@@ -1,0 +1,40 @@
+
+ warmup
+
+
+ ok
+
+
+ second turn
+
+
+ ok
+
+
+ /intercom/hotkeys
+
+
+ ok
+
+ Session name: shop.backend
+
+
+ ESCHINT please
+
+
+ Press escape to cancel, esc to go back.
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Resume Session (Current Folder)                                     ◉ Current Folder | ○ All  Name: All  Sort: Threaded
+tab scope · re:<pattern> regex · "phrase" exact
+ctrl+s sort · ctrl+n named · ctrl+d delete · ctrl+p path (off) · ctrl+r rename
+
+> zzzz-nothing
+
+  No sessions in current folder. Press tab to view all.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.60VDUT/proj • shop.backend
+↑400 ↓4 0.1%/128k (auto)                                                                                       m1 • low

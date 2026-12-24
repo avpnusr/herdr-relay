@@ -81,3 +81,14 @@ test("P2: rows of two records never share a key; a repeated test id gets the don
   assert.deepEqual(groups({ assignments: [done(MIN)] }, team).done!.map((r) => r.id), ["work-row-backend-t1"]);
   assert.match(readFileSync(new URL("RoomQueue.tsx", import.meta.url), "utf8"), /key=\{`\$\{r\.id\}:\$\{r\.at \?\? r\.pane\}`\}/);
 });
+
+test("the lead is found by pane, not by name: a worker may carry the same name [lc94 R4]", () => {
+  const twin = { ...bc("backend", "Milo", "working"), paneId: "p2" };
+  const boss = { ...bc("lead", "Milo", "idle"), paneId: "p1" };
+  const b = briefingOf({ cards: [twin, boss], heroCount: 0, assignments: [own], now: NOW, leadName: "Milo", leadPane: "p1" });
+  assert.equal(b.title, `Milo’s open task: “${iso("Plan")}”`, "the idle lead is not said to work on it");
+  assert.ok(b.lines.includes("Milo is working"), `the worker is still listed: ${b.lines.join(" / ")}`);
+  // a trusted lead pane whose role is not "lead"
+  assert.equal(briefingOf({ cards: [twin, { ...boss, role: "planner", status: "working", cs: twin.cs }], heroCount: 0, assignments: [own], now: NOW, leadName: "Milo", leadPane: "p1" }).title, `Milo is working on “${iso("Plan")}”`);
+  assert.match(readFileSync(new URL("Briefing.tsx", import.meta.url), "utf8"), /leadName: lead\.label, leadPane: lead\.paneId/);
+});

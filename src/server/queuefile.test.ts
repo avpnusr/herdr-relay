@@ -152,6 +152,29 @@ test("readTeam: a valid state.json -> ok with leadPane, leadTerminal, prefix, ro
   }
 });
 
+test("[lc94-p4b] readTeam: optional variant, rename and createdSession are returned; anything malformed refuses", () => {
+  const { proj } = mkProj();
+  writeState(proj, {
+    session: "s1", dir: proj, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: ROLES,
+    variant: "full", created_session: false, rename: { backend: "server" },
+  });
+  const r = readTeam(proj, "s1");
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.equal(r.variant, "full");
+    assert.equal(r.createdSession, false);
+    assert.deepEqual(r.rename, { backend: "server" });
+  }
+  writeState(proj, { session: "s1", dir: proj, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: ROLES, variant: "huge" });
+  assert.deepEqual(readTeam(proj, "s1"), { ok: false, why: "bad variant in state.json" });
+  writeState(proj, { session: "s1", dir: proj, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: ROLES, created_session: "yes" });
+  assert.deepEqual(readTeam(proj, "s1"), { ok: false, why: "bad created_session in state.json" });
+  writeState(proj, { session: "s1", dir: proj, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: ROLES, rename: { backend: "bad name" } });
+  assert.deepEqual(readTeam(proj, "s1"), { ok: false, why: "bad rename in state.json" });
+  writeState(proj, { session: "s1", dir: proj, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles: ROLES, rename: { backend: "server", tests: "server" } });
+  assert.deepEqual(readTeam(proj, "s1"), { ok: false, why: "bad rename in state.json" });
+});
+
 test("readTeam: a missing state.json refused", () => {
   const { proj } = mkProj();
   assert.equal(readTeam(join(proj, "nowhere"), "s1").ok, false);
@@ -784,4 +807,16 @@ test("lc85-f2 addEntry: mission is stored on the add line and copied to the assi
   const noTitle = add({ home, proj, mission: "Ship release" });
   assert.equal(noTitle.ok, false);
   if (!noTitle.ok) assert.equal(noTitle.why, "a title is required");
+});
+
+
+test("[lc94-r11fix P0] appendQueue refuses an event whose encoded line does not parse and writes nothing", () => {
+  const { home } = mkProj();
+  const qd = queueDir(home);
+  assert.equal(ensureQueueDir(qd), "ok");
+  const badEv: QueueEvent = { t: "add", id: "aaaaaaaa", worker: "backend", brief: "/p/b.md", task: "b", dir: "/p", by: "lead", ts: 1, title: "T", dependsOn: [] };
+  assert.equal(parseQueueLine(encodeQueueEvent(badEv)), undefined, "dependsOn: [] is an unreadable line");
+  assert.equal(appendQueue(qd, "s1", badEv), "failed");
+  assert.ok(!existsSync(join(qd, "s1.jsonl")), "nothing was appended");
+  assert.equal(appendQueue(qd, "s1", { t: "add", id: "aaaaaaaa", worker: "backend", brief: "/p/b.md", task: "b", dir: "/p", by: "lead", ts: 1, title: "T" }), "ok");
 });

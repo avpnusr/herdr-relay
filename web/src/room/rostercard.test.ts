@@ -15,7 +15,7 @@ const rule = (css: string, sel: string): string => { const i = css.indexOf(`${se
 test("RosterCard: the whole card is ONE button with the full label; Message is a SIBLING icon button after it, in the same cell", () => {
   assert.equal(card.match(/<button/g)?.length, 2, "the card button and the Message button, nothing else (the logo button is ProviderLogo)");
   assert.match(card, /<div class="r-cell">\s*<button\s+type="button" class="r-card"/);
-  assert.match(card, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.role\)\}, \$\{status\}\. Open details\.`\}/);
+  assert.match(card, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.roleName \?\? card\.role\)\}, \$\{status\}\. Open details\.`\}/);
   const closeCard = card.indexOf("</button>");
   const msg = card.indexOf('data-testid={`room-card-message-${card.paneId}`}');
   assert.ok(closeCard > 0 && msg > closeCard, "the Message button is after the card button closes (a button may not hold a button)");

@@ -91,7 +91,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   if (item === undefined) return null; // nothing needs you: the briefing above says how the team is (Briefing.tsx)
   const card = cards.find((c) => c.paneId === item.paneId);
   if (card === undefined) return null;
-  const role = roleLine(card.label, card.role);
+  const role = roleLine(card.label, card.roleName ?? card.role);
   const v = heroView(item, last, ready ? quick : [], card.label);
   const mine: typeof cs = cs.key === paneKey(session, item.paneId) ? cs : { status: "idle" };
   const rv = replyView({ status: mine.status, text: "", unbound: false, paneStatus: tree.panes[item.paneId]?.status, ...(tree.panes[item.paneId]?.agent !== undefined ? { paneAgent: tree.panes[item.paneId].agent } : {}), ...(mine.source === "chip" && mine.chip !== undefined ? { source: "chip" as const, chip: mine.chip } : {}) });

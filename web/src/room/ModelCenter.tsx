@@ -32,7 +32,7 @@ export function ModelCenter({ cards, models, queue, now }: { cards: readonly Car
         <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Agent</th><th role="columnheader" scope="col">Configured</th><th role="columnheader" scope="col">Last confirmed</th><th role="columnheader" scope="col">Status</th></tr></thead>
         <tbody role="rowgroup">
           {rows.map((r) => {
-            const role = roleLine(r.card.label, r.card.role);
+            const role = roleLine(r.card.label, r.card.roleName ?? r.card.role);
             return (
               <tr role="row" key={r.card.paneId} data-testid={`model-row-${r.card.role}`}>
                 <th role="rowheader" scope="row"><span class="r-mc-agent"><Avatar card={r.card} size={40} /><span><b dir="auto">{r.card.label}</b>{role !== undefined && <span class="r-mc-sub" dir="auto">{role}</span>}</span></span></th>

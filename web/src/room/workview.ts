@@ -6,6 +6,7 @@ import { DONE_LOOKBACK_MS, relaunchStarted } from "../../../src/shared/cardstate
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import { iso } from "./away.ts";
 import { chipWord } from "./roomchip.ts";
+import { nameIn, roleIn } from "../members.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 import { isWaitLive } from "./waitlive.ts";
@@ -24,7 +25,8 @@ export function workGroups(answer: QueueAnswer | undefined, cards: readonly Card
   if (answer === undefined || (answer.state !== "ok" && answer.state !== "none") || cards.length === 0) return []; // no queue or no team read: claim nothing
   const assigns = answer.assignments ?? [];
   const cardOf = (worker: string): Card | undefined => cards.find((c) => keyOf(c.role) === keyOf(worker));
-  const nameOf = (worker: string): string => cardOf(worker)?.label ?? roleLabel(worker);
+  const session = cards[0]?.session;
+  const nameOf = (worker: string): string => cardOf(worker)?.label ?? nameIn(session, worker) ?? roleLabel(worker);
   const out: Record<WorkKey, WorkRow[]> = { running: [], waiting: [], idle: [], done: [], unrecorded: [] };
   const recorded = new Set<string>(); // workers with a live open record
   const base = (worker: string, task: string, title: string): WorkRow => {
@@ -90,10 +92,10 @@ export function workGroups(answer: QueueAnswer | undefined, cards: readonly Card
     const note = recorded.has(keyOf(w.worker)) ? undefined : waitOf(w.worker);
     if (note === undefined) continue;
     recorded.add(keyOf(w.worker));
-    out.waiting.push({ ...base(w.worker, "wait", roleLabel(w.worker)), note: needsOf(w.worker) ?? note });
+    out.waiting.push({ ...base(w.worker, "wait", roleLabel(roleIn(session, w.worker))), note: needsOf(w.worker) ?? note });
   }
 
-  for (const c of cards) if (c.status === "working" && !recorded.has(keyOf(c.role))) out.unrecorded.push({ id: `work-row-${c.role}-unrecorded`, worker: c.role, name: c.label, title: roleLabel(c.role), pane: c.paneId });
+  for (const c of cards) if (c.status === "working" && !recorded.has(keyOf(c.role))) out.unrecorded.push({ id: `work-row-${c.role}-unrecorded`, worker: c.role, name: c.label, title: roleLabel(c.roleName ?? c.role), pane: c.paneId });
 
   const ids = ORDER.flatMap((k) => out[k].map((r) => r.id));
   out.done = out.done.map((r) => (ids.indexOf(r.id) === ids.lastIndexOf(r.id) ? r : { ...r, id: `${r.id}-${r.at}` }));
@@ -128,7 +130,7 @@ export function reportRows(answer: Pick<QueueAnswer, "assignments"> | undefined,
   const done = (answer?.assignments ?? []).filter((x) => x.state === "done");
   const rows = done.filter((x) => x.report !== undefined).sort((x, y) => (y.doneAt ?? 0) - (x.doneAt ?? 0)).map((x): ReportRow => {
     const verdict = verdictOf(x);
-    const name = cards.find((c) => keyOf(c.role) === keyOf(x.worker))?.label ?? roleLabel(x.worker);
+    const name = cards.find((c) => keyOf(c.role) === keyOf(x.worker))?.label ?? nameIn(cards[0]?.session, x.worker) ?? roleLabel(x.worker);
     return { id: `report-row-${x.worker}-${x.task}-${x.at}`, name, title: x.title, file: x.report!, ...(verdict !== undefined ? { verdict } : {}), ...(x.doneAt !== undefined ? { at: x.doneAt } : {}) };
   });
   return { rows, capped: done.length >= ASSIGN_DONE_SHOWN };

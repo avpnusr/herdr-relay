@@ -19,6 +19,14 @@ export const TEAM_GRACE_MS = 5_000;
 export const TEAM_REFRESH_MS = 5_000;
 export const TEAM_MARGIN_MS = 5_000;
 export const TEAM_CEILING = OP_CEILING_MS + TEAM_MS;
+// [lc94-p13] extras added after the up step: each gets one further Add run (90 s script timeout)
+export const TEAM_EXTRA_STEP_MS = 90_000;
+export const TEAM_EXTRAS_MAX = 24;
+export const TEAM_MEMBERS_MAX = 24; // table roles + extras, same cap as MEMBERS_MAX
+export const TEAM_EXTRA_ID_RE = /^[a-z][a-z0-9-]{0,39}$/;
+export function teamCeiling(extraCount: number): number {
+  return TEAM_CEILING + Math.max(0, extraCount) * TEAM_EXTRA_STEP_MS;
+}
 /** The post-run costs every child deadline must keep: kill + grace + refresh + margin. */
 export const TEAM_POST_RUN_MS = TEAM_KILL_MS + TEAM_GRACE_MS + TEAM_REFRESH_MS + TEAM_MARGIN_MS;
 
@@ -26,9 +34,16 @@ export const TEAM_WHY = ["off", "roles", "name", "path", "coord", "state_exists"
 export type TeamWhy = (typeof TEAM_WHY)[number];
 export type TeamReason = "timeout" | "script_failed" | "stopped";
 
-export interface TeamRole { key: string; model: string; lane: string; available: boolean }
-export interface TeamRequest { roles: string[]; models?: Record<string, string> } // [lc51] optional model overrides
-export interface TeamResult { started: number; failed: string[]; reason?: TeamReason }
+export type TeamRoleAccess = "read" | "write";
+export interface TeamRole { key: string; model: string; lane: string; available: boolean; access?: TeamRoleAccess }
+// [lc94-p13] extras: template ids (built-in outside the table, or a personal one), added one after the other
+export interface TeamRequest { roles: string[]; models?: Record<string, string>; extras?: string[]; extraModel?: string } // [lc51] optional model overrides; [lc94-p20] one model for the extras
+export const TEAM_MEMBER_CODES = ["off", "container", "no_lead", "many_leads", "busy", "rate", "cap", "full", "model", "name", "text", "changed", "working", "open_work", "lead", "gone", "start_failed", "not_confirmed", "pane_busy", "pane_text", "failed"] as const;
+export type TeamExtraCode = (typeof TEAM_MEMBER_CODES)[number];
+export interface TeamExtraResult { id: string; ok: boolean; key?: string; code?: TeamExtraCode; confirmed?: boolean }
+export type TeamExtraPhase = "start" | "done" | "failed";
+export interface TeamExtraProgress { id: string; phase: TeamExtraPhase; key?: string; code?: TeamExtraCode }
+export interface TeamResult { started: number; failed: string[]; reason?: TeamReason; extras?: TeamExtraResult[] }
 
 const LANE_BAD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u; // controls, format (bidi, zero-width, word-joiner) and line/paragraph separators (m8)
 
@@ -52,15 +67,67 @@ export function validCatalogRoles(v: unknown): TeamRole[] | undefined {
   for (const e of v) {
     if (typeof e !== "object" || e === null || Array.isArray(e)) return undefined;
     const r = e as Record<string, unknown>;
-    if (Object.keys(r).length !== 4) return undefined; // exactly the four fields
+    const keys = Object.keys(r);
+    if (keys.length !== 4 && keys.length !== 5) return undefined; // four fields, or the four plus access (B3)
     if (typeof r.key !== "string" || !TEAM_ROLE_RE.test(r.key) || r.key === "") return undefined;
     if (r.key === "lead") return undefined; // [lc51 t4b] the override key is never a catalogue role
     if (typeof r.model !== "string" || r.model.length === 0 || !TEAM_MODEL_RE.test(r.model)) return undefined;
     if (typeof r.lane !== "string" || r.lane.length === 0 || r.lane.length > TEAM_LANE_MAX || LANE_BAD.test(r.lane)) return undefined;
     if (typeof r.available !== "boolean") return undefined;
+    let access: TeamRoleAccess | undefined;
+    if (keys.length === 5) {
+      if (r.access !== "read" && r.access !== "write") return undefined; // optional access (B3), own field only
+      access = r.access;
+    }
     if (out.some((x) => x.key === r.key)) return undefined; // unique keys
-    out.push({ key: r.key, model: r.model, lane: r.lane, available: r.available });
+    out.push(access === undefined ? { key: r.key, model: r.model, lane: r.lane, available: r.available } : { key: r.key, model: r.model, lane: r.lane, available: r.available, access });
   }
+  return out;
+}
+
+/** [lc94-p13] The owner's chosen extras: 1..24 template ids (own safe key shape), no duplicates. */
+export function validTeamExtras(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || v.length < 1 || v.length > TEAM_EXTRAS_MAX) return undefined;
+  const out: string[] = [];
+  for (const id of v) {
+    if (typeof id !== "string" || !TEAM_EXTRA_ID_RE.test(id)) return undefined;
+    if (id === "lead") return undefined;
+    if (out.includes(id)) return undefined;
+    out.push(id);
+  }
+  return out;
+}
+
+/** [lc94-p20] One model for every extra: same id shape as team.models values, only with a non-empty extras list. */
+export function validTeamExtraModel(v: unknown, extras: readonly string[] | undefined): string | undefined {
+  if (extras === undefined || extras.length === 0) return undefined;
+  return typeof v === "string" && TEAM_MODEL_RE.test(v) ? v : undefined;
+}
+
+const EXTRA_CODES = new Set<string>(TEAM_MEMBER_CODES);
+function validExtraResult(v: unknown, seen: Set<string>): TeamExtraResult | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const r = v as Record<string, unknown>;
+  if (Object.keys(r).some((k) => !["id", "ok", "key", "code", "confirmed"].includes(k))) return undefined;
+  if (typeof r.id !== "string" || !TEAM_EXTRA_ID_RE.test(r.id) || r.id === "lead" || seen.has(r.id)) return undefined;
+  if (typeof r.ok !== "boolean") return undefined;
+  let key: string | undefined;
+  if (r.key !== undefined) {
+    if (typeof r.key !== "string" || !TEAM_ROLE_RE.test(r.key) || r.key === "lead") return undefined;
+    key = r.key;
+  }
+  let code: TeamExtraCode | undefined;
+  if (r.code !== undefined) {
+    if (typeof r.code !== "string" || !EXTRA_CODES.has(r.code)) return undefined;
+    code = r.code as TeamExtraCode;
+  }
+  if (r.ok ? code !== undefined : code === undefined) return undefined;
+  if (r.confirmed !== undefined && (typeof r.confirmed !== "boolean" || !r.ok)) return undefined;
+  seen.add(r.id);
+  const out: TeamExtraResult = { id: r.id, ok: r.ok };
+  if (key !== undefined) out.key = key;
+  if (code !== undefined) out.code = code;
+  if (r.confirmed !== undefined) out.confirmed = r.confirmed as boolean;
   return out;
 }
 
@@ -70,7 +137,7 @@ const REASONS = new Set<TeamReason>(["timeout", "script_failed", "stopped"]);
 export function validTeamResult(v: unknown): TeamResult | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  const allowed = ["started", "failed", "reason"];
+  const allowed = ["started", "failed", "reason", "extras"];
   if (Object.keys(r).some((k) => !allowed.includes(k))) return undefined;
   if (!Number.isSafeInteger(r.started) || (r.started as number) < 0 || (r.started as number) > TEAM_MAX_ROLES) return undefined;
   if (!Array.isArray(r.failed) || r.failed.length > TEAM_MAX_ROLES) return undefined;
@@ -84,7 +151,21 @@ export function validTeamResult(v: unknown): TeamResult | undefined {
     if (typeof r.reason !== "string" || !REASONS.has(r.reason as TeamReason)) return undefined;
     reason = r.reason as TeamReason;
   }
-  return reason === undefined ? { started: r.started as number, failed: [...r.failed as string[]] } : { started: r.started as number, failed: [...r.failed as string[]], reason };
+  let extras: TeamExtraResult[] | undefined;
+  if (r.extras !== undefined) {
+    if (!Array.isArray(r.extras) || r.extras.length < 1 || r.extras.length > TEAM_EXTRAS_MAX) return undefined;
+    const seenIds = new Set<string>();
+    extras = [];
+    for (const e of r.extras) {
+      const x = validExtraResult(e, seenIds);
+      if (x === undefined) return undefined;
+      extras.push(x);
+    }
+  }
+  const out: TeamResult = { started: r.started as number, failed: [...r.failed as string[]] };
+  if (reason !== undefined) out.reason = reason;
+  if (extras !== undefined) out.extras = extras;
+  return out;
 }
 
 /** [lc51] The model overrides: shape only (the allowlist itself is checked at spawn time, T3).

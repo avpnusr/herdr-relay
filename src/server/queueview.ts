@@ -3,14 +3,13 @@
 // queue dir and never touches the worker queue service's clocks or notice state.
 import type { SessionTree } from "../shared/protocol.ts";
 import { lstatSync, realpathSync } from "node:fs";
-import { QUEUE_WORKERS } from "../shared/queue.ts";
 import {
-  TIME_MAX, WORKER_STATUSES, buildWorkers, emptyAnswer, liveAsks, liveWaits, type QueueAnswer, type RoleFact, type WorkerPaneFacts, type WorkerStatus,
+  ROLES_MAX, TIME_MAX, WORKER_STATUSES, buildWorkers, emptyAnswer, liveAsks, liveWaits, type QueueAnswer, type QueueWaiting, type RoleFact, type WorkerPaneFacts, type WorkerStatus,
 } from "../shared/queueview.ts";
 import { ROLE_RE } from "../shared/queueassign.ts";
 import { buildAssignments } from "../shared/assignview.ts";
 import { isSessionName } from "./ids.ts";
-import { readQueue, readTeam } from "./queuefile.ts";
+import { queueWorkers, readQueue, readRecord, readTeam } from "./queuefile.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
 
 export interface QueueViewDeps {
@@ -22,6 +21,7 @@ export interface QueueViewDeps {
   };
   isContainer: (session: string) => boolean;
   inputAt?: (name: string, paneId: string) => number | undefined; // owner input fact for asks
+  waitingOf?: (name: string, worker: string) => QueueWaiting | undefined; // [lc94-b29a] delivery service's waiting map
   startedAt?: number; // S2: server start time for the workedAt ask fallback; defaults to Date.now() at creation
   uid?: number; // test seam for readTeam
   now?: () => number; // clock seam; defaults to Date.now
@@ -112,10 +112,11 @@ export function createQueueView(d: QueueViewDeps): (session: string) => QueueAns
       };
       const rolesToFact: string[] = [];
       const addRole = (w: string): void => {
-        if (typeof w !== "string" || !ROLE_RE.test(w) || rolesToFact.includes(w) || rolesToFact.length >= 16) return;
+        if (typeof w !== "string" || !ROLE_RE.test(w) || rolesToFact.includes(w) || rolesToFact.length >= ROLES_MAX) return;
         rolesToFact.push(w);
       };
-      for (const w of QUEUE_WORKERS) addRole(w);
+      const names = queueWorkers(teamDir !== undefined ? readRecord(d.dir, session, teamDir, d.uid) : null);
+      for (const w of names) addRole(w);
       for (const w of q.waits.keys()) addRole(w);
       for (const a of q.assigns) addRole(a.worker);
       if (team !== undefined && team.ok) for (const r of Object.keys(team.roles)) addRole(r);
@@ -147,9 +148,10 @@ export function createQueueView(d: QueueViewDeps): (session: string) => QueueAns
           ...(f.model !== undefined ? { model: f.model } : {}),
         });
       }
+      const waitFn = d.waitingOf;
       return {
         state: "ok", holdAll: q.holdAll, skipped: Math.min(q.skipped, SKIPPED_MAX),
-        workers: buildWorkers(q, facts),
+        workers: buildWorkers(q, facts, names, waitFn === undefined ? undefined : (w) => waitFn(session, w)),
         ...(waits.length > 0 ? { waits } : {}),
         ...(assignments.length > 0 ? { assignments } : {}),
         ...(roles.length > 0 ? { roles } : {}),

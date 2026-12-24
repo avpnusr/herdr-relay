@@ -50,7 +50,7 @@ const mk = (sessions: string[] = ["s1"], extra: string[] = []) => {
     instance: "I1",
     leadOver: {} as Partial<PaneNode>,
     workerOver: {} as Record<string, Partial<PaneNode>>,
-    screenText: "● ready\n\n> \n" as unknown,
+    screenText: "──────────\n\n──────────" as unknown,
     screenThrows: false,
     screenCalls: [] as { name: string; pane: string; instance: string }[],
     onScreen: undefined as (() => void) | undefined,
@@ -114,7 +114,9 @@ const stuck = (fx: Fx, session = "s1", worker = "backend", task = "a"): string =
 const notices = (fx: Fx) => fx.prompts.filter((p) => p.text.startsWith("[queue]"));
 const NOTICE_A = "[queue] backend: no done for a, idle 11 min. Run herdr-queue list.";
 
-const screenOf = (footer: string): string => `${"conversation line\n".repeat(20)}\n  ${footer}\n\n`;
+const screenOf = (footer: string): string => `${"conversation line\n".repeat(20)}──────────\n\n──────────\n  ${footer}\n\n`;
+// [lc94-b29a] a real selector replaces the editor content (draft), with its hint line below
+const selectorOf = (footer: string): string => `${"conversation line\n".repeat(20)}──────────\n  model: one\n──────────\n  ${footer}\n\n`;
 const gateStays = (fx: Fx, id: string): void => {
   assert.equal(fx.prompts.length, 0);
   assert.equal(fx.ns.lastAttempt("s1"), undefined); // NOT an attempt
@@ -136,7 +138,7 @@ for (const footer of footers) {
   test(`dialog footer ${JSON.stringify(footer)}: no prompt, no attempt, nothing listed, no audit; a later normal screen sends`, async () => {
     const fx = mk();
     const id = stuck(fx);
-    fx.screenText = screenOf(footer);
+    fx.screenText = selectorOf(footer);
     const q = createWorkerQueue(depsOf(fx));
     await q.tick();
     assert.equal(fx.screenCalls.length, 1);
@@ -282,7 +284,7 @@ test("screen is read ONCE per tick, only for the lead pane, with the lead pane's
   ]);
 });
 
-test("screen is not read while an earlier gate is closed (each gate alone), and not on a delivery tick", async () => {
+test("screen is not read while an earlier gate is closed (each gate alone); a delivery tick reads only the worker screen; the lead screen on the next tick", async () => {
   const fx = mk();
   stuck(fx);
   fx.leadOver = { status: "working" };
@@ -294,18 +296,27 @@ test("screen is not read while an earlier gate is closed (each gate alone), and 
   fx.inputs.clear();
   add(fx, "s1", "b", "frontend"); // a delivery happens this tick
   await q.tick();
-  assert.equal(fx.screenCalls.length, 0);
+  assert.deepEqual(fx.screenCalls, [{ name: "s1", pane: "w1:p6", instance: "I1" }], "only the worker's screen for the delivery gate");
   await q.tick(); // no delivery this tick (frontend has an unacked sent entry): the notice may go now
-  assert.equal(fx.screenCalls.length, 1);
+  assert.equal(fx.screenCalls.length, 2);
+  assert.deepEqual(fx.screenCalls[1], { name: "s1", pane: "w1:p1", instance: "I1" });
 });
 
 test("a read screen with a dialog and a full tick afterwards: the gap was never started", async () => {
   const fx = mk();
   stuck(fx);
-  fx.screenText = screenOf("Esc to cancel");
+  fx.screenText = selectorOf("Esc to cancel");
   const q = createWorkerQueue(depsOf(fx));
   await q.tick();
   await q.tick(); // retried at once: not rate-limited by the gap, it was no attempt
   assert.equal(fx.screenCalls.length, 2);
   assert.equal(fx.prompts.length, 0);
+});
+
+test("an empty editor wins over a dialog hint in the footer: the notice is sent", async () => {
+  const fx = mk();
+  stuck(fx);
+  fx.screenText = screenOf("Esc to cancel");
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 1);
 });

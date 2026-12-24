@@ -10,6 +10,7 @@ import { queueAnswer } from "./queueview.ts";
 import { connection, sessions, trees, usage } from "./store.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
+import { members, roleIn } from "./members.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 import { goToAgent } from "./room/openagent.ts";
 import { roomHref, terminalsHref } from "./route.ts";
@@ -46,9 +47,10 @@ function DiagLink({ href, go, children }: { href: string; go?: () => void; child
 }
 
 interface RouteLink { id: string; text: string; href: string; label: string; pane?: { session: string; pane: string } }
-const paneRole = (p: { agentName?: string }): string => roleLabel(p.agentName !== undefined && p.agentName !== "" ? p.agentName : "lead");
+const paneRole = (session: string, p: { agentName?: string }): string => roleLabel(roleIn(session, p.agentName !== undefined && p.agentName !== "" ? p.agentName : "lead"));
 
 export function DiagnosticsTab() {
+  useSignal(members);
   const snap = useSignal(diagSnapshot);
   const state = useSignal(diagState);
   const conn = useSignal(connection);
@@ -80,7 +82,7 @@ export function DiagnosticsTab() {
     if (tree === undefined) continue;
     for (const p of Object.values(tree.panes)) {
       if (p.status !== "blocked") continue;
-      routes.push({ id: `blocked-${s.name}-${p.paneId}`, text: `${sanitizeLabel(s.name)}: ${paneRole(p)} needs attention`, href: roomHref(s.name), label: "Open agent", pane: { session: s.name, pane: p.paneId } });
+      routes.push({ id: `blocked-${s.name}-${p.paneId}`, text: `${sanitizeLabel(s.name)}: ${paneRole(s.name, p)} needs attention`, href: roomHref(s.name), label: "Open agent", pane: { session: s.name, pane: p.paneId } });
     }
   }
 

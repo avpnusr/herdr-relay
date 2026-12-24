@@ -14,7 +14,7 @@ From top to bottom the room has:
 2. The **request card** (the banner), only when something needs you. It is the one place on the page that asks you for something.
 3. The **Team summary**: the lead's face, one headline about the team, up to three more lines, the lead's last message and up to two actions.
 4. **Your team**: filter chips and the **Working now** cards (only the agents that work) with the **Live collaboration** panel beside them.
-5. The **Team roster**: every agent that is not working (it needs you, waits, is finished or idle), as tiles in the view you chose (**Grid**, **Compact** or **List**).
+5. The **Team roster**: every agent that is not working (it needs you, waits, is finished or available), as tiles in the view you chose (**Grid**, **Compact** or **List**).
 
 The sidebar of a session has these entries: **Team room**, **Conversations**, **Worker queue**, **Ideas**, **Activity**, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, **Terminals**, the connection state and the **Account** menu (with your avatar; **Edit profile**, **Log out**, **Log out all browsers**). A **My team** list in the sidebar holds one row per agent; a row opens that agent's drawer in the room.
 
@@ -58,12 +58,12 @@ The sidebar of a session has these entries: **Team room**, **Conversations**, **
 
 1. Every card has a **Message** button (the chat icon). It opens the agent's drawer on its **Conversation** tab with the message field focused, on every screen. The **Message <lead>** action of the team summary does the same for the lead. In the drawer, **Quick replies** only puts a reply into the message field; nothing is sent until you tap **Send**. An answer option of an ask still sends on one tap.
 2. A message is not an answer to a request: it goes to the agent at any time. It does not take the control lease.
-3. An **idle** or **finished** agent takes it at once. A **working pi agent** takes it too: pi queues the message and reads it after its current step, and the field says so. A working agent of another kind and a **blocked** agent are refused, and the card shows no **Message** button for them.
+3. An **available** or **finished** agent takes it at once. A **working pi agent** takes it too: pi queues the message and reads it after its current step, and the field says so. A working agent of another kind and a **blocked** agent are refused, and the card shows no **Message** button for them.
 
 **Find an agent: filters and groups**
 
-- The chips under **Your team** filter the cards: **All**, **Working**, **Needs me** (agents waiting for your approval or your answer), **Waiting** (only while somebody waits), **Finished** and **Idle**, each with its count.
-- **Working now** holds only the agents that work, in big cards; when nobody works it is not there. The **Team roster** holds everyone else (need you, waiting, finished, idle, in that order), with a count such as **3 of 6, 3 active above**. A lead that only asks you a question is finished or idle for herdr, but it counts under **Needs me**: its tile reads **Needs you** while the banner shows the question.
+- The chips under **Your team** filter the cards: **All**, **Working**, **Needs me** (agents waiting for your approval or your answer), **Waiting** (only while somebody waits), **Finished** and **Available**, each with its count.
+- **Working now** holds only the agents that work, in big cards; when nobody works it is not there. The **Team roster** holds everyone else (need you, waiting, finished, available, in that order), with a count such as **3 of 6, 3 active above**. A lead that only asks you a question is finished or idle for herdr, but it counts under **Needs me**: its tile reads **Needs you** while the banner shows the question.
 - The roster has the views **Grid**, **Compact** and **List**, and **Show models**, which adds the model name to the cards and tiles (off at first). The browser remembers both. **Grid** lays the tiles out in even rows that fill the width; **Compact** is the same small cards in a tight grid; **List** is one row per agent, stacked.
 - Beside them sits **Model overview**. It opens a table with one row per agent: **Agent**, **Configured** (the model the team was started with), **Last confirmed** (the model of the agent's last reply, with the provider) and **Status** (**Confirmed**, **Different from configured**, **Fallback since <time>** or **Not confirmed yet**). **Full ids** switches between the short names and the full model ids. The page shows, it never changes a model; the quota of a confirmed provider is written under the table. On a phone the table becomes one block per agent.
 - While you use the grid (the pointer or the focus is in it, or the agent drawer is open) the order does not jump. Changes wait and the button **N updates · Apply now** applies them; otherwise they apply by themselves after a short while.
@@ -72,7 +72,7 @@ The sidebar of a session has these entries: **Team room**, **Conversations**, **
 
 - A card under **Working now** shows the face, the **name** and role, a **status** chip, a **task box**, when known what the agent did last and the **Message** button. The logo in the corner is the **provider** of the model the agent really used; tap it for the provider and the model id. It shows a **?** until a reply has confirmed it. When the confirmed model differs from the configured one and is not a fallback, a small **≠** sits under the logo; the logo's popover and accessible label say **Not the configured model.** and the popover names **Configured: <id>**. A fallback shows **⇄** only. While a model change (**Change the model of a running agent**, below) waits, **…** shows instead of both. No model name is added and the card's size does not change.
 - A tile of the **Team roster** shows the face, name, role, status and when the agent was last active (**Active 31 min ago**, or for a quota pause **Resets in 12 min** or **Paused until 14:05**), with the provider logo and **Message** in the top corners. It has no task text: what an agent waits for, its last result and its queued work are in its drawer.
-- The status chip reads **Working**, **Finished**, **Waiting**, **Needs you** (your approval or your answer), **Paused**, **Idle** or **Unknown**. A working card also says how long (**Working for 12 min**).
+- The status chip reads **Working**, **Finished** (for 10 minutes), **Waiting**, **Waiting for input** (your approval or your answer), **Blocked** (a quota pause), **Available**, **Assigned, not started** or **Unknown**. A working card also says how long (**Working for 12 min**).
 - The task box of a working card says only what is recorded: **Current task** or **Current review** (with "Assigned by <lead>" and when). Without a recorded assignment it says just **Working** (the lead: **Leading the team**). **Reported done (not recorded)** means the agent said DONE but did not record the result.
 - A **progress bar** (**3 of 7**) appears on a task box only when the agent reported counts with `herdr-queue progress`. Nothing is estimated.
 - A **paused** agent runs on a provider whose quota guard waits for a reset.
@@ -192,7 +192,7 @@ The **Focus** button in the room header (on a wide screen; on a phone there is n
 **The rules that keep it honest**
 
 - **Names and faces.** The name and the face come from the agent's **role name** in the team (for example `lead`, `backend`, `reviewer`): each of the 11 roles has a fixed name and face, so every device shows the same. A `gate` role (a standing test-gate worker) is **Vera**, with the same face as the spare Lime. An agent whose name is not in that list gets a plain name and one of four spare faces, always the same one for the same name. The faces are fixed art and not generated from your data.
-- **Status only from herdr.** A card says what herdr reports: Working, Idle, Finished, or Needs you (approval or answer). A progress bar shows only counts the agent reported itself (`herdr-queue progress`); there is no estimate of a finish time. There is no "Error" status, because herdr reports none. **Waiting** and **Paused** come from what agents declared and from the quota guard.
+- **Status only from herdr.** A card says what herdr reports: Working, Available, Finished, or Waiting for input (approval or answer). A progress bar shows only counts the agent reported itself (`herdr-queue progress`); there is no estimate of a finish time. There is no "Error" status, because herdr reports none. **Waiting** and **Paused** come from what agents declared and from the quota guard.
 - **Who takes the top card.** A **blocked** agent of any role always shows its approval request and only the terminal link. Of the other agents only the **lead** can: when it finished within the last 10 minutes, when its last message ends with a question (it holds until the lead works again), or when it asked on purpose with `herdr-queue ask`. A finished worker never becomes a request card. In a session that is not a team the older rule holds: any blocked or recently finished agent can.
 - **Current assignment.** It comes from the records of the [worker queue](Worker-queue.md#assignments) (`assign`, or `add` with a title). Without a record the card shows no task title: nothing is invented. When the agent's pane was restarted after the brief was sent, the task is not shown.
 - **Handoffs.** A handoff with a task name is exact only when it comes from a queue record. A message from one agent to another is shown as "sent a message", without a task and without its text. The messages come from the same files as the [Activity page](Work-timeline.md).
@@ -202,6 +202,7 @@ The **Focus** button in the room header (on a wide screen; on a phone there is n
 
 ## See also
 
+- [Managing your team](Managing-your-team.md)
 - [Replying to agents](Replying-to-agents.md#in-the-team-room)
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
 - [Worker queue](Worker-queue.md)

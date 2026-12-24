@@ -1,0 +1,40 @@
+
+ Warning: fd not found. Offline mode enabled, skipping download.
+ Warning: ripgrep not found. Offline mode enabled, skipping download.
+   ╭───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+   │ Subagent fleet inspector · live controls                                                 ● delegate · running │
+ wa├─────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┤
+   │› ● delegate [fresh] · SLOW lo... running│Herdr inspector error (HERDR_UNAVAILABLE): Herdr is not installed ...│
+   │                                         │                                                                     │
+ ok│                                         │Run: ca3566c2-a369-4b93-8b45-c18475c495d6                            │
+   │                                         │State: running                                                       │
+   │                                         │Mode: single [fresh]                                                 │
+ SU│                                         │Step: 0 (delegate: SLOW look at the shop) [fresh] | running | active │
+   │                                         │14s ago | fake/m1                                                    │
+   │                                         │Artifacts:                                                           │
+   │                                         │  Output:                                                            │
+ su│                                         │/tmp/pi-subagents-uid-1000/async-subagent-runs/ca3566c2-a369-4b93-8b4│
+ [f│                                         │5-c18475c495d6/output-0.log                                          │
+   │                                         │  Session:                                                           │
+   │                                         │/tmp/l94.AzABsY/agent/sessions/--tmp-l94.AzABsY-proj--/2026-12-23T19-│
+   │                                         │25-52-687Z_01a2a45d-fcae-73e6-ab24-f74aa93b8d8d/ca3566c2-a369-4b93-8b│
+ ok│                                         │45-c18475c495d6/run-0/session.jsonl                                  │
+   │                                         │  Events:                                                            │
+   │                                         │/tmp/pi-subagents-uid-1000/async-subagent-runs/ca3566c2-a369-4b93-8b4│
+   │                                         │5-c18475c495d6/events.jsonl                                          │
+   │                                         │Transcript tail from                                                 │
+   │                                         │/tmp/pi-subagents-uid-1000/async-subagent-runs/ca3566c2-a369-4b93-8b4│
+   │                                         │5-c18475c495d6/output-0.log:                                         │
+   │                                         │  Task: SLOW look at the shop                                        │
+   │                                         │                                                                     │
+ as│                                         │                                                                     │
+   │                                         │                                                                     │
+   │                                         │                                                                     │
+   │                                         │                                                                     │
+   │                                         │                                                                     │
+   ├─────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────┤
+───│ ↑/k/↓/j agent · p Prompt Audit · Enter/H Inspect · s steer · D stop · x/X/ctrl+o tools · r/R refresh · Esc/...│───
+   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/l94.AzABsY/proj • shop.backend
+↑300 ↓3 0.1%/128k (auto)                                                                                       m1 • low

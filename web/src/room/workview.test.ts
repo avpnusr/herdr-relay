@@ -12,7 +12,7 @@ const MIN = 60_000;
 const card = (role: string, label: string, status: string, state: string = status): Card => ({ paneId: `p-${role}`, session: "s", persona: { file: "milo", name: label }, role, label, status, state, cs: { variant: "idle", line: "available", bucket: "idle" } } as unknown as Card);
 const a = (o: Partial<AssignmentView> & { task: string; worker: string }): AssignmentView => ({ from: "lead", by: "lead", kind: "task", title: `T ${o.task}`, dependsOn: [], at: NOW - 10 * MIN, state: "open", recordedFor: false, ...o });
 const answer = (o: Partial<QueueAnswer> = {}): QueueAnswer => ({ state: "ok", holdAll: false, skipped: 0, workers: [], ...o });
-const cards = [card("lead", "Milo", "idle"), card("backend", "Kit", "working"), card("frontend", "Ada", "idle"), card("tests", "Pip", "blocked"), card("reviewer", "Remy", "working"), card("architect", "Vera", "working")];
+const cards = [card("lead", "Milo", "idle"), card("backend", "Kit", "working"), { ...card("frontend", "Ada", "idle"), cs: { variant: "idle", line: "next", bucket: "idle", assigned: true } } as Card, card("tests", "Pip", "blocked"), card("reviewer", "Remy", "working"), card("architect", "Vera", "working")];
 const groups = (q: QueueAnswer | undefined, c: Card[] = cards) => Object.fromEntries(workGroups(q, c, NOW).map((g) => [g.key, g]));
 const ids = (g: { rows: { id: string }[] } | undefined) => (g?.rows ?? []).map((r) => r.id);
 
@@ -49,7 +49,7 @@ test("assigned but not working: never called running; a restart or a gone agent 
   }));
   assert.equal(g.running, undefined);
   assert.deepEqual(g.idle!.rows.map((r) => [r.id, r.note, r.pane]), [
-    ["work-row-frontend-idle", "Idle", "p-frontend"],
+    ["work-row-frontend-idle", "Assigned, not started", "p-frontend"],
     ["work-row-reviewer-old", "Remy was restarted after this was assigned", "p-reviewer"],
     ["work-row-debugger-gone", "Agent not running", undefined],
   ]);

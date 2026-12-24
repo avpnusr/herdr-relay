@@ -58,14 +58,12 @@ export function noticeKinds(f: NoticeFacts): NoticeItem[] {
 }
 
 const BAD = "bad noticeText input";
-const workerIdx = (w: unknown): number => QUEUE_WORKERS.findIndex((n) => n === w);
-
 // validates and joins; the length and first-char rules are in noticeText so fitNotice can tell them apart
-function compose(items: TextItem[]): string {
+function compose(items: TextItem[], names: readonly string[]): string {
   if (!Array.isArray(items) || items.length === 0) throw new Error(BAD);
   const parts: { i: number; s: string }[] = [];
   for (const it of items) {
-    const i = workerIdx(it.worker);
+    const i = names.indexOf(it.worker);
     if (i < 0) throw new Error(BAD);
     if (it.task !== undefined && !(typeof it.task === "string" && TASK_RE.test(it.task))) throw new Error(BAD);
     if (it.minutes !== undefined && !(Number.isSafeInteger(it.minutes) && it.minutes >= 0)) throw new Error(BAD);
@@ -98,16 +96,16 @@ function checked(text: string): string {
   return text;
 }
 
-export function noticeText(items: TextItem[]): string {
-  return checked(compose(items));
+export function noticeText(items: TextItem[], names: readonly string[] = QUEUE_WORKERS): string {
+  return checked(compose(items, names));
 }
 
-export function fitNotice(items: NoticeItem[]): { text: string; used: NoticeItem[] } {
-  const full = compose(items); // any validation throw propagates
+export function fitNotice(items: NoticeItem[], names: readonly string[] = QUEUE_WORKERS): { text: string; used: NoticeItem[] } {
+  const full = compose(items, names); // any validation throw propagates
   if (full.length <= NOTICE_LINE_MAX) return { text: checked(full), used: items };
-  const first = QUEUE_WORKERS.find((w) => items.some((it) => it.worker === w));
+  const first = names.find((w) => items.some((it) => it.worker === w));
   const used = items.filter((it) => it.worker === first);
-  return { text: noticeText(used), used };
+  return { text: noticeText(used, names), used };
 }
 
 const HINT_RE = /\b(?:escape|esc)(?:\/ctrl\+c)?\s+(?:to\s+)?(?:cancel|close|go back)\b/i;

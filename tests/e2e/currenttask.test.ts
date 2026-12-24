@@ -141,7 +141,7 @@ test("currenttask (c): an idle agent has no task: the card is free and the drawe
   await el.waitFor({ state: "visible", timeout: 30_000 });
   // [lc76] an idle agent is a roster tile: one status word, no task box at all
   assert.equal(await el.getByTestId("card-task").count(), 0, "an idle agent's tile has no task text");
-  assert.equal((await el.getByTestId("tile-status").innerText()).trim(), "Idle", "the tile says that the agent is idle");
+  assert.equal((await el.getByTestId("tile-status").innerText()).trim(), "Available", "the tile says that the agent is free");
   // the drawer shows the message (so the feed is here), but there is no current task
   const drawer = await openDrawer(page, worker.pane);
   await drawer.getByTestId("drawer-from-lead").waitFor({ state: "visible", timeout: 30_000 });

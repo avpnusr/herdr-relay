@@ -32,7 +32,10 @@ export function restCards(cards: readonly Card[]): Card[] {
   return REST_GROUPS.flatMap((k) => g[k]);
 }
 
-/** Counts per filter key; all = cards.length = sum of the five buckets (unknown bucket counts as idle). */
+// The filter "Available" holds only agents whose word is that [lc94]: unknown and assigned-not-started ones are under All.
+const available = (c: Card): boolean => c.cs.variant !== "unknown" && c.cs.assigned !== true;
+
+/** Counts per filter key; all = cards.length (the idle count leaves out unknown and assigned agents). */
 export function countsOf(cards: readonly Card[]): Record<FilterKey, number> {
   const list = listOf(cards);
   const g = groupsOf(list);
@@ -42,7 +45,7 @@ export function countsOf(cards: readonly Card[]): Record<FilterKey, number> {
     needs: g.needs.length,
     waiting: g.waiting.length,
     finished: g.finished.length,
-    idle: g.idle.length,
+    idle: g.idle.filter(available).length,
   };
 }
 
@@ -51,7 +54,7 @@ export function filterCards(cards: readonly Card[], key: FilterKey): Card[] {
   const list = listOf(cards);
   if (key === "all") return [...list];
   const g = groupsOf(list);
-  return key in g ? [...g[key]] : [];
+  return key === "idle" ? g.idle.filter(available) : key in g ? [...g[key]] : [];
 }
 
 /** Filter chips in fixed order: waiting inserted after needs only when there are waiting cards. */

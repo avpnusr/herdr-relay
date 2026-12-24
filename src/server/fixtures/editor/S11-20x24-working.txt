@@ -1,0 +1,24 @@
+ mode enabled,
+ skipping download.
+
+
+ warmup
+
+
+ ok
+
+
+ SLOW size
+
+
+ ok
+
+
+ SLOW size
+
+
+── ⠼ Working ───────
+
+────────────────────
+/tmp/l94.2icOU7/p...
+↑200 ↓2 0.1%/128k...

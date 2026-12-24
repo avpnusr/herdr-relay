@@ -56,14 +56,14 @@ test("rowView: a message row says 'Message', a result 'Result delivered · recor
   assert.equal(rowView(hf("reported"), [lead, back], NOW, false).label, "Reported done (not recorded)");
 });
 
-test("rowView: an overdue row says exactly 'Waiting for <age>' and has no extra age; an overdue assigned row adds '<Name> is idle'", () => {
+test("rowView: an overdue row says exactly 'Waiting for <age>' and has no extra age; an overdue assigned row adds '<Name> has not started'", () => {
   const w = rowView(hf("waiting", { from: "lead", to: "backend", at: NOW - 25 * MIN }), [lead, back], NOW, true);
   assert.equal(w.label, "Waiting for 25 min");
   assert.equal(w.when, "");
   assert.equal(w.sub, undefined);
   const a = rowView(hf("assigned", { at: NOW - 40 * MIN }), [lead, back], NOW, true);
   assert.equal(a.label, "Waiting for 40 min");
-  assert.equal(a.sub, "Kit is idle");
+  assert.equal(a.sub, "Kit has not started");
   assert.equal(rowView(hf("assigned", { at: NOW - 40 * MIN }), [lead, back], NOW, false).sub, undefined);
 });
 

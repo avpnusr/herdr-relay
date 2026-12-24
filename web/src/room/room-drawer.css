@@ -126,6 +126,16 @@
 .r-ms-when label { display: inline-flex; align-items: center; gap: 8px; min-height: 2.75rem; }
 .r-ms-warn { margin: 0; padding: 8px 12px; border: 2px solid var(--warn); border-radius: var(--radius-ctl); overflow-wrap: anywhere; }
 .r-ms-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* [lc94-p10b] the running model against the configured one (ModelMismatch.tsx) */
+.r-mm { flex: none; margin: 0; padding: 0 22px; border-bottom: 1px solid var(--line); font-size: 0.875rem; overflow-wrap: anywhere; }
+.r-mm summary { min-height: 2.75rem; padding: 10px 0; cursor: pointer; }
+.r-mm dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0 0 8px; }
+.r-mm dt { color: var(--muted); }
+.r-mm dd { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; }
+.r-mm-acts { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; }
+.r-mm p { margin: 0 0 8px; }
+.r-leaving { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 4px 16px; border-bottom: 1px solid var(--line); font-size: 0.875rem; overflow-wrap: anywhere; }
+@media (max-height: 700px) { .r-drawer:has(.r-mm[open]) .r-dfoot { display: none; } } /* a short window: the answer to the mismatch comes first */
 .r-ms-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 22px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); overflow-wrap: anywhere; }
 .r-ms-line > span { flex: 1 1 12rem; min-width: 0; unicode-bidi: isolate; }
 .r-ms-line:empty { position: absolute; margin: 0; padding: 0; border: 0; } /* stays in the accessibility tree */

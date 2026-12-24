@@ -34,7 +34,7 @@ test("Roster builds each card's lines from cardLines (the guard), never from raw
 test("RosterCard: no message lines any more; the card is a button with its label; text nodes only", () => {
   assert.doesNotMatch(card, /card-from-lead|card-to-lead|r-msgs|r-msg-line|No assignment known|CardMsgLabel/); // the card's line is the truth table's (cardview.ts)
   assert.doesNotMatch(card, /\sstyle=|innerHTML|dangerouslySetInnerHTML/);
-  assert.match(card, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.role\)\}, \$\{status\}\. Open details\.`\}/, "the card's label: name, role label, status");
+  assert.match(card, /aria-label=\{`\$\{card\.label\}, \$\{roleLabel\(card\.roleName \?\? card\.role\)\}, \$\{status\}\. Open details\.`\}/, "the card's label: name, role label, status");
   for (const id of ["room-card-", "room-card-message-"]) assert.ok(card.includes(id), id);
 });
 test("OverviewTab: the Latest messages block only with a line, ids, text nodes, Show all toggles aria-expanded; the drawer keeps Last message", () => {

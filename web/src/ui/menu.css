@@ -5,6 +5,7 @@
 /* links and buttons are the same row: the global `button` centres its content, so the alignment is set here */
 .ui-menu .ui-menu-i { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; column-gap: var(--space-3); align-items: center; justify-content: flex-start; flex: none; width: 100%; min-height: 2.5rem; margin: 0; padding: var(--space-1) var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; text-align: start; text-decoration: none; cursor: pointer; }
 .ui-menu .ui-menu-i:hover, .ui-menu .ui-menu-i:focus-visible { background: var(--hover); }
+.ui-menu .ui-menu-danger { color: var(--danger); }
 .ui-menu .ui-menu-i:focus-visible { outline-offset: -3px; } /* the panel scrolls: the ring stays inside the row */
 .ui-menu-ic { display: inline-flex; justify-content: center; }
 .ui-menu-i .r-ico { width: 1.125rem; height: 1.125rem; }

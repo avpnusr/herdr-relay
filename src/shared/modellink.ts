@@ -12,6 +12,7 @@ export type LinkThinking = (typeof LINK_THINKING)[number];
 export type LinkWhen = "now" | "settled";
 export interface LinkRef { readonly provider: string; readonly model: string }
 export interface LinkPending { readonly id: string; readonly to: LinkRef; readonly when: "settled" }
+export interface LinkMember { readonly key: string; readonly promptRev: number; readonly rosterRev: number; readonly applied: boolean }
 
 export type LinkRequest =
   | { t: "get" }
@@ -19,13 +20,14 @@ export type LinkRequest =
   | { t: "cancel"; id: string; link: string };
 
 export type LinkMessage<L = unknown> =
-  | { t: "state"; link: string; session: string | null; current: LinkRef | null; thinking: LinkThinking; busy: boolean; tokens: number | null; pending?: LinkPending; list: L; dropped?: number }
+  | { t: "state"; link: string; session: string | null; current: LinkRef | null; thinking: LinkThinking; busy: boolean; tokens: number | null; pending?: LinkPending; member?: LinkMember; list: L; dropped?: number }
   | { t: "pending"; id: string }
   | { t: "applied"; id: string; current: LinkRef; thinking: LinkThinking }
   | { t: "failed"; id: string; code: LinkFailCode; current: LinkRef | null };
 
 type Rec = Record<string, unknown>;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MEMBER_KEY_RE = /^[a-z][a-z0-9]{0,19}$/;
 const LINK_RE = /^[0-9a-f]{32}$/;
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}⠀]/u;
 
@@ -75,7 +77,7 @@ export function parseLinkMessage<L>(line: string, parseList: (raw: { providers: 
     const current = v.current === null ? null : ref(v.current);
     return current === undefined ? undefined : { t: "failed", id: v.id, code: v.code as LinkFailCode, current };
   }
-  if (v.t !== "state" || !rec(v, ["t", "link", "session", "current", "thinking", "busy", "tokens", "providers", "models"], ["pending", "dropped"])) return undefined;
+  if (v.t !== "state" || !rec(v, ["t", "link", "session", "current", "thinking", "busy", "tokens", "providers", "models"], ["pending", "member", "dropped"])) return undefined;
   const { session, busy, tokens, dropped } = v;
   const current = v.current === null ? null : ref(v.current);
   if (!link(v.link) || current === undefined || !thinking(v.thinking) || typeof busy !== "boolean") return undefined;
@@ -89,7 +91,13 @@ export function parseLinkMessage<L>(line: string, parseList: (raw: { providers: 
     if (!p || !to || !id(p.id) || p.when !== "settled") return undefined;
     pending = { id: p.id, to, when: "settled" };
   }
+  let member: LinkMember | undefined;
+  if (v.member !== undefined) {
+    const m = rec(v.member, ["key", "promptRev", "rosterRev", "applied"]);
+    if (!m || typeof m.key !== "string" || !MEMBER_KEY_RE.test(m.key) || !count(m.promptRev) || !count(m.rosterRev) || typeof m.applied !== "boolean") return undefined;
+    member = { key: m.key, promptRev: m.promptRev, rosterRev: m.rosterRev, applied: m.applied };
+  }
   const list = parseList({ providers: v.providers, models: v.models });
   if (list === undefined) return undefined;
-  return { t: "state", link: v.link, session: session as string | null, current, thinking: v.thinking, busy, tokens: tokens as number | null, ...(pending ? { pending } : {}), list, ...(dropped !== undefined ? { dropped: dropped as number } : {}) };
+  return { t: "state", link: v.link, session: session as string | null, current, thinking: v.thinking, busy, tokens: tokens as number | null, ...(pending ? { pending } : {}), ...(member ? { member } : {}), list, ...(dropped !== undefined ? { dropped: dropped as number } : {}) };
 }

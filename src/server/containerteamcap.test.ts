@@ -71,8 +71,16 @@ const mkDeps = (o: {
         return { code: 1, stdout: "" };
       },
       exists: async (p: string) => { stats.push(p); return o.tree !== false; },
-      stat: async (p: string) => { stats.push(p); return { uid: process.getuid?.() ?? 0, mode: 0o644, isFile: true }; },
-      readdir: async (p: string) => { stats.push(p); return p.endsWith("/lib") ? ["herdr-team-lib.sh"] : [...(o.entries ?? TEAM_DIR_ENTRIES)]; },
+      stat: async (p: string) => {
+        stats.push(p);
+        return p.endsWith("/personas") ? { uid: process.getuid?.() ?? 0, mode: 0o040755, isFile: false } : { uid: process.getuid?.() ?? 0, mode: 0o644, isFile: true };
+      },
+      readdir: async (p: string) => {
+        stats.push(p);
+        if (p.endsWith("/lib")) return ["herdr-team-lib.sh"];
+        if (p.endsWith("/personas")) return ["frontend-developer.md"];
+        return [...(o.entries ?? TEAM_DIR_ENTRIES)];
+      },
       trust: async () => { stats.push("trust"); return o.trust !== false; },
       now: () => clock,
       audit: { log: (event: string, fields: Record<string, string | number>) => { audits.push({ event, fields }); } },
@@ -91,7 +99,7 @@ test("check(): the happy path and the exact podman execs; each why in order: pod
   assert.deepEqual(await ok.cap.check(), { ok: true });
   assert.deepEqual(ok.audits, [], "a healthy install logs nothing");
   assert.deepEqual(ok.calls, [["info", "--format", "json"], ["image", "inspect", "--format", '{{index .Labels "herdr-webui.image-rev"}}', "localhost/herdr-webui-agent"]], "the two podman execs");
-  assert.deepEqual(ok.stats, ["/bridge/node_modules/pi-intercom/package.json", "/bridge/node_modules/pi-ollama-cloud/package.json", "/bridge/node_modules/tsx/package.json", "trust", DIR, `${DIR}/DEPLOYED_FROM`, `${DIR}/herdr-team-small.sh`, `${DIR}/lib`], "the tree stats, the trust, the readdirs and the deploy stats - never cached");
+  assert.deepEqual(ok.stats, ["/bridge/node_modules/pi-intercom/package.json", "/bridge/node_modules/pi-ollama-cloud/package.json", "/bridge/node_modules/tsx/package.json", "trust", DIR, `${DIR}/DEPLOYED_FROM`, `${DIR}/herdr-team-small.sh`, `${DIR}/specialists.json`, `${DIR}/personas`, `${DIR}/personas`, `${DIR}/personas/frontend-developer.md`, `${DIR}/lib`], "the tree stats, the trust, the readdirs, the deploy stats and the personas walk - never cached");
   // why podman: the OCI runtime below the minimum (or a failed info exec)
   const badRunc = mk({ info: { code: 0, stdout: RUNC("1.2.7") } });
   assert.deepEqual(await badRunc.cap.check(), { ok: false, why: "podman" }, "runc 1.2.7");
@@ -116,13 +124,19 @@ test("check(): the happy path and the exact podman execs; each why in order: pod
   assert.deepEqual(untrusted.audits.at(-1), { event: "container_team_unavailable", fields: { what: "teamdir" } });
   // the shape: an extra entry, a missing entry, and a SYMLINKED entry (the readdir names
   // match, trust catches it -> root either way)
-  for (const entries of [["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "templates", "extra"], ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib"]]) {
+  for (const entries of [
+    ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "templates", "extra"],
+    ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib"],
+    ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "personas", "templates"],
+    ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "personas", "templates", "specialists.json", "extra"],
+  ]) {
     const bad = mk({ entries });
     assert.deepEqual(await bad.cap.check(), { ok: false, why: "root" }, `shape ${JSON.stringify(entries)}`);
   }
   const sym = mk({ entries: TEAM_DIR_ENTRIES, trust: false });
   assert.deepEqual(await sym.cap.check(), { ok: false, why: "root" }, "a symlinked entry: the names match, the trust check catches it");
-  assert.equal(TEAM_DIR_ENTRIES.length, 5);
+  assert.equal(TEAM_DIR_ENTRIES.length, 7);
+  assert.deepEqual([...TEAM_DIR_ENTRIES].sort(), ["DEPLOYED_FROM", "herdr-team-full.sh", "herdr-team-small.sh", "lib", "personas", "specialists.json", "templates"]);
 });
 
 test("caching: the info/label verdicts are cached 60 s (no second podman exec), the stats/readdir/trust NEVER; audit only on change", async () => {
@@ -133,7 +147,7 @@ test("caching: the info/label verdicts are cached 60 s (no second podman exec), 
   const stats = d.stats.length;
   assert.deepEqual(await cap.check(), { ok: true }, "still ok");
   assert.equal(d.calls.length, execs, "no new podman exec within 60 s");
-  assert.equal(d.stats.length, stats + 8, "the tree stats + trust + the readdirs + the deploy stats ran AGAIN (never cached)");
+  assert.equal(d.stats.length, stats + 12, "the tree stats + trust + the readdirs + the deploy stats + the personas walk ran AGAIN (never cached)");
   // after 60 s the podman execs re-run
   d.advance(61_000);
   assert.deepEqual(await cap.check(), { ok: true });
@@ -171,11 +185,15 @@ test("m3: the crun minimum is a NUMERIC triple compare (1.10.0 >= 1.9.0; a strin
   assert.equal(ociRuntimeOk(JSON.parse(info("crun", "crun version 1.10.0\n"))), false, "without a recorded MIN_CRUN every crun is refused");
 });
 
-test("m6: DEPLOYED_FROM and herdr-team-small.sh must be regular, ours-or-root, not group/world-writable; lib/ holds EXACTLY herdr-team-lib.sh", async () => {
+test("m6: DEPLOYED_FROM, herdr-team-small.sh and specialists.json are regular; personas/ files are regular .md; all ours-or-root, no write bits; lib/ holds EXACTLY herdr-team-lib.sh", async () => {
   const ours = process.getuid?.() ?? 0;
   const mk6 = (o: {
     deployed?: { uid: number; mode: number; isFile: boolean } | "missing";
     small?: { uid: number; mode: number; isFile: boolean } | "missing";
+    specialists?: { uid: number; mode: number; isFile: boolean } | "missing";
+    personas?: { uid: number; mode: number; isFile: boolean } | "missing";
+    personaEntries?: readonly string[];
+    personaFile?: { uid: number; mode: number; isFile: boolean } | "missing";
     libEntries?: readonly string[];
   } = {}) => {
     const d = mkDeps({});
@@ -188,10 +206,23 @@ test("m6: DEPLOYED_FROM and herdr-team-small.sh must be regular, ours-or-root, n
         if (o.small === "missing") throw new Error("ENOENT");
         return o.small ?? { uid: ours, mode: 0o644, isFile: true };
       }
+      if (p.endsWith("/specialists.json")) {
+        if (o.specialists === "missing") throw new Error("ENOENT");
+        return o.specialists ?? { uid: ours, mode: 0o644, isFile: true };
+      }
+      if (p.endsWith("/personas")) {
+        if (o.personas === "missing") throw new Error("ENOENT");
+        return o.personas ?? { uid: ours, mode: 0o040755, isFile: false };
+      }
+      if (p.includes("/personas/")) {
+        if (o.personaFile === "missing") throw new Error("ENOENT");
+        return o.personaFile ?? { uid: ours, mode: 0o644, isFile: true };
+      }
       throw new Error("ENOENT");
     };
     const readdir = async (p: string) => {
       if (p.endsWith("/lib")) return [...(o.libEntries ?? ["herdr-team-lib.sh"])];
+      if (p.endsWith("/personas")) return [...(o.personaEntries ?? ["frontend-developer.md"])];
       return [...TEAM_DIR_ENTRIES];
     };
     const deps = { ...d.deps, stat, readdir } as never;
@@ -199,7 +230,7 @@ test("m6: DEPLOYED_FROM and herdr-team-small.sh must be regular, ours-or-root, n
   };
   // healthy
   assert.deepEqual(await mk6().cap.check(), { ok: true }, "the healthy shape passes");
-  // every bad DEPLOYED_FROM / small.sh shape refuses root
+  // every bad DEPLOYED_FROM / small.sh / specialists.json shape refuses root
   for (const [note, over] of [
     ["DEPLOYED_FROM a dir", { deployed: { uid: ours, mode: 0o644, isFile: false } }],
     ["DEPLOYED_FROM foreign-uid", { deployed: { uid: 424242, mode: 0o644, isFile: true } }],
@@ -208,13 +239,32 @@ test("m6: DEPLOYED_FROM and herdr-team-small.sh must be regular, ours-or-root, n
     ["small.sh missing", { small: "missing" }], // readdir still lists it: the stat refuses
     ["small.sh foreign-uid", { small: { uid: 424242, mode: 0o644, isFile: true } }],
     ["small.sh a dir", { small: { uid: ours, mode: 0o755, isFile: false } }],
+    ["specialists.json missing", { specialists: "missing" }],
+    ["specialists.json foreign-uid", { specialists: { uid: 424242, mode: 0o644, isFile: true } }],
+    ["specialists.json a dir", { specialists: { uid: ours, mode: 0o755, isFile: false } }],
+    ["specialists.json group-writable", { specialists: { uid: ours, mode: 0o664, isFile: true } }],
+    ["specialists.json world-writable", { specialists: { uid: ours, mode: 0o646, isFile: true } }],
+    ["personas missing", { personas: "missing" }],
+    ["personas a file", { personas: { uid: ours, mode: 0o644, isFile: true } }],
+    ["personas foreign-uid", { personas: { uid: 424242, mode: 0o040755, isFile: false } }],
+    ["personas group-writable", { personas: { uid: ours, mode: 0o040775, isFile: false } }],
+    ["personas world-writable", { personas: { uid: ours, mode: 0o040757, isFile: false } }],
+    ["personas a symlink", { personas: { uid: ours, mode: 0o120777, isFile: false } }],
+    ["personas empty", { personaEntries: [] }],
+    ["persona bad name", { personaEntries: ["../evil.md"] }],
+    ["persona not .md", { personaEntries: ["frontend-developer.txt"] }],
+    ["persona missing", { personaFile: "missing" }],
+    ["persona foreign-uid", { personaFile: { uid: 424242, mode: 0o644, isFile: true } }],
+    ["persona a dir", { personaFile: { uid: ours, mode: 0o755, isFile: false } }],
+    ["persona group-writable", { personaFile: { uid: ours, mode: 0o664, isFile: true } }],
+    ["persona world-writable", { personaFile: { uid: ours, mode: 0o646, isFile: true } }],
   ] as Array<[string, Parameters<typeof mk6>[0]]>) {
     const bad = mk6(over ?? {});
     assert.deepEqual(await bad.cap.check(), { ok: false, why: "root" }, `${note}: refused`);
     assert.deepEqual(bad.audits.at(-1), { event: "container_team_unavailable", fields: { what: "teamdir" } }, `${note}: what teamdir`);
   }
-  // root-owned files are fine (a root-made deploy)
-  assert.deepEqual(await mk6({ deployed: { uid: 0, mode: 0o644, isFile: true } }).cap.check(), { ok: true }, "a root-owned DEPLOYED_FROM passes");
+  // root-owned entries are fine (a root-made deploy)
+  assert.deepEqual(await mk6({ deployed: { uid: 0, mode: 0o644, isFile: true }, specialists: { uid: 0, mode: 0o644, isFile: true }, personas: { uid: 0, mode: 0o040755, isFile: false }, personaFile: { uid: 0, mode: 0o644, isFile: true } }).cap.check(), { ok: true }, "root-owned deploy entries pass");
   // lib/ must hold EXACTLY herdr-team-lib.sh
   for (const entries of [[], ["herdr-team-lib.sh", "extra.sh"], ["other.sh"], ["herdr-team-lib.sh", "subdir"]] as Array<readonly string[]>) {
     const bad = mk6({ libEntries: entries });

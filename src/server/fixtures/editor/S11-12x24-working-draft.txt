@@ -1,0 +1,24 @@
+
+ ok
+
+
+ SLOW size
+
+
+ ok
+
+
+ SLOW size
+
+
+ ok
+
+
+ SLOW tiny
+
+
+── ⠼ ───────
+x
+────────────
+/tmp/l94....
+↑500 ↓5 0...

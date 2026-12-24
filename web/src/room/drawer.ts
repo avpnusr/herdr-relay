@@ -1,7 +1,8 @@
 // The pure view model of the agent drawer [lc62 B1]: only what herdr, the queue and the declared waits give. Nothing is guessed.
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import { ageText } from "../age.ts";
-import { fixedIndex, personaFor } from "./personas.ts";
+import { nameIn, personaIn } from "../members.ts";
+import { fixedIndex } from "./personas.ts";
 import { statusLabel, type Card } from "./roomview.ts";
 import type { CardTask } from "./taskview.ts";
 
@@ -16,9 +17,8 @@ export interface DrawerView {
 }
 
 /** The name of a known team role's person, otherwise the name exactly as declared (a spare's name would invent a person). */
-function whoIs(on: string): string {
-  const p = personaFor(on);
-  return fixedIndex(on) >= 0 ? p.name : on;
+function whoIs(session: string, on: string): string {
+  return nameIn(session, on) ?? (fixedIndex(on) >= 0 ? personaIn(undefined, on).name : on);
 }
 
 export function drawerSections(card: Card, queue: QueueAnswer | undefined, now: number, task?: CardTask): DrawerView {
@@ -35,7 +35,7 @@ export function drawerSections(card: Card, queue: QueueAnswer | undefined, now: 
     hasTitle: task !== undefined,
     queued: shown,
     queuedMore: total - shown.length,
-    ...(card.waiting !== undefined ? { waiting: `Waiting for ${whoIs(card.waiting.on)}: ${card.waiting.text}, declared ${ageText(Math.max(60_000, now - card.waiting.since))} ago` } : {}),
+    ...(card.waiting !== undefined ? { waiting: `Waiting for ${whoIs(card.session, card.waiting.on)}: ${card.waiting.text}, declared ${ageText(Math.max(60_000, now - card.waiting.since))} ago` } : {}),
     technical: { paneId: card.paneId, ...(card.model !== undefined ? { model: card.model } : {}) },
   };
 }
@@ -53,3 +53,7 @@ export function trapIndex(active: number, count: number, shift: boolean): number
   if (!shift && active === count - 1) return 0;
   return undefined;
 }
+
+/** [lc94-p16] design part 7: what the server knows about a member's role instructions, in its words. */
+const INSTRUCTIONS = { in_use: "in use", next_task: "apply with the next task", not_confirmed: "not confirmed" } as const;
+export const instructionsText = (v: keyof typeof INSTRUCTIONS | undefined): string | undefined => (v === undefined ? undefined : `Role instructions: ${INSTRUCTIONS[v]}`);

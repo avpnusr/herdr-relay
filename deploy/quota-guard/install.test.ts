@@ -98,18 +98,19 @@ const GUARD_FILES = ["index.ts", "src/shared/quotaguard.ts", "src/shared/usage.t
 const EXPORT_FILES = ["index.ts", "src/shared/quotaguard.ts", "src/shared/usage.ts", "deploy/lib/readbounded.ts", "deploy/pi-extension/usage-export.ts", "deploy/pi-extension/paths.ts", ".herdr-webui-installed"];
 const MODEL_FILES = ["index.ts", "src/shared/modellink.ts", "deploy/model-switch/model-switch.ts", "deploy/model-switch/paths.ts", ".herdr-webui-installed"];
 const BUDGET_FILES = ["index.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/budget-guard/budget-guard.ts", "deploy/budget-guard/paths.ts", ".herdr-webui-installed"];
+const TEAM_MEMBER_FILES = ["index.ts", "src/shared/members.ts", "src/shared/team.ts", "src/shared/teampresets.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/modellink.ts", "deploy/lib/readbounded.ts", "deploy/team-member/member.ts", "deploy/team-member/paths.ts", ".herdr-webui-installed"];
 
-test("install: both dirs, copies, modes, markers, baked default paths, no package.json, nothing else in extensions/", () => {
+test("install: five dirs, copies, modes, markers, baked default paths, no package.json, nothing else in extensions/", () => {
   const s = setup();
   try {
     const r = s.run();
     ok(r);
     const qg = join(s.ext, "quota-guard");
     const ue = join(s.ext, "usage-export");
-    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "model-switch", "quota-guard", "usage-export"], "extensions/ holds only our four dirs");
+    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "model-switch", "quota-guard", "team-member", "usage-export"], "extensions/ holds only our five dirs");
     assert.deepEqual(readdirSync(s.agent).filter((n) => STAGE_RE.test(n)), [], "no stage dir left");
     const bg = join(s.ext, "budget-guard");
-    for (const [dir, files] of [[qg, GUARD_FILES], [ue, EXPORT_FILES], [bg, BUDGET_FILES], [join(s.ext, "model-switch"), MODEL_FILES]] as const) {
+    for (const [dir, files] of [[qg, GUARD_FILES], [ue, EXPORT_FILES], [bg, BUDGET_FILES], [join(s.ext, "model-switch"), MODEL_FILES], [join(s.ext, "team-member"), TEAM_MEMBER_FILES]] as const) {
       for (const f of files) {
         assert.ok(existsSync(join(dir, f)), `${dir}/${f}`);
         assert.equal(lstatSync(join(dir, f)).isSymbolicLink(), false, `${f} is a copy`);
@@ -126,6 +127,10 @@ test("install: both dirs, copies, modes, markers, baked default paths, no packag
     for (const f of ["src/shared/modellink.ts", "deploy/model-switch/model-switch.ts"]) assert.equal(readFileSync(join(ms, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
     assert.ok(readFileSync(join(ms, "deploy/model-switch/paths.ts"), "utf8").includes(`PATHS = { links: "${join(s.home, ".cache", "herdr-webui", "agent-links")}" } as const;`));
     assert.match(readFileSync(join(ms, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/model-switch\/model-switch\.ts";/);
+    const tm = join(s.ext, "team-member");
+    for (const f of ["src/shared/members.ts", "src/shared/team.ts", "src/shared/teampresets.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/modellink.ts", "deploy/lib/readbounded.ts", "deploy/team-member/member.ts"]) assert.equal(readFileSync(join(tm, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
+    assert.ok(readFileSync(join(tm, "deploy/team-member/paths.ts"), "utf8").includes(`PATHS = { teams: "${join(s.home, ".local", "share", "herdr-webui", "teams")}" } as const;`));
+    assert.match(readFileSync(join(tm, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/team-member\/member\.ts";/);
     assert.match(readFileSync(join(bg, "deploy/budget-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ state: "${join(s.home, ".cache", "herdr-webui", "budget-state.json")}" \\} as const;`));
     assert.match(readFileSync(join(bg, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/budget-guard\/budget-guard\.ts";/);
     const claude = join(s.home, ".cache", "herdr-webui", "claude-usage.json");
@@ -153,6 +158,7 @@ test("install: the baked paths follow HERDR_WEBUI_CONFIG (claudeUsageFile, setti
     assert.ok(readFileSync(join(s.ext, "usage-export", "deploy/pi-extension/paths.ts"), "utf8").includes(`claude: "${claude}"`));
     assert.ok(readFileSync(join(s.ext, "budget-guard", "deploy/budget-guard/paths.ts"), "utf8").includes(`state: "${join(s.root, "cache", "budget-state.json")}"`), "the state file moves with the claude file's directory");
     assert.ok(readFileSync(join(s.ext, "model-switch", "deploy/model-switch/paths.ts"), "utf8").includes(`links: "${join(s.root, "cache", "agent-links")}"`), "the socket directory moves with it");
+    assert.ok(readFileSync(join(s.ext, "team-member", "deploy/team-member/paths.ts"), "utf8").includes(`teams: "${join(s.home, ".local", "share", "herdr-webui", "teams")}"`), "the teams dir does not follow the claude file");
     // a config without the key (or a missing config file) bakes the default
     const s2 = setup();
     put(join(s2.root, "c2.json"), "{}");
@@ -236,7 +242,7 @@ test("the import closure of both installed dirs is node:* or a relative file ins
   const s = setup();
   try {
     ok(s.run());
-    for (const name of ["quota-guard", "usage-export", "budget-guard", "model-switch"]) {
+    for (const name of ["quota-guard", "usage-export", "budget-guard", "model-switch", "team-member"]) {
       const root = join(s.ext, name);
       const seen = new Set<string>();
       const walk = (file: string): void => {
@@ -271,7 +277,7 @@ test("second run succeeds, replaces only our dirs and leaves the owner's other e
     put(join(s.ext, "quota-guard", "stale.ts"), "x");
     ok(s.run());
     assert.deepEqual(snapshot(s.ext), first);
-    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "mine.ts", "model-switch", "node_modules", "package.json", "quota-guard", "usage-export"]);
+    assert.deepEqual(readdirSync(s.ext).sort(), ["budget-guard", "mine.ts", "model-switch", "node_modules", "package.json", "quota-guard", "team-member", "usage-export"]);
     assert.deepEqual(readdirSync(s.agent).filter((n) => STAGE_RE.test(n)), []);
   } finally { s.cleanup(); }
 });
@@ -404,7 +410,7 @@ import(pathToFileURL(process.argv[1]).href).then((m) => {
   } finally { s.cleanup(); }
 });
 
-test("the installed model switch registers its handlers, and its failing load_check leaves the other three stages untouched", () => {
+test("the installed model switch registers its handlers, and its failing load_check leaves the other stages untouched", () => {
   const s = setup(true);
   try {
     ok(s.run());
@@ -423,6 +429,35 @@ import(pathToFileURL(process.argv[1]).href).then((m) => {
     const stub = stubDir(s.root, "node", `#!/bin/sh
 if [ "$1" = "--version" ]; then exec '${real}' --version; fi
 case "$4" in *stage*m/index.ts) exit 4 ;; esac
+exec '${real}' "$@"
+`);
+    const r = s.run({ path: `${stub}:${BASE_PATH}` });
+    assert.equal(r.status, 1);
+    assert.match(String(r.stderr), /does not load/);
+    assert.deepEqual(snapshot(s.home), before, "the previous installation was kept");
+  } finally { s.cleanup(); }
+});
+
+test("the installed team-member registers its handlers, and its failing load_check leaves the previous install untouched", () => {
+  const s = setup(true);
+  try {
+    ok(s.run());
+    const probe = spawnSync(process.execPath, ["--no-warnings", "-e", `
+const { pathToFileURL } = require("url");
+import(pathToFileURL(process.argv[1]).href).then((m) => {
+  const seen = [];
+  m.default({ on: (ev) => seen.push(ev) });
+  process.stdout.write(JSON.stringify(seen.sort()));
+}, () => process.exit(4));
+`, join(s.ext, "team-member", "index.ts")], { encoding: "utf8", env: { PATH: BASE_PATH } });
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.deepEqual(JSON.parse(probe.stdout), ["agent_start", "before_agent_start", "session_start", "tool_call"], "lc94-s2fix P1-2: tool_call gate is installed too");
+    assert.match(String(s.run().stdout), /installed the team member/);
+    const before = snapshot(s.home);
+    const real = process.execPath;
+    const stub = stubDir(s.root, "node", `#!/bin/sh
+if [ "$1" = "--version" ]; then exec '${real}' --version; fi
+case "$4" in *stage*t/index.ts) exit 4 ;; esac
 exec '${real}' "$@"
 `);
     const r = s.run({ path: `${stub}:${BASE_PATH}` });

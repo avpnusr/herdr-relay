@@ -35,7 +35,7 @@ test("ConversationView: text nodes with dir=auto only; no innerHTML, no style, a
   assert.match(view, /dir="auto"/);
   assert.match(view, /aria-expanded=\{/);
   assert.equal((view.match(/<img /g) ?? []).length, 2); // the open agent's own messages and confirmed team senders [fx12]
-  assert.match(view, /const face = personas\.get\(pane\);/);
+  assert.match(view, /const face = former \?\? personas\.get\(pane\);/); // a former member has no pane: its stored face is passed in [lc94-p24]
   assert.match(view, /persona !== undefined && <img class="r-conv-av" src=\{avatarUrl\(persona\)\}/);
   assert.match(view, /useReadingPosition\(/);
   assert.match(read("useReadingPosition.ts"), /new ResizeObserver\(/);

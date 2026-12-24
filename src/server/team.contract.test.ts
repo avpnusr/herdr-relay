@@ -15,5 +15,6 @@ for (const [script, min] of [["herdr-team-full.sh", 9], ["herdr-team-small.sh", 
     const roles = parseRolesJson(out);
     assert.ok(roles !== undefined, "the script's catalogue was rejected by the strict parser");
     assert.ok(roles.roles.length >= min);
+    assert.ok(roles.roles.every((r) => r.access === "read" || r.access === "write"), "every role carries access read/write");
   });
 }

@@ -44,3 +44,16 @@ test("answers: state, pending, applied, failed parse; the list goes through the 
   ]) assert.equal(msg(bad), undefined, JSON.stringify(bad));
   assert.equal(parseLinkMessage(`${JSON.stringify(state)}${" ".repeat(LINK_MESSAGE_MAX)}`, list), undefined, "over 512 KiB");
 });
+
+test("[lc94-p2] state carries an optional member report; unknown keys and bad values refuse", () => {
+  const mem = { key: "frontend", promptRev: 3, rosterRev: 7, applied: true };
+  assert.deepEqual(msg({ ...state, member: mem }), { t: "state", link, session: "/s/x.jsonl", current: a, thinking: "high", busy: true, tokens: 12, list: { providers: [], models: [] }, member: mem });
+  assert.deepEqual((msg({ ...state, member: { key: "lead", promptRev: 0, rosterRev: 0, applied: false } }) as any).member, { key: "lead", promptRev: 0, rosterRev: 0, applied: false });
+  for (const bad of [
+    null, "frontend", [], {},
+    { ...mem, extra: 1 }, { key: "frontend", promptRev: 3, rosterRev: 7 }, { ...mem, applied: 1 },
+    { ...mem, key: "" }, { ...mem, key: "Bad!" }, { ...mem, key: "x".repeat(21) }, { ...mem, key: "a b" },
+    { ...mem, promptRev: -1 }, { ...mem, promptRev: 1.5 }, { ...mem, promptRev: "3" }, { ...mem, promptRev: 1e13 },
+    { ...mem, rosterRev: -1 }, { ...mem, rosterRev: 1.5 }, { ...mem, rosterRev: null },
+  ]) assert.equal(msg({ ...state, member: bad }), undefined, JSON.stringify(bad));
+});

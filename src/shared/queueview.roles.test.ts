@@ -1,4 +1,4 @@
-// lc67 D2: QueueAnswer.roles parser tests (closed keys, <=16 unique ROLE_RE roles, safe ints).
+// lc67 D2: QueueAnswer.roles parser tests (closed keys, <=25 unique ROLE_RE roles, safe ints).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseQueueAnswer, type QueueAnswer } from "./queueview.ts";
@@ -30,9 +30,9 @@ test("roles refusals: shape, count, roles regex, duplicates, times, closed keys,
     assert.equal(parseQueueAnswer(raw), undefined, label);
   for (const bad of [{}, "x", null, 5, true]) deny(base({ roles: bad }), `not array ${JSON.stringify(bad)}`);
   deny(base({ roles: [] }), "empty array");
-  deny(base({ roles: Array.from({ length: 17 }, (_, i) => ({ role: `r${i}` })) }), "17 roles");
-  const sixteen = Array.from({ length: 16 }, (_, i) => ({ role: `r${i}` }));
-  assert.ok(parseQueueAnswer(base({ roles: sixteen })), "16 roles accepted");
+  deny(base({ roles: Array.from({ length: 26 }, (_, i) => ({ role: `r${i}` })) }), "26 roles");
+  const most = Array.from({ length: 25 }, (_, i) => ({ role: `r${i}` }));
+  assert.ok(parseQueueAnswer(base({ roles: most })), "25 roles accepted");
   for (const role of ["", "a b", "__proto__", "a/b", 5, null]) deny(base({ roles: [{ role }] }), `role ${JSON.stringify(role)}`);
   deny(base({ roles: [{ role: "backend" }, { role: "backend" }] }), "duplicate role");
   for (const v of [NaN, -1, 1.5, "5", null, 8_640_000_000_000_001]) {

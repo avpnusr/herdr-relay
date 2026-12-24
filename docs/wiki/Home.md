@@ -50,6 +50,7 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 - [Replying to agents](Replying-to-agents.md): the Reply box, the agent's last message, the `r` shortcut, quick replies, attaching a picture.
 - [New sessions and teams](New-sessions-and-teams.md): start, stop and delete a session, start a team.
 - [Ideas](Ideas.md): a shared list of ideas and tasks for each session, written in the browser or by the agents.
+- [Managing your team](Managing-your-team.md): add, edit, copy and remove the agents of a running team, templates, restart, and what survives a herdr restart.
 - [Worker queue](Worker-queue.md): the `herdr-queue` command: the lead queues several briefs per worker and the server feeds the next one when the worker has acknowledged the last; assignments with titles, waits between agents and questions to you (`ask`) show up in the Team room; a read-only queue screen shows the queue in the browser.
 
 **Stay informed**

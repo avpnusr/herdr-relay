@@ -17,6 +17,7 @@ const CONTAINER_MAX_BUF = 1024 * 1024; // [T6-fix2 O2] a container session's lin
 import { hardenTree } from "./containertree.ts";
 import { stampSince, type SinceMap } from "./panesince.ts";
 import { SCREEN_MAX_CHARS } from "./workernotice.ts";
+import { editorState, replyBlocked } from "./editorstate.ts";
 import { isSessionName, isTabId, clampSize } from "./ids.ts";
 import { sanitizeLabel } from "../shared/text.ts";
 import type {
@@ -50,8 +51,9 @@ export interface Hub {
   screen(name: string, pane: string, instance: string): Promise<string>;
   /** The reply-box gate (sync, from the cached tree): may this pane be prompted right now? */
   promptGate(name: string, pane: string, instance: string, gen: string): PromptGate;
-  /** Deliver one prompt text to the pane's agent through herdr's agent.prompt. Rejects Error(code); the text never reaches a log or an Error. */
-  prompt(name: string, pane: string, instance: string, gen: string, text: string): Promise<void>;
+  /** Deliver one prompt text to the pane's agent through herdr's agent.prompt. Rejects Error(code); the text never reaches a log or an Error.
+   *  requireEmpty: a machine send (queue brief / lead notice) needs positive "empty" at this last step; anything else refuses "draft". */
+  prompt(name: string, pane: string, instance: string, gen: string, text: string, opts?: { requireEmpty?: boolean; paused?: () => boolean }): Promise<void>;
   /** The rename gate (sync, from the cached tree): may this tab take this label right now? */
   tabExists(name: string, tab: string, instance: string): boolean;
   tabGate(name: string, tab: string, instance: string, label: string, from?: string): TabGate;
@@ -326,11 +328,54 @@ export function createHub(deps: {
     return { ok: true };
   };
 
-  const promptImpl = async (name: string, pane: string, instance: string, gen: string, text: string): Promise<void> => {
-    const gate = promptGateImpl(name, pane, instance, gen);
-    if (!gate.ok) throw new Error(gate.code);
+  // [lc94-b29a] the visible-screen read shared by screen() and promptImpl(): same H1 gate, scroll check,
+  // 3 s timeout and 262144-char cap; throws code errors and never logs the text.
+  const readScreenImpl = async (name: string, pane: string, instance: string): Promise<string> => {
+    if (!paneExistsImpl(name, pane, instance)) throw new Error("not_found");
     const w = watchers.get(name);
     if (!w) throw new Error("not_found");
+    if (!w.raw) throw new Error("failed");
+    const p = (Array.isArray(w.raw.panes) ? w.raw.panes : []).find((x: any) => x?.pane_id === pane);
+    if (!p) throw new Error("failed");
+    const off = p?.scroll?.offset_from_bottom;
+    if (typeof off !== "number" || off !== 0) throw new Error("failed"); // a scrolled pane returns the old viewport
+    const res: any = await requestOnce(
+      w.socketPath, "pane.read", { pane_id: pane, source: "visible" }, w.env,
+      { timeoutMs: 3000, ...(w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : {}) },
+    );
+    const text = res?.read?.text;
+    if (typeof text !== "string" || text.length > SCREEN_MAX_CHARS) throw new Error("failed");
+    return text;
+  };
+
+  const promptImpl = async (
+    name: string, pane: string, instance: string, gen: string, text: string, opts?: { requireEmpty?: boolean; paused?: () => boolean },
+  ): Promise<void> => {
+    const gate = promptGateImpl(name, pane, instance, gen);
+    if (!gate.ok) throw new Error(gate.code);
+    let w = watchers.get(name);
+    if (!w) throw new Error("not_found");
+    const agent = w.tree?.panes[pane]?.agent;
+    const requireEmpty = opts?.requireEmpty === true;
+    if (requireEmpty && agent !== "pi") throw new Error("draft"); // no known editor = never positively empty
+    // [lc94-b29a] only pi's editor is known; a draft or open dialog refuses the owner's reply.
+    // [lc94-r5fix P2-1] a machine send needs positive "empty"; none/read error/timeout/scrolled all refuse "draft".
+    if (agent === "pi") {
+      let blocked: boolean;
+      try {
+        const screen = await readScreenImpl(name, pane, instance);
+        blocked = requireEmpty ? editorState(screen) !== "empty" : replyBlocked(screen);
+      } catch {
+        blocked = requireEmpty; // owner reply falls back to sending; a machine send fails closed
+      }
+      if (blocked) throw new Error("draft");
+      const gate2 = promptGateImpl(name, pane, instance, gen); // the await may have changed the pane
+      if (!gate2.ok) throw new Error(gate2.code);
+      w = watchers.get(name);
+      if (!w) throw new Error("not_found");
+    }
+    // [lc94-r10fix N2] a removal pause that started while the screen was read refuses before typing
+    if (opts?.paused?.() === true) throw new Error("busy");
     // herdr guards non-agent/exited/foreground-busy panes itself, spike D2: no fresh-snapshot read here.
     try {
       await requestOnce(
@@ -977,21 +1022,7 @@ export function createHub(deps: {
     },
     async screen(name: string, pane: string, instance: string): Promise<string> {
       // the same H1 gate as history; a scrolled pane returns the old viewport, so refuse it
-      if (!paneExistsImpl(name, pane, instance)) throw new Error("not_found");
-      const w = watchers.get(name);
-      if (!w) throw new Error("not_found");
-      if (!w.raw) throw new Error("failed");
-      const p = (Array.isArray(w.raw.panes) ? w.raw.panes : []).find((x: any) => x?.pane_id === pane);
-      if (!p) throw new Error("failed");
-      const off = p?.scroll?.offset_from_bottom;
-      if (typeof off !== "number" || off !== 0) throw new Error("failed");
-      const res: any = await requestOnce(
-        w.socketPath, "pane.read", { pane_id: pane, source: "visible" }, w.env,
-        { timeoutMs: 3000, ...(w.env !== undefined ? { maxBuf: CONTAINER_MAX_BUF } : {}) },
-      );
-      const text = res?.read?.text;
-      if (typeof text !== "string" || text.length > SCREEN_MAX_CHARS) throw new Error("failed");
-      return text; // never audited
+      return await readScreenImpl(name, pane, instance); // never audited
     },
     close() {
       if (closed) return;

@@ -18,6 +18,9 @@ import { READ_MODE_LABELS, READ_MODES, readMode, setReadMode } from "./convprefs
 import { Icon } from "./Icon.tsx";
 import { configuredModelOf, modelFacts } from "./modelfacts.ts";
 import { roleLine } from "./rolelabel.ts";
+import { CompletedLine } from "./RosterTile.tsx";
+import { completedLine } from "./cardview.ts";
+import type { Action, ActionId } from "../sidebarteam.ts";
 import { chipText, chipWord } from "./roomchip.ts";
 import type { Card } from "./roomview.ts";
 
@@ -25,7 +28,7 @@ export type DrawerTab = "conversation" | "overview" | "activity";
 export type DrawerPop = "menu" | "quick" | undefined;
 
 export interface DrawerHeaderProps {
-  card: Card; session: string; tabId: string; narrow: boolean; closeRef: RefObject<HTMLButtonElement | null>;
+  card: Card; now: number; session: string; tabId: string; narrow: boolean; closeRef: RefObject<HTMLButtonElement | null>;
   wide: boolean; onWide: (wide: boolean) => void;
   queue: QueueAnswer | undefined;
   pop: DrawerPop; onPop: (pop: DrawerPop) => void;
@@ -37,10 +40,12 @@ export interface DrawerHeaderProps {
   onModel?: () => void; // the model can be changed [lc90-t9]: opens the picker
   noModel?: string; // why it cannot, in plain words
   said?: LinkRef; // what the agent itself answered to this drawer; a record wins [lc90]
+  team?: { actions: readonly Action[]; run(id: ActionId): void }; // the same items as the row menu of My team [lc94-p10b]
 }
 
-export function DrawerHeader({ card, session, tabId, narrow, closeRef, wide, onWide, queue, pop, onPop, onTab, onDetails, find = false, onFind, onMode, onClose, onModel, noModel, said }: DrawerHeaderProps) {
-  const role = roleLine(card.label, card.role);
+export function DrawerHeader({ card, now, session, tabId, narrow, closeRef, wide, onWide, queue, pop, onPop, onTab, onDetails, find = false, onFind, onMode, onClose, onModel, noModel, said, team }: DrawerHeaderProps) {
+  const role = roleLine(card.label, card.roleName ?? card.role);
+  const done = completedLine(card, now);
   const ts = threadOf(useSignal(threads), session, card.paneId); // validated by the store
   const feed = useSignal(feeds).get(session);
   // the open thread is the fresher record; where it knows no model (a container, still loading) the cards' feed does [lc90-t9]
@@ -82,6 +87,12 @@ export function DrawerHeader({ card, session, tabId, narrow, closeRef, wide, onW
               <MenuItem icon="sliders" trail={READ_MODE_LABELS[mode]} expanded={reading} data-testid="room-drawer-menu-reading" onClick={() => setReading(!reading)}>Reading mode</MenuItem>
               {reading && READ_MODES.map((id) => <MenuItem key={id} checked={mode === id} data-testid={`conv-mode-${id}`} onClick={item(() => { onMode?.(); setReadMode(id); })}>{READ_MODE_LABELS[id]}</MenuItem>)}
               <MenuSep />
+              {team !== undefined && team.actions.length > 0 && (
+                <>
+                  {team.actions.map((a) => <MenuItem key={a.id} icon={a.icon} data-testid={`member-menu-${a.id}`} danger={a.danger} onClick={item(() => team.run(a.id))}>{a.label}</MenuItem>)}
+                  <MenuSep />
+                </>
+              )}
               <MenuItem icon="info" data-testid="room-drawer-menu-details" onClick={item(() => { if (onDetails !== undefined) onDetails(); else onTab("overview", true); })}>View technical details</MenuItem>
               <MenuItem icon="diagnostics" data-testid="room-drawer-menu-diagnostics" onClick={item(() => openPanel("diagnostics"))}>Open diagnostics</MenuItem>
               <MenuItem icon="terminal" href={tabHref(session, tabId, card.paneId)} data-testid="room-drawer-menu-terminal" onClick={() => onPop(undefined)}>Open live terminal</MenuItem>
@@ -91,6 +102,7 @@ export function DrawerHeader({ card, session, tabId, narrow, closeRef, wide, onW
         {!narrow && <button type="button" class="r-dx" data-testid="room-drawer-expand" aria-label={wide ? "Restore size" : "Expand"} onClick={() => onWide(!wide)}><Icon name={wide ? "restore" : "expand"} /></button>}
         {!narrow && close}
       </div>
+      {done !== undefined && <div class="r-dh-line r-dh-done" data-testid="drawer-completed"><CompletedLine done={done} /></div>}
       {/* its own full-width line under the header: the name is readable and Change keeps its full size [lc90-t14] */}
       <div class="r-dh-line r-dh-mrow">
         <Popover class="r-dh-model" label={`Model: ${summary}. ${onModel !== undefined ? "Change" : "Details"}`} {...(onModel !== undefined ? { onPress: onModel } : {})} trigger={
