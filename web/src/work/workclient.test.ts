@@ -1,0 +1,242 @@
+// lc98-f1w: the client store of work.*: subscriptions, reads (one per kind, 8/s), writes by op.
+import { test, beforeEach, afterEach, mock } from "node:test";
+import assert from "node:assert/strict";
+import { applyServerMsg, lastError, resetOnLogout, setConnection, setTransport, wantedSubs } from "../store.ts";
+import { isReplayable } from "../ws.ts";
+import { ANSWER_MS, assigning, forgetWrite, openAssign, holdRead, readOf, submitWork, workReads, workWrites } from "./workclient.ts";
+import type { ClientMsg, ServerMsg } from "../../../src/shared/protocol.ts";
+
+let sent: ClientMsg[] = [];
+let up = true;
+const types = (): string[] => sent.map((m) => m.t);
+const msg = (m: unknown): void => applyServerMsg(m as ServerMsg);
+const head = (rev: number, session = "shop"): void => msg({ t: "work.head", session, rev });
+const missions = (session = "shop"): void => msg({ t: "work.missions", session, missions: [], assignments: [] });
+const MISSIONS = { t: "work.missions", session: "shop" } as const;
+const mission = (id: string) => ({ t: "work.mission", session: "shop", id }) as const;
+const read = (ask: Parameters<typeof readOf>[1]) => readOf(workReads.get(), ask);
+const write = (intent: string) => workWrites.get().get(intent);
+const CANCEL = { t: "assign.cancel", session: "shop", id: "aaaaaaaa", mode: "queued" } as const;
+const opOf = (i: number): string => (sent[i] as { op: string }).op;
+
+beforeEach(() => {
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  resetOnLogout();
+  sent = [];
+  up = true;
+  setTransport({ send: (m) => { if (!up) return false; sent.push(m); return true; } });
+  setConnection("up");
+});
+afterEach(() => { resetOnLogout(); mock.timers.reset(); });
+
+test("the first read of a session subscribes, the last release unsubscribes and drops the data", () => {
+  const a = holdRead(MISSIONS), b = holdRead(mission("m-00000001"));
+  assert.deepEqual(types(), ["work.sub", "work.missions", "work.mission"]);
+  missions();
+  assert.equal(read(MISSIONS).phase, "ok");
+  a();
+  assert.equal(types().includes("work.unsub"), false);
+  b();
+  assert.equal(types().at(-1), "work.unsub");
+  assert.equal(workReads.get().size, 0);
+});
+
+test("a new head asks again for what is on screen; the same head and another session ask for nothing", () => {
+  holdRead(MISSIONS);
+  head(1);
+  missions();
+  assert.deepEqual(types(), ["work.sub", "work.missions"], "the first head does not double the first ask");
+  head(1);
+  head(9, "other");
+  assert.equal(sent.length, 2);
+  head(2);
+  assert.deepEqual(types().slice(2), ["work.missions"]);
+  assert.equal(read(MISSIONS).phase, "ok", "the old data stays while it is asked again");
+});
+
+test("one read of a kind in flight: the second waits, a change during the flight is asked afterwards", () => {
+  holdRead(mission("m-00000001"));
+  holdRead(mission("m-00000002"));
+  assert.equal(types().filter((t) => t === "work.mission").length, 1);
+  msg({ t: "work.mission", session: "shop", mission: { id: "m-00000001", title: "A", objective: "B", criteria: [], state: "active", rev: 1, ideas: [], labels: [], createdAt: 1, updatedAt: 1, status: "active", progress: { completed: 0, total: 0 }, assignments: [], asks: [], deliverables: [], events: [] } });
+  assert.deepEqual(sent.slice(1).map((m) => (m as { id: string }).id), ["m-00000001", "m-00000002"]);
+  assert.equal(read(mission("m-00000001")).phase, "ok");
+});
+
+test("not more than 8 reads in a second", () => {
+  holdRead(MISSIONS);
+  missions();
+  head(1);
+  for (let i = 2; i < 30; i++) { head(i); missions(); }
+  assert.equal(types().filter((t) => t === "work.missions").length, 8);
+  mock.timers.tick(1000);
+  assert.equal(types().filter((t) => t === "work.missions").length, 9);
+});
+
+test("a server that says nothing: not available, never a spinner for ever; an answer later heals it", () => {
+  holdRead(MISSIONS);
+  mock.timers.tick(ANSWER_MS);
+  assert.deepEqual([read(MISSIONS).phase, read(MISSIONS).error], ["error", "unavailable"]);
+  head(1);
+  assert.equal(types().filter((t) => t === "work.missions").length, 2);
+  missions();
+  assert.equal(read(MISSIONS).phase, "ok");
+  head(2);
+  mock.timers.tick(ANSWER_MS);
+  assert.deepEqual([read(MISSIONS).phase, read(MISSIONS).error], ["ok", "noanswer"], "after an answer it is a missing answer, and the data stays");
+});
+
+test("an old server's bare bad_request ends the wait and never reaches the banner", () => {
+  holdRead(MISSIONS);
+  msg({ t: "error", code: "bad_request" });
+  assert.equal(read(MISSIONS).error, "unavailable");
+  assert.equal(lastError.get(), undefined);
+  msg({ t: "error", code: "limit", ref: "work.missions" });
+  assert.equal(lastError.get(), undefined);
+});
+
+test("an old server refuses every work.* message: subscribe, reads, unsubscribe and the replay all stay off the banner", async () => {
+  const bare = () => msg({ t: "error", code: "bad_request" });
+  const a = holdRead(MISSIONS), b = holdRead({ t: "work.members", session: "shop" });
+  for (let i = 0; i < 3; i++) bare();
+  a();
+  b();
+  bare();
+  assert.equal(lastError.get(), undefined);
+  holdRead(MISSIONS);
+  setConnection("down");
+  setConnection("up");
+  wantedSubs();
+  await Promise.resolve(); // the reads are asked again in a microtask
+  bare();
+  bare();
+  assert.equal(lastError.get(), undefined);
+  bare();
+  assert.equal(lastError.get()?.code, "bad_request", "one more than was sent is somebody else's");
+});
+
+test("an answer the strict parser refuses is an error, not data", () => {
+  holdRead(MISSIONS);
+  msg({ t: "work.missions", session: "shop", missions: [{ id: "x" }], assignments: [] });
+  assert.deepEqual([read(MISSIONS).phase, read(MISSIONS).error], ["error", "unreadable"]);
+});
+
+test("reconnect: the sessions subscribe again and what is on screen is asked again", () => {
+  holdRead(MISSIONS);
+  head(5);
+  missions();
+  setConnection("down");
+  sent = [];
+  setConnection("up");
+  const replay = wantedSubs().filter((m) => m.t === "work.sub");
+  assert.deepEqual(replay, [{ t: "work.sub", session: "shop" }]);
+  assert.ok(isReplayable(replay[0]!));
+  assert.equal(isReplayable({ ...CANCEL, op: "0123456789abcdef" }), false, "a write is never replayed");
+  head(5);
+  mock.timers.tick(0);
+  assert.equal(types().filter((t) => t === "work.missions").length, 1);
+});
+
+test("a write: routed by op, one in flight per intent, the same op after no answer", () => {
+  submitWork("i", CANCEL);
+  submitWork("i", CANCEL);
+  assert.equal(sent.length, 1);
+  assert.match(opOf(0), /^[0-9a-f]{16}$/);
+  assert.equal(write("i")?.phase, "sending");
+  msg({ t: "work.result", op: "0000000000000000", ok: true });
+  assert.equal(write("i")?.phase, "sending", "another op is not ours");
+  mock.timers.tick(ANSWER_MS);
+  assert.equal(write("i")?.phase, "noanswer");
+  submitWork("i", CANCEL);
+  assert.equal(opOf(1), opOf(0));
+  msg({ t: "work.result", op: opOf(0), ok: true });
+  assert.equal(write("i")?.phase, "ok");
+  forgetWrite("i");
+  submitWork("i", CANCEL);
+  assert.notEqual(opOf(2), opOf(0));
+});
+
+test("a late result after 'no answer' still counts", () => {
+  submitWork("i", CANCEL);
+  mock.timers.tick(ANSWER_MS);
+  msg({ t: "work.result", op: opOf(0), ok: false, code: "started" });
+  assert.deepEqual([write("i")?.phase, write("i")?.code], ["refused", "started"]);
+});
+
+test("refused: a new op next time, except after 'failed' (the server completes what is missing)", () => {
+  submitWork("i", CANCEL);
+  msg({ t: "work.result", op: opOf(0), ok: false, code: "changed" });
+  submitWork("i", CANCEL);
+  assert.notEqual(opOf(1), opOf(0));
+  msg({ t: "work.result", op: opOf(1), ok: false, code: "failed" });
+  submitWork("i", CANCEL);
+  assert.equal(opOf(2), opOf(1));
+});
+
+test("ok with a member that failed is not a success, and trying again keeps the op: what exists is not made twice", () => {
+  submitWork("i", CANCEL);
+  msg({ t: "work.result", op: opOf(0), ok: true, perMember: [{ key: "lead", ok: true }, { key: "backend", ok: false, code: "member" }] });
+  assert.equal(write("i")?.phase, "refused");
+  submitWork("i", CANCEL);
+  assert.equal(opOf(1), opOf(0));
+});
+
+test("offline nothing is sent; a dropped connection leaves the outcome unknown; the op is kept", () => {
+  up = false;
+  submitWork("i", CANCEL);
+  assert.equal(write("i")?.phase, "offline");
+  up = true;
+  submitWork("i", CANCEL);
+  setConnection("down");
+  assert.equal(write("i")?.phase, "noanswer");
+  setConnection("up");
+  submitWork("i", CANCEL);
+  assert.equal(opOf(1), opOf(0));
+});
+
+test("logout drops everything, the open dialog too", () => {
+  openAssign("shop", { mission: "m-00000001" });
+  assert.equal(assigning.get()?.session, "shop");
+  holdRead(MISSIONS);
+  submitWork("i", CANCEL);
+  resetOnLogout();
+  assert.equal(workReads.get().size, 0);
+  assert.equal(workWrites.get().size, 0);
+  assert.equal(assigning.get(), undefined);
+});
+
+// lc98-f3: the library's read carries its filters; the answer names no filter, so it belongs to the read in flight.
+test("deliverables: each set of filters is its own read, and an answer to a released one is not shown for the next", () => {
+  const all = { t: "work.deliverables", session: "shop" } as const;
+  const ready = { t: "work.deliverables", session: "shop", state: "ready" } as const;
+  const releaseAll = holdRead(all);
+  holdRead(ready);
+  releaseAll();
+  assert.deepEqual(sent.filter((m) => m.t === "work.deliverables").length, 1, "one in flight");
+  msg({ t: "work.deliverables", session: "shop", items: [] }); // the answer to `all`
+  assert.equal(read(ready).phase, "loading", "not taken for the filtered list");
+  assert.deepEqual(sent.at(-1), ready);
+  msg({ t: "work.deliverables", session: "shop", items: [], more: true });
+  assert.deepEqual([read(ready).phase, readOf<"work.deliverables">(workReads.get(), ready).data?.more], ["ok", true]);
+});
+
+// lc98-f4: the journal reads the same way as the library.
+test("journal: filtered reads are their own, and the answer belongs to the one in flight", () => {
+  const all = { t: "work.journal", session: "shop", from: 1, to: 2 } as const;
+  const asks = { t: "work.journal", session: "shop", from: 1, to: 2, category: "decisions" } as const;
+  const releaseAll = holdRead(all);
+  holdRead(asks);
+  releaseAll();
+  msg({ t: "work.journal", session: "shop", events: [] });
+  assert.equal(readOf<"work.journal">(workReads.get(), asks).phase, "loading");
+  msg({ t: "work.journal", session: "shop", events: [{ ts: 3, kind: "asked", actor: "Milo" }] });
+  assert.equal(readOf<"work.journal">(workReads.get(), asks).data?.events.length, 1);
+});
+
+test("a write refused as changed gets a new op next time: the old one can never succeed [lc98-f6]", () => {
+  submitWork("x", CANCEL);
+  const first = opOf(sent.length - 1);
+  msg({ t: "work.result", op: first, ok: false, code: "changed" });
+  submitWork("x", CANCEL);
+  assert.notEqual(opOf(sent.length - 1), first);
+});

@@ -165,11 +165,12 @@ export function readIdeas(dir: string, session: string, o?: { afterStat?(): void
  * fd (O_RDWR because pread reads the last byte); a crashed writer's unterminated line gets
  * an LF PREFIX so it can never swallow this record; a short write is a failure. Caps: an
  * 'add' at/over 1 MiB -> full; any record that would reach the 2 MiB hard cap -> full.
- * Every error is 'failed', never a throw.
+ * Every error is 'failed', never a throw. `follow` (the queue log, lc98): a file renamed away between the open
+ * and the write (rotation) gets the record once more, in the file that is at the path now.
  */
 export function appendIdeaLine(
   dir: string, session: string, line: string, kind: "add" | "other",
-  o?: { write?(fd: number, data: Buffer): number; pread?(fd: number, buf: Buffer, length: number, position: number): number },
+  o?: { follow?: boolean; write?(fd: number, data: Buffer): number; pread?(fd: number, buf: Buffer, length: number, position: number): number },
 ): "ok" | "full" | "failed" {
   const p = ideasPath(dir, session);
   if (p === undefined) return "failed";
@@ -194,9 +195,15 @@ export function appendIdeaLine(
     const data = Buffer.from(record, "utf8");
     const write = o?.write ?? ((f: number, d: Buffer) => writeSync(f, d));
     const written = write(fd, data); // ONE write per record, atomic under O_APPEND
+    let moved = false;
+    if (o?.follow === true) {
+      const now = lstatSync(p);
+      moved = now.ino !== st.ino || now.dev !== st.dev;
+    }
     closeSync(fd);
     fd = undefined;
-    return written === data.length ? "ok" : "failed"; // a short write is a failure
+    if (written !== data.length) return "failed"; // a short write is a failure
+    return moved ? appendIdeaLine(dir, session, line, kind, { ...o, follow: false }) : "ok";
   } catch {
     return "failed";
   } finally {

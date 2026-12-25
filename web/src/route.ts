@@ -8,11 +8,13 @@ export type Route =
   | { name: "tab"; session: string; tab: string; pane?: string; reply?: string } // a pane = zoomed; reply = the push tap marker (?reply=<pane>), never together with a pane
   | { name: "legacy"; session: string; pane: string } // the first version's #/s/<s>/p/<pane>
   | { name: "ideas"; session: string } // #/s/<s>/ideas: the session's idea list, no terminal
-  | { name: "queue"; session: string } // #/s/<s>/queue: only an old bookmark, nav.ts redirects it to the room queue
+  | { name: "missions"; session: string; id?: string } // #/s/<s>/missions[/<m-8 hex>] [lc98]
+  | { name: "deliverables"; session: string; id?: string; query?: string } // #/s/<s>/deliverables[/<8 hex>][?<the library's filters>] [lc98]; work/library.ts reads the query
+  | { name: "queue"; session: string; id?: string } // #/s/<s>/queue: an old bookmark, nav.ts redirects it to the room queue; /queue/<8 hex> [lc98] names one entry and stays
   | { name: "room"; session: string; view?: "queue" | "messages" | "decisions" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
   | { name: "terminals"; session: string } // #/s/<s>/terminals [lc63 T0c]: the session's terminals: the lead's tab, or the empty state; `#/s/<s>` itself opens the room [lc63 T6]
   | { name: "usage" } // #/usage [lc67 C2]: Usage & budget, a global page like the timeline (no session)
-  | { name: "timeline" }; // #/timeline: the work timeline of all sessions (not a session route, not redirected)
+  | { name: "timeline"; activity?: true; query?: string }; // the Activity page, global (not a session route, not redirected): #/activity opens Highlights, #/timeline its Timeline view
 
 // The server stays the authority and re-validates every id; this only keeps garbage out of the UI and the wire.
 const HOME: Route = { name: "home" };
@@ -23,11 +25,13 @@ const TAB_RE = new RegExp(`^#/s/${SEG}/t/${SEG}(?:/p/${SEG})?(?:\\?([^#]*))?$`);
 const REPLY_RE = /^reply=([^&=?#]+)$/;
 const LEGACY_RE = new RegExp(`^#/s/${SEG}/p/${SEG}$`);
 const IDEAS_RE = new RegExp(`^#/s/${SEG}/ideas$`);
-const QUEUE_RE = new RegExp(`^#/s/${SEG}/queue$`);
+const MISSIONS_RE = new RegExp(`^#/s/${SEG}/missions(?:/(m-[0-9a-f]{8}))?$`);
+const DELIVERABLES_RE = new RegExp(`^#/s/${SEG}/deliverables(?:/([0-9a-f]{8}))?(?:\\?([^#]*))?$`);
+const QUEUE_RE = new RegExp(`^#/s/${SEG}/queue(?:/([0-9a-f]{8}))?$`);
 const TERMINALS_RE = new RegExp(`^#/s/${SEG}/terminals$`);
 const ROOM_RE = new RegExp(`^#/s/${SEG}/room(?:/(queue|messages|decisions))?$`);
 const USAGE_RE = /^#\/usage$/; // exactly, like the timeline: "#/usage/", "#/usage?x" and "#/Usage" are home
-const TIMELINE_RE = /^#\/(?:timeline|activity)$/; // exactly (the old feed bookmark `#/activity` opens the timeline): "#/timeline/", "#/timeline?x" and "#/Timeline" are home
+const TIMELINE_RE = /^#\/(?:timeline|(activity)(?:\?([^#]*))?)$/; // "#/timeline" exactly; "#/activity" with its view and filters in the query
 
 const dec = (s: string | undefined): string | undefined => {
   if (s === undefined) return undefined;
@@ -35,7 +39,8 @@ const dec = (s: string | undefined): string | undefined => {
 };
 
 export function parseRoute(hash: string): Route {
-  if (TIMELINE_RE.test(hash)) return { name: "timeline" };
+  const activity = TIMELINE_RE.exec(hash);
+  if (activity !== null) return { name: "timeline", ...(activity[1] !== undefined ? { activity: true as const } : {}), ...(activity[2] ? { query: activity[2] } : {}) };
   if (USAGE_RE.test(hash)) return { name: "usage" };
   let m = SESSION_RE.exec(hash);
   if (m) {
@@ -65,10 +70,12 @@ export function parseRoute(hash: string): Route {
     const session = dec(m[1]);
     return isSessionName(session) ? { name: "ideas", session } : HOME;
   }
-  m = QUEUE_RE.exec(hash);
-  if (m) {
-    const session = dec(m[1]);
-    return isSessionName(session) ? { name: "queue", session } : HOME;
+  for (const [re, name] of [[MISSIONS_RE, "missions"], [DELIVERABLES_RE, "deliverables"], [QUEUE_RE, "queue"]] as const) {
+    m = re.exec(hash);
+    if (m) {
+      const session = dec(m[1]);
+      return isSessionName(session) ? { name, session, ...(m[2] !== undefined ? { id: m[2] } : {}), ...(m[3] ? { query: m[3] } : {}) } : HOME;
+    }
   }
   m = TERMINALS_RE.exec(hash);
   if (m) {
@@ -83,12 +90,17 @@ export function parseRoute(hash: string): Route {
   return HOME; // "#/", "", "#/attention" (the page is gone) and everything else
 }
 
-export const timelineHref = "#/timeline";
+export const timelineHref = "#/activity"; // the Activity page (its old name stays in the code)
+export const activityHref = (query?: string): string => `#/activity${query ? `?${query}` : ""}`;
 export const usageHref = (): string => "#/usage";
 export const sessionHref = (session: string): string => `#/s/${encodeURIComponent(session)}`;
 export const tabHref = (session: string, tab: string, pane?: string): string =>
   `${sessionHref(session)}/t/${encodeURIComponent(tab)}${pane === undefined ? "" : `/p/${encodeURIComponent(pane)}`}`;
 export const ideasHref = (session: string): string => `${sessionHref(session)}/ideas`;
+export const missionsHref = (session: string, id?: string): string => `${sessionHref(session)}/missions${id === undefined ? "" : `/${id}`}`;
+export const deliverablesHref = (session: string, id?: string, query?: string): string =>
+  `${sessionHref(session)}/deliverables${id === undefined ? "" : `/${id}`}${query ? `?${query}` : ""}`;
+export const queueItemHref = (session: string, id: string): string => `${sessionHref(session)}/queue/${id}`;
 export const roomHref = (session: string): string => `${sessionHref(session)}/room`;
 export const roomQueueHref = (session: string): string => `${roomHref(session)}/queue`;
 export const roomMessagesHref = (session: string): string => `${roomHref(session)}/messages`;

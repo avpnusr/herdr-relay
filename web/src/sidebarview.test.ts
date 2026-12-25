@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { FILTER_FROM, SESSIONS_KEY, navEntries, sessionGroups, showSpaces } from "./sidebarview.ts";
 import { TEAM_KEY, commitTeamOpen, readTeamOpen } from "./sidebarteam.ts";
 import type { SessionState, SessionSummary } from "../../src/shared/protocol.ts";
-import { ideasHref, roomHref, roomMessagesHref, roomQueueHref, sessionHref, terminalsHref } from "./route.ts";
+import { ideasHref, roomHref, roomMessagesHref, roomQueueHref, sessionHref, terminalsHref, deliverablesHref, missionsHref } from "./route.ts";
 import { cssSource } from "./csssource.ts";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
@@ -36,12 +36,12 @@ test("the app CSS: the session menu is an absolute popover, the row wrapper is i
 });
 
 // The session navigation of the sidebar [lc63 T1a-2a]: plain links, one list, pure.
-test("navEntries: Team room, Terminals, Worker queue, Messages, Ideas for a running or disconnected selected session, in that order, as the route links (never the entry point)", () => {
+test("navEntries: Team room, Terminals, Worker queue, Messages, Missions, Deliverables, Ideas for a running or disconnected selected session, in that order, as the route links (never the entry point)", () => {
   for (const up of ["running", "disconnected"] as const) {
     const e = navEntries({ session: "a b", state: up, sel: {} });
-    assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-terminals", "nav-queue", "nav-messages", "nav-ideas"]);
-    assert.deepEqual(e.map((x) => x.href), [roomHref("a b"), terminalsHref("a b"), roomQueueHref("a b"), roomMessagesHref("a b"), ideasHref("a b")]);
-    assert.deepEqual(e.map((x) => x.label), ["Team room", "Terminals", "Worker queue", "Messages", "Ideas"]);
+    assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-terminals", "nav-queue", "nav-messages", "nav-missions", "nav-deliverables", "nav-ideas"]);
+    assert.deepEqual(e.map((x) => x.href), [roomHref("a b"), terminalsHref("a b"), roomQueueHref("a b"), roomMessagesHref("a b"), missionsHref("a b"), deliverablesHref("a b"), ideasHref("a b")]);
+    assert.deepEqual(e.map((x) => x.label), ["Team room", "Terminals", "Worker queue", "Messages", "Missions", "Deliverables", "Ideas"]);
     assert.ok(!e.some((x) => x.href === sessionHref("a b")), "no entry-point link: T6 flips what it means");
   }
   assert.deepEqual(navEntries({ session: undefined, state: undefined, sel: {} }), [], "no session, no entries (the timeline page)");

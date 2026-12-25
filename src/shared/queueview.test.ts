@@ -211,7 +211,7 @@ const sampleAnswer = (): QueueAnswer => {
   const id = ids(5);
   const q = fold(
     addLine(id[0]!, "backend", "t0", 1000), // queued
-    addLine(id[2]!, "backend", "t2", 1002), sentLine(id[2]!, 2100), doneLine("t2", "backend", 3000),
+    addLine(id[2]!, "backend", "t2", 1002), sentLine(id[2]!, 1900), doneLine("t2", "backend", 3000),
     addLine(id[1]!, "backend", "t1", 1001), sentLine(id[1]!, 2000), // last sent -> running, relaunched
     addLine(id[3]!, "frontend", "t3", 1003), sentLine(id[3]!, 2200), dropLine(id[3]!), // dropped running
     addLine(id[4]!, "tests", "t4", 1004), sentLine(id[4]!, 2300), doneLine("t4", "tests", 3100),
@@ -628,4 +628,18 @@ test("[lc94] parseQueueAnswer: up to 24 workers and 25 roles, any role name", ()
   const roles = (n: number): unknown => ({ state: "ok", holdAll: false, skipped: 0, workers: [], roles: Array.from({ length: n }, (_, i) => ({ role: `r${i}`, started: 1 })) });
   assert.equal(parseQueueAnswer(roles(25))?.roles?.length, 25);
   assert.equal(parseQueueAnswer(roles(26)), undefined);
+});
+
+test("[lc98-w3a] a final-cancelled sent entry is neither running nor queued", () => {
+  const q = fold(
+    addLine("aaaaaa01", "backend", "t1", 1000),
+    sentLine("aaaaaa01", 1500),
+    line({ t: "cancel", id: "aaaaaa01", ts: 1600, final: true }),
+  );
+  const w = only(buildWorkers(q, {}), "backend");
+  assert.equal("running" in w, false);
+  assert.deepEqual(w.queued, []);
+  assert.equal(w.queuedCount, 0);
+  assert.equal(w.doneCount, 0);
+  assert.deepEqual(w.done, []);
 });

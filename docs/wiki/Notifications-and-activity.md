@@ -48,7 +48,7 @@ The alerts themselves are switched on in the settings panel: on a phone it is a 
 
 **Look back at what you missed**
 
-1. Open the [Activity](Work-timeline.md) page (sidebar **Activity**). A diamond on the lead's row marks each alert: orange for **Needs your input**, green for **Finished, waiting for you**.
+1. Open the [Activity](Work-timeline.md) page (sidebar **Activity**), then choose the **Timeline** view as described there. A diamond on the lead's row marks each alert: orange for **Needs your input**, green for **Finished, waiting for you**.
 2. The markers cover the last **500** alerts. The older feed screen with its **clear all** chip is gone; the log itself is still kept and still backed up.
 
 ## Good to know

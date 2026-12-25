@@ -9,9 +9,11 @@ export type Resolved =
   | { kind: "redirect"; hash: string } // apply once with location.replace
   | { kind: "view"; session: string; tab: string; pane?: string }
   | { kind: "ideas"; session: string } // the idea list of a running session: it needs no tree
-  | { kind: "room"; session: string; view?: "queue" | "messages" | "decisions" } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
+  | { kind: "missions"; session: string; id?: string } // like the room: no tree
+  | { kind: "deliverables"; session: string; id?: string; query?: string }
+  | { kind: "room"; session: string; view?: "queue" | "messages" | "decisions"; item?: string } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
   | { kind: "usage" } // Usage & budget [lc67 C2]: no session, no tree, never redirected
-  | { kind: "timeline" } // the work timeline: no session, no tree, never redirected
+  | { kind: "timeline"; activity?: true; query?: string } // the Activity page: no session, no tree, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions
   | { kind: "wait" }; // the tree this route needs has not arrived yet
 
@@ -63,7 +65,7 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
   };
 
   if (route.name === "usage") return { kind: "usage" }; // like the timeline: BEFORE the home branch
-  if (route.name === "timeline") return { kind: "timeline" }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
+  if (route.name === "timeline") return { kind: "timeline", ...(route.activity ? { activity: route.activity } : {}), ...(route.query !== undefined ? { query: route.query } : {}) }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
 
   if (route.name === "home") {
     if (order === undefined) return { kind: "wait" };
@@ -73,8 +75,12 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
   }
 
   if (route.name === "ideas") return live(route.session) ? { kind: "ideas", session: route.session } : { kind: "empty" }; // the tree is not needed
+  if (route.name === "missions" || route.name === "deliverables") return live(route.session) ? { kind: route.name, session: route.session, ...(route.id !== undefined ? { id: route.id } : {}), ...("query" in route ? { query: route.query } : {}) } : { kind: "empty" };
   if (route.name === "session") return live(route.session) ? { kind: "redirect", hash: roomHref(route.session) } : { kind: "empty" }; // the home of a session is its room
-  if (route.name === "queue") return live(route.session) ? { kind: "redirect", hash: roomQueueHref(route.session) } : { kind: "empty" }; // the bookmark of the old queue page
+  if (route.name === "queue") { // without an id it is the bookmark of the old queue page; with one the address keeps it [lc98]
+    if (!live(route.session)) return { kind: "empty" };
+    return route.id === undefined ? { kind: "redirect", hash: roomQueueHref(route.session) } : { kind: "room", session: route.session, view: "queue", item: route.id };
+  }
   if (route.name === "room") return live(route.session) ? { kind: "room", session: route.session, ...(route.view !== undefined ? { view: route.view } : {}) } : { kind: "empty" };
   const t = runningTree(route.session);
   if (t === "empty" || t === "wait") return { kind: t };

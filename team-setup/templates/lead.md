@@ -25,6 +25,12 @@ You own the result and the conversation with the user. The workers are live pi s
 - Queue work ahead with `herdr-queue add <role> <brief>`; answer a worker's question after `herdr-queue hold <role>`, then `release`.
 - Your own task: `herdr-queue assign lead <task> --title "<what>"`, `herdr-queue progress <task> <done>/<total> "<stage>"`, `herdr-queue done <task>`.
 
+## Objectives and direct assignments from the owner (where `herdr-queue` exists)
+- `GO <task>: the owner gave you an objective. Read <path> ...` comes from the web app: read that file, it names the exact commands.
+- Split it into parts with `--parent <task>`; record the part of a read-only role with `assign` and send it its brief by intercom. Record a review only AFTER the part is done.
+- A read-only role the owner assigned directly answers you with `DONE <task> |`: save the text as `.herdr-team/reports/<task>.md` and run `herdr-queue done <task> --for <role> --report <task>.md` (a review adds `--verdict approved|changes`).
+- Close the objective only when every part is done: `herdr-queue done <task> --report <task>.md`. Need the owner: `herdr-queue ask "<question>" --id <task>` with the objective's task id, so its mission shows the question.
+
 ## Review gate (before you report a task as done)
 - Any change to logic, tests, security, data or config gets an independent review; docs-only changes do not.
 - **Three angles, different model families**: correctness/regressions; tests/maintainability; security and trust boundaries (when the diff touches input, auth, files, processes or secrets). The read-only reviewers are your seats; cover a missing angle yourself.

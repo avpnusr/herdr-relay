@@ -15,7 +15,7 @@ export type WorkKey = "running" | "waiting" | "idle" | "done" | "unrecorded";
 export interface WorkRow { id: string; worker: string; name: string; title: string; pane?: string; source?: "Worker queue" | "Direct assignment"; note?: string; at?: number; verb?: "assigned" | "queued" | "finished"; mission?: string }
 export interface WorkGroup { key: WorkKey; label: string; rows: WorkRow[]; more?: string }
 
-const LABEL: Record<WorkKey, string> = { running: "Running", waiting: "Waiting", idle: "Assigned, agent not working", done: "Recently completed", unrecorded: "Working without a recorded assignment" };
+export const LABEL: Record<WorkKey, string> = { running: "Running", waiting: "Waiting", idle: "Assigned, agent not working", done: "Recently completed", unrecorded: "Working without a recorded assignment" };
 const ORDER: readonly WorkKey[] = ["running", "waiting", "idle", "done", "unrecorded"];
 const verdictOf = (x: AssignmentView): string | undefined => (x.verdict === "approved" ? "Approved" : x.verdict === "changes" ? "Changes requested" : undefined);
 const quoted = (s: string): string => `“${iso(s)}”`; // agent text never reads as the app's own verdict

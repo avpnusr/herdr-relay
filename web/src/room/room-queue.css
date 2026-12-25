@@ -3,6 +3,9 @@
 .r-work h2 { margin: 0 0 var(--space-2); font-size: 1.125rem; }
 .r-work { margin-bottom: var(--space-4); }
 .r-work-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+/* the records' rows [lc98-f6]: one to a line, each a card like the queue's own rows */
+.r-work-list.is-records { grid-template-columns: minmax(0, 1fr); container-type: inline-size; } /* work.css stacks a narrow row by this [lc98-f12] */
+.r-work-list.is-records > .w-row { padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .r-work-row { position: relative; display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .r-work-row .r-av { width: 2.5rem; height: 2.5rem; flex: none; }
 .r-work-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; }

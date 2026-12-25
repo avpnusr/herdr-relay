@@ -1,6 +1,7 @@
 // The reply box's client state (reply box spec "Client"): ONE composer slot (the dialog), a per-pane draft map and the state of the one prompt in flight.
 // Memory only: no browser storage of any kind; everything is cleared in resetOnLogout. The prompt text lives here and goes out in exactly one message (`pane.prompt`);
 // it is never logged, never put in an error and never resent by itself: every doubt about delivery ends in `unconfirmed`, and only the next tap sends again.
+import { speaksWork } from "./work/workclient.ts";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
 import { normalizePrompt, promptAllowed, promptRef } from "../../src/shared/prompt.ts";
 import { paneKey } from "./panes.ts";
@@ -132,6 +133,12 @@ const unconfirm = (): void => {
   composerState.set({ status: "unconfirmed", reason: flight?.source === "chip" ? chipUnconfirmed(flight.text) : UNCONFIRMED_TEXT, ...(flight ? { key: paneKey(flight.session, flight.pane), ...chipOf(flight) } : {}) });
 };
 
+/** "Answer to <ask id>: ..." carries the id, so the server can record the decision [lc98-f1w]. */
+const askOf = (text: string): { ask?: string } => {
+  const id = speaksWork() ? /(?:^|\n)Answer to ([0-9a-f]{8}): \S/.exec(text)?.[1] : undefined;
+  return id === undefined ? {} : { ask: id };
+};
+
 /** The tap on Send. The state is `sending` BEFORE the message goes out; one prompt in flight client-wide. */
 export function sendPrompt(session: string, pane: string): void {
   const st = composerState.get();
@@ -148,7 +155,7 @@ export function sendPrompt(session: string, pane: string): void {
   stopTimer();
   flight = { session, pane, text: d.text };
   composerState.set({ status: "sending", key });
-  if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text: d.text })) { // the raw draft: the server normalises with the same module
+  if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text: d.text, ...askOf(d.text) })) { // the raw draft: the server normalises with the same module
     flight = undefined;
     composerState.set({ status: "failed", reason: "Not connected", key });
     return;
@@ -174,7 +181,7 @@ export function sendQuick(session: string, pane: string, text: string): void {
   const key = paneKey(session, pane);
   flight = { session, pane, text, source: "chip" };
   composerState.set({ status: "sending", key, source: "chip", chip: text });
-  if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text })) {
+  if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text, ...askOf(text) })) {
     flight = undefined;
     composerState.set({ status: "failed", reason: "Not connected", key });
     return;

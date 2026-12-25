@@ -167,7 +167,11 @@ export function statusLabel(c: Card, now: number): string {
 }
 
 // ---- the hero [lc62 C2] ----
-export interface HeroItem { session: string; paneId: string; kind: "blocked" | "done" | "ask"; ask?: AskView }
+export interface HeroItem {
+  session: string; paneId: string; kind: "blocked" | "done" | "ask" | "review"; ask?: AskView;
+  /** A recorded result that waits for the owner's approval [lc98-f8]; it has no pane of its own. */
+  review?: { id: string; title: string; href: string; member: { name: string; avatar: string }; /** a reviewer asked for changes: the owner decides [lc98-f10] */ changes?: true };
+}
 
 const TEAM_ROLES: ReadonlySet<string> = new Set([...PERSONAS.map((x) => x.role), "builder"]);
 const byPaneId = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
@@ -270,6 +274,7 @@ export type HeroView =
 export function heroView(item: HeroItem, last: ReadonlyMap<string, LastMessage>, quick: readonly string[], name: string): HeroView {
   if (item.kind === "ask" && item.ask !== undefined) return { kind: "reply", name, headline: item.ask.text, rest: "", hasQuestion: true, quick: [...(item.ask.options ?? [])] }; // the lead's own words and options; saved replies are not mixed in
   if (item.kind === "blocked") return { kind: "terminal", name, headline: "Waiting for your approval in the terminal" };
+  if (item.review !== undefined) return { kind: "reply", name, headline: item.review.title, rest: "", hasQuestion: false, quick: [] };
   const m = lastMessageOf(last, item.session, item.paneId);
   if (m?.status === "ok" && m.text !== "") {
     const q = questionOf(m.text);

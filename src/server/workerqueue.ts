@@ -2,20 +2,24 @@
 // facts (panes, status, idleMs) and hands them in. A worker gets a delivery iff it is free: not held, acked
 // everything it was sent, idle long enough, and the container/budget gates are open. Order and uniqueness follow
 // the worker list (the four built-ins, or what the team record says): at most ONE delivery per worker per call.
-import { QUEUE_WORKERS, goText, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
+import { QUEUE_WORKERS, goLeadText, goReadOnlyText, goText, isClosed, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 import type { QueueWaiting } from "../shared/queueview.ts";
 import { editorState } from "./editorstate.ts";
-import { appendQueue, checkBrief, ensureQueueDir, OTHER_PROJECT_RECORD, otherProjectWhy, QUEUE_SESSIONS_MAX, queueWorkers, readQueue, readRecord, readTeam, UNUSABLE_RECORD } from "./queuefile.ts";
+import { appendQueue, checkBrief, deliveryNames, ensureQueueDir, OTHER_PROJECT_RECORD, otherProjectWhy, QUEUE_SESSIONS_MAX, readQueue, readRecord, readTeam, UNUSABLE_RECORD } from "./queuefile.ts";
 import { isSessionName } from "./ids.ts";
 import { paneGen } from "./hub.ts";
-import { matchWorker } from "./workermatch.ts";
+import { matchLead, matchWorker } from "./workermatch.ts";
 import {
   dialogOpen, fitNotice, noticeKinds, NOTICE_GAP_MS, NOTICE_LEAD_IDLE_MS, type NoticeFacts, type NoticeItem,
 } from "./workernotice.ts";
 import { createNoticeState, type NoticeState } from "./noticestate.ts";
+import { lstatSync } from "node:fs";
+import { ROTATE_MIN_GAIN, rotateQueue, type RotateResult } from "./queuerotate.ts";
 
 export const FREE_IDLE_MS = 60_000;
+/** [lc98-w3a] An immediate (now:true) entry settles after 5 s; every other condition is the same. */
+export const NOW_IDLE_MS = 5_000;
 
 export type PaneStatus = "idle" | "done" | "working" | "blocked" | "unknown";
 
@@ -48,11 +52,11 @@ export function decide(i: DecideInput): { deliveries: Delivery[] } {
     if (f === undefined) continue;
     if (f.panes !== 1) continue;
     if (f.status !== "idle" && f.status !== "done") continue;
-    if (f.idleMs < FREE_IDLE_MS) continue;
+    if (f.idleMs < (open[0]!.now === true ? NOW_IDLE_MS : FREE_IDLE_MS)) continue;
     // acked: no sent entry at all, or the LAST one is done. A dropped sent entry still counts (the worker may
     // have it); a stale done of an earlier task does not free a worker whose last send has no done.
     const last = lastSent(i.queue, w);
-    if (last !== undefined && last.doneAt === undefined) continue;
+    if (last !== undefined && !isClosed(last)) continue;
     deliveries.push({ worker: w, entry: open[0]! });
   }
   return { deliveries };
@@ -89,6 +93,14 @@ export interface WorkerQueueDeps {
   paused?: (session: string, pane: string) => boolean;
   /** [lc94-p5c] finish when_free removals on the existing queue tick. */
   settleLeaving?: (session: string) => Promise<void>;
+  /** [lc98-w3a] Asked BEFORE delivering an OWNER entry (entry.owner === true): a why means do not send
+   *  and show that reason like other recheck hold reasons. Absent = owner entries are NOT delivered. */
+  briefCheck?: (session: string, entry: QueueEntry) => string | undefined;
+  /** [lc98-w4e] Called once per tick with the live sessions (after the queue dir check, before the gates).
+   *  A throwing callback never breaks the tick. */
+  onTick?: (sessions: readonly string[]) => void;
+  /** [lc98-x5] Rotation seam: default is rotateQueue, called from the existing tick. */
+  rotate?: (dir: string, session: string) => RotateResult;
 }
 
 /** prompt rejections that mean "nothing was typed": reopen the entry. Everything else keeps `sent`. */
@@ -104,6 +116,39 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
   // session|entry-id of heads whose recheck failure was already audited: dedupes queue_skipped, pruned to the
   // current heads each tick so it cannot grow
   const skippedSeen = new Set<string>();
+  // [lc98-x5] rotation backoff: after no_gain or a failure, try again once the live log has grown by ROTATE_MIN_GAIN
+  const rotHold = new Map<string, { size: number }>();
+  const liveStat = (session: string): { size: number; sig: string } | undefined => {
+    try {
+      const st = lstatSync(`${d.dir}/${session}.jsonl`);
+      if (!st.isFile()) return undefined;
+      return { size: st.size, sig: `${st.ino}:${st.size}:${st.mtimeMs}` };
+    } catch { return undefined; }
+  };
+  const maybeRotate = (session: string): void => {
+    const hold = rotHold.get(session);
+    const st = liveStat(session);
+    if (hold !== undefined) {
+      if (st === undefined || st.size < hold.size + ROTATE_MIN_GAIN) return;
+      rotHold.delete(session);
+    }
+    let res: RotateResult;
+    try {
+      res = (d.rotate ?? rotateQueue)(d.dir, session);
+    } catch {
+      rotHold.set(session, { size: liveStat(session)?.size ?? 0 });
+      try { d.audit("queue_rotate", { session, result: "failed", why: "throw" }); } catch { /* never breaks the tick */ }
+      return;
+    }
+    if (res.result === "failed") {
+      rotHold.set(session, { size: liveStat(session)?.size ?? 0 });
+      try { d.audit("queue_rotate", { session, result: "failed", why: res.why }); } catch { /* never breaks the tick */ }
+    } else if (res.result === "no_gain") {
+      rotHold.set(session, { size: liveStat(session)?.size ?? 0 });
+    } else {
+      rotHold.delete(session);
+    }
+  };
   const ns = d.noticeState ?? createNoticeState();
   // [lc94-b29a] session|worker -> the head entry that is waiting for an empty editor and why
   const waiting = new Map<string, { entryId: string; why: QueueWaiting }>();
@@ -140,6 +185,12 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
     const items: NoticeItem[] = [];
     const relevant = new Set<string>();
     const seedKeys: string[] = [];
+    const reviewIds = new Set<string>();
+    for (const a of q.assigns) {
+      if (a.kind !== "review") continue;
+      reviewIds.add(a.id);
+      if (a.entryId !== undefined) reviewIds.add(a.entryId);
+    }
     for (const w of names) {
       const ls = lastSent(q, w);
       if (ls !== undefined) relevant.add(`${w}|sent:${ls.id}`); // kept even for a role missing from state.json
@@ -151,18 +202,30 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       const status = matches && p !== undefined ? p.status : undefined;
       const idleMs = d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now());
       const open = openEntries(q, w);
-      const unacked = ls !== undefined && ls.doneAt === undefined;
+      const unacked = ls !== undefined && !isClosed(ls);
       const headId = open[0]?.id;
       const absentNow = (open.length > 0 || unacked) && panes !== 1;
+      // [lc98-x4 r7-6] automatic reviews carry owner:true but are not an owner assignment notice
+      const ownerAll = q.entries.filter((e) => e.worker === w && e.owner === true && !reviewIds.has(e.id));
+      const ownerOpen = ownerAll.filter((e) => !e.dropped && !isClosed(e));
+      // [lc98-w4e R12] the key is the newest owner entry of that worker, open or not: a finished newest
+      // entry must not fall back to an older still-open one and notify the lead again
+      const ownerNewest = ownerAll[ownerAll.length - 1];
+      const ownerKey = ownerNewest?.id;
       const facts: NoticeFacts = {
         worker: w, panes, status, idleMs, open: open.length, held: isHeld(q, w),
         absentMs: ns.absent(name, w, absentNow, d.now()),
         blockedMs: ns.blocked(name, w, headId, blockedNow.has(w), d.now()),
-        ...(ls !== undefined ? { lastSent: { id: ls.id, task: ls.task, done: ls.doneAt !== undefined } } : {}),
+        ...(ls !== undefined ? { lastSent: { id: ls.id, task: ls.task, done: isClosed(ls) } } : {}),
         ...(headId !== undefined ? { headId } : {}),
+        ...(ownerOpen.length > 0 && ownerKey !== undefined ? { owner: ownerOpen.length, ownerKey } : {}),
       };
-      items.push(...noticeKinds(facts));
+      const found = noticeKinds(facts);
+      items.push(...found);
+      for (const it of found) if (it.kind === "owner") relevant.add(it.key);
       if (ls !== undefined && !unacked && open.length === 0) seedKeys.push(`${w}|sent:${ls.id}`); // ignores status and idle on purpose
+      // [lc98-x4 r7-6] an owner entry already sent before a restart must not be announced again
+      if (ownerNewest !== undefined && ownerNewest.sentAt !== undefined) seedKeys.push(`${w}|owner:${ownerNewest.id}`);
       if (absentNow) relevant.add(`${w}|down`);
       if (blockedNow.has(w) && headId !== undefined) relevant.add(`${w}|blocked:${headId}`);
     }
@@ -251,8 +314,6 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
 
   const tickOnce = async (): Promise<void> => {
     if (ensureQueueDir(d.dir, d.uid) !== "ok") return; // a symlinked or wrongly owned queue dir: nothing delivered
-    const paused = d.pausedSessions();
-    if (paused === undefined) return; // unknown budget state = nothing delivered
     // only LIVE sessions are read: the hub's running sessions, valid names, sorted, capped (a session without a
     // log file costs one empty read and delivers nothing)
     const live = d.hub.sessions()
@@ -261,6 +322,21 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       .filter((n) => isSessionName(n))
       .sort()
       .slice(0, QUEUE_SESSIONS_MAX);
+    // [lc98-x5] rotation first: running sessions with a team record, before the read and before the paused check.
+    // The record probe uses "" because a valid record (whose dir is a real absolute path) answers OTHER_PROJECT.
+    if (!closed) {
+      for (const name of live) {
+        try {
+          if (readRecord(d.dir, name, "") === OTHER_PROJECT_RECORD) maybeRotate(name);
+        } catch { /* rotation never stops delivery */ }
+      }
+      for (const k of [...rotHold.keys()]) if (!live.includes(k)) rotHold.delete(k);
+    }
+    // [lc98-w4e] the work service's tick rides this tick: change detection, late copies, automatic reviews.
+    // It runs before the gates so queued reasons still update while the budget state is unknown/paused.
+    try { d.onTick?.(live); } catch { /* a tick hook failure never breaks delivery */ }
+    const paused = d.pausedSessions();
+    if (paused === undefined) return; // unknown budget state = nothing delivered
     const seenKeys = new Set<string>();
     const heads = new Set<string>(); // the current head-entry ids, for the queue_skipped dedupe prune
     for (const name of live) {
@@ -272,7 +348,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         if (r === undefined || r.state !== "ok") continue;
         // one queue_skipped audit per head entry until the head changes or is gone
         const blockedNow = new Set<string>(); // workers whose head failed the recheck this tick (the notice's `blocked`)
-        const skip = (entryId: string, worker: string, task: string, reason: "brief" | "team" | "text"): void => {
+        const skip = (entryId: string, worker: string, task: string, reason: string): void => {
           blockedNow.add(worker);
           const k = `${name}|${entryId}`;
           if (skippedSeen.has(k)) return;
@@ -285,7 +361,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         };
         const roles: string[] = []; // the workers that passed the recheck
         const workers: Record<string, WorkerFacts> = {};
-        const prepped = new Map<string, { text: string; pane: string; gen: string; task: string; id: string }>();
+        const prepped = new Map<string, { text: string; pane: string; gen: string; task: string; id: string; entry: QueueEntry; lead: boolean }>();
         const dir = r.q.entries[r.q.entries.length - 1]?.dir; // the latest add names the project
         const record = dir === undefined ? null : readRecord(d.dir, name, dir, d.uid);
         if (record === UNUSABLE_RECORD || record === OTHER_PROJECT_RECORD) { // nothing is delivered; say so once, until it is usable again
@@ -297,23 +373,49 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
             try { d.audit("queue_skipped", { session: name, reason }); } catch { /* never breaks the tick */ }
           }
         }
-        const names = queueWorkers(record);
+        const names = deliveryNames(record);
+        const readOnlyOf = (w: string): boolean =>
+          record !== null && record !== UNUSABLE_RECORD && record !== OTHER_PROJECT_RECORD
+          && record.members.some((m) => m.key === w && m.access === "read" && m.foreign !== true);
         for (const w of names) {
           const open = openEntries(r.q, w);
           const wk = waitingKey(name, w);
           if (open.length === 0) { waiting.delete(wk); continue; }
           const entry = open[0]!;
           heads.add(`${name}|${entry.id}`);
+          // [lc98-w3a] owner entries need the injected brief check; absent = fail closed
+          if (entry.owner === true) {
+            if (d.briefCheck === undefined) { skip(entry.id, w, entry.task, "brief check unavailable"); continue; }
+            let why: string | undefined;
+            try { why = d.briefCheck(name, entry); } catch { why = "brief check failed"; }
+            if (why !== undefined) { skip(entry.id, w, entry.task, typeof why === "string" && why !== "" ? why : "brief check failed"); continue; }
+          }
           // the delivery recheck, all FRESH (any failure = one queue_skipped audit, silently skipped, nothing written)
           const b = checkBrief(entry.brief, { uid: d.uid, gid: d.gid });
           if (!b.ok || b.dir !== entry.dir || b.task !== entry.task) { skip(entry.id, w, entry.task, "brief"); continue; }
           const team = readTeam(b.dir, name, { uid: d.uid }); // never cached: state.json may have changed
-          if (!team.ok || !Object.hasOwn(team.roles, w)) { skip(entry.id, w, entry.task, "team"); continue; }
+          if (!team.ok) { skip(entry.id, w, entry.task, "team"); continue; }
+          if (w === "lead") {
+            const lm = matchLead(tree, { pane: team.leadPane, terminal: team.leadTerminal });
+            if (!lm.matches) { skip(entry.id, w, entry.task, "team"); continue; }
+            if (d.paused?.(name, team.leadPane)) continue; // [lc94-p5c] removal pauses delivery to that pane
+            let text: string;
+            try { text = goLeadText({ task: b.task, brief: entry.brief }); } catch { skip(entry.id, w, entry.task, "text"); continue; }
+            // [lc98-w4e R4] the lead gets the same idle clock as a worker for its GO (idle/done required below)
+            const lkey = `${name}|${team.leadPane}|${lm.p!.gen ?? ""}|${lm.p!.status ?? ""}`;
+            if (!firstSeen.has(lkey)) firstSeen.set(lkey, d.now());
+            seenKeys.add(lkey);
+            prepped.set(w, { text, pane: team.leadPane, gen: lm.p!.gen!, task: b.task, id: entry.id, entry, lead: true });
+            continue;
+          }
+          if (!Object.hasOwn(team.roles, w)) { skip(entry.id, w, entry.task, "team"); continue; }
           const rec = team.roles[w]!;
           if (d.paused?.(name, rec.pane)) continue; // [lc94-p5c] removal pauses delivery to that pane
           let text: string;
           try {
-            text = goText({ task: b.task, brief: entry.brief, prefix: team.prefix }); // built BEFORE anything is written
+            text = readOnlyOf(w)
+              ? goReadOnlyText({ task: b.task, brief: entry.brief, prefix: team.prefix })
+              : goText({ task: b.task, brief: entry.brief, prefix: team.prefix }); // built BEFORE anything is written
           } catch {
             skip(entry.id, w, entry.task, "text");
             continue;
@@ -331,7 +433,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
             status: matches && p !== undefined ? p.status : undefined,
             idleMs: d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now()),
           };
-          prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id });
+          prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id, entry, lead: false });
         }
         // prune waiting entries whose head entry is gone or changed
         for (const [k, v] of [...waiting]) {
@@ -341,6 +443,21 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           if (head === undefined || head.id !== v.entryId) waiting.delete(k);
         }
         const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false, names });
+        // [lc98-w3a] the lead branch: matched lead, open editor, budget open, sent first, no previous-closed condition
+        // [lc98-w4e R4] R4: the lead must also be idle/done and have settled (5 s with now, 60 s otherwise).
+        // A working lead is only reached by steerLead in workwrites, never by this tick.
+        const leadPrep = prepped.get("lead");
+        if (leadPrep !== undefined && leadPrep.lead && !isHeld(r.q, "lead")) {
+          const lp = Object.hasOwn(tree.panes, leadPrep.pane) ? tree.panes[leadPrep.pane] : undefined;
+          if (lp !== undefined && (lp.status === "idle" || lp.status === "done")) {
+            const lkey = `${name}|${leadPrep.pane}|${lp.gen ?? ""}|${lp.status ?? ""}`;
+            const start = lp.since ?? firstSeen.get(lkey) ?? d.now();
+            const idleMs = d.now() - start;
+            if (idleMs >= (leadPrep.entry.now === true ? NOW_IDLE_MS : FREE_IDLE_MS)) {
+              result.deliveries.push({ worker: "lead", entry: leadPrep.entry });
+            }
+          }
+        }
         // [lc94-r5fix P2] waiting belongs only to workers that are delivery candidates this tick: a busy/held
         // worker drops its stale waiting entry and cannot feed a false blocked notice; only a matching waiting
         // head that is still a delivery candidate feeds blockedNow before noticeFacts.
@@ -394,7 +511,14 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           if (f === undefined || f.state !== "ok") continue;
           const o = openEntries(f.q, del.worker)[0];
           const ls = lastSent(f.q, del.worker);
-          if (o?.id !== prep.id || isHeld(f.q, del.worker) || (ls !== undefined && ls.doneAt === undefined)) continue;
+          if (o?.id !== prep.id || isHeld(f.q, del.worker)) continue;
+          if (!prep.lead && ls !== undefined && !isClosed(ls)) continue;
+          // [lc98-x4 T4] the lead may have started working while this tick ran: re-read its pane right before sent
+          if (prep.lead) {
+            const lt = d.hub.tree(name);
+            const lp = lt !== undefined && Object.hasOwn(lt.panes, prep.pane) ? lt.panes[prep.pane] : undefined;
+            if (lp === undefined || lp.gen === undefined || lp.gen !== prep.gen || (lp.status !== "idle" && lp.status !== "done")) continue;
+          }
           // the write-ahead: no prompt without the `sent` line on disk
           if (appendQueue(d.dir, name, { t: "sent", id: prep.id, ts: d.now() }) !== "ok") continue;
           attempted = true; // a prompt is attempted from here

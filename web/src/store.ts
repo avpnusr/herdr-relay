@@ -313,6 +313,9 @@ export const feedHooks: { answer?(m: Extract<ServerMsg, { t: "team.messages" }>)
 /** modelswitch.ts registers here ([lc90-t9] the running agent's model; same reason). Its error refs are `model` and `model:<s>/<p>`. */
 export const modelHooks: { answer?(m: Extract<ServerMsg, { t: "model.state" | "model.pending" | "model.applied" | "model.cancelled" | "model.failed" }>): void; error?(ref: string): void; down?(): void; reset?(): void } = {};
 
+/** work/workclient.ts registers here [lc98-f1w]: every work.* answer (unchecked: it parses them itself) and the errors of its requests. */
+export const workHooks: { msg?(m: { t: string }): void; error?(ref: string | undefined, code: ErrorCode): void; inFlight?(): boolean; down?(): void; reset?(): void } = {};
+
 /** activitystore.ts registers here ([lc65] the recent activity of a session's panes; same reason as feedHooks). Both ref forms of its errors (`teamactivity`, `teamactivity:<s>`) end here. */
 export const teamActivityHooks: { answer?(m: Extract<ServerMsg, { t: "team.activity" }>): void; error?(ref: string, code: ErrorCode): void; down?(): void; reset?(): void } = {};
 
@@ -361,6 +364,16 @@ export function applyServerMsg(m: ServerMsg): void {
       return;
     case "members.state":
       membersHooks.state?.(m);
+      return;
+    case "work.head":
+    case "work.result":
+    case "work.missions":
+    case "work.mission":
+    case "work.assignment":
+    case "work.deliverables":
+    case "work.journal":
+    case "work.members":
+      workHooks.msg?.(m);
       return;
     case "member.progress":
       memberAddHooks.progress?.(m);
@@ -437,6 +450,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref?.startsWith("prompt")) { promptHooks.error?.(m.ref, m.code); return; } // belongs to the reply dialog: never the banner, never lastError, never an open lifecycle dialog
       if (m.ref === "tab" || m.ref?.startsWith("tab:")) { tabHooks.error?.(m.ref, m.code); return; } // belongs to the tab rename field: never the banner, never lastError, never an open lifecycle dialog (`tree:` refs are another prefix)
       if (m.ref === "push") { pushHooks.error?.(m.code); return; } // belongs to the notifications row, not the page banner
+      if (m.ref !== undefined && /^(work|assign|mission|review)\./.test(m.ref)) { workHooks.error?.(m.ref, m.code); return; } // [lc98-f1w] the screen's own lines
       if (m.ref === "templates.get" || m.ref?.startsWith("template.")) { templatesHooks.error?.(m.ref, m.code); return; } // [lc94-p11b] the dialog's own lines
       if (m.ref === "member.check" || m.ref === "member.remove") { memberRemoveHooks.error?.(m.ref, m.code); return; } // [lc94-p12] the remove dialog's own lines
       if (m.ref === "team.order" || m.ref?.startsWith("member.")) { memberOpHooks.error?.(m.ref, m.code); return; } // [lc94-p10b] the member controls' own lines
@@ -444,6 +458,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberAddHooks.inFlight?.()) { memberAddHooks.error?.(m.code); return; } // the running add: its own dialog, never the banner
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberOpHooks.inFlight?.()) { memberOpHooks.error?.(undefined, m.code); return; } // [lc94-p10b] a running edit or team operation
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberRemoveHooks.inFlight?.()) { memberRemoveHooks.error?.(undefined, m.code); return; } // [lc94-p12]
+      if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && workHooks.inFlight?.()) { workHooks.error?.(undefined, m.code); return; } // [lc98-f1w] an old server does not know work.*; newer than the asks below
       if (m.ref === undefined && m.code === "bad_request" && templatesHooks.inFlight?.()) { templatesHooks.error?.(undefined, m.code); return; } // an old server, or a write it would not read
       if (m.ref === undefined && m.code === "bad_request" && membersHooks.inFlight?.()) { membersHooks.error?.(undefined); return; } // an old server does not know members.get; asked first of the skew checks, as it is the newest message
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
@@ -561,6 +576,7 @@ export function setConnection(c: "up" | "down"): void {
   if (c === "down") feedHooks.down?.();
   if (c === "down") teamActivityHooks.down?.();
   if (c === "down") membersHooks.down?.();
+  if (c === "down") workHooks.down?.(); // [lc98-f1w] a sent write has an unknown outcome now
   if (c === "down") memberAddHooks.down?.(); // [lc94-p11a] the result is unknown now
   if (c === "down") templatesHooks.down?.();
   if (c === "down") memberOpHooks.down?.();
@@ -610,6 +626,7 @@ export function resetOnLogout(): void {
   feedHooks.reset?.();
   teamActivityHooks.reset?.();
   membersHooks.reset?.();
+  workHooks.reset?.();
   memberAddHooks.reset?.();
   templatesHooks.reset?.();
   memberOpHooks.reset?.(); memberRemoveHooks.reset?.();

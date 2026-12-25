@@ -4,16 +4,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ICON_PATHS } from "./room/icons.ts";
 import { logoutAllLabel, navEntries, onRoomHome, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
-import { parseRoute, roomHref, roomMessagesHref, roomQueueHref, ideasHref, terminalsHref, timelineHref } from "./route.ts";
+import { deliverablesHref, missionsHref, parseRoute, roomHref, roomMessagesHref, roomQueueHref, ideasHref, terminalsHref, timelineHref } from "./route.ts";
 
 const ALL = { session: "alpha", state: "running" as const, sel: {} };
 
-test("workspaceEntries: Team room, Conversations, Worker queue, Ideas, Activity in that order, with the ids the old sidebar uses", () => {
+test("workspaceEntries: Team room, Missions, Conversations, Worker queue, Deliverables, Ideas, Activity in that order, with the ids the old sidebar uses", () => {
   const e = workspaceEntries(ALL);
-  assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-messages", "nav-queue", "nav-ideas", "timeline-open"]);
-  assert.deepEqual(e.map((x) => x.label), ["Team room", "Conversations", "Worker queue", "Ideas", "Activity"]);
-  assert.deepEqual(e.map((x) => x.href), [roomHref("alpha"), roomMessagesHref("alpha"), roomQueueHref("alpha"), ideasHref("alpha"), timelineHref]);
-  assert.deepEqual(e.map((x) => x.icon), ["team", "chat", "queue", "ideas", "activity"]);
+  assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-missions", "nav-messages", "nav-queue", "nav-deliverables", "nav-ideas", "timeline-open"]);
+  assert.deepEqual(e.map((x) => x.label), ["Team room", "Missions", "Conversations", "Worker queue", "Deliverables", "Ideas", "Activity"]);
+  assert.deepEqual(e.map((x) => x.href), [roomHref("alpha"), missionsHref("alpha"), roomMessagesHref("alpha"), roomQueueHref("alpha"), deliverablesHref("alpha"), ideasHref("alpha"), timelineHref]);
+  assert.deepEqual(e.map((x) => x.icon), ["team", "flag", "chat", "queue", "copy", "ideas", "activity"]);
   for (const x of e) assert.ok(Object.hasOwn(ICON_PATHS, x.icon), x.icon);
 });
 
@@ -21,10 +21,12 @@ test("workspaceEntries: every href goes through parseRoute to the expected route
   const names = workspaceEntries(ALL).map((x) => JSON.stringify(parseRoute(x.href)));
   assert.deepEqual(names, [
     JSON.stringify({ name: "room", session: "alpha" }),
+    JSON.stringify({ name: "missions", session: "alpha" }),
     JSON.stringify({ name: "room", session: "alpha", view: "messages" }),
     JSON.stringify({ name: "room", session: "alpha", view: "queue" }),
+    JSON.stringify({ name: "deliverables", session: "alpha" }),
     JSON.stringify({ name: "ideas", session: "alpha" }),
-    JSON.stringify({ name: "timeline" }),
+    JSON.stringify({ name: "timeline", activity: true }),
   ]);
   assert.ok(!workspaceEntries(ALL).some((x) => x.testid === "nav-terminals"));
 });
@@ -51,7 +53,7 @@ test("terminalsEntry: the old Terminals entry (same href and current flag), or n
   assert.equal(terminalsEntry(ALL)?.current, false);
   assert.equal(terminalsEntry({ session: "a", state: "stopped", sel: {} }), undefined);
   assert.equal(terminalsEntry({ session: undefined, state: undefined, sel: {} }), undefined);
-  assert.equal(navEntries(ALL).length, 5, "navEntries (what Sidebar.tsx mounts today) is untouched");
+  assert.equal(navEntries(ALL).length, 7);
 });
 
 test("onRoomHome: the plain room page only, not its queue or conversations views", () => {

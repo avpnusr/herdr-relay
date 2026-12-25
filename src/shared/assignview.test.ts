@@ -156,3 +156,14 @@ test("does not mutate q or its dependsOn arrays", () => {
   depView.dependsOn.push("mutated");
   assert.deepEqual(q.assigns[1]!.dependsOn, ["d1"], "view dependsOn is a copy");
 });
+
+test("[lc98-w3a] a final-cancelled assignment is not listed open or queued; a done one stays done", () => {
+  const cancelled = fold(addEv(), { t: "cancel", id: "0b000001", ts: 1500, final: true });
+  assert.equal(cancelled.entries[0]!.cancelFinal, true);
+  assert.deepEqual(buildAssignments(cancelled), []);
+  const doneFirst = fold(
+    addEv(), { t: "sent", id: "0b000001", ts: 1500 }, { t: "done", task: "t1", worker: "backend", by: "worker", ts: 1600 },
+    { t: "cancel", id: "0b000001", ts: 1700, final: true },
+  );
+  assert.equal(buildAssignments(doneFirst)[0]!.state, "done");
+});

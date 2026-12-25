@@ -56,7 +56,7 @@ function workingText(w: readonly BriefCard[]): string | undefined {
   return a !== undefined && b !== undefined ? `${names} on “${iso(a)}” and “${iso(b)}”` : names;
 }
 
-export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blocked agents: the one "needs you" number */ heroCount: number; assignments: readonly AssignmentView[]; quote?: { text: string; at?: number }; now: number; leadName?: string; /** the lead is found by this pane, never by name (names can be chosen) */ leadPane?: string; /** this session's queue was read: only then "nothing needs your input" may be said */ asksKnown?: boolean; /** the banner is shown */ banner?: boolean; /** it holds an item of the lead's pane: the lead's last message is there */ heroLead?: boolean }): Briefing {
+export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blocked agents: the one "needs you" number */ heroCount: number; assignments: readonly AssignmentView[]; quote?: { text: string; at?: number }; now: number; leadName?: string; /** the lead is found by this pane, never by name (names can be chosen) */ leadPane?: string; /** this session's queue was read: only then "nothing needs your input" may be said */ asksKnown?: boolean; /** the banner is shown */ banner?: boolean; /** it holds an item of the lead's pane: the lead's last message is there */ heroLead?: boolean; /** results the banner holds that wait for the owner [lc98-f8] */ results?: number; /** the records that hold such results were not read yet [lc98-f10] */ resultsUnread?: boolean }): Briefing {
   const byRole = new Map<string, string>();
   for (const c of i.cards) if (!byRole.has(norm(c.role))) byRole.set(norm(c.role), c.label);
   const nameOf = (role: string): string => byRole.get(norm(role)) ?? nameIn(i.cards[0]?.session, role) ?? roleLabel(role);
@@ -137,7 +137,7 @@ export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blo
   if (next !== undefined) more.push(next.s);
   if (first === undefined && next === undefined && (unfinished > 0 || own === undefined)) more.push(S(unfinished === 0 ? "Nothing is assigned right now." : `${unfinished} assignment${unfinished === 1 ? " is" : "s are"} waiting to start.`));
   const leadRead = (leadCard?.status !== "idle" && leadCard?.status !== "done") || i.quote !== undefined; // a calm lead may be asking: only its read last message rules that out
-  if (i.asksKnown === true && leadRead && i.heroCount === 0 && inBucket("needs").length === 0) more.push(S("Nothing needs your input."));
+  if (i.asksKnown === true && leadRead && i.heroCount === 0 && i.resultsUnread !== true && (i.results ?? 0) === 0 && inBucket("needs").length === 0) more.push(S("Nothing needs your input."));
 
   const actions: BriefAction[] = [];
   if (lead !== undefined) actions.push({ key: "message", label: `Message ${lead}` });
@@ -155,6 +155,6 @@ export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blo
     const text = sentences(mdPlain(q.text), QUOTE_MAX);
     if (text !== "") b.quote = { who: lead, age, text };
   }
-  if (i.banner === true && first === undefined && newest === undefined && next === undefined && b.quote === undefined && unfinished === 0 && unsure.length === 0) return { tone: "calm", title: "Nobody is working right now.", titleLead: "Nobody is working right now.", lines: [], urgent: false, actions: [], min: true };
+  if ((i.banner === true || (i.results ?? 0) > 0) && first === undefined && newest === undefined && next === undefined && b.quote === undefined && unfinished === 0 && unsure.length === 0) return { tone: "calm", title: "Nobody is working right now.", titleLead: "Nobody is working right now.", lines: [], urgent: false, actions: [], min: true };
   return b;
 }

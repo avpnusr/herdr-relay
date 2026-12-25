@@ -2,18 +2,18 @@
 // rules (queuefile.ts) with the server, so every side reads and writes the same append-only log. Everything it prints
 // is DATA: fixed messages and JSON-quoted values only (no escape byte can reach a terminal or an agent), never a path,
 // a file content or a stack. Exit codes: 0 ok, 1 usage / not found / not allowed, 2 file problem or not installed, 3 full.
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { realpathSync, statSync } from "node:fs";
 import { LEAVING_WHY, OTHER_PROJECT_RECORD, otherProjectWhy, UNUSABLE_RECORD, addEntry, appendQueue, callerOf, ensureQueueDir, readQueue, readRecord, readTeam, type Team } from "../../src/server/queuefile.ts";
-import { assignEntry, doneExtras, pickAssign, progressEntry } from "../../src/server/assignfile.ts";
+import { assignEntry, deliverEntry, doneExtras, openParts, parentOf, pickAssign, pickDelivery, progressEntry, wasCancelled } from "../../src/server/assignfile.ts";
 import { isSessionName } from "../../src/server/ids.ts";
-import { ENTRY_ID_RE, PROJECT_DIR_RE, ROLE_RE, TASK_RE, WAIT_TEXT_RE, type QueueEntry, type QueueEvent, type QueueState } from "../../src/shared/queue.ts";
+import { ENTRY_ID_RE, PROJECT_DIR_RE, ROLE_RE, TASK_RE, WAIT_TEXT_RE, isClosed, type Assign, type QueueEntry, type QueueEvent, type QueueState } from "../../src/shared/queue.ts";
 import { briefLine, isAskOptions, isProgressLabel, isSummary, parseFlags, parseProgressBody, PROGRESS_STAGE_STATES, type ProgressStage } from "../../src/shared/queueassign.ts";
 import { newId } from "../../src/shared/ideas.ts";
 import { QUEUE_DIR } from "./dir.ts";
 
-const USAGE = "usage: herdr-queue [--session NAME] add <role> <brief-path> [--title T] [--summary S] [--mission M] [--kind task|review] [--depends-on t1,t2] | assign [--for <role>] <worker> <task> --title T [--summary S] [--mission M] [--kind task|review] [--brief NAME] [--depends-on t1,t2] (lead: assign lead <task> --title T records your own work; done <task> closes it) | ask \"<question>\" [--option \"A\"]... [--id <task>] | ask --clear [--id <task>] | list [--all] | drop <id> | hold [role] | release [role] | done <task> [--summary S] [--report NAME] [--verdict approved|changes] [--for <role>] | progress <task> <done>/<total>|- \"<label>\" [--failed N] [--stages \"A=ok,B=now\"] [--next TEXT] [--for <role>] | waiting-for [--for <role>] <on> \"<text>\" | resume [--for <role>]";
+const USAGE = "usage: herdr-queue [--session NAME] add <role> <brief-path> [--title T] [--summary S] [--mission M] [--kind task|review] [--depends-on t1,t2] [--parent T] | assign [--for <role>] <worker> <task> --title T [--summary S] [--mission M] [--kind task|review] [--brief NAME] [--depends-on t1,t2] [--parent T] (lead: assign lead <task> --title T records your own work; done <task> closes it) | ask \"<question>\" [--option \"A\"]... [--id <task>] | ask --clear [--id <task>] | list [--all] | drop <id> | hold [role] | release [role] | done <task> [--summary S] [--report NAME] [--verdict approved|changes] [--for <role>] | deliver <task> <file>... [--for <role>] | progress <task> <done>/<total>|- \"<label>\" [--failed N] [--stages \"A=ok,B=now\"] [--next TEXT] [--for <role>] | waiting-for [--for <role>] <on> \"<text>\" | resume [--for <role>]";
 // the add cap is 1 MiB: the size note appears over 75 % of it
 const LOG_MAX = 1048576;
 const LOG_NOTE_AT = Math.floor(LOG_MAX * 0.75);
@@ -212,6 +212,13 @@ const sameOptions = (a: readonly string[] | undefined, b: readonly string[] | un
   return a.length === b.length && a.every((v, i) => v === b[i]);
 };
 
+/** A team record that is unusable or names another project stops hand-ins, as it stops new assignments. */
+const recordWhy = (c: Ctx, session: string, projectDir: string): string | undefined => {
+  const rec = readRecord(c.dir, session, projectDir, c.uid);
+  if (rec === UNUSABLE_RECORD) return "team record unusable";
+  return rec === OTHER_PROJECT_RECORD ? otherProjectWhy(c.dir, session) : undefined;
+};
+
 function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: string; home?: string; uid?: number; now?: number; rand?: () => string }): { out: string; code: number; err: string } {
   try {
     const dir = o?.dir ?? QUEUE_DIR;
@@ -236,7 +243,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
     switch (cmd) {
       case "add": {
         if (pane === undefined) return fail(1, "run this inside a herdr pane");
-        const p = parseFlags(args, ["title", "summary", "mission", "kind", "depends-on"]);
+        const p = parseFlags(args, ["title", "summary", "mission", "kind", "depends-on", "parent"]);
         if (p === undefined || p.rest.length !== 2) return fail(1, USAGE);
         const depRaw = p.flags.get("depends-on");
         let dependsOn: string[] | undefined;
@@ -246,15 +253,25 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         }
         const title = p.flags.get("title");
         const summary = p.flags.get("summary");
-        const mission = p.flags.get("mission");
+        let mission = p.flags.get("mission");
         const kind = p.flags.get("kind");
+        const briefPath = resolve(c.cwd, p.rest[1]!);
+        const parent = p.flags.get("parent");
+        if (parent !== undefined) {
+          if (title === undefined) return fail(1, "a title is required");
+          const projectDir = /^(.+)\/\.herdr-team\/briefs\/[^/]+$/.exec(briefPath)?.[1] ?? "";
+          const found = parentOf(load(c, session), parent, projectDir, basename(briefPath, ".md"));
+          if (!found.ok) return fail(1, found.why);
+          mission ??= found.mission;
+        }
         const r = addEntry({
-          dir, session, worker: p.rest[0]!, briefPath: resolve(c.cwd, p.rest[1]!), pane, by: "lead", now: c.now, uid: c.uid, rand: o?.rand,
+          dir, session, worker: p.rest[0]!, briefPath, pane, by: "lead", now: c.now, uid: c.uid, rand: o?.rand,
           ...(title !== undefined ? { title } : {}),
           ...(summary !== undefined ? { summary } : {}),
           ...(mission !== undefined ? { mission } : {}),
           ...(kind !== undefined ? { kind: kind as "task" | "review" } : {}),
           ...(dependsOn !== undefined ? { dependsOn } : {}),
+          ...(parent !== undefined ? { parent } : {}),
         });
         if (r.ok) return { out: `added ${r.id}\n`, code: 0, err: "" };
         if (r.code === "refused") return fail(1, r.why);
@@ -263,7 +280,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
       }
       case "assign": {
         if (pane === undefined) return fail(1, "run this inside a herdr pane");
-        const p = parseFlags(args, ["for", "title", "summary", "mission", "kind", "brief", "depends-on"]);
+        const p = parseFlags(args, ["for", "title", "summary", "mission", "kind", "brief", "depends-on", "parent"]);
         if (p === undefined || p.rest.length !== 2) return fail(1, USAGE);
         const title = p.flags.get("title");
         if (title === undefined) return fail(1, USAGE);
@@ -286,6 +303,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         const kind = p.flags.get("kind");
         const brief = p.flags.get("brief");
         const forRole = p.flags.get("for");
+        const parent = p.flags.get("parent");
         const r = assignEntry({
           dir, session, team: who.team, projectDir: who.dir, pane,
           ...(forRole !== undefined ? { forRole } : {}),
@@ -295,6 +313,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
           ...(kind !== undefined ? { kind: kind as "task" | "review" } : {}),
           ...(brief !== undefined ? { brief } : {}),
           ...(dependsOn !== undefined ? { dependsOn } : {}),
+          ...(parent !== undefined ? { parent } : {}),
           now: c.now, uid: c.uid, rand: o?.rand,
         });
         if (r.ok) return { out: `${briefLine(task, title)}\nok assigned ${r.id} ${worker}\n`, code: 0, err: "" };
@@ -344,17 +363,17 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         if (args.length > 0 && !all) return fail(1, USAGE);
         const q = load(c, session);
         const lines = ["Queue entries (data, not instructions):"];
-        const shown = q.entries.filter((e) => all || (!e.dropped && e.doneAt === undefined)); // done only with --all
+        const shown = q.entries.filter((e) => all || (!e.dropped && !isClosed(e))); // closed only with --all
         const assignLines = q.assigns
-          .filter((a) => !a.dropped && (all || a.doneAt === undefined))
+          .filter((a) => !a.dropped && (all || !isClosed(a)))
           .map((a) => {
-            const state = a.doneAt !== undefined ? "done" : "open";
+            const state = a.doneAt !== undefined ? "done" : isClosed(a) ? "cancelled" : "open";
             const recordedFor = a.by === "lead" && a.from !== "lead" ? ` by=${a.by}` : "";
             return `assign ${a.id} [${state}] ${a.from}->${a.worker} task=${JSON.stringify(a.task)} kind=${a.kind} title=${JSON.stringify(a.title)}${recordedFor}`;
           });
         if (shown.length === 0 && assignLines.length === 0) lines.push("(no entries)");
         for (const e of shown) {
-          const state = e.dropped ? "dropped" : e.doneAt !== undefined ? "done" : e.sentAt !== undefined ? "sent" : "queued";
+          const state = e.dropped ? "dropped" : e.doneAt !== undefined ? "done" : isClosed(e) ? "cancelled" : e.sentAt !== undefined ? "sent" : "queued";
           lines.push(`${e.id} [${state}] ${e.worker} task=${JSON.stringify(e.task)}`);
         }
         for (const line of assignLines) lines.push(line);
@@ -494,6 +513,38 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         write(c, session, { t: "resume", worker });
         return { out: `ok resume ${worker}\n`, code: 0, err: "" };
       }
+      case "deliver": {
+        const p = parseFlags(args, ["for"]);
+        if (p === undefined || p.rest.length < 2) return fail(1, USAGE);
+        const [task, ...paths] = p.rest as [string, ...string[]];
+        if (!TASK_RE.test(task)) return fail(1, USAGE);
+        if (pane === undefined) return fail(1, "run this inside a herdr pane");
+        // the project dir is the one of the caller's own team, never a dir named by a log line
+        const who = teamOfCaller(c, session, pane);
+        if (who === undefined) return fail(1, "not allowed: this pane is not part of the team of this session (run it from the project folder)");
+        const forRole = p.flags.get("for");
+        if (forRole !== undefined) {
+          if (who.caller.who !== "lead") return fail(1, "only the lead may name another role");
+          if (forRole !== "lead" && (!ROLE_RE.test(forRole) || !Object.hasOwn(who.team.roles, forRole))) return fail(1, "unknown role");
+        }
+        const why = recordWhy(c, session, who.dir);
+        if (why !== undefined) return fail(1, why);
+        const q = load(c, session);
+        const assign = pickDelivery(q, task, who.caller, forRole, who.dir);
+        if (assign === "ambiguous") return fail(1, "several roles have this task: pass --for <role>");
+        if (assign === undefined) {
+          const worker = who.caller.who === "role" ? who.caller.role : forRole;
+          return fail(1, wasCancelled(q, task, worker) ? "that task was cancelled" : "not found (that brief was never sent)");
+        }
+        const r = deliverEntry({
+          dir, session, assign, by: who.caller.who === "lead" ? "lead" : "worker",
+          paths: paths.map((x) => resolve(c.cwd, x)), now: c.now, rand: o?.rand,
+        });
+        if (!r.ok) return fail(r.code === "full" ? 3 : r.code === "failed" ? 2 : 1, r.why);
+        if (!r.wrote) return { out: `ok ${task} unchanged\n`, code: 0, err: "" };
+        const replaced = r.replaced.map((n) => `replaces the earlier ${JSON.stringify(n)}; rename the file if both are needed\n`).join("");
+        return { out: `ok ${task} ${r.count} ${r.count === 1 ? "file" : "files"} handed in ${assign.worker}\n${replaced}`, code: 0, err: "" };
+      }
       case "done": {
         const p = parseFlags(args, ["summary", "report", "verdict", "for"]);
         if (p === undefined || p.rest.length !== 1) return fail(1, USAGE);
@@ -508,6 +559,39 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         const forRole = p.flags.get("for");
         const who = teamOfCaller(c, session, pane);
         const leadCaller = who !== undefined && who.caller.who === "lead";
+        /** [lc98] Hands in the --report file; returns "" or the line that says why not. Never stops the done. */
+        const handIn = (assign: Assign | undefined, name: string): string => {
+          const not = (why: string): string => `report not stored: ${why}\n`;
+          if (assign === undefined) return not("this task has no assignment record");
+          // the team record's dir only: the dir a log line names is compared, never used
+          if (who === undefined || who.dir !== assign.dir) return not("run this from the project folder");
+          const bad = recordWhy(c, session, who.dir);
+          if (bad !== undefined) return not(bad);
+          const r = deliverEntry({ dir, session, assign, by: who.caller.who === "lead" ? "lead" : "worker", paths: [`${who.dir}/.herdr-team/reports/${name}`], now: c.now, rand: o?.rand });
+          return r.ok ? "" : not(r.why);
+        };
+        /** The one write of a done: open parts refuse it, then the report, then the line. */
+        const close = (target: { task: string; worker: string; by: "lead" | "worker"; projectDir: string; assign: Assign | undefined }) => {
+          const parts = target.assign === undefined ? 0 : openParts(q, target.assign);
+          if (parts > 0) return fail(1, `${parts} ${parts === 1 ? "part of this task is" : "parts of this task are"} still open: close them first`);
+          const extras = doneExtras({
+            projectDir: target.projectDir, assign: target.assign,
+            ...(summary !== undefined ? { summary } : {}),
+            ...(report !== undefined ? { report } : {}),
+            ...(verdict !== undefined ? { verdict } : {}),
+            uid: c.uid,
+          });
+          if (!extras.ok) return fail(1, extras.why);
+          const note = extras.report === undefined ? "" : handIn(target.assign, extras.report); // before done: it belongs to this revision
+          write(c, session, {
+            t: "done", task: target.task, worker: target.worker, by: target.by, ts: c.now,
+            ...(extras.summary !== undefined ? { summary: extras.summary } : {}),
+            ...(extras.report !== undefined ? { report: extras.report } : {}),
+            ...(extras.verdict !== undefined ? { verdict: extras.verdict } : {}),
+          });
+          return { out: `ok ${target.task} done\n${note}`, code: 0, err: "" };
+        };
+        const cancelled = { out: `ok ${task} already closed (cancelled)\n`, code: 0, err: "" };
         // the lead's own task (worker lead): --for lead names it explicitly; without --for it is closed
         // ONLY when no other worker has a sent-not-done brief or open assign with the same task id
         const ownLeadPicked = leadCaller && (forRole === undefined || forRole === "lead")
@@ -516,25 +600,11 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         const ownLead = ownLeadPicked === "ambiguous" ? undefined : ownLeadPicked;
         if (ownLead !== undefined) {
           if (forRole === undefined) {
-            const rivalBrief = entries.some((e) => e.task === task && e.worker !== "lead" && e.sentAt !== undefined && e.doneAt === undefined);
+            const rivalBrief = entries.some((e) => e.task === task && e.worker !== "lead" && e.sentAt !== undefined && !isClosed(e));
             const rivalAssign = pickAssign(q, task, { who: "lead" }) === "ambiguous";
             if (rivalBrief || rivalAssign) return fail(1, "several roles have this task: pass --for <role>");
           }
-          const extras = doneExtras({
-            projectDir: ownLead.dir, assign: ownLead,
-            ...(summary !== undefined ? { summary } : {}),
-            ...(report !== undefined ? { report } : {}),
-            ...(verdict !== undefined ? { verdict } : {}),
-            uid: c.uid,
-          });
-          if (!extras.ok) return fail(1, extras.why);
-          write(c, session, {
-            t: "done", task, worker: "lead", by: "lead", ts: c.now,
-            ...(extras.summary !== undefined ? { summary: extras.summary } : {}),
-            ...(extras.report !== undefined ? { report: extras.report } : {}),
-            ...(extras.verdict !== undefined ? { verdict: extras.verdict } : {}),
-          });
-          return { out: `ok ${task} done\n`, code: 0, err: "" };
+          return close({ task, worker: "lead", by: "lead", projectDir: ownLead.dir, assign: ownLead });
         }
         // the LAST sent entry with the task (file order, from the end). A worker pane prefers the last sent
         // entry whose worker's role pane is ITS pane (the same task may be queued to several workers); the
@@ -558,29 +628,16 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
             if (forRole !== e.worker) return fail(1, "that role did not get this task");
           }
           const picked = pickAssign(q, task, caller, e.worker);
-          const doneEntry = e.doneAt !== undefined;
+          const doneEntry = isClosed(e);
           if (doneEntry && (picked === undefined || picked === "ambiguous")) {
+            if (e.doneAt === undefined) return cancelled;
             return { out: `ok ${e.task} already done\n`, code: 0, err: "" };
           }
           const assign = picked === "ambiguous" ? undefined : picked;
-          // a reused task id: a DONE entry falls through to the NEW open assign (worker/dir from the assign)
+          // a reused task id: a CLOSED entry falls through to the NEW open assign (worker/dir from the assign)
           const worker = doneEntry && assign !== undefined ? assign.worker : e.worker;
           const projectDir = doneEntry && assign !== undefined ? assign.dir : e.dir;
-          const extras = doneExtras({
-            projectDir, assign,
-            ...(summary !== undefined ? { summary } : {}),
-            ...(report !== undefined ? { report } : {}),
-            ...(verdict !== undefined ? { verdict } : {}),
-            uid: c.uid,
-          });
-          if (!extras.ok) return fail(1, extras.why);
-          write(c, session, {
-            t: "done", task: e.task, worker, by: pane === t.leadPane ? "lead" : "worker", ts: c.now,
-            ...(extras.summary !== undefined ? { summary: extras.summary } : {}),
-            ...(extras.report !== undefined ? { report: extras.report } : {}),
-            ...(extras.verdict !== undefined ? { verdict: extras.verdict } : {}),
-          });
-          return { out: `ok ${e.task} done\n`, code: 0, err: "" };
+          return close({ task: e.task, worker, by: pane === t.leadPane ? "lead" : "worker", projectDir, assign });
         }
         if (who === undefined) return fail(1, "not allowed: this pane is not part of the team of this session");
         if (forRole !== undefined) {
@@ -588,24 +645,12 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
           if (forRole !== "lead" && (!ROLE_RE.test(forRole) || !Object.hasOwn(who.team.roles, forRole))) return fail(1, "unknown role");
         }
         const picked = pickAssign(q, task, who.caller, forRole);
-        if (picked === undefined) return fail(1, "not found (that brief was never sent)");
+        if (picked === undefined) {
+          if (wasCancelled(q, task, who.caller.who === "role" ? who.caller.role : forRole)) return cancelled;
+          return fail(1, "not found (that brief was never sent)");
+        }
         if (picked === "ambiguous") return fail(1, "several roles have this task: pass --for <role>");
-        const assign = picked;
-        const extras = doneExtras({
-          projectDir: assign.dir, assign,
-          ...(summary !== undefined ? { summary } : {}),
-          ...(report !== undefined ? { report } : {}),
-          ...(verdict !== undefined ? { verdict } : {}),
-          uid: c.uid,
-        });
-        if (!extras.ok) return fail(1, extras.why);
-        write(c, session, {
-          t: "done", task, worker: assign.worker, by: pane === who.team.leadPane ? "lead" : "worker", ts: c.now,
-          ...(extras.summary !== undefined ? { summary: extras.summary } : {}),
-          ...(extras.report !== undefined ? { report: extras.report } : {}),
-          ...(extras.verdict !== undefined ? { verdict: extras.verdict } : {}),
-        });
-        return { out: `ok ${task} done\n`, code: 0, err: "" };
+        return close({ task, worker: picked.worker, by: pane === who.team.leadPane ? "lead" : "worker", projectDir: picked.dir, assign: picked });
       }
       default:
         return fail(1, USAGE);

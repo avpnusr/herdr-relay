@@ -79,7 +79,7 @@ test("command menu (2): the Search button opens it too, and Ctrl+K again closes 
   await page.getByTestId("cmd").waitFor({ state: "detached" });
 });
 
-test("command menu (3): 'tim' + Enter lands on the Activity page (#/timeline); arrows wrap and move aria-activedescendant", async () => {
+test("command menu (3): 'tim' + Enter lands on the Activity page (#/activity); arrows wrap and move aria-activedescendant", async () => {
   const s = await h.newSession();
   await fx.namedPlantedPane("frontend", "idle", undefined, s);
   const { page, problems } = await open();
@@ -95,8 +95,9 @@ test("command menu (3): 'tim' + Enter lands on the Activity page (#/timeline); a
   await page.keyboard.press("ArrowDown"); // and back to the first
   assert.equal(await input.getAttribute("aria-activedescendant"), "cmd-opt-0");
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => location.hash === "#/timeline");
+  await page.waitForFunction(() => location.hash === "#/activity");
   await page.getByTestId("cmd").waitFor({ state: "detached" });
+  await page.getByTestId("activity-page").waitFor({ state: "visible" });
   await clean(page, problems);
 });
 

@@ -1,6 +1,7 @@
 // Pure helpers of the Ideas UI (no DOM, no signals): grouping, provenance, the chip text and the draft counter.
 import type { AssignmentView } from "../../src/shared/assignview.ts";
 import { IDEA_TEXT_MAX, IDEA_TITLE_MAX, normalizeIdeaText, type Idea, type IdeaBy, type IdeaPriority } from "../../src/shared/ideas.ts";
+import { queueItemHref } from "./route.ts";
 
 export interface Groups { doing: Idea[]; planned: Idea[]; open: Idea[]; done: Idea[]; archived: Idea[]; doneTotal: number }
 
@@ -60,13 +61,21 @@ export function filterIdeas(items: readonly Idea[], f: IdeaFilter): Idea[] {
     && (q === "" || [i.title, i.text, i.note, i.task].some((s) => s?.toLowerCase().includes(q))));
 }
 
+// an assignment made from an idea: `w<8 hex>` is the lead's task, `w<8 hex>-<role>` a teammate's
+const RECORD_TASK_RE = /^w([0-9a-f]{8})(?:-|$)/;
+/** The record a linked task id belongs to, on the queue page [lc98-f8 R22]. */
+export function taskHref(session: string, task: string | undefined): string | undefined {
+  const id = task === undefined ? undefined : RECORD_TASK_RE.exec(task)?.[1];
+  return id === undefined ? undefined : queueItemHref(session, id);
+}
+
 const TASK_STATE: Record<AssignmentView["state"], string> = { queued: "queued", open: "assigned", done: "done" };
 /** What the queue RECORDS about a linked task id, the newest round per worker and kind; an open assignment is "assigned", never "running". */
 export function taskFacts(task: string | undefined, assignments: readonly AssignmentView[] | undefined): string[] {
   const latest = new Map<string, AssignmentView>();
   for (const a of assignments ?? []) {
     const key = `${a.worker} ${a.kind}`;
-    if (a.task === task && a.at >= (latest.get(key)?.at ?? 0)) latest.set(key, a);
+    if ((a.task === task || (task !== undefined && RECORD_TASK_RE.test(task) && a.task.startsWith(`${task}-`))) && a.at >= (latest.get(key)?.at ?? 0)) latest.set(key, a);
   }
   return [...latest.values()].map((a) =>
     `${a.worker}${a.kind === "review" ? " (review)" : ""}: ${TASK_STATE[a.state]}${a.verdict === "approved" ? ", approved" : a.verdict === "changes" ? ", changes requested" : ""}${a.report !== undefined ? `, report ${a.report}` : ""}`);

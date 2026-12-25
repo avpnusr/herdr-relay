@@ -245,7 +245,8 @@ test("queue (e): a hostile task id and a garbage line are skipped: the room's qu
   await showWorker(page);
   const notes = await page.locator(".r-q-note").allInnerTexts();
   assert.ok(notes.some((n) => /2 unreadable line\(s\) in the queue log were skipped/.test(n)), `the skipped note: ${JSON.stringify(notes)}`);
-  assert.equal(await page.locator('[data-testid="room-queue"] .r-work-list b, [data-testid="room-queue"] .r-q-workers b').count(), 0, "no element from the log");
+  assert.equal(await page.locator('[data-testid="room-queue"] .r-work-text b, [data-testid="room-queue"] .r-q-workers b').count(), 0, "no element from the log");
+  assert.equal(await page.locator('[data-testid="room-queue"] b').filter({ hasText: /^x$/ }).count(), 0, "the hostile task was not parsed as markup");
   assert.equal((await page.getByTestId("room-queue").innerText()).includes("<b>x</b>"), false, "the hostile task is not shown");
 });
 

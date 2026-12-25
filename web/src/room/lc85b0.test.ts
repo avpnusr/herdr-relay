@@ -14,6 +14,6 @@ test("briefing and away rules are in room-brief.css, not in room-team.css; both 
 });
 
 test("RoomQueue gets the page's cards", () => {
-  assert.match(read("RoomQueue.tsx"), /export function RoomQueue\(\{ session[^}]*\}: \{ session: string; cards\?: readonly Card\[\] \}\)/);
-  assert.match(read("RoomPage.tsx"), /<RoomQueue session=\{session\} cards=\{cards\} \/>/);
+  assert.match(read("RoomQueue.tsx"), /export function RoomQueue\(\{ session[^}]*\}: \{ session: string; cards\?: readonly Card\[\]; item\?: string \| undefined \}\)/);
+  assert.match(read("RoomPage.tsx"), /<RoomQueue session=\{session\} cards=\{cards\} item=\{item\} \/>/);
 });

@@ -284,3 +284,27 @@ test("goText: throws for a brief with a space, a newline, a relative brief, '!x'
   assert.doesNotThrow(() => goText({ ...ok, brief: "/x/.herdr-team/briefs/a!x.md".replace("!", "") }), "no '!' anywhere is fine");
   assert.throws(() => goText({ ...ok, brief: "/x/a!b.md" }), "a '!' inside the path throws too");
 });
+
+// ---- [lc98-w3a] openEntries order: now, high, normal, low, file order ------------------------
+test("[lc98-w3a] openEntries: now first, then high/normal/low, then file order (one order for delivery and lists)", () => {
+  const add = (id: string, o: Record<string, unknown> = {}) => encodeQueueEvent({
+    t: "add", id, worker: "backend", brief: `/p/.herdr-team/briefs/${id}.md`, task: id,
+    dir: "/p", by: "lead", ts: 1000, title: `T ${id}`, ...o,
+  } as never);
+  const q = foldQueue([
+    add("00000001"), // normal, first in file
+    add("00000002", { pri: "low" }),
+    add("00000003", { pri: "high" }),
+    add("00000004", { now: true }),
+    add("00000005", { pri: "high" }),
+    add("00000006", { now: true, pri: "high" }),
+    add("00000007", { now: true, pri: "low" }),
+  ].join(""));
+  assert.deepEqual(openEntries(q, "backend").map((e) => e.id), [
+    "00000006", "00000004", "00000007", // now: high, normal, low
+    "00000003", "00000005", "00000001", "00000002", // high (file order), normal, low
+  ]);
+  // old logs (no now/pri) keep plain file order
+  const old = foldQueue([add("0000000a"), add("0000000b"), add("0000000c")].join(""));
+  assert.deepEqual(openEntries(old, "backend").map((e) => e.id), ["0000000a", "0000000b", "0000000c"]);
+});

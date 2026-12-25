@@ -110,20 +110,17 @@
 /* end background settings */
 
 /* timeline view [lc54]: the page chrome of the work timeline (the same wrapper the alert feed had). Text nodes only; every colour is a palette token. */
-.timeline-view { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-4); }
+.timeline-view { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-3); }
 .timeline-view p { margin: 0; color: var(--muted); }
+.timeline-view > .w-act-filters { margin-top: 0; } /* the view has its own gap: the chart starts higher */
 .tl-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.timeline-view .tl-head h2 { margin: 0 var(--space-3) 0 0; }
 .tl-ranges, .tl-zoom { display: inline-flex; gap: var(--space-1); }
 .tl-ranges { padding: var(--space-1); border-radius: var(--radius-pill); background: var(--surface-2); }
 .tl-ranges button { border-radius: var(--radius-pill); border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
 .tl-ranges button[aria-pressed="true"], .tl-ranges button[aria-pressed="true"]:hover:not(:disabled) { background: var(--sel); color: var(--on-sel); filter: none; }
 .tl-zoom button { border-radius: var(--radius-ctl); background: var(--surface); font-weight: 600; }
-.tl-group select { min-height: var(--tap); max-width: 100%; padding: 0 var(--space-3); font: inherit; font-size: max(16px, var(--fs-md)); color: var(--fg); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); }
 .tl-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); }
 .timeline-view .tl-summary > p { font-size: var(--fs-xs); }
-.tl-about .ui-pop-btn { padding: 0 var(--space-3); font-size: var(--fs-xs); font-weight: 600; color: var(--accent); }
-.timeline-view .tl-about .ui-pop p { color: var(--fg); font-size: var(--fs-sm); }
 .tl-feed { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .tl-event { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--tap); padding: var(--space-1) var(--space-3); border-top: 1px solid var(--line); font-size: var(--fs-sm); }
 .tl-team { margin-bottom: var(--space-3); }
@@ -136,28 +133,34 @@
 .tl-event-blocked .tl-event-what { color: var(--st-wait); font-weight: 600; }
 .timeline-view .tl-notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--surface); font-size: var(--fs-sm); }
 .tl-body { flex: none; display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; } /* hidden: the bands and label cells follow the card's corners; flex none: the page scrolls, the chart is never squeezed */
-.tl-labels { flex: none; max-width: 40%; position: sticky; left: 0; z-index: 1; background: var(--surface); border-right: 1px solid var(--line-strong); } /* rows share ROW_H / GROUP_H / AXIS_H with the SVG (css.test.ts pins the numbers) */
+.tl-labels { flex: none; max-width: min(40%, 11rem); position: sticky; left: 0; z-index: 1; background: var(--surface); border-right: 1px solid var(--line-strong); } /* rows share ROW_H / GROUP_H / AXIS_H with the SVG (css.test.ts pins the numbers) */
 .tl-label-axis { height: 28px; }
-.tl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-3); font-size: var(--fs-sm); line-height: 28px; }
-.tl-label-lane { display: flex; align-items: center; gap: var(--space-2); height: 28px; color: var(--fg); }
+.tl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-3); font-size: var(--fs-sm); line-height: 56px; }
+.tl-label-lane { display: flex; align-items: center; gap: var(--space-2); height: 56px; color: var(--fg); }
 .tl-lane-av { flex: none; display: inline-flex; align-items: center; }
-.tl-lane-av .r-av { width: 1.5rem; height: 1.5rem; object-fit: contain; }
-.tl-lane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tl-lane-av .r-av { width: 2.25rem; height: 2.25rem; object-fit: contain; }
+.tl-lane-name { flex: 1 1 auto; min-width: 0; max-height: 100%; overflow: hidden; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; } /* wraps inside the row [lc98-f11] */
 .tl-lane-person { font-weight: 650; }
-.tl-lane-role { color: var(--muted); font-size: var(--fs-xs); }
+.tl-lane-role { display: block; color: var(--muted); font-size: var(--fs-xs); }
 .tl-label-group { height: 24px; line-height: 24px; color: var(--accent); font-weight: 700; background: var(--accent-bg); }
 .tl-scroll { flex: 1; min-width: 0; overflow-x: auto; }
 .tl-svg { display: block; }
-.tl-band { fill: var(--surface); }
-.tl-band-alt { fill: var(--surface-2); }
+.tl-rule { stroke: var(--line); stroke-width: 1; } /* between lanes; the bands are not painted, so the time lines show through */
 .tl-band-group { fill: var(--accent-bg); }
 .tl-tick { stroke: var(--line); stroke-width: 1; }
 .tl-tick-major { stroke: var(--line-strong); stroke-width: 2; }
 .tl-tick-label { fill: var(--muted); font-size: 13px; font-family: var(--font-mono); font-weight: 600; }
-.tl-bar { rx: 6px; fill: var(--st-run); stroke: var(--st-run); cursor: pointer; }
-.tl-bar-delegated { fill: var(--st-idle); stroke: var(--st-idle); }
+.tl-bar { rx: 6px; fill: var(--accent-bg); stroke: none; cursor: pointer; }
+.tl-bar-edge { pointer-events: none; fill: var(--accent); }
+.tl-bar-delegated { fill: var(--st-idle-bg); stroke: var(--st-idle); }
 .tl-bar-cancelled { fill: var(--st-wait-bg); stroke: var(--st-wait); stroke-dasharray: 3 2; }
+.tl-bar-selected { fill: var(--accent); }
 .tl-bar-selected, .tl-bar:focus-visible { stroke: var(--fg); stroke-width: 2; outline: none; }
+.tl-bar-text { pointer-events: none; fill: var(--accent-fg); font-size: 0.75rem; font-weight: 650; }
+.tl-bar-text-plain { fill: var(--fg); }
+.tl-bar-text-on { fill: var(--on-accent); }
+.tl-arrow { fill: var(--muted); }
+.tl-dep { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .tl-link { stroke: var(--muted); stroke-width: 1.5; }
 .tl-link-hot { stroke: var(--accent); stroke-width: 2.5; }
 .tl-mark { stroke: var(--bg); stroke-width: 1; }
@@ -167,16 +170,22 @@
 .tl-card { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
 .tl-card h3 { margin: 0; font-size: var(--fs-lg); font-weight: 700; color: var(--fg); overflow-wrap: anywhere; }
 .timeline-view .tl-card p { color: var(--fg); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.tl-card summary { cursor: pointer; }
+.tl-card summary h3 { display: inline; }
+.tl-card summary span { color: var(--muted); font-size: var(--fs-xs); margin-left: var(--space-2); }
 .tl-card-actions { display: flex; gap: var(--space-3); align-items: center; margin-top: var(--space-1); }
 .tl-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0 var(--space-1); list-style: none; color: var(--muted); font-size: var(--fs-xs); }
 .tl-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .tl-key { display: inline-block; width: 14px; height: 10px; border-radius: 3px; border: 1px solid var(--line-strong); }
-.tl-key-work { background: var(--st-run); border-color: var(--st-run); }
-.tl-key-delegated { background: var(--st-idle); border-color: var(--st-idle); }
+.tl-key-work { background: var(--accent-bg); border: 0; border-left: 3px solid var(--accent); }
+.tl-key-delegated { background: var(--st-idle-bg); border-color: var(--st-idle); }
 .tl-key-cancelled { background: var(--st-wait-bg); border: 1px dashed var(--st-wait); }
 .tl-key-mark-blocked { background: var(--st-wait); transform: rotate(45deg) scale(0.8); }
 .tl-key-mark-finished { background: var(--st-done); transform: rotate(45deg) scale(0.8); }
 .tl-key-now { width: 2px; background: var(--danger); border-color: var(--danger); }
+.tl-key-selected { background: var(--accent); border: 2px solid var(--fg); }
+.tl-key-link { height: 2px; border-width: 0; background: var(--muted); }
+.tl-key-dep { height: 0; border: 0; border-top: 2px dashed var(--accent); border-radius: 0; }
 /* end timeline view */
 
 /* timeline entry [lc54]: the sidebar footer row (no count: the unread count went with the feed screen). */
@@ -229,11 +238,11 @@
 /* end diagnostics tab */
 
 /* pages look [lc63 T3]: the team look for the app pages: a big dark sans title with a muted subtitle (the room's header), roomy padding, cards on --surface, calm empty and loading states. Tokens only (the per-chip --c-bg/--c-fg are local, like the room's). */
-.ideas-view, .timeline-view { padding: var(--space-5) var(--space-6) var(--space-6); }
+.ideas-view { padding: var(--space-5) var(--space-6) var(--space-6); }
 .ideas-view { padding-inline: max(var(--space-6), calc((100% - 56rem) / 2)); }
-.ideas-head h2, .timeline-view .tl-head h2 { font-size: 1.75rem; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; color: var(--fg); }
+.ideas-head h2 { font-size: 1.75rem; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; color: var(--fg); }
 .ideas-head h2 span { font-weight: 400; color: var(--muted); }
-.ideas-head, .tl-head { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.ideas-head { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
 .page-skel { min-height: 4.5rem; border-radius: var(--radius-card); background: linear-gradient(100deg, var(--skel-a) 30%, var(--skel-b) 50%, var(--skel-a) 70%) 0 0 / 200% 100%; animation: page-shimmer 1.6s linear infinite; }
 @keyframes page-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .empty-page { align-items: center; justify-content: center; padding: var(--space-5); overflow-y: auto; }
@@ -244,10 +253,12 @@
 .settings-panel .today-row { gap: var(--space-1); }
 .settings-panel .today-pct { color: var(--muted); }
 @media (max-width: 719px) {
-  .ideas-view, .timeline-view { padding: var(--space-4); gap: var(--space-3); }
+  .ideas-view { padding: var(--space-4); gap: var(--space-3); }
   .ideas-view { padding-inline: var(--space-4); }
-  .ideas-head h2, .timeline-view .tl-head h2 { font-size: 1.5rem; }
-  .idea-status-chip, .idea-kind-chip, .idea-action, .idea-head, .ideas-head button, .tl-ranges button, .tl-zoom button, .tl-group select, .timeline-view .tl-card-actions .link { min-height: 2.75rem; }
+  .ideas-head h2 { font-size: 1.5rem; }
+  .idea-status-chip, .idea-kind-chip, .idea-action, .idea-head, .ideas-head button, .tl-ranges button, .tl-zoom button, .timeline-view .tl-card-actions .link { min-height: 2.75rem; }
+  .tl-card summary { padding: var(--space-2) 0; min-height: 2.75rem; }
+  .timeline-view { gap: var(--space-2); }
   .timeline-view .tl-card-actions .link { display: inline-flex; align-items: center; padding: 0 var(--space-3); }
   .tl-event .link, .tl-about .ui-pop-btn { display: inline-flex; align-items: center; min-height: 2.75rem; }
 }

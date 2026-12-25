@@ -28,6 +28,8 @@
 .r-rm-facts dt { color: var(--muted); }
 .r-rm-facts dd { margin: 0; overflow-wrap: anywhere; }
 .r-rm-note { margin: 0; font-weight: 600; }
+.r-rm-queue { margin: 0; }
+.r-rm-queue a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .r-rm-move { display: flex; flex-direction: column; gap: var(--space-1); }
 .r-rm .r-md-foot, .r-th .r-md-foot { margin-top: auto; }
 .r-th.dialog { height: min(90dvh, 44rem); overflow: hidden; }

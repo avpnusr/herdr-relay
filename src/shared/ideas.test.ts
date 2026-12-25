@@ -421,3 +421,7 @@ test("lc85-e3f viewOf: archived done items stay live and never count as done; 31
   assert.deepEqual(shownDone.map((x) => x.id).sort(), plainDone.slice(1).map((x) => x.id).sort(), "newest 30 of the 31 kept, the oldest dropped");
   assert.ok(!v.items.some((x) => x.id === (0x100).toString(16).padStart(8, "0")), "oldest done dropped");
 });
+
+test("[lc98-x8 V3] newId gives up after 100 collisions instead of looping forever", () => {
+  assert.throws(() => newId(["aaaabbbb"], () => "aaaabbbb"), /id/);
+});

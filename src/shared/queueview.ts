@@ -1,6 +1,6 @@
 // lc59 Q4a: the shared queue-page view types and the PURE builder buildWorkers.
 // Browser-safe and pure: imports ONLY ./queue.ts (no fs, no process, no timers).
-import { ENTRY_ID_RE, QUEUE_WORKERS, QUEUE_WORKERS_MAX, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
+import { ENTRY_ID_RE, QUEUE_WORKERS, QUEUE_WORKERS_MAX, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isClosed, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
 import { ROLE_RE, isAskOptions, isSummary } from "./queueassign.ts";
 import { parseAssignments, type AssignmentView } from "./assignview.ts";
 import { TEAM_MODEL_RE } from "./team.ts";
@@ -56,8 +56,8 @@ export function buildWorkers(
     const fact = Object.hasOwn(facts, worker) ? facts[worker] : undefined;
     const pane: PaneView = fact?.pane ?? "unknown";
     const ls = lastSent(q, worker);
-    // running = the last sent entry when it has no doneAt (an older unacked sent one is not running)
-    const running = ls !== undefined && ls.doneAt === undefined ? view(ls) : undefined;
+    // running = the last sent entry while it is still open (an older unacked sent one is not running)
+    const running = ls !== undefined && !isClosed(ls) ? view(ls) : undefined;
     const open = openEntries(q, worker);
     const waitRaw = open.length > 0 && waitingOf !== undefined ? waitingOf(worker) : undefined;
     const waiting: QueueWaiting | undefined = waitRaw === "draft" || waitRaw === "no_editor" ? waitRaw : undefined;

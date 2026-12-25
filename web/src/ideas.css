@@ -13,6 +13,7 @@
 .ideas-view .idea-head[aria-expanded="false"] .idea-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .ideas-view .idea-task { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); font-size: var(--fs-sm); color: var(--fg); overflow-wrap: anywhere; }
 .ideas-view .idea-fact { color: var(--muted); }
+.ideas-view .idea-open-task { display: inline-flex; align-items: center; align-self: flex-start; min-height: 2.75rem; padding: 0 var(--space-4); font-size: var(--fs-sm); font-weight: 600; }
 .ideas-view .idea-when { font-size: var(--fs-xs); color: var(--muted); }
 @media (max-width: 719px) {
   .ideas-view :is(.idea-input, .idea-action, .idea-kind-chip) { min-height: 2.75rem; }

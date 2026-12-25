@@ -220,6 +220,13 @@ const runRestore = async (args: Args, env: NodeJS.ProcessEnv, io: CliIo, seams: 
       io.out("NOT restored:");
       for (const r of plan.refused) io.out(`  ${r}`);
     }
+    if (plan.kept.length > 0) {
+      io.out("Records this host keeps as they are:");
+      for (const k of plan.kept) io.out(`  ${k}`);
+    }
+    if (plan.writes.some((w) => w.kind === "history" && w.rel.startsWith("data/queue/"))) {
+      io.out("The queue log comes back as history only: nothing in it is delivered again. Assign open work again.");
+    }
     if (plan.leftOut.length > 0) {
       io.out("Left out of the backup (set up by hand):");
       for (const l of plan.leftOut) io.out(`  ${l}`);

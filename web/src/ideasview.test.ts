@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Idea } from "../../src/shared/ideas.ts";
-import { addConfirmed, addOutcome, chipCount, chipText, discussDraft, draftState, editConfirmed, editOutcome, filterIdeas, groupIdeas, provenance, taskFacts } from "./ideasview.ts";
+import { addConfirmed, addOutcome, chipCount, chipText, discussDraft, draftState, editConfirmed, editOutcome, filterIdeas, groupIdeas, provenance, taskFacts, taskHref } from "./ideasview.ts";
 import type { AssignmentView } from "../../src/shared/assignview.ts";
 import { cssSource } from "./csssource.ts";
 
@@ -204,6 +204,16 @@ test("[lc85 E3] filterIdeas: text, title, note and task id, without case; priori
   assert.deepEqual(ids({ ...none, priority: "high" }), ["b"]);
   assert.deepEqual(ids({ ...none, from: "agent" }), ["c"]);
   assert.deepEqual(ids({ ...none, from: "you", query: "lc85" }), []);
+});
+
+test("an idea turned into work links to it and shows its teammates' rows too [lc98-f8 R22]", () => {
+  assert.equal(taskHref("shop", "w0123abcd"), "#/s/shop/queue/0123abcd");
+  assert.equal(taskHref("shop", "w0123abcd-backend"), "#/s/shop/queue/0123abcd");
+  assert.equal(taskHref("shop", "lc85-e3"), undefined, "a task of the queue's own has no record page");
+  assert.equal(taskHref("shop", undefined), undefined);
+  const list = [{ task: "w0123abcd-backend", worker: "backend", kind: "task", state: "open", at: 1 }, { task: "w0123abcd-tests", worker: "tests", kind: "task", state: "queued", at: 1 }, { task: "w0123abcdef", worker: "x", kind: "task", state: "queued", at: 1 }] as never;
+  assert.deepEqual(taskFacts("w0123abcd", list), ["backend: assigned", "tests: queued"]);
+  assert.deepEqual(taskFacts("lc85", [{ task: "lc85-e3", worker: "backend", kind: "task", state: "open", at: 1 }] as never), [], "no prefix match for other ids");
 });
 
 test("[lc85 E3] taskFacts: only the recorded assignments of that id, never a claim that work runs", () => {

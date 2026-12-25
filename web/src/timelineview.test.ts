@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { SessionTree } from "../../src/shared/protocol.ts";
 import type { TimelineAnswer, TimelineBar, TimelineLane } from "../../src/shared/timeline.ts";
-import { cardOf, defaultZoom, fitZoom, groupOptions, noticesOf, linkTouches, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom } from "./timelineview.ts";
+import { cardOf, chartGroup, cutAnswer, defaultZoom, fitEnd, fitLabel, fitZoom, openScroll, groupOptions, noticesOf, linkTouches, openPaneHref, pickGroup, rangeChips, scrollForNow, stepZoom } from "./timelineview.ts";
 import { ZOOM_HOURS, groupChoices } from "./timelinelayout.ts";
 
+const HOUR = 3_600_000;
 const bar = (s: number, e: number, o: Partial<TimelineBar> = {}): TimelineBar => ({ s, e, n: 3, usd: 1.234, ...o });
 const lane = (group: string, role: string, o: Partial<TimelineLane> = {}): TimelineLane => ({ group, role, bars: [], marks: [], ...o });
 const ans = (lanes: TimelineLane[], o: Partial<TimelineAnswer> = {}): TimelineAnswer => ({ from: 0, to: 1, partial: false, reading: false, skipped: 0, lanes, links: [], ...o });
@@ -23,19 +24,31 @@ test("defaultZoom per range and stepZoom walks ZOOM_HOURS, clamped at both ends,
   for (const z of ZOOM_HOURS) assert.ok(ZOOM_HOURS.includes(stepZoom(z, 1) as never));
 });
 
-test("fitZoom: smallest step covering the earliest bar until now, floor 3 h, ceiling the range default, no bars = default", () => {
-  const bar = (s: number) => ({ s, e: s + MIN, n: 1, usd: 0 });
-  const lane = (...s: number[]): TimelineLane => ({ group: "g", role: "r", bars: s.map(bar), marks: [] });
+test("fitZoom [lc98-f4 G23]: exactly first..last work of the range, floor 1 h, ceiling the range default, no bars = default", () => {
+  const bar = (s: number, e: number) => ({ s, e, n: 1, usd: 0 });
+  const lane = (...b: [number, number?][]): TimelineLane => ({ group: "g", role: "r", bars: b.map(([s, e]) => bar(s, e ?? s + MIN)), marks: [] });
   const now = at(12);
-  assert.equal(fitZoom("today", ans([lane(at(11))]), now), 3, "1 h of data still opens at 3 h");
-  assert.equal(fitZoom("today", ans([lane(at(9))]), now), 3, "exactly 3 h");
-  assert.equal(fitZoom("today", ans([lane(at(9) - MIN)]), now), 6);
-  assert.equal(fitZoom("today", ans([lane(at(10), at(1))]), now), 12, "the earliest bar of any lane counts");
-  assert.equal(fitZoom("today", ans([lane(at(0, 1) - 24 * 3_600_000)]), now), 24, "never above the range default");
-  assert.equal(fitZoom("7d", ans([lane(now - 30 * 3_600_000)]), now), 72);
+  assert.equal(fitZoom("today", ans([lane([at(11, 40), now])]), now), 1, "20 minutes of data open at the 1 h floor");
+  assert.equal(fitZoom("today", ans([lane([at(10, 48), now])]), now), 1.35, "72 minutes plus a margin of an eighth before the first bar [lc98-f7]");
+  assert.equal(fitZoom("today", ans([lane([at(2), at(3)])]), now), 1.13, "old work: the empty hours until now do not count");
+  assert.equal(fitZoom("today", ans([lane([at(10), at(10, 5)]), lane([at(1), at(4)])]), now), 10.22, "first of any lane to last of any lane, plus the margin, rounded up");
+  assert.equal(fitZoom("today", ans([lane([at(0, 1) - 24 * 3_600_000, now])]), now), 24, "never above the range default");
+  assert.equal(fitZoom("7d", ans([lane([now - 30 * 3_600_000, now])]), now), 33.75);
   assert.equal(fitZoom("today", ans([lane()]), now), 24, "no bars");
   assert.equal(fitZoom("30d", undefined, now), 744);
-  assert.equal(fitZoom("today", ans([lane(now + 5 * MIN)]), now), 3, "a bar in the future does not break it");
+  assert.equal(fitZoom("today", ans([lane([now + 5 * MIN])]), now), 1, "a bar in the future does not break it");
+});
+
+test("fitEnd: the chart opens at the end of the last work; work that just stopped keeps the Now line in the picture", () => {
+  const lane = (s: number, e: number): TimelineLane => ({ group: "g", role: "r", bars: [{ s, e, n: 1, usd: 0 }], marks: [] });
+  const now = at(12);
+  assert.equal(fitEnd(ans([lane(at(2), at(3))]), now), at(3));
+  assert.equal(fitEnd(ans([lane(at(11), at(11, 58))]), now), now, "2 minutes ago is now");
+  assert.equal(fitEnd(ans([lane(at(2), at(11, 40))]), now), now, "20 minutes of 10 hours is under 5 %");
+  assert.equal(fitEnd(ans([lane(at(11), at(11, 30))]), now), at(11, 30));
+  assert.equal(fitEnd(ans([]), now), now);
+  assert.equal(fitEnd(undefined, now), now);
+  assert.equal(fitEnd(ans([lane(at(11), now + 5 * MIN)]), now), now);
 });
 
 test("rangeChips: the three ranges with their labels", () => {
@@ -123,7 +136,7 @@ test("[lc76 3c/p2] timeline rows use the roster portrait, the persona name and t
   assert.match(view, /import \{ Avatar \} from "\.\/room\/Avatar\.tsx"/);
   assert.match(view, /import \{ roleLine \} from "\.\/room\/rolelabel\.ts"/);
   assert.match(view, /const l = laneLabel\(answer\.lanes\[r\.lane\]\?\.role \?\? "", laneSession\(answer\.lanes\[r\.lane\]\)\);/);
-  assert.match(view, /<span class="tl-lane-av" aria-hidden="true"><Avatar card=\{l\.card\} size=\{24\} \/><\/span>/);
+  assert.match(view, /<span class="tl-lane-av" aria-hidden="true"><Avatar card=\{l\.card\} size=\{36\} \/><\/span>/);
   assert.match(view, /<span class="tl-lane-name"><span class="tl-lane-person">\{l\.name\}<\/span>\{l\.role !== undefined && <> <span class="tl-lane-role">\{l\.role\}<\/span><\/>\}<\/span>/);
   assert.match(css, /\.tl-lane-person\s*{[^}]*font-weight:/);
   assert.match(css, /\.tl-lane-role\s*{[^}]*color:\s*var\(--muted\)/);
@@ -131,4 +144,60 @@ test("[lc76 3c/p2] timeline rows use the roster portrait, the persona name and t
   assert.match(css, /\.tl-lane-name\s*{[^}]*overflow:\s*hidden/);
   assert.match(css, /\.tl-tick-label\s*{[^}]*font-size:\s*13px/);
   assert.match(css, /\.tl-tick-label\s*{[^}]*font-weight:\s*600/);
+});
+
+test("cutAnswer [lc98-f7]: a custom range shows only its own work, and says when it is older than the data", () => {
+  const b = (s: number, e: number) => ({ s, e, n: 1, usd: 0 });
+  const full: TimelineAnswer = { from: at(0), to: at(12), partial: false, reading: false, skipped: 0, lanes: [
+    { group: "g", role: "a", bars: [b(at(1), at(2)), b(at(5), at(7)), b(at(9), at(10))], marks: [{ ts: at(1), kind: "finished" }, { ts: at(6), kind: "blocked" }] },
+    { group: "g", role: "b", bars: [b(at(11), at(12))], marks: [] },
+  ], links: [{ a: 0, as: at(6), b: 1, bs: at(6, 30) }, { a: 0, as: at(1), b: 1, bs: at(11) }] };
+  const cut = cutAnswer(full, { from: at(6), to: at(8) });
+  assert.deepEqual(cut.answer.lanes.map((l) => l.bars.map((x) => x.s)), [[at(5)], []], "a bar that reaches into the range stays whole");
+  assert.deepEqual([cut.answer.from, cut.answer.to], [at(5), at(8)]);
+  assert.deepEqual(cut.answer.lanes[0]!.marks.map((m) => m.ts), [at(6)]);
+  assert.equal(cut.answer.links.length, 1);
+  assert.equal(cut.older, false);
+  const gone = cutAnswer(full, { from: at(0) - 100 * HOUR, to: at(0) - 50 * HOUR });
+  assert.equal(gone.older, true);
+  assert.equal(gone.answer.lanes.flatMap((l) => l.bars).length, 0);
+});
+
+test("chartGroup [lc98-f7]: the page's session, not the first team by name", () => {
+  const c = (group: string, plain = false) => ({ group, plain, lanes: 1 });
+  const choices = [c("docs"), c("shop"), c("tools", true)];
+  const sessions = new Set(["docs", "shop", "quiet"]);
+  const of = (o: { session?: string; pick?: string; phone?: boolean }) => {
+    const g = chartGroup(choices, { phone: false, sessions, ...o });
+    return typeof g === "string" ? g : g.group;
+  };
+  assert.equal(of({ session: "shop" }), "shop");
+  assert.equal(of({ session: "shop", phone: true }), "shop");
+  assert.equal(of({ session: "shop", pick: "all" }), "all", "an explicit All stays");
+  assert.equal(of({ session: "shop", pick: "2" }), "tools", "so does a plain group");
+  assert.equal(of({}), "all");
+  assert.equal(of({ session: "quiet" }), "all", "no work of its own: everything, as labelled");
+  assert.equal(of({ session: "quiet", phone: true }), "tools", "a phone never shows another session's team in its place");
+  assert.equal(of({ session: "shop", pick: "9" }), "shop", "a pick that is gone");
+});
+
+test("fitLabel [lc98-f7]: a bar's name ends in an ellipsis, never mid-letter", () => {
+  assert.equal(fitLabel("Order API", 200), "Order API");
+  assert.equal(fitLabel("Order API endpoint", 100), "Order API e…");
+  assert.equal(fitLabel("Order API", 24), "");
+  assert.equal(fitLabel("😀😀😀😀😀😀", 49), "😀😀😀😀…");
+});
+
+test("openScroll [lc98-f7]: the chart opens at a whole tick before the first work when the end still fits", () => {
+  const ticks = [{ x: 0 }, { x: 100 }, { x: 200 }, { x: 300 }];
+  assert.equal(openScroll(ticks, 260, 900, 750), 200, "the tick before the first bar is at the left edge");
+  assert.equal(openScroll(ticks, 260, 1100, 750), 350, "the end would leave the picture: open at the end");
+  assert.equal(openScroll([], 260, 900, 750), 150);
+  assert.equal(openScroll(ticks, 10, 300, 750), 0);
+});
+
+test("openScroll: no tick label is cut at the left edge when the first bar leaves room [lc98-f11 r14-17]", () => {
+  const ticks = [{ x: 0 }, { x: 138 }, { x: 276 }];
+  assert.equal(openScroll(ticks, 279, 908, 750), 184, "past the label of the tick at 138, which would be cut");
+  assert.equal(openScroll(ticks, 180, 908, 750), 158, "the first bar stays in view");
 });

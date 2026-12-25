@@ -46,6 +46,8 @@ export function MoreSheet(p: SidebarProps) {
   const entries = workspaceEntries(input);
   const q = entries.find((e) => e.testid === "nav-queue");
   const activity = entries.find((e) => e.testid === "timeline-open")!;
+  const missions = entries.find((e) => e.testid === "nav-missions");
+  const deliverables = entries.find((e) => e.testid === "nav-deliverables");
   const terminals = terminalsEntry(input);
   const panel = (section?: string) => () => { p.onNavigate(); if (section === undefined) p.onSettings(); else openPanel(section); };
   return (
@@ -60,7 +62,9 @@ export function MoreSheet(p: SidebarProps) {
         {view === "menu" && (
           <div class="more-grid">
             <Tile id="more-sessions" icon="panel" label="Sessions" onClick={() => setView("sessions")} />
+            {missions !== undefined && <Tile id="more-missions" icon={missions.icon} label="Missions" href={missions.href} current={missions.current} onClick={p.onNavigate} />}
             {q !== undefined && <Tile id="more-queue" icon={q.icon} label="Worker queue" count={q.count} href={q.href} current={q.current} onClick={p.onNavigate} />}
+            {deliverables !== undefined && <Tile id="more-deliverables" icon={deliverables.icon} label="Deliverables" href={deliverables.href} current={deliverables.current} onClick={p.onNavigate} />}
             <Tile id="more-activity" icon={activity.icon} label="Activity" href={activity.href} current={activity.current} onClick={p.onNavigate} />
             <Tile id="more-usage" icon="usage" label="Usage" href={usageHref()} current={p.sel.usage === true} onClick={p.onNavigate} />
             {cards !== undefined && <Tile id="more-team" icon="team" label="My team" onClick={() => setView("team")} />}

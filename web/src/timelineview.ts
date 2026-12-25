@@ -11,14 +11,21 @@ export const rangeChips: { range: TimelineRange; text: string }[] = [{ range: "t
 /** Hours per screen when a range opens: the whole window fits. */
 export const defaultZoom = (r: TimelineRange): number => (r === "today" ? 24 : r === "7d" ? 168 : 744);
 
-/** Hours per screen that fit the data when a range's first picture arrives: the smallest step covering the earliest bar until `now`, never below 3 h, never above the range's own default; no bars gives the default. */
+/** Where the first picture ends: the last work of the range; work that stopped just now (3 min or 5 % of the span) ends at `now`, so the Now line shows. */
+export function fitEnd(answer: TimelineAnswer | undefined, now: number): number {
+  let first = Infinity, last = -Infinity;
+  for (const l of answer?.lanes ?? []) for (const b of l.bars) { first = Math.min(first, b.s); last = Math.max(last, b.e); }
+  return !Number.isFinite(last) || now - last <= Math.max(180_000, (now - first) * 0.05) ? now : last;
+}
+
+/** Hours per screen that fit the data when a range's first picture arrives (G23): first to last work, never below 1 h, never above the range's own default; no bars gives the default. */
 export function fitZoom(r: TimelineRange, answer: TimelineAnswer | undefined, now: number): number {
   const max = defaultZoom(r);
   let first = Infinity;
   for (const l of answer?.lanes ?? []) for (const b of l.bars) if (b.s < first) first = b.s;
   if (!Number.isFinite(first)) return max;
-  const hours = Math.max(now - first, 0) / 3_600_000;
-  return ZOOM_HOURS.find((z) => z >= 3 && z >= hours && z <= max) ?? max;
+  const hours = Math.max(fitEnd(answer, now) - first, 0) * 1.125 / 3_600_000; // an eighth spare: room for a tick before the first bar
+  return Math.min(max, Math.max(1, Math.ceil(hours * 100) / 100));
 }
 
 /** One ZOOM_HOURS step (+1 = more hours per screen = zoom out); an off-grid zoom snaps to the next step in that direction; clamped at both ends. */
@@ -29,6 +36,50 @@ export function stepZoom(zoom: number, dir: 1 | -1): number {
 }
 
 type Choice = ReturnType<typeof groupChoices>[number];
+
+/** A custom range cuts the answer (design 5.5): bars and marks that reach into it stay whole, so a bar is still matched by its real start. `older`: the range ends before the data begins. */
+export function cutAnswer(answer: TimelineAnswer, range: { from: number; to: number }): { answer: TimelineAnswer; older: boolean } {
+  const older = range.to < answer.from;
+  const lanes = answer.lanes.map((l) => ({
+    ...l,
+    bars: l.bars.filter((b) => b.e >= range.from && b.s <= range.to),
+    marks: l.marks.filter((m) => m.ts >= range.from && m.ts <= range.to),
+  }));
+  const inside = (ts: number): boolean => ts >= range.from && ts <= range.to;
+  const bars = lanes.flatMap((l) => l.bars);
+  const from = older ? range.from : Math.min(Math.max(range.from, answer.from), ...bars.map((b) => b.s));
+  const to = older ? range.to : Math.max(Math.min(range.to, answer.to), ...bars.map((b) => b.e));
+  return { answer: { ...answer, from, to, lanes, links: answer.links.filter((l) => inside(l.as) && inside(l.bs)) }, older };
+}
+
+/** Which team the chart shows: the group select's own pick ("all" or a plain group), else the page's session. A session without work of its own shows
+ *  everything, labelled "All"; a phone has no All and takes the first group that is not another session's team. */
+export function chartGroup(choices: Choice[], o: { session?: string | undefined; pick?: string | undefined; phone: boolean; sessions: ReadonlySet<string> }): Choice | "all" | "none" {
+  if (o.pick === "all" && !o.phone) return "all";
+  const picked = o.pick === undefined ? undefined : pickGroup(o.pick, choices, false);
+  const own = picked ?? choices.find((c) => !c.plain && c.group === o.session);
+  if (own !== undefined) return own;
+  if (!o.phone) return "all";
+  return choices.find((c) => o.session === undefined || c.plain || !o.sessions.has(c.group)) ?? "none";
+}
+
+/** A bar's name cut to its width: an SVG text has no ellipsis of its own. About 7 px a character at the bar's size, 10 px in from the edge. */
+export function fitLabel(label: string, width: number): string {
+  const room = Math.floor((width - 14) / 7);
+  const chars = Array.from(label);
+  return chars.length <= room ? label : room < 2 ? "" : `${chars.slice(0, room - 1).join("").trimEnd()}…`;
+}
+
+const LABEL_PX = 46; // a tick's label: 3 px in, five monospace characters
+
+/** The first scroll position: a whole tick just before the first work, when the end of the work still fits; else the end at the right edge. */
+export function openScroll(ticks: readonly { x: number }[], firstX: number, endX: number, viewportPx: number): number {
+  const want = Math.max(0, Math.round(endX - viewportPx));
+  const whole = ticks.find((t) => t.x >= want && t.x <= firstX - 4)?.x;
+  if (whole !== undefined) return whole;
+  const cut = ticks.find((t) => t.x < want && want < t.x + LABEL_PX); // its label would be cut by the left edge
+  return cut !== undefined && cut.x + LABEL_PX <= firstX - 4 ? cut.x + LABEL_PX : want;
+}
 
 /** The group select: "All" first (not on a phone), then one option per group; the value is the index into the choices. */
 export function groupOptions(choices: Choice[], phone: boolean): { value: string; label: string }[] {

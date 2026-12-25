@@ -42,7 +42,7 @@ done
 "$node_bin" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' \
   || die "Node >= 22.18 is required (the command runs .ts directly), found $("$node_bin" -p process.versions.node 2>/dev/null || echo unknown)"
 
-sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md deploy/queue/install.sh deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/shared/queue.ts src/server/queuefile.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/modellink.ts)
+sources=(src/shared/ideas.ts src/server/ideasfile.ts src/server/ids.ts deploy/ideas/herdr-ideas.ts deploy/ideas/SKILL.md deploy/queue/install.sh deploy/queue/herdr-queue.ts deploy/queue/SKILL.md src/shared/queue.ts src/server/queuefile.ts src/server/assignfile.ts src/server/blobstore.ts src/shared/queueassign.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/modellink.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
 
 # ---- refuse BEFORE changing anything: only our own installation may be replaced

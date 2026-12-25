@@ -36,6 +36,16 @@ export function cameBack(store: Store, session: string, now: number): number | u
   return m.leftAt;
 }
 
+/** A visit of a page with its own mark [lc98-f7]: what "since your last visit" counts from. An absence under AWAY_MIN_MS (a reload) keeps the
+ *  mark the visit before counted from, so it does not swallow what was new. */
+export function visitSince(store: Store, key: string, now: number): number | undefined {
+  const m = readAway(store, key);
+  if (m.leftAt === undefined) return undefined;
+  const since = now - m.leftAt < AWAY_MIN_MS ? m.from : m.leftAt;
+  write(store, key, { leftAt: m.leftAt, ...(since !== undefined ? { from: since } : {}) });
+  return since;
+}
+
 export interface AwayLine { role: string; text: string; more: number; ask?: true }
 export interface AwayUpdates { count: number; results: number; summary: string; lines: AwayLine[]; hidden: number }
 

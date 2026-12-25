@@ -24,6 +24,8 @@ import { progressOf, progressView } from "./progressview.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 import type { CardTask } from "./taskview.ts";
+import { drawerRows } from "../work/queuework.ts";
+import type { useRecords } from "../work/useRecords.tsx";
 
 const COLLAB_MAX = 5;
 const DONE_MAX = 3;
@@ -44,9 +46,11 @@ export interface OverviewTabProps {
   instructions?: MemberView["instructions"];
   /** switches the drawer to Conversation, where the latest messages are read; omitted = no link */
   onConversation?: () => void;
+  /** [lc98-f6, G1] this agent's assignment rows from the records; its `rows` undefined = `work.*` has not answered and the queue's lists show alone */
+  records?: Pick<ReturnType<typeof useRecords>, "rows" | "draw" | "said">;
 }
 
-export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, switches, switchesPartial, terminalHref, detailsOpen = false, onConversation, instructions }: OverviewTabProps) {
+export function OverviewTab({ card, session, now, leadName, cards, handoffs, queue, task, msgs, asks, switches, switchesPartial, terminalHref, detailsOpen = false, onConversation, instructions, records }: OverviewTabProps) {
   const v = drawerSections(card, queue, now, task);
   const line = cardLine(card, now, { leadName, brief: task?.src !== undefined, asks: card.state === "input" });
   const assigns = (queue?.state === "ok" ? queue.assignments : undefined) ?? [];
@@ -70,7 +74,26 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
   const wait = card.cs.waitingFor;
   if (v.waiting !== undefined) deps.unshift(v.waiting);
   else if (wait !== undefined && deps.length === 0) deps.push(`Waiting for ${roleLabel(roleIn(card.session, wait.role))}${wait.text !== undefined ? `: ${wait.text}` : ""}`);
-  const done = mine.filter((a) => a.state === "done").sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0)).slice(0, DONE_MAX);
+  const finished = mine.filter((a) => a.state === "done").sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
+  // a recorded assignment is shown as its row; the queue's own entry only where the records have none
+  const recorded = new Set(records?.rows?.flatMap((r) => r.parts.filter((p) => p.member.name === card.label).map((p) => p.task)));
+  const queueDone = (r: { parts: readonly { task: string; member: { name: string } }[] }) => finished.find((x) => r.parts.some((p) => p.task === x.task && p.member.name === card.label));
+  const rows = drawerRows(records?.rows ?? [], (r) => queueDone(r)?.doneAt, DONE_MAX);
+  const queued = v.queued.filter((q) => !recorded.has(q.task));
+  const done = finished.filter((a) => !recorded.has(a.task)).slice(0, DONE_MAX - rows.done.length);
+  /** What a finished assignment of the queue says: its summary, verdict, age and report. */
+  const facts = (a: (typeof finished)[number]) => {
+    const age = a.doneAt === undefined ? undefined : ageLabel(a.doneAt, now);
+    const verdict = a.verdict === "approved" ? "Review approved" : a.verdict === "changes" ? "Changes requested" : undefined;
+    const forWho = a.worker === "lead" && a.from === "lead" ? undefined : `Result for ${name(a.from)}`;
+    return (
+      <>
+        {a.doneSummary !== undefined && <span dir="auto">{a.doneSummary}</span>}
+        <small>{[verdict, forWho].filter((s) => s !== undefined).join(" · ")}{age !== undefined && <>{(verdict ?? forWho) !== undefined && " · "}<Ago at={a.doneAt} text={age} /></>}</small>
+        {a.report !== undefined && <small dir="auto">{`Report: ${a.report}`}</small>}
+      </>
+    );
+  };
   return (
     <div class="r-ov">
       <p class="r-ov-status">{v.statusLine}</p>
@@ -123,33 +146,40 @@ export function OverviewTab({ card, session, now, leadName, cards, handoffs, que
           <ul class="r-ov-list">{deps.map((d, i) => <li key={i} dir="auto">{d}</li>)}</ul>
         </section>
       )}
-      {v.queued.length > 0 && (
+      {records?.said}
+      {(rows.open.length > 0 || queued.length > 0 || v.queuedMore > 0) && (
         <section>
-          <h3>Queued work</h3>
-          <ul class="r-dq">
-            {v.queued.map((q, i) => <li key={i}><span dir="auto">{q.task}</span><small>{q.state}</small></li>)}
-            {v.queuedMore > 0 && <li class="r-dim">{`and ${v.queuedMore} more`}</li>}
-          </ul>
+          <h3>{records?.rows === undefined ? "Queued work" : "Assignments"}</h3>
+          {rows.open.length > 0 && <ul class="r-ov-list">{rows.open.map((r) => records!.draw(r))}</ul>}
+          {(queued.length > 0 || v.queuedMore > 0) && (
+            <ul class="r-dq">
+              {queued.map((q, i) => <li key={i}><span dir="auto">{q.task}</span><small>{q.state}</small></li>)}
+              {v.queuedMore > 0 && <li class="r-dim">{`and ${v.queuedMore} more`}</li>}
+            </ul>
+          )}
         </section>
       )}
-      {done.length > 0 && (
+      {(rows.done.length > 0 || done.length > 0) && (
         <section>
           <h3>Recent accomplishments</h3>
           <ul class="r-ov-list">
-            {done.map((a) => {
-              const age = a.doneAt === undefined ? undefined : ageLabel(a.doneAt, now);
-              const verdict = a.verdict === "approved" ? "Review approved" : a.verdict === "changes" ? "Changes requested" : undefined;
-              const forWho = a.worker === "lead" && a.from === "lead" ? undefined : `Result for ${name(a.from)}`;
-              return (
-                <li key={`${a.task}:${a.at}`} class="r-ov-done">
-                  <strong dir="auto">{a.title}</strong>
-                  {a.doneSummary !== undefined && <span dir="auto">{a.doneSummary}</span>}
-                  <small>{[verdict, forWho].filter((s) => s !== undefined).join(" · ")}{age !== undefined && <>{(verdict ?? forWho) !== undefined && " · "}<Ago at={a.doneAt} text={age} /></>}</small>
-                  {a.report !== undefined && <small dir="auto">{`Report: ${a.report}`}</small>}
-                </li>
-              );
+            {rows.done.map((r) => {
+              const a = queueDone(r);
+              return records!.draw(r, { cls: "r-ov-done", ...(a !== undefined ? { extra: facts(a) } : {}) });
             })}
+            {done.map((a) => (
+              <li key={`${a.task}:${a.at}`} class="r-ov-done">
+                <strong dir="auto">{a.title}</strong>
+                {facts(a)}
+              </li>
+            ))}
           </ul>
+        </section>
+      )}
+      {rows.cancelled.length > 0 && (
+        <section>
+          <h3>Cancelled</h3>
+          <ul class="r-ov-list">{rows.cancelled.map((r) => records!.draw(r))}</ul>
         </section>
       )}
       {(switches !== undefined || switchesPartial === true) && (

@@ -205,6 +205,8 @@ export interface RoomCtx {
   sleep(ms: number): Promise<void>;
   waitUntil(what: string, f: () => Promise<boolean> | boolean, timeout?: number): Promise<void>;
   out: string;
+  /** Scratch dir for the theme blend pair (light.png, dark.png); the docs keep only the blended result. */
+  themesDir?: string | undefined;
 }
 
 /** A new tab with one fake pi agent: the process, the planted file, the name, the state. */
@@ -250,7 +252,15 @@ export async function shootRoom(k: RoomCtx): Promise<void> {
   await d.page.setViewportSize({ width: 1440, height: Math.ceil(roster.y + roster.height + 32) });
   await k.sleep(1000);
   await d.page.mouse.move(2, 2);
-  await k.shot(d.page, "team-room-desktop");
+  const roomLight = await k.shot(d.page, "team-room-desktop");
+  if (k.themesDir !== undefined) {
+    mkdirSync(k.themesDir, { recursive: true });
+    writeFileSync(join(k.themesDir, "light.png"), roomLight);
+    await d.page.emulateMedia({ colorScheme: "dark" });
+    await k.sleep(1000);
+    await d.page.mouse.move(2, 2);
+    writeFileSync(join(k.themesDir, "dark.png"), await d.page.screenshot());
+  }
   await d.ctx.close();
 
   // the drawer of the backend on its card
@@ -264,7 +274,7 @@ export async function shootRoom(k: RoomCtx): Promise<void> {
   await dr.ctx.close();
 
   // the command menu over the room
-  const cm = await k.open(1280, 800, false);
+  const cm = await k.open(1280, 1000, false);
   await ready(cm.page);
   await cm.page.keyboard.press("Control+k");
   await cm.page.getByTestId("cmd").waitFor();
@@ -281,7 +291,7 @@ export async function shootRoom(k: RoomCtx): Promise<void> {
   await ph.ctx.close();
 
   // the worker queue
-  const q = await k.open(1440, 640, false);
+  const q = await k.open(1440, 1260, false);
   await q.page.goto(`${room}/queue`);
   await q.page.getByTestId("room-queue").waitFor();
   await k.waitUntil("the queued work", async () => (await q.page.locator('[data-testid^="room-queue-worker-"]').count()) >= 3, 60_000);

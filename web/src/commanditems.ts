@@ -19,7 +19,7 @@ import { switchItems } from "./topbarview.ts";
 
 export const GROUPS = ["Actions", "Pages", "Sessions", "Agents", "Assignments", "Reports", "Bookmarks", "Settings", "Ideas"] as const;
 export type CommandGroup = (typeof GROUPS)[number];
-export type CommandRun = { href: string } | { call: "newSession" | "settings" | "signout" } | { call: "panel"; arg: string } | { call: "agent"; session: string; pane: string } | { call: "reports" | "models"; session: string } | { call: "bookmark"; session: string; pane: string; key: string };
+export type CommandRun = { href: string } | { call: "newSession" | "settings" | "signout" } | { call: "panel"; arg: string } | { call: "agent"; session: string; pane: string } | { call: "reports" | "models" | "assign"; session: string } | { call: "bookmark"; session: string; pane: string; key: string };
 export interface CommandItem { id: string; group: CommandGroup; label: string; hint?: string; keywords?: string; icon: IconName; run: CommandRun }
 
 export const LABEL_MAX = 80;
@@ -94,5 +94,6 @@ export function buildItems(i: CommandInput): CommandItem[] {
   }));
   const acts = actions();
   acts.splice(-1, 0, ...extra); // Sign out stays last
+  if (session !== undefined && i.cards.length > 0) acts.splice(1, 0, { id: "act:assign", group: "Actions", label: "New assignment", icon: "send", keywords: "task delegate objective team", run: { call: "assign", session } });
   return [...acts, ...pages, ...sessions, ...agents, ...assignments, ...reports, ...marks, ...settings, ...ideas];
 }

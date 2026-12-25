@@ -1,7 +1,7 @@
 // Pure rules of the sidebar declutter [lc46 U3].
 import type { SessionState, SessionSummary } from "../../src/shared/protocol.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
-import { ideasHref, roomHref, roomMessagesHref, roomQueueHref, terminalsHref, timelineHref } from "./route.ts";
+import { deliverablesHref, ideasHref, missionsHref, roomHref, roomMessagesHref, roomQueueHref, terminalsHref, timelineHref } from "./route.ts";
 import type { IconName } from "./room/icons.ts";
 import type { Selection } from "./shellstate.ts";
 import { queueOpenCount } from "./room/roomstate.ts";
@@ -27,6 +27,8 @@ export function navEntries(o: { session: string | undefined; state: SessionState
     { testid: "nav-terminals", label: "Terminals", href: terminalsHref(s), current: o.sel.tab !== undefined },
     { testid: "nav-queue", label: "Worker queue", href: roomQueueHref(s), current: o.sel.roomQueue === true, ...(o.queueCount !== undefined && o.queueCount > 0 ? { count: String(o.queueCount) } : {}) },
     { testid: "nav-messages", label: "Messages", href: roomMessagesHref(s), current: o.sel.roomMessages === true },
+    { testid: "nav-missions", label: "Missions", href: missionsHref(s), current: o.sel.missions === true },
+    { testid: "nav-deliverables", label: "Deliverables", href: deliverablesHref(s), current: o.sel.deliverables === true },
     { testid: "nav-ideas", label: "Ideas", href: ideasHref(s), current: o.sel.ideas === true, ...(o.ideasCount !== undefined ? { count: o.ideasCount } : {}) },
   ];
 }
@@ -34,9 +36,9 @@ export function navEntries(o: { session: string | undefined; state: SessionState
 // The 2.0 sidebar [lc67 C1-T4a] (mounted by T4b): Terminals moves to the foot and the timeline joins the workspace list, the rest is the SAME entries, hrefs, ids and counts as above.
 export interface WorkspaceEntry extends NavEntry { icon: IconName }
 type NavInput = Parameters<typeof navEntries>[0];
-const WORKSPACE: readonly [id: string, icon: IconName][] = [["open-room", "team"], ["nav-messages", "chat"], ["nav-queue", "queue"], ["nav-ideas", "ideas"]];
+const WORKSPACE: readonly [id: string, icon: IconName][] = [["open-room", "team"], ["nav-missions", "flag"], ["nav-messages", "chat"], ["nav-queue", "queue"], ["nav-deliverables", "copy"], ["nav-ideas", "ideas"]];
 
-/** Team room, Conversations, Worker queue, Ideas (only for a session the server can show) and Activity, the work timeline (global: always there). */
+/** Team room, Missions, Conversations, Worker queue, Deliverables, Ideas (only for a session the server can show) and Activity, the work timeline (global: always there). */
 export function workspaceEntries(o: NavInput): WorkspaceEntry[] {
   const by = new Map(navEntries(o).map((e) => [e.testid, e]));
   const own = WORKSPACE.flatMap(([id, icon]) => { const e = by.get(id); return e === undefined ? [] : [{ ...e, icon, label: id === "nav-messages" ? "Conversations" : e.label }]; });

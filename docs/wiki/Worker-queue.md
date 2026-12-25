@@ -6,9 +6,9 @@
 
 In a [team](New-sessions-and-teams.md) the **lead** hands each task to a **worker** as a *brief*, a file `.herdr-team/briefs/<name>.md`. A worker that finishes early then waits until the lead notices and sends the next one. With the **worker queue** the lead puts several briefs in a line for each worker (`herdr-queue add`). The web server types the next `GO <task>: ...` into the worker's pane by itself, as soon as the worker has **acknowledged** the previous brief and has been idle for a minute.
 
-The lead works the queue with the `herdr-queue` command; the browser has a read-only [queue screen](#the-queue-screen) in the [Team room](Team-room.md). A queue entry is only a pointer to a brief file; what the worker reads is the brief.
+The lead works the queue with the `herdr-queue` command; the browser has a [queue screen](#the-queue-screen) in the [Team room](Team-room.md), and from the browser you can also create, edit, reassign, cancel or stop assignments ([New assignment](New-assignment.md)), work with [Missions](Missions.md) and read and review [Deliverables](Deliverables.md). A queue entry is only a pointer to a brief file; what the worker reads is the brief.
 
-The same command also carries three things the Team room shows: [assignments](#assignments) (who works on what, with a title), [waits](#what-an-agent-waits-for) (who waits for whom) and [asks](#ask-the-owner) (a question of the lead to you, with answer buttons).
+The same command also carries four things the browser shows: [assignments](#assignments) (who works on what, with a title), [handed-in files](#handing-in-files) (the deliverables), [waits](#what-an-agent-waits-for) (who waits for whom) and [asks](#ask-the-owner) (a question of the lead to you, with answer buttons).
 
 ## How it works
 
@@ -60,15 +60,30 @@ herdr-queue assign --for <role> <worker> <task> --title ...  # the lead records 
 herdr-queue done <task> --summary "<result>" [--report <name>.md] [--verdict approved|changes]
 ```
 
-A **mission label** (`--mission`) is a free label of 1 to 60 plain characters that groups related assignments (for example "Checkout"). It is taken as it is written; the queue page groups by the exact text, so the same spelling is one group. It changes nothing else: the assignment keeps its title, kind and worker.
+A **mission label** (`--mission`) is a free label of 1 to 60 plain characters that groups related assignments (for example "Checkout"). It is taken as it is written; the queue page groups by the exact text, so the same spelling is one group. It changes nothing else: the assignment keeps its title, kind and worker. A mission label is **not** a [Mission](Missions.md) record: Missions are created in the browser (or from an Idea) and carry an objective, success criteria, a state and linked assignments; a mission label only groups queue rows.
 
-`assign` prints `BRIEF <task>: <title>` and `ok assigned <id> <worker>`; the lead sends the brief by intercom with that `BRIEF` line first. A message is linked to an assignment **only** when it is a confirmed message from the lead to that worker whose first line is exactly that `BRIEF <task>: <title>` line, never by time or similar text. `done` with a summary closes the record and is what counts as a delivered result; a message "DONE <task>" alone is shown as reported, not recorded. A **review** (`--kind review`) is closed with a verdict, `approved` or `changes`, which the room shows as "Review approved" or "Changes requested". A report is a plain file in `.herdr-team/reports/` (same checks as a brief). A role can record only as itself, the lead is never an assignee, and a role that cannot run commands is recorded by the lead (`--for`). Records are kept in the same queue log, so its size limits apply; a record that is only an assignment is not a queue entry and never counts against the 20 open entries of a worker (a worker may hold at most 20 open assignments).
+`assign` prints `BRIEF <task>: <title>` and `ok assigned <id> <worker>`; the lead sends the brief by intercom with that `BRIEF` line first. A message is linked to an assignment **only** when it is a confirmed message from the lead to that worker whose first line is exactly that `BRIEF <task>: <title>` line, never by time or similar text. `done` with a summary closes the record and is what counts as a delivered result; a message "DONE <task>" alone is shown as reported, not recorded. A **review** (`--kind review`) is closed with a verdict, `approved` or `changes`, which the room shows as "Review approved" or "Changes requested". A report is a plain file in `.herdr-team/reports/` (same checks as a brief). A role can record only as itself, the lead is never an assignee, and a role that cannot run commands is recorded by the lead (`--for`). Command-line records are kept in the same queue log, so its size limits apply; a record that is only an assignment is not a queue entry and never counts against the 20 open entries of a worker (a worker may hold at most 20 open assignments). An assignment created in the browser is kept in the session's work log (`work/<session>/log.jsonl`) and is also queued; both kinds show side by side.
+
+A **parented** task (`--parent <task>` on `assign` or `add`, with `--title`) is a part of another open task of the lead; `done <task>` is refused while parts are open and says how many.
 
 The [Team room](Team-room.md) shows the records: the **task line** of an agent's card and drawer (title, "Assigned by <lead>" and when, the result of the last task), the **Live collaboration** panel (a brief handed over, a review requested, a result delivered), and the **Team summary** (the last result). Without a record the card shows no task title.
 
-The [queue screen](#the-queue-screen) groups the recorded assignments by their **mission label**: one closed block per label, with the count of the recorded assignments that are done ("2 recorded assignments done") and the rows of that group. There is no percent: the total of a mission is not known.
+The [queue screen](#the-queue-screen) groups the recorded assignments that carry a **mission label**: one closed block per label, with the count of the recorded assignments that are done ("2 recorded assignments done") and the rows of that group. There is no percent: the total of a mission is not known. Assignments of a [Mission](Missions.md) show the mission link on the row while the mission is active or needs attention.
 
-For a long task with countable stages a worker can put a progress bar on its card: `herdr-queue progress <task> <done>/<total> "<stage, 1 to 60 plain characters>"`. It writes at most once per 30 seconds per assignment (the final `done == total` always passes) and the bar goes away with `done`. Report only counts that were really measured.
+For a long task with countable stages a worker can put a progress bar on its card: `herdr-queue progress <task> <done>/<total> "<stage, 1 to 60 plain characters>"`. It writes at most once per 30 seconds per assignment (the final `done == total` always passes) and the bar goes away with `done`. Report only counts that were really measured. It can also show failed counts and named stages (`--failed N`, `--stages "Build=ok,Unit tests=now,Report"`) and `--next`.
+
+## Handing in files
+
+An agent hands in the files the owner should read with `herdr-queue deliver`; they become one **version** of the assignment and appear in [Deliverables](Deliverables.md).
+
+```bash
+herdr-queue deliver <task> <file>... [--for <role>]
+```
+
+- One `deliver` call is one event or nothing: if any file is refused, nothing is recorded and it exits 1 (`file 2: <reason>`), 2 for a file or store problem, 3 when the store is full. Files with unchanged content write nothing (`ok <task> unchanged`).
+- It works in an open assignment; with no open one it uses the last done assignment, as the next version. A stopped assignment is refused. It must run inside the project folder.
+- A **report** recorded with `done --report <name>.md` is handed in by itself; if the report cannot be stored, `done` still closes the task and prints `report not stored: <why>` (fix the file and use `deliver`). When the report file appears later, the server copies it within an hour of `done` and marks it "Copied on <when>, may differ from what was reported". A second `done` does not hand in again.
+- What can be handed in: regular files inside the project, at most **8 MiB** each and **20** with distinct names per hand-in. Files and folders starting with a dot are refused except `.herdr-team/reports/`, so copy screenshots and the like there first. Names that look like secrets or keys (`*.env`, `*.pem`, `*.key`, `id_*`, `auth.json`, `credentials*`, `secrets*`) are refused. A later file with the same name replaces the earlier one and the command prints `replaces the earlier "<name>"; rename the file if both are needed`. A hand-in that cannot fit in one queue-log line (4096 bytes) is refused, never split.
 
 ## Ask the owner
 
@@ -88,6 +103,8 @@ herdr-queue ask --clear [--id <task>]      # the lead withdraws it after it has 
 ## Set it up (once)
 
 The queue is installed by the **Ideas** step of the [Setup wizard](Setup-wizard.md), or by `bash deploy/ideas/install.sh` (it calls `deploy/queue/install.sh` last). Both **copy** the files into your home directory (never symlinks into the working copy), refuse to replace a command, program folder or skill folder they did not create, and create the queue folder with mode 0700. The server picks the queue up when it starts.
+
+**After an update** run `bash deploy/ideas/install.sh` first (it installs the new `herdr-queue` CLI), then `scripts/deploy-team-setup.sh` if you use teams, then restart the service. The new server rotates the queue log; an older installed CLI can lose a line while it rotates, so install the new one before the live log reaches 384 KiB.
 
 ## What an agent waits for
 
@@ -109,9 +126,9 @@ herdr-queue resume --for <role>                       # the lead, for a role
 
 ## The queue screen
 
-Open a running session and tap **Worker queue** in the sidebar (on a phone: **More**, then **Worker queue**), or go to `#/s/<session>/room/queue`. An old bookmark `#/s/<session>/queue` redirects there. The screen is read-only: it shows what the server would deliver, for each worker that has an entry or a hold.
+Open a running session and tap **Worker queue** in the sidebar (on a phone: **More**, then **Worker queue**), or go to `#/s/<session>/room/queue`. An old bookmark `#/s/<session>/queue` redirects there. The screen shows what the server would deliver, for each worker that has an entry or a hold, and in the Work view the recorded assignments as rows. Queue entries, holds and releases are still changed with `herdr-queue`; the assignment rows carry the actions of [New assignment](New-assignment.md) (edit, reassign, cancel, stop, close without a result, assign again, review result).
 
-![The Worker queue page of the session shop: the Work and Reports 0 tabs; the group Running 2 with a card each for Kit and Ada and the brief assigned to each; the group Waiting 4 with three queued briefs for Kit and Pip and the docs wait for Kit: "the discount endpoint"; and the heading Recently completed 2](../screenshots/room-queue.png)
+![The Worker queue page of the session shop: the Work and Reports 0 tabs; the group Waiting 4 with three queued briefs for Pip and Kit that show Waiting: the agent is offline and the docs wait row for Kit: "the discount endpoint"; the group Assigned, agent not working 2 with rows for Ada and Kit marked No result yet; Recently completed 2 with the approved review Review the pricing rules and Pip's finished Cover the new pricing rules; and the closed Automatic queue, by worker block below](../screenshots/room-queue.png)
 
 The screen has one card per worker, with its face and name.
 
@@ -123,14 +140,14 @@ The screen has one card per worker, with its face and name.
 
 The room's cards carry the declared waits (at most 16 per session).
 
-The screen asks the server when it opens and every 5 seconds while it is visible, so it is the server's view at that moment, not a live stream. It does not change anything: to add, hold or acknowledge, use `herdr-queue`. It is not available for container sessions, and a session that is not running shows the usual "not running" view instead of the screen.
+The queue view asks the server when it opens and every 5 seconds while it is visible, so it is the server's view at that moment, not a live stream; the assignment rows follow the live work records. It is not available for container sessions, and a session that is not running shows the usual "not running" view instead of the screen.
 
 **Work and Reports**
 
 Above the work groups sit two buttons: **Work** and **Reports N** (N is the number of finished tasks with a recorded report).
 
-- **Work** is the default: the recorded assignments in the groups **Running**, **Waiting**, **Assigned, agent not working**, **Recently completed** and **Working without a recorded assignment**, plus the **Mission** blocks of the assignments that carry a mission label (closed by default; their rows are in the groups as well). The **Automatic queue, by worker** block below holds the old view, one card per worker.
-- **Reports** lists the finished assignments with a recorded report, newest first: the title, the agent, the verdict of a review and when it finished, and the **name** of the report file. Nothing serves the content and there is no link to it: open the file on the server. When the newest finished tasks are capped, the page says so ("Among the newest 20 finished tasks"). With no report recorded it says "No finished task has a recorded report."
+- **Work** is the default: the recorded assignments in the groups **Running**, **Waiting**, **Assigned, agent not working**, **Recently completed** and **Working without a recorded assignment**, plus the **Mission** blocks of the assignments that carry a mission label (closed by default; their rows are in the groups as well). Once the work records answer, the rows are the same recorded assignments as on a [Missions](Missions.md) page and in the agent drawer: tapping a row opens its brief, history and actions, and a mission link appears while its mission is active or needs attention. A short note is shown when some older records could not be read. The **Automatic queue, by worker** block below holds the old view, one card per worker.
+- **Reports** lists the finished assignments with a recorded report, newest first: the title, the agent, the verdict of a review and when it finished, and the **name** of the report file. It shows names only, no link; the content of a handed-in (or late copied) report is in [Deliverables](Deliverables.md). When the newest finished tasks are capped, the page says so ("Among the newest 20 finished tasks"). With no report recorded it says "No finished task has a recorded report."
 - The reports are shown only while the queue answer can be read.
 
 ## Good to know
@@ -142,13 +159,19 @@ Above the work groups sit two buttons: **Work** and **Reports N** (N is the numb
 - **A line to the lead.** When something needs the lead, the server types ONE short line into the lead's pane, for example `[queue] backend: free, queue empty. Run herdr-queue list.` The four reasons: a worker is **free** (its last brief is acknowledged, nothing is queued, idle for 2 minutes), **stuck** (a delivered brief is not acknowledged and the worker has been idle for 10 minutes), **down** (it is not running, or runs twice, for 2 minutes while it has work) and **blocked** (the next brief cannot be delivered for 2 minutes, for example the file was moved or the worker's input box holds unsent text). Every reason is announced once per episode, at most one line every 10 minutes per session, and several reasons are batched into one line. Nothing is typed while the lead is working, while its pi input box is not visibly empty (unsent text or an open dialog, whether typed in the terminal or the web interface), while the session is paused by a spend limit, in a container session, or in the same check that delivers a brief. After a server restart the lines for workers that are already free are not repeated. A line the server could not confirm is not typed again.
 - **Unsent text or an open dialog.** A queued brief is typed only into a visibly empty pi input box. If the box holds unsent text, a dialog or menu is open, or the editor cannot be recognized (scrolled or unreadable), nothing is typed and the entry stays open; the server checks again every 5 seconds. When the worker is otherwise ready, its queue card and the queue screen show "Waiting: unsent text or an open dialog in this agent's terminal." or "Waiting: this agent's input box is not visible (scrolled, or something is open)." If it stays ready but waiting for 2 minutes, the lead gets the **blocked** line, subject to the same empty-box check. Nothing is lost.
 - **A brief that fails the checks** (deleted, moved, or the team changed) is skipped, and the audit log gets one `queue_skipped` line with a reason (`brief`, `team` or `text`); the worker waits.
-- **The log** lives in `~/.local/share/herdr-webui/queue/<session>.jsonl` (mode 0600), is capped at 1 MiB for adds and 2 MiB in total and is never compacted. When `herdr-queue list` shows nothing open and it says the log is nearly full, delete that session's `.jsonl` file to start fresh. A project folder that was moved or deleted after an `add` makes `done` and `drop` of its entries impossible; deleting the log is the way out.
-- **Audit log:** `queue_sent` (with `result` ok, unconfirmed or failed), `queue_unsent` (a prompt refused because the box was not visibly empty; the entry stays open), `queue_skipped`, each with the session, worker and task names only, and `queue_notice` (session, the reasons, and `result` ok, unconfirmed, failed or refused; never a task name or the text).
+- **The log and its rotation.** The queue log lives in `~/.local/share/herdr-webui/queue/<session>.jsonl` (mode 0600) and is capped at 1 MiB for adds and 2 MiB in total. When it has grown past **384 KiB** and rotating would make it at least **48 KiB** smaller, the server's queue tick moves the closed work into an archive next to it (`queue/archive/<session>/000001.jsonl`, `000002.jsonl`, ...) and writes a smaller live log. The live log keeps all open work, the newest **20** finished assignments, the newest add and assignment (the project folder is read from them), and the holds, waits and asks. If rotating would gain less, or fails, it waits until the log has grown another 48 KiB; a failed attempt writes one audit line with fixed words only and nothing is lost. The service reads both the archive and the live log, so the queue screen, missions, deliverables and history stay as they are and `work.head` does not change on a rotation.
+- **The CLI reads only the live log.** `herdr-queue list --all` does not read the archive, and `done`, `drop`, `deliver` or `assign` for a task that has moved into the archive answer `not found`. The browser pages still show that work; if a worker needs to finish an old open task it is never archived (open work stays live).
+- **The work log** is separate: `~/.local/share/herdr-webui/work/<session>/log.jsonl` (mode 0600), capped at 16 MiB and not compacted or split yet.
+- **Delete the log only when you have to.** A project folder that was moved or deleted after an `add` makes `done` and `drop` of its entries impossible; deleting the live log is the way out. Do not delete it while agents are working: the work records and the history are read from it.
+- **Audit log:** `queue_sent` (with `result` ok, unconfirmed or failed), `queue_unsent` (a prompt refused because the box was not visibly empty; the entry stays open), `queue_skipped`, each with the session, worker and task names only, `queue_notice` (session, the reasons, and `result` ok, unconfirmed, failed or refused; never a task name or the text) and `queue_rotate` on a failed rotation (`session`, `result: "failed"`, and a fixed reason: read, self_check, write, late or throw; never text, path or task).
 - **When the empty-box check can be wrong.** The screen is read just before typing; keys typed in the worker's terminal in the same half second can still merge with the brief. An overlay without an `esc` hint can read as empty, so a brief can still be typed into it. A complete dialog box quoted in a worker's answer can look like an open dialog and hold the queue until it scrolls away.
-- **Not in this version:** an opt-out of the line to the lead, and changing the queue from the browser.
+- **Not in this version:** hold and release, adding a brief file or acknowledging a brief with `done` from the browser, and an opt-out of the line to the lead. The browser can create, edit, reassign, cancel, stop and close assignments ([New assignment](New-assignment.md)); work the lead queued with the command line cannot be reassigned there.
 
 ## See also
 
+- [New assignment](New-assignment.md)
+- [Missions](Missions.md)
+- [Deliverables](Deliverables.md)
 - [Managing your team](Managing-your-team.md)
 - [New sessions and teams](New-sessions-and-teams.md)
 - [Ideas](Ideas.md)

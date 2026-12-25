@@ -8,12 +8,12 @@ import { closeSync, constants as fsConst, fstatSync, lstatSync, openSync, readdi
 import { isPaneId, isSessionName } from "./ids.ts";
 import { newId } from "../shared/ideas.ts";
 import {
-  BRIEF_MAX_BYTES, BRIEF_NAME_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
+  BRIEF_MAX_BYTES, BRIEF_NAME_RE, ENTRY_ID_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
   QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, QUEUE_WORKERS_MAX, ROLE_RE, TASK_RE, TIME_MAX, encodeQueueEvent,
-  foldQueue, openEntries, parseQueueLine, type QueueBy, type QueueEvent, type QueueState,
+  foldQueue, isClosed, openEntries, parseQueueLine, type QueueBy, type QueueEvent, type QueuePriority, type QueueState,
 } from "../shared/queue.ts";
 import { appendIdeaLine, ensureIdeasDir, readLogText } from "./ideasfile.ts";
-import { isDepends, isKind, isMission, isSummary, isTitle } from "../shared/queueassign.ts";
+import { isDepends, isKind, isMission, isQueuePriority, isSummary, isTitle } from "../shared/queueassign.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
 import { RECORD_MAX_BYTES, parseRecord, type TeamRecord } from "../shared/members.ts";
 
@@ -29,6 +29,14 @@ export const queueDir = (home: string): string => {
 
 /** The same dir rules as the ideas dir: real dir, not a symlink anywhere, own uid, 0700. */
 export const ensureQueueDir = ensureIdeasDir;
+
+/** [lc98-x13 9] The wrapper `deploy/queue/install.sh` writes and the agents run. */
+export const queueCliInstalled = (home: string): boolean => {
+  try {
+    const st = lstatSync(`${resolve(home)}/.local/bin/herdr-queue`);
+    return st.isFile() && (st.mode & 0o111) !== 0;
+  } catch { return false; }
+};
 
 export type QueueRead = { state: "ok"; q: QueueState } | { state: "too_large" } | undefined;
 
@@ -48,7 +56,7 @@ export const appendQueue = (dir: string, session: string, e: QueueEvent): "ok" |
   const line = encodeQueueEvent(e);
   if (encoder.encode(line).length > QUEUE_LINE_MAX) return "failed";
   if (parseQueueLine(line) === undefined) return "failed"; // [lc94-r11fix P0] never write a line the fold would skip
-  return appendIdeaLine(dir, session, line, e.t === "add" ? "add" : "other");
+  return appendIdeaLine(dir, session, line, e.t === "add" ? "add" : "other", { follow: true }); // [lc98] rotation renames the log
 };
 
 /** The session names that have a queue log: only <n>.jsonl with a valid session name,
@@ -284,7 +292,7 @@ export const otherProjectWhy = (dir: string, session: string): string =>
 
 const missingErr = (e: unknown): boolean => typeof e === "object" && e !== null && (e as NodeJS.ErrnoException).code === "ENOENT";
 
-export function readRecord(dir: string, session: string, projectDir: string | undefined, uid: number = process.getuid?.() ?? 0): RecordRead {
+function readRecordRaw(dir: string, session: string, uid: number): TeamRecord | null | typeof UNUSABLE_RECORD {
   if (!isSessionName(session)) return UNUSABLE_RECORD;
   let fd: number | undefined;
   try {
@@ -316,14 +324,20 @@ export function readRecord(dir: string, session: string, projectDir: string | un
     try { parsed = JSON.parse(buf.toString("utf8", 0, read)); } catch { return UNUSABLE_RECORD; }
     const record = parseRecord(parsed);
     if (record === null || record.session !== session) return UNUSABLE_RECORD;
-    if (projectDir === undefined) return UNUSABLE_RECORD;
-    if (record.dir !== projectDir) return OTHER_PROJECT_RECORD; // another project's record: its own refusal
     return record;
   } catch {
     return UNUSABLE_RECORD;
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* never fatal */ } }
   }
+}
+
+export function readRecord(dir: string, session: string, projectDir: string | undefined, uid: number = process.getuid?.() ?? 0): RecordRead {
+  const record = readRecordRaw(dir, session, uid);
+  if (record === UNUSABLE_RECORD || record === null) return record;
+  if (projectDir === undefined) return UNUSABLE_RECORD;
+  if (record.dir !== projectDir) return OTHER_PROJECT_RECORD; // another project's record: its own refusal
+  return record;
 }
 
 /** [lc94] The workers whose queue is delivered and shown: the built-in four for a MISSING record, none for an
@@ -338,17 +352,40 @@ export function queueWorkers(record: RecordRead): string[] {
   return [...new Set<string>([...old, ...added])].slice(0, QUEUE_WORKERS_MAX);
 }
 
+/** [lc98-w3a] The names the tick delivers to: the write workers as before, then the record's read-only
+ *  members in record order, then the lead. `queueWorkers()` stays write-only so the Queue page answer is
+ *  unchanged; a missing record keeps the old built-in four (no lead/read-only without a record). */
+export function deliveryNames(record: RecordRead): string[] {
+  if (record === UNUSABLE_RECORD || record === OTHER_PROJECT_RECORD) return [];
+  if (record === null) return [...QUEUE_WORKERS];
+  const out = [...queueWorkers(record)];
+  const ordered = [...new Set<string>([...record.order, ...record.members.map((m) => m.key)])];
+  for (const k of ordered) {
+    if (out.includes(k) || out.includes("lead")) continue;
+    const m = record.members.find((x) => x.key === k);
+    if (m !== undefined && m.access === "read" && m.foreign !== true) out.push(k);
+  }
+  if (!out.includes("lead")) out.push("lead");
+  return out.slice(0, QUEUE_WORKERS_MAX + 1);
+}
+
 export const LEAVING_WHY = "this member is leaving: assign nothing new";
 
 /** The ONE writer for a queue entry. Order: (1) role (2) checkBrief (3) readTeam (3b) lead pane (4) roles (5) caps (6) append. */
+export type AddCaller = { pane: string } | { owner: true } | { review: string };
+
 export interface AddEntryArgs {
   dir: string; // the QUEUE dir itself: the CLI has the baked absolute dir, not a home
   session: string;
   worker: string;
   briefPath: string;
-  pane: string; // HERDR_PANE_ID of the caller; only the lead pane may queue
+  pane?: string; // legacy caller: HERDR_PANE_ID of the caller; only the lead pane may queue
+  caller?: AddCaller; // [lc98-w3a] explicit caller: {pane} | {owner:true} | {review:<assignment id>}
+  owner?: true; // legacy shorthand for caller {owner:true}; an owner caller writes owner:true on the line
   by: QueueBy;
-  now: number;
+  now: number | true; // legacy timestamp (number); true means the queue `now` flag and uses `at` (or Date.now)
+  at?: number; // timestamp when `now` is the boolean flag
+  immediate?: true; // [lc98-w3a] the queue `now:true` flag (with the timestamp still in `now`)
   rand?: () => string;
   uid?: number;
   gid?: number;
@@ -358,59 +395,154 @@ export interface AddEntryArgs {
   mission?: string;
   kind?: "task" | "review";
   dependsOn?: string[];
+  parent?: string;
+  pri?: QueuePriority;
+  approval?: true;
+  review?: string;
+  revises?: string;
+  replaces?: string;
+}
+
+const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
+const isReviewTarget = (v: unknown): v is string => v === "lead" || (typeof v === "string" && ROLE_RE.test(v));
+
+/** [lc98-w3a] Read the caller: explicit `caller` wins; old top-level `pane` still means {pane};
+ *  top-level `owner:true` is accepted as the owner shorthand. undefined = bad caller shape. */
+function parseAddCaller(a: AddEntryArgs): AddCaller | undefined {
+  const raw: unknown = (a as { caller?: unknown }).caller;
+  if (raw !== undefined) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype) return undefined;
+    const o = raw as Record<string, unknown>;
+    const keys = Object.keys(o);
+    if (keys.length !== 1) return undefined;
+    if (typeof o.pane === "string") return { pane: o.pane };
+    if (o.owner === true) return { owner: true };
+    if (isEntryId(o.review)) return { review: o.review };
+    return undefined;
+  }
+  if (typeof a.pane === "string") return { pane: a.pane };
+  if (a.owner === true) return { owner: true };
+  return undefined;
 }
 
 /**
- * The one add path, checks in THIS order, first failure returns: (1) the role (lead, the
- * read-only roles, anything unknown - distinct reasons), (2) checkBrief (gives dir/task),
- * (3) readTeam, (4) the worker must be a key of team.roles (renamed teams: v1 refuses),
- * (5) the queue dir + the caps (20 open per worker, 200 open per session), (6) append.
+ * The one add path. The legacy pane caller keeps TODAY'S order and reasons exactly:
+ * (1) role (lead, read-only, anything unknown), (2) checkBrief (gives dir/task), (3) readRecord
+ * (from the brief path) + (4) readTeam, (5) the lead pane + roles, (6) caps, (7) append.
+ * [lc98-w3a] Owner and review callers: the record is read first and is the ONLY source of the
+ * project dir (S4); lead and read-only members are allowed; owner/review callers write owner:true.
+ * Review caller: kind review only, target assignment exists, reviewer != its worker, and the
+ * reviewer is the one the owner chose on that assignment (S5).
  * Codes: "refused" (a check), "full" (a cap or the log cap), "failed" (file trouble).
  */
 export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: false; why: string; code: "refused" | "full" | "failed" } {
-  if (a.worker === "lead") return { ok: false, why: "lead cannot be queued", code: "refused" };
-  // the record entry wins over the built-in role lists; the project dir is re-proved by checkBrief below
-  const record = readRecord(a.dir, a.session, /^(.+)\/\.herdr-team\/briefs\/[^/]+$/.exec(a.briefPath)?.[1], a.uid);
-  if (record === UNUSABLE_RECORD) return { ok: false, why: "team record unusable", code: "refused" };
-  if (record === OTHER_PROJECT_RECORD) return { ok: false, why: otherProjectWhy(a.dir, a.session), code: "refused" };
-  const member = record?.members.find((m) => m.key === a.worker);
-  if (member !== undefined ? member.access === "read" : (QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) {
-    return { ok: false, why: "read-only roles cannot run herdr-queue done", code: "refused" };
+  const refused = (why: string): { ok: false; why: string; code: "refused" } => ({ ok: false, why, code: "refused" });
+  const caller = parseAddCaller(a);
+  if (caller === undefined) return refused("bad caller");
+  const ownerPath = (caller as { owner?: boolean }).owner === true || typeof (caller as { review?: unknown }).review === "string";
+  const reviewId = typeof (caller as { review?: unknown }).review === "string" ? (caller as { review: string }).review : undefined;
+  const legacy = !ownerPath;
+  let record: RecordRead;
+  if (legacy) {
+    // ---- the pane path: byte for byte the old checks, in the old order ----
+    if (a.worker === "lead") return refused("lead cannot be queued");
+    record = readRecord(a.dir, a.session, /^(.+)\/\.herdr-team\/briefs\/[^/]+$/.exec(a.briefPath)?.[1], a.uid);
+    if (record === UNUSABLE_RECORD) return refused("team record unusable");
+    if (record === OTHER_PROJECT_RECORD) return refused(otherProjectWhy(a.dir, a.session));
+    const member = record?.members.find((m) => m.key === a.worker);
+    if (member !== undefined ? member.access === "read" : (QUEUE_READ_ONLY_ROLES as readonly string[]).includes(a.worker)) {
+      return refused("read-only roles cannot run herdr-queue done");
+    }
+    if (member?.state === "leaving") return refused(LEAVING_WHY);
+    if (!queueWorkers(record).includes(a.worker)) return refused("unknown role");
+  } else {
+    // ---- owner / review caller: the team record is the only source of the project dir (S4) ----
+    const raw = readRecordRaw(a.dir, a.session, a.uid ?? (process.getuid?.() ?? 0));
+    if (raw === UNUSABLE_RECORD || raw === null) return refused("team record unusable");
+    record = raw;
+    const member = record.members.find((m) => m.key === a.worker);
+    if (member?.state === "leaving") return refused(LEAVING_WHY);
+    if (member !== undefined) {
+      if (member.foreign === true) return refused("unknown role");
+      if (member.access !== "read" && !queueWorkers(record).includes(a.worker)) return refused("unknown role");
+    } else if (a.worker !== "lead" && !queueWorkers(record).includes(a.worker)) {
+      return refused("unknown role");
+    }
+    if (reviewId !== undefined && a.kind !== "review") return refused("a review assignment requires kind review");
   }
-  if (member?.state === "leaving") return { ok: false, why: LEAVING_WHY, code: "refused" };
-  if (!queueWorkers(record).includes(a.worker)) return { ok: false, why: "unknown role", code: "refused" }; // the same list as delivery
-  const hasExtras = a.title !== undefined || a.summary !== undefined || a.mission !== undefined || a.kind !== undefined || a.dependsOn !== undefined;
+  const immediate = a.immediate === true || a.now === true;
+  if (a.immediate !== undefined && a.immediate !== true) return refused("bad now");
+  if (typeof a.now !== "number" && a.now !== true) return refused("bad now");
+  const ts = typeof a.now === "number" ? a.now : (typeof a.at === "number" ? a.at : Date.now());
+  const hasExtras = a.title !== undefined || a.summary !== undefined || a.mission !== undefined || a.kind !== undefined || a.dependsOn !== undefined
+    || a.parent !== undefined || a.pri !== undefined || immediate || a.approval !== undefined || a.review !== undefined
+    || a.revises !== undefined || a.replaces !== undefined || !legacy;
   if (hasExtras) {
-    if (a.title === undefined) return { ok: false, why: "a title is required", code: "refused" };
-    if (!isTitle(a.title)) return { ok: false, why: "bad title", code: "refused" };
-    if (a.summary !== undefined && !isSummary(a.summary)) return { ok: false, why: "bad summary", code: "refused" };
-    if (a.mission !== undefined && !isMission(a.mission)) return { ok: false, why: "bad mission", code: "refused" };
-    if (a.kind !== undefined && !isKind(a.kind)) return { ok: false, why: "bad kind", code: "refused" };
-    if (a.dependsOn !== undefined && !isDepends(a.dependsOn, isTask)) return { ok: false, why: "bad dependencies", code: "refused" };
+    if (a.title === undefined) return refused("a title is required");
+    if (!isTitle(a.title)) return refused("bad title");
+    if (a.summary !== undefined && !isSummary(a.summary)) return refused("bad summary");
+    if (a.mission !== undefined && !isMission(a.mission)) return refused("bad mission");
+    if (a.kind !== undefined && !isKind(a.kind)) return refused("bad kind");
+    if (a.dependsOn !== undefined && !isDepends(a.dependsOn, isTask)) return refused("bad dependencies");
+    if (a.parent !== undefined && !isTask(a.parent)) return refused("bad parent");
+    if (a.pri !== undefined && !isQueuePriority(a.pri)) return refused("bad priority");
+    if (a.approval !== undefined && a.approval !== true) return refused("bad approval");
+    if (a.review !== undefined) {
+      if (!isReviewTarget(a.review)) return refused("bad review");
+      if (a.review === a.worker) return refused("reviewer cannot be the assignee");
+    }
+    if (a.revises !== undefined && !isEntryId(a.revises)) return refused("bad revises");
+    if (a.replaces !== undefined && !isEntryId(a.replaces)) return refused("bad replaces");
   }
+  if (!legacy && a.kind === "review" && a.title === undefined) return refused("a title is required");
   const b = checkBrief(a.briefPath, { uid: a.uid, gid: a.gid });
-  if (!b.ok) return { ok: false, why: b.why, code: "refused" };
-  if (a.dependsOn !== undefined && a.dependsOn.includes(b.task)) return { ok: false, why: "a task cannot depend on itself", code: "refused" };
-  const team = readTeam(b.dir, a.session, { uid: a.uid });
-  if (!team.ok) return { ok: false, why: team.why, code: "refused" };
-  if (a.pane !== team.leadPane) return { ok: false, why: "only the lead pane may queue briefs", code: "refused" };
-  // hasOwn, never `in`: a prototype key of the roles object must never match a role
-  if (!Object.hasOwn(team.roles, a.worker)) return { ok: false, why: "renamed roles are not supported in v1", code: "refused" };
+  if (!b.ok) return refused(b.why);
+  if (!legacy && b.dir !== (record as TeamRecord).dir) return refused("brief is not in the team project");
+  if (a.dependsOn !== undefined && a.dependsOn.includes(b.task)) return refused("a task cannot depend on itself");
+  const team = readTeam(legacy ? b.dir : (record as TeamRecord).dir, a.session, { uid: a.uid });
+  if (!team.ok) return refused(team.why);
+  if (legacy) {
+    if ((caller as { pane: string }).pane !== team.leadPane) return refused("only the lead pane may queue briefs");
+    // hasOwn, never `in`: a prototype key of the roles object must never match a role
+    if (!Object.hasOwn(team.roles, a.worker)) return refused("renamed roles are not supported in v1");
+  } else if (a.worker !== "lead" && !Object.hasOwn(team.roles, a.worker)) {
+    return refused("renamed roles are not supported in v1");
+  }
   if (ensureQueueDir(a.dir, a.uid) === "bad_dir") return { ok: false, why: "bad queue dir", code: "failed" };
   const r = readQueue(a.dir, a.session);
   if (r === undefined) return { ok: false, why: "queue log unreadable", code: "failed" };
   if (r.state === "too_large") return { ok: false, why: "queue log too large", code: "full" };
+  if (reviewId !== undefined) {
+    const target = r.q.assigns.find((x) => x.id === reviewId);
+    if (target === undefined) return refused("unknown review assignment");
+    if (target.kind !== "task") return refused("review target is not a task");
+    if (a.worker === target.worker) return refused("reviewer cannot be the original worker");
+    if (target.review !== a.worker) return refused("not the chosen reviewer");
+  }
   if (openEntries(r.q, a.worker).length >= QUEUE_PER_WORKER) return { ok: false, why: "the worker's queue is full", code: "full" };
-  const openSession = r.q.entries.filter((e) => e.sentAt === undefined && !e.dropped).length;
+  const openSession = r.q.entries.filter((e) => e.sentAt === undefined && !e.dropped && !isClosed(e)).length;
   if (openSession >= (a.perSession ?? QUEUE_PER_SESSION)) return { ok: false, why: "the session's queue is full", code: "full" };
-  const id = newId([...r.q.entries.map((e) => e.id), ...r.q.assigns.map((x) => x.id)], a.rand);
+  let id: string;
+  try {
+    id = newId([...r.q.entries.map((e) => e.id), ...r.q.assigns.map((x) => x.id)], a.rand);
+  } catch {
+    return { ok: false, why: "no free queue id", code: "failed" }; // [lc98-x8 V3] a fixed rand collision fails, never hangs
+  }
   const ev: Extract<QueueEvent, { t: "add" }> = {
-    t: "add", id, worker: a.worker, brief: a.briefPath, task: b.task, dir: b.dir, by: a.by, ts: a.now,
+    t: "add", id, worker: a.worker, brief: a.briefPath, task: b.task, dir: b.dir, by: a.by, ts,
     ...(a.title !== undefined ? { title: a.title } : {}),
     ...(a.summary !== undefined ? { summary: a.summary } : {}),
     ...(a.mission !== undefined ? { mission: a.mission } : {}),
     ...(a.kind !== undefined ? { kind: a.kind } : {}),
     ...(a.dependsOn !== undefined ? { dependsOn: [...a.dependsOn] } : {}),
+    ...(!legacy ? { owner: true as const } : {}),
+    ...(a.parent !== undefined ? { parent: a.parent } : {}),
+    ...(a.revises !== undefined ? { revises: a.revises } : {}),
+    ...(a.replaces !== undefined ? { replaces: a.replaces } : {}),
+    ...(a.pri !== undefined ? { pri: a.pri } : {}),
+    ...(immediate ? { now: true as const } : {}),
+    ...(a.approval !== undefined ? { approval: true as const } : {}),
+    ...(a.review !== undefined ? { review: a.review } : {}),
   };
   const w = appendQueue(a.dir, a.session, ev);
   if (w === "full") return { ok: false, why: "queue log is full", code: "full" };

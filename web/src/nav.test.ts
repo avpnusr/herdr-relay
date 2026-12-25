@@ -139,7 +139,7 @@ test("timeline: #/timeline (and the old #/activity) is its own view, NEVER a red
     ["only a stopped session", trees(), [sum("a", "stopped")], [] as readonly string[] | undefined],
   ] as const) {
     assert.deepEqual(go("#/timeline", t, [...s], order), { kind: "timeline" }, name);
-    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "timeline" }, `${name} (old bookmark)`);
+    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "timeline", activity: true }, `${name} (Highlights)`);
   }
   assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects to the first running session");
 });

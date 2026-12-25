@@ -296,3 +296,16 @@ test("safeText replaces control and invisible-directional characters and caps le
   assert.equal(safeText("s".repeat(301)), `${"s".repeat(300)}…`);
   assert.equal(safeText("s".repeat(300)), "s".repeat(300));
 });
+
+test("lc98-w7: the work records are allowed, and only in their exact shape", () => {
+  for (const n of ["data/queue/shop.jsonl", "data/queue/archive.jsonl", "data/queue/archive/shop/000001.jsonl", "data/queue/archive/shop/1234567.jsonl", "data/work/shop/log.jsonl"]) {
+    assert.equal(isAllowedEntry(n, "data"), true, n);
+    for (const cls of ["config", "identity", "key"] as const) assert.equal(isAllowedEntry(n, cls), false, `${n} ${cls}`);
+  }
+  for (const n of [
+    "data/queue/shop.jsonl/x", "data/queue/.shop.rotate.tmp", "data/queue/shop.txt", "data/queue/archive/shop", "data/queue/archive/shop/1.jsonl",
+    "data/queue/archive/shop/000001.jsonl/x", "data/queue/archive/shop/live.jsonl", "data/queue/other/shop/000001.jsonl",
+    "data/work/shop/blobs/x", "data/work/shop/log.jsonl/x", "data/work/log.jsonl", "data/work/shop/other.jsonl", "data/teams/shop/record.json",
+    "data/ideas/x.jsonl/y", "data/activity/events.jsonl/y", "data/backgrounds/0123456789abcdef.jpg/y",
+  ]) assert.equal(isAllowedEntry(n, "data"), false, n);
+});

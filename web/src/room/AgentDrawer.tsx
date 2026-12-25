@@ -17,6 +17,8 @@ import { tabHref } from "../route.ts";
 import { loadOlder, threadOf, threads } from "../threadstore.ts";
 import { useLatest } from "../useLatest.ts";
 import { useSignal } from "../useSignal.ts";
+import { openAssign } from "../work/workclient.ts";
+import { useRecords } from "../work/useRecords.tsx";
 import { ActivityTab } from "./ActivityTab.tsx";
 import type { CardMsgLabel } from "./cardlines.ts";
 import { ConversationView, useThreadHold, type ConvHandle } from "./ConversationView.tsx";
@@ -141,6 +143,8 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
     if (id === "keep") { keepMember(session, own.key!); return; }
     if (id === "remove" && tree.instance === "") return;
     onClose(); // the member dialog must not lie under the drawer
+    // after the drawer is gone: the dialog then remembers the card as the place to give the focus back to
+    if (id === "assign") { const members = [own.key!]; queueMicrotask(() => openAssign(session, { members })); return; }
     if (id === "duplicate") openDuplicate(session, member!, usedFaces(team));
     else if (id === "template") draftFromMember(session, member!);
     else if (id === "remove") openRemove(session, own.key!, tree.instance);
@@ -219,6 +223,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (panelOpen.get()) return; // the settings panel lies over the drawer and has its own keys
+      if ((e.target as Element | null)?.closest?.(".backdrop")) return; // a dialog over the drawer keeps its own keys
       if (e.key === "Escape" && popRef.current !== undefined) { e.preventDefault(); setPop(undefined); return; } // a popover first, then the drawer
       if (e.key === "Escape" && pickingRef.current) { e.preventDefault(); closeModelRef.current(); return; }
       if (e.key === "Escape" && searchRef.current.shown) { // the filters first, then the search; preventDefault also keeps the browser from clearing the field
@@ -236,6 +241,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  const records = useRecords(session, tab === "overview", (rows) => rows.filter((r) => r.parts.some((p) => p.member.name === card.label)), onClose); // [lc98-f6, G1]
   const age = last !== undefined ? ageLabel(last.at, nowMs()) : undefined;
   const lastMessage = last !== undefined && lastView !== undefined ? (
     <div class="r-dmsg" data-testid="room-drawer-last">
@@ -277,12 +283,13 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
             {tab === "conversation" && <ConversationView session={session} pane={pane} tree={tree} feed={feed} label={card.label} position={place.reading} fallback={lastView !== undefined ? lastMessage : undefined} handle={conv} {...(search.shown ? { search: { query: search.query, hits: search.hits, hit: search.hit } } : {})} />}
             {tab === "activity" && <ActivityTab position={place.activity} onConversation={toConversation} card={card} session={session} cards={cards} now={now} {...(queue?.state === "ok" && queue.assignments !== undefined ? { assignments: queue.assignments } : {})} handoffs={handoffs} {...(entries !== undefined ? { entries } : {})} tree={tree} {...(feed !== undefined ? { feed } : {})} {...(timeline !== undefined ? { timeline } : {})} />}
             {/* a new key per "View technical details": the details open again after the owner closed them */}
-            {tab === "overview" && <OverviewTab key={details} onConversation={() => toConversation()} card={card} session={session} now={now} leadName={leadName} cards={cards} handoffs={handoffs} queue={queue} {...(task !== undefined ? { task } : {})} {...(msgs !== undefined ? { msgs } : {})} asks={asks.map((a) => a.text)} {...(thread?.switches !== undefined ? { switches: thread.switches } : {})} {...(thread?.switchesPartial === true ? { switchesPartial: true as const } : {})} terminalHref={tabHref(session, tabId, pane)} detailsOpen={details > 0} {...(instructions !== undefined ? { instructions } : {})} />}
+            {tab === "overview" && <OverviewTab key={details} onConversation={() => toConversation()} card={card} session={session} now={now} leadName={leadName} cards={cards} handoffs={handoffs} queue={queue} records={records} {...(task !== undefined ? { task } : {})} {...(msgs !== undefined ? { msgs } : {})} asks={asks.map((a) => a.text)} {...(thread?.switches !== undefined ? { switches: thread.switches } : {})} {...(thread?.switchesPartial === true ? { switchesPartial: true as const } : {})} terminalHref={tabHref(session, tabId, pane)} detailsOpen={details > 0} {...(instructions !== undefined ? { instructions } : {})} />}
             </>}
           </div>
         </div>
         <DrawerFoot card={card} session={session} tabId={tabId} tab={tab} canMsg={canMsg} autoFocus={write} paneStatus={paneStatus} paneAgent={paneAgent} asks={asks} pop={pop} onPop={setPop} onWrite={() => { show("conversation"); setWrite(true); }} onOverview={toOverview} />
       </div>
+      {records.dialogs}
     </>
   );
 }

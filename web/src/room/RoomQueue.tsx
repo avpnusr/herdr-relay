@@ -1,11 +1,12 @@
 // The worker queue inside the Team Room [lc62 D4v -> lc76 3c]: the answer as one card per worker (running, waiting, queued, recently finished, held, warnings).
 // Read-only; the queue loop is started once by RoomPage. The portrait is the roster's Avatar; titles and summaries come from queuepage.ts as text nodes.
 // Above them the work overview [lc85 §4] (workview.ts): every agent's work, whether the queue delivered it or not.
+// Once `work.*` answers [lc98-f6, G1] the overview's rows are the records' assignment rows (work/queuework.ts); until then it is as before.
 import { Ago } from "../Ago.tsx";
 import { nowMs } from "../clock.ts";
 import { queueAnswer, queueState } from "../queueview.ts";
 import { ago, pageView, type WorkerBlock } from "../queuepage.ts";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { ASSIGN_DONE_SHOWN } from "../../../src/shared/assignview.ts";
 import { useNow } from "../useNow.ts";
 import { useSignal } from "../useSignal.ts";
@@ -18,6 +19,10 @@ import { chipWord } from "./roomchip.ts";
 import { roleLabel, roleLine } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 import { missionsOf, reportRows, workGroups, type WorkRow } from "./workview.ts";
+import { STATE_TAGS } from "../work/missionlogic.ts";
+import { names, queueGroups } from "../work/queuework.ts";
+import { useRecords } from "../work/useRecords.tsx";
+import { fixedPerson } from "../../../src/shared/people.ts";
 
 function cardOf(w: WorkerBlock, session: string): Card {
   const persona = personaIn(session, w.worker);
@@ -46,7 +51,7 @@ function Row({ r, card, session, now }: { r: WorkRow & { state?: string }; card:
   );
 }
 
-export function RoomQueue({ session, cards = [] }: { session: string; cards?: readonly Card[] }) {
+export function RoomQueue({ session, cards = [], item }: { session: string; cards?: readonly Card[]; item?: string | undefined }) {
   useNow(30_000); // the "5 min ago" texts move
   const cur = useSignal(queueAnswer);
   const st = useSignal(queueState);
@@ -60,7 +65,30 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
   useEffect(() => { if (takeRoomAsk("reports", session)) setReportsOf(session); }, [asked, session]); // the command menu [lc89]
   const onReports = a?.state === "ok" && reportsOf === session;
   const reports = reportRows(a, cards);
-  const list = (rows: readonly (WorkRow & { state?: string })[]) => <ul class="r-work-list">{rows.map((r) => <Row key={`${r.id}:${r.at ?? r.pane}`} r={r} card={portrait(r.worker)} session={session} now={now} />)}</ul>;
+  const queueRow = (r: WorkRow & { state?: string }) => <Row key={`${r.id}:${r.at ?? r.pane}`} r={r} card={portrait(r.worker)} session={session} now={now} />;
+  const list = (rows: readonly (WorkRow & { state?: string })[]) => <ul class="r-work-list">{rows.map(queueRow)}</ul>;
+  /** What the queue alone knows about a recorded row. */
+  const beside = (r: WorkRow | undefined) => r === undefined ? undefined : (
+    <>
+      {(r.source !== undefined || r.note !== undefined) && <small dir="auto">{[r.note, r.source].filter((s) => s !== undefined).join(" · ")}</small>}
+      {r.at !== undefined && <small><Ago at={r.at} text={`${r.verb} ${ago(now - r.at)}`} /></small>}
+    </>
+  );
+  const records = useRecords(session, true);
+  const keyOf = (name: string): string => (name === records.team?.lead?.name ? "lead" : records.team?.members.find((m) => m.name === name)?.key
+    ?? cards.find((c) => c.label === name)?.role ?? name).trim().toLowerCase();
+  const nameOf = (key: string): string => (key === "lead" ? records.team?.lead?.name : records.team?.members.find((m) => m.key === key)?.name) ?? fixedPerson(key)?.name ?? key; // as the server names it
+  const merged = records.rows === undefined ? undefined : queueGroups(groups, records.rows, keyOf, item, nameOf);
+  const stateOf = new Map((merged ?? []).flatMap((g) => g.items).flatMap((i) => (i.kind === "record" && i.legacy !== undefined ? [[i.legacy.id, STATE_TAGS[i.row.state].label] as const] : [])));
+  const named = item === undefined ? undefined : records.rows?.find((r) => names(r, item));
+  const opened = useRef<string | undefined>(undefined); // the address opens its row once; closing it stays closed
+  useEffect(() => {
+    if (named === undefined || opened.current === item) return;
+    opened.current = item;
+    setReportsOf(undefined);
+    records.expand(named.id);
+    requestAnimationFrame(() => document.querySelector(`[data-id="${named.id}"]`)?.scrollIntoView({ block: "center" }));
+  }, [item, named?.id]);
   const attention = v.blocks.some((w) => w.held || w.warnings.length > 0);
   const portrait = (worker: string): Card => cards.find((c) => c.role.trim().toLowerCase() === worker.trim().toLowerCase())
     ?? cardOf({ worker, held: false, pane: "agent unknown", warnings: [], queued: [] }, session); // an agent that is gone
@@ -98,17 +126,29 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
             <span class="r-mission-kind">Mission</span> <span class="r-work-title" dir="auto">{m.label}</span>
             <span class="r-q-age">{m.done} recorded {m.done === 1 ? "assignment" : "assignments"} done{m.capped ? ` (of the newest ${ASSIGN_DONE_SHOWN} finished tasks)` : ""}</span>
           </summary>
-          {list(m.rows)}
+          {list(merged === undefined ? m.rows : m.rows.map((r) => ({ ...r, state: stateOf.get(r.id.slice("mission-".length)) ?? r.state })))}
         </details>
       ))}
-      {!onReports && groups.map((g) => (
+      {!onReports && records.said}
+      {!onReports && item !== undefined && records.rows !== undefined && named === undefined && !records.more && <p class="r-q-note" role="status" data-testid="queue-item-missing">The assignment in the address is not there any more.</p>}
+      {!onReports && merged === undefined && groups.map((g) => (
         <section key={g.key} class="r-work" data-testid={`work-group-${g.key}`}>
           <h2>{g.label} <span class="r-q-age">{g.more ?? g.rows.length}</span></h2>
           {list(g.rows)}
         </section>
       ))}
+      {!onReports && merged?.map((g) => (
+        <section key={g.key} class="r-work" data-testid={`work-group-${g.key}`}>
+          <h2>{g.label} <span class="r-q-age">{g.more ?? g.items.length}</span></h2>
+          <ul class="r-work-list is-records">
+            {g.items.map((i) => i.kind === "queue" ? queueRow(i.legacy)
+              : records.draw(i.row, { testid: i.testid, history: named?.id === i.row.id, extra: beside(i.legacy), pane: i.legacy?.pane ?? (i.row.parts.length === 1 ? cards.find((c) => c.label === i.row.parts[0]!.member.name)?.paneId : undefined) }))}
+          </ul>
+        </section>
+      ))}
+      {!onReports && merged !== undefined && records.notice !== undefined && <p class="r-q-note" dir="auto">{records.notice}</p>}
       {!onReports && v.blocks.length > 0 && (
-      <details class="r-q-workers" data-testid="room-queue-workers" open={attention || groups.length === 0}>
+      <details class="r-q-workers" data-testid="room-queue-workers" open={attention || (merged ?? groups).length === 0}>
       <summary>Automatic queue, by worker</summary>
       <div class="r-q-grid">
         {v.blocks.map((w) => {
@@ -155,6 +195,7 @@ export function RoomQueue({ session, cards = [] }: { session: string; cards?: re
       </div>
       </details>
       )}
+      {records.dialogs}
     </section>
   );
 }

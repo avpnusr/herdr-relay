@@ -3,9 +3,9 @@
 // module imports only queueassign.ts (itself importless), no fs, no process, no timers.
 // Bad log lines are counted (never thrown); goText throws on PROGRAMMER input, never on
 // file data. Item texts are DATA.
-import { ROLE_RE, isAskOptions, isAssignFrom, isBriefName, isDepends, isKind, isMission, isSummary, isTitle, isVerdict, parseProgressBody, type AssignmentProgress, type ProgressBody } from "./queueassign.ts";
-export type { AssignmentProgress, ProgressBody, ProgressStage, ProgressStageState } from "./queueassign.ts";
-export { ASK_OPTION_MAX, ASK_OPTIONS_MAX, ASSIGN_KINDS, BRIEF_NAME_RE, DEPENDS_MAX, MISSION_RE, SUMMARY_RE, TITLE_RE, VERDICTS } from "./queueassign.ts";
+import { ROLE_RE, isAskOptions, isAssignFrom, isBriefName, isDeliverFiles, isDepends, isKind, isMission, isQueuePriority, isSummary, isTitle, isVerdict, parseProgressBody, type AssignmentProgress, type DeliverFile, type ProgressBody, type QueuePriority } from "./queueassign.ts";
+export type { AssignmentProgress, DeliverFile, ProgressBody, ProgressStage, ProgressStageState, QueuePriority } from "./queueassign.ts";
+export { ASK_OPTION_MAX, ASK_OPTIONS_MAX, ASSIGN_KINDS, BRIEF_NAME_RE, DELIVER_NAME_MAX, DELIVER_SHA_RE, DEPENDS_MAX, MISSION_RE, QUEUE_PRIORITIES, SUMMARY_RE, TITLE_RE, VERDICTS } from "./queueassign.ts";
 export { ROLE_RE };
 
 /** The JS Date max: a larger time is unusable; the server and the browser parser both cap times here. */
@@ -31,19 +31,22 @@ export const WAIT_TEXT_RE = /^[A-Za-z0-9 .,:;'()\/+_-]{1,80}$/;
 
 export type QueueBy = "lead" | "worker";
 export type QueueEvent =
-  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number; title?: string; summary?: string; mission?: string; kind?: "task" | "review"; dependsOn?: string[] }
-  | { t: "assign"; id: string; task: string; worker: string; from: string; by: QueueBy; kind: "task" | "review"; title: string; summary?: string; mission?: string; brief?: string; dependsOn?: string[]; dir: string; ts: number }
+  | { t: "add"; id: string; worker: string; brief: string; task: string; dir: string; by: QueueBy; ts: number; title?: string; summary?: string; mission?: string; kind?: "task" | "review"; dependsOn?: string[]; owner?: true; parent?: string; revises?: string; replaces?: string; pri?: QueuePriority; now?: true; approval?: true; review?: string }
+  | { t: "assign"; id: string; task: string; worker: string; from: string; by: QueueBy; kind: "task" | "review"; title: string; summary?: string; mission?: string; brief?: string; dependsOn?: string[]; owner?: true; parent?: string; revises?: string; replaces?: string; pri?: QueuePriority; now?: true; approval?: true; review?: string; dir: string; ts: number }
   | { t: "sent"; id: string; ts: number }
   | { t: "unsent"; id: string }
   | { t: "done"; task: string; worker: string; by: QueueBy; ts: number; summary?: string; report?: string; verdict?: "approved" | "changes" }
   | ({ t: "progress"; task: string; worker: string; ts: number } & ProgressBody)
-  | { t: "drop"; id: string }
+  | { t: "drop"; id: string; ts?: number; by?: QueueBy }
   | { t: "hold"; worker: string } // a role or "*"
   | { t: "release"; worker: string } // a role or "*"
   | { t: "wait"; worker: string; on: string; text: string; dir: string; by: QueueBy; ts: number }
   | { t: "resume"; worker: string }
   | { t: "ask"; id: string; text: string; options?: string[]; task?: string; dir: string; ts: number }
-  | { t: "askclear"; task?: string };
+  | { t: "askclear"; task?: string; ts?: number; by?: QueueBy }
+  | { t: "amend"; id: string; ts: number; title?: string; summary?: string; mission?: string; pri?: QueuePriority | null }
+  | { t: "cancel"; id: string; ts: number; final?: true }
+  | { t: "deliver"; id: string; task: string; worker: string; a: string; files: DeliverFile[]; by: QueueBy; dir: string; ts: number; late?: true };
 
 const encoder = new TextEncoder(); // available in Node and browsers alike
 const byteLen = (s: string): number => encoder.encode(s).length;
@@ -51,6 +54,7 @@ const isStr = (s: unknown): s is string => typeof s === "string";
 const isTs = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= TIME_MAX; // epoch ms, JS Date range
 const isBy = (s: unknown): s is QueueBy => s === "lead" || s === "worker"; // v2.1: never "server"
 const isRole = (s: unknown): s is string => isStr(s) && ROLE_RE.test(s);
+const isReviewTarget = (s: unknown): s is string => s === "lead" || isRole(s);
 const isId = (s: unknown): s is string => isStr(s) && ENTRY_ID_RE.test(s);
 const isTask = (s: unknown): s is string => isStr(s) && TASK_RE.test(s);
 
@@ -72,12 +76,28 @@ export function encodeQueueEvent(e: QueueEvent): string {
     if (e.mission !== undefined) o.mission = e.mission;
     if (e.kind !== undefined) o.kind = e.kind;
     if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
+    if (e.owner !== undefined) o.owner = e.owner;
+    if (e.parent !== undefined) o.parent = e.parent;
+    if (e.revises !== undefined) o.revises = e.revises;
+    if (e.replaces !== undefined) o.replaces = e.replaces;
+    if (e.pri !== undefined) o.pri = e.pri;
+    if (e.now !== undefined) o.now = e.now;
+    if (e.approval !== undefined) o.approval = e.approval;
+    if (e.review !== undefined) o.review = e.review;
   } else if (e.t === "assign") {
     o.id = e.id; o.task = e.task; o.worker = e.worker; o.from = e.from; o.by = e.by; o.kind = e.kind; o.title = e.title;
     if (e.summary !== undefined) o.summary = e.summary;
     if (e.mission !== undefined) o.mission = e.mission;
     if (e.brief !== undefined) o.brief = e.brief;
     if (e.dependsOn !== undefined) o.dependsOn = e.dependsOn;
+    if (e.owner !== undefined) o.owner = e.owner;
+    if (e.parent !== undefined) o.parent = e.parent;
+    if (e.revises !== undefined) o.revises = e.revises;
+    if (e.replaces !== undefined) o.replaces = e.replaces;
+    if (e.pri !== undefined) o.pri = e.pri;
+    if (e.now !== undefined) o.now = e.now;
+    if (e.approval !== undefined) o.approval = e.approval;
+    if (e.review !== undefined) o.review = e.review;
     o.dir = e.dir; o.ts = e.ts;
   } else if (e.t === "sent") Object.assign(o, { id: e.id, ts: e.ts });
   else if (e.t === "unsent") Object.assign(o, { id: e.id });
@@ -96,12 +116,32 @@ export function encodeQueueEvent(e: QueueEvent): string {
     if (e.by !== undefined) o.by = e.by;
     o.ts = e.ts;
   }
-  else if (e.t === "drop") Object.assign(o, { id: e.id });
-  else if (e.t === "wait") Object.assign(o, { worker: e.worker, on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
+  else if (e.t === "drop") {
+    o.id = e.id;
+    if (e.ts !== undefined) o.ts = e.ts;
+    if (e.by !== undefined) o.by = e.by;
+  } else if (e.t === "wait") Object.assign(o, { worker: e.worker, on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
   else if (e.t === "resume") Object.assign(o, { worker: e.worker });
   else if (e.t === "ask") Object.assign(o, { id: e.id, text: e.text, ...(e.options !== undefined ? { options: e.options } : {}), ...(e.task !== undefined ? { task: e.task } : {}), dir: e.dir, ts: e.ts });
-  else if (e.t === "askclear") { if (e.task !== undefined) o.task = e.task; }
-  else Object.assign(o, { worker: e.worker }); // hold | release
+  else if (e.t === "askclear") {
+    if (e.task !== undefined) o.task = e.task;
+    if (e.ts !== undefined) o.ts = e.ts;
+    if (e.by !== undefined) o.by = e.by;
+  } else if (e.t === "amend") {
+    o.id = e.id; o.ts = e.ts;
+    if (e.title !== undefined) o.title = e.title;
+    if (e.summary !== undefined) o.summary = e.summary;
+    if (e.mission !== undefined) o.mission = e.mission;
+    if (e.pri !== undefined) o.pri = e.pri;
+  } else if (e.t === "cancel") {
+    o.id = e.id; o.ts = e.ts;
+    if (e.final !== undefined) o.final = e.final;
+  } else if (e.t === "deliver") {
+    o.id = e.id; o.task = e.task; o.worker = e.worker; o.a = e.a;
+    o.files = e.files.map((f) => ({ name: f.name, sha: f.sha, size: f.size }));
+    o.by = e.by; o.dir = e.dir; o.ts = e.ts;
+    if (e.late !== undefined) o.late = e.late;
+  } else Object.assign(o, { worker: e.worker }); // hold | release
   return JSON.stringify(o) + "\n";
 }
 
@@ -132,6 +172,14 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
       if (o.mission !== undefined && !isMission(o.mission)) return undefined;
       if (o.brief !== undefined && !isBriefName(o.brief)) return undefined;
       if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
+      if (o.owner !== undefined && o.owner !== true) return undefined;
+      if (o.parent !== undefined && !isTask(o.parent)) return undefined;
+      if (o.revises !== undefined && !isId(o.revises)) return undefined;
+      if (o.replaces !== undefined && !isId(o.replaces)) return undefined;
+      if (o.pri !== undefined && !isQueuePriority(o.pri)) return undefined;
+      if (o.now !== undefined && o.now !== true) return undefined;
+      if (o.approval !== undefined && o.approval !== true) return undefined;
+      if (o.review !== undefined && !isReviewTarget(o.review)) return undefined;
       if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir) || !isTs(o.ts)) return undefined;
       return {
         t: "assign", id: o.id, task: o.task, worker: o.worker, from: o.from, by: o.by, kind: o.kind, title: o.title,
@@ -139,6 +187,14 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
         ...(o.mission !== undefined ? { mission: o.mission } : {}),
         ...(o.brief !== undefined ? { brief: o.brief } : {}),
         ...(o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
+        ...(o.owner !== undefined ? { owner: true } : {}),
+        ...(o.parent !== undefined ? { parent: o.parent } : {}),
+        ...(o.revises !== undefined ? { revises: o.revises } : {}),
+        ...(o.replaces !== undefined ? { replaces: o.replaces } : {}),
+        ...(o.pri !== undefined ? { pri: o.pri } : {}),
+        ...(o.now !== undefined ? { now: true } : {}),
+        ...(o.approval !== undefined ? { approval: true } : {}),
+        ...(o.review !== undefined ? { review: o.review } : {}),
         dir: o.dir, ts: o.ts,
       };
     }
@@ -148,13 +204,23 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
       if (!isBrief(o.brief) || !GO_BRIEF_RE.test(o.brief) || !isTask(o.task)) return undefined;
       if (!isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir)) return undefined;
       if (!isBy(o.by) || !isTs(o.ts)) return undefined;
-      const hasExtras = o.title !== undefined || o.summary !== undefined || o.mission !== undefined || o.kind !== undefined || o.dependsOn !== undefined;
+      const hasExtras = o.title !== undefined || o.summary !== undefined || o.mission !== undefined || o.kind !== undefined || o.dependsOn !== undefined
+        || o.owner !== undefined || o.parent !== undefined || o.revises !== undefined || o.replaces !== undefined
+        || o.pri !== undefined || o.now !== undefined || o.approval !== undefined || o.review !== undefined;
       if (hasExtras) {
         if (o.title === undefined || !isTitle(o.title)) return undefined; // title REQUIRED with any other extra
         if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
         if (o.mission !== undefined && !isMission(o.mission)) return undefined;
         if (o.kind !== undefined && !isKind(o.kind)) return undefined;
         if (o.dependsOn !== undefined && !isDepends(o.dependsOn, isTask)) return undefined;
+        if (o.owner !== undefined && o.owner !== true) return undefined;
+        if (o.parent !== undefined && !isTask(o.parent)) return undefined;
+        if (o.revises !== undefined && !isId(o.revises)) return undefined;
+        if (o.replaces !== undefined && !isId(o.replaces)) return undefined;
+        if (o.pri !== undefined && !isQueuePriority(o.pri)) return undefined;
+        if (o.now !== undefined && o.now !== true) return undefined;
+        if (o.approval !== undefined && o.approval !== true) return undefined;
+        if (o.review !== undefined && !isReviewTarget(o.review)) return undefined;
       }
       return {
         t: "add", id: o.id, worker: o.worker, brief: o.brief, task: o.task, dir: o.dir, by: o.by, ts: o.ts,
@@ -163,6 +229,14 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
         ...(hasExtras && o.mission !== undefined ? { mission: o.mission } : {}),
         ...(hasExtras && o.kind !== undefined ? { kind: o.kind } : {}),
         ...(hasExtras && o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
+        ...(hasExtras && o.owner !== undefined ? { owner: true } : {}),
+        ...(hasExtras && o.parent !== undefined ? { parent: o.parent } : {}),
+        ...(hasExtras && o.revises !== undefined ? { revises: o.revises } : {}),
+        ...(hasExtras && o.replaces !== undefined ? { replaces: o.replaces } : {}),
+        ...(hasExtras && o.pri !== undefined ? { pri: o.pri } : {}),
+        ...(hasExtras && o.now !== undefined ? { now: true } : {}),
+        ...(hasExtras && o.approval !== undefined ? { approval: true } : {}),
+        ...(hasExtras && o.review !== undefined ? { review: o.review } : {}),
       };
     }
     case "sent":
@@ -195,7 +269,9 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
     }
     case "drop":
       if (!isId(o.id)) return undefined;
-      return { t: "drop", id: o.id };
+      if (o.ts !== undefined && !isTs(o.ts)) return undefined;
+      if (o.by !== undefined && !isBy(o.by)) return undefined;
+      return { t: "drop", id: o.id, ...(o.ts !== undefined ? { ts: o.ts } : {}), ...(o.by !== undefined ? { by: o.by } : {}) };
     case "hold":
     case "release":
       if (!isWorkerOrStar(o.worker, true)) return undefined;
@@ -217,7 +293,42 @@ export function parseQueueLine(line: string): QueueEvent | undefined {
     }
     case "askclear":
       if (o.task !== undefined && !isTask(o.task)) return undefined;
-      return o.task !== undefined ? { t: "askclear", task: o.task } : { t: "askclear" };
+      if (o.ts !== undefined && !isTs(o.ts)) return undefined;
+      if (o.by !== undefined && !isBy(o.by)) return undefined;
+      return {
+        t: "askclear",
+        ...(o.task !== undefined ? { task: o.task } : {}),
+        ...(o.ts !== undefined ? { ts: o.ts } : {}),
+        ...(o.by !== undefined ? { by: o.by } : {}),
+      };
+    case "amend":
+      if (!isId(o.id) || !isTs(o.ts)) return undefined;
+      if (o.title !== undefined && !isTitle(o.title)) return undefined;
+      if (o.summary !== undefined && !isSummary(o.summary)) return undefined;
+      if (o.mission !== undefined && !(o.mission === "" || isMission(o.mission))) return undefined;
+      if (o.pri !== undefined && o.pri !== null && !isQueuePriority(o.pri)) return undefined;
+      return {
+        t: "amend", id: o.id, ts: o.ts,
+        ...(o.title !== undefined ? { title: o.title } : {}),
+        ...(o.summary !== undefined ? { summary: o.summary } : {}),
+        ...(o.mission !== undefined ? { mission: o.mission } : {}),
+        ...(o.pri !== undefined ? { pri: o.pri } : {}),
+      };
+    case "cancel":
+      if (!isId(o.id) || !isTs(o.ts)) return undefined;
+      if (o.final !== undefined && o.final !== true) return undefined;
+      return { t: "cancel", id: o.id, ts: o.ts, ...(o.final !== undefined ? { final: true } : {}) };
+    case "deliver":
+      if (!isId(o.id) || !isTask(o.task) || !isRole(o.worker) || !isId(o.a)) return undefined;
+      if (!isBy(o.by) || !isStr(o.dir) || !PROJECT_DIR_RE.test(o.dir) || !isTs(o.ts)) return undefined;
+      if (o.late !== undefined && o.late !== true) return undefined;
+      if (!isDeliverFiles(o.files)) return undefined;
+      return {
+        t: "deliver", id: o.id, task: o.task, worker: o.worker, a: o.a,
+        files: o.files.map((f: DeliverFile) => ({ name: f.name, sha: f.sha, size: f.size })),
+        by: o.by, dir: o.dir, ts: o.ts,
+        ...(o.late !== undefined ? { late: true } : {}),
+      };
     default:
       return undefined;
   }
@@ -231,10 +342,30 @@ export interface QueueEntry {
   dir: string;
   by: QueueBy;
   ts: number;
+  title?: string;
+  summary?: string;
+  mission?: string;
+  owner?: true;
+  parent?: string;
+  revises?: string;
+  replaces?: string;
+  pri?: QueuePriority;
+  now?: true;
+  approval?: true;
+  review?: string;
   sentAt?: number;
   unsent?: boolean;
   doneAt?: number;
   dropped?: boolean;
+  cancelTs?: number;
+  cancelFinal?: true;
+}
+
+export interface Delivery {
+  ts: number;
+  by: QueueBy;
+  late?: true;
+  files: DeliverFile[];
 }
 
 export interface Assign {
@@ -249,15 +380,28 @@ export interface Assign {
   mission?: string;
   brief?: string;
   dependsOn: string[];
+  owner?: true;
+  parent?: string;
+  revises?: string;
+  replaces?: string;
+  pri?: QueuePriority;
+  now?: true;
+  approval?: true;
+  review?: string;
   dir: string;
   ts: number;
   entryId?: string;
   sentAt?: number;
   doneAt?: number;
+  doneBy?: QueueBy;
   doneSummary?: string;
   report?: string;
   verdict?: "approved" | "changes";
   dropped?: boolean;
+  cancelTs?: number;
+  cancelFinal?: true;
+  files?: DeliverFile[];
+  deliveries?: Delivery[];
   progress?: AssignmentProgress;
   progressComplete?: true; // internal: the assignment has already reported done == total
 }
@@ -277,31 +421,44 @@ export interface QueueState {
 /** The fold of the append-only log. Only NEWLINE-TERMINATED lines are applied (an
  *  unterminated last line is a write in flight: ignored, NOT counted); empty lines are
  *  ignored; every invalid line adds 1 to skipped. The first add of an id wins. */
-export function foldQueue(text: string): QueueState {
+export function foldQueue(text: string, assignsMax: number | null = 400): QueueState {
   const s: QueueState = { entries: [], assigns: [], holdAll: false, holds: new Set(), waits: new Map(), asks: new Map(), skipped: 0 };
   const terminated = text.split("\n").slice(0, -1);
   const seen = new Set<string>(); // every add id (dropped entries included): a duplicate add is ignored
   const seenAssign = new Set<string>(); // assignment ids (separate from add entry ids)
-  const ASSIGNS_MAX = 400;
+  const seenDeliver = new Set<string>(); // deliver ids already applied: a replayed line (rotation race) is ignored
+  const cap = assignsMax === null ? Number.POSITIVE_INFINITY : assignsMax;
   const openAssign = (worker: string, task: string): Assign | undefined => {
     for (let i = s.assigns.length - 1; i >= 0; i--) {
       const a = s.assigns[i]!;
-      if (a.worker === worker && a.task === task && a.doneAt === undefined && !a.dropped) return a;
+      if (a.worker === worker && a.task === task && !a.dropped && !isClosed(a)) return a;
     }
     return undefined;
   };
-  const mergeAssign = (a: Assign, e: { summary?: string; mission?: string; brief?: string; dependsOn?: string[] }): void => {
+  type Meta = { owner?: true; parent?: string; revises?: string; replaces?: string; pri?: QueuePriority; now?: true; approval?: true; review?: string };
+  const copyMeta = (dst: Meta, src: Meta): void => {
+    if (dst.owner === undefined && src.owner !== undefined) dst.owner = src.owner;
+    if (dst.parent === undefined && src.parent !== undefined) dst.parent = src.parent;
+    if (dst.revises === undefined && src.revises !== undefined) dst.revises = src.revises;
+    if (dst.replaces === undefined && src.replaces !== undefined) dst.replaces = src.replaces;
+    if (dst.pri === undefined && src.pri !== undefined) dst.pri = src.pri;
+    if (dst.now === undefined && src.now !== undefined) dst.now = src.now;
+    if (dst.approval === undefined && src.approval !== undefined) dst.approval = src.approval;
+    if (dst.review === undefined && src.review !== undefined) dst.review = src.review;
+  };
+  const mergeAssign = (a: Assign, e: { summary?: string; mission?: string; brief?: string; dependsOn?: string[] } & Meta): void => {
     if (a.summary === undefined && e.summary !== undefined) a.summary = e.summary;
     if (a.mission === undefined && e.mission !== undefined) a.mission = e.mission;
     if (a.brief === undefined && e.brief !== undefined) a.brief = e.brief;
     if (a.dependsOn.length === 0 && e.dependsOn !== undefined) a.dependsOn = [...e.dependsOn];
+    copyMeta(a, e);
   };
   const capAssigns = (): void => {
-    if (s.assigns.length <= ASSIGNS_MAX) return;
-    let excess = s.assigns.length - ASSIGNS_MAX;
+    if (s.assigns.length <= cap) return;
+    let excess = s.assigns.length - cap;
     for (let i = 0; i < s.assigns.length && excess > 0; ) {
       const a = s.assigns[i]!;
-      if (a.doneAt !== undefined || a.dropped) { s.assigns.splice(i, 1); excess--; }
+      if (isClosed(a) || a.dropped) { s.assigns.splice(i, 1); excess--; }
       else i++;
     }
   };
@@ -323,18 +480,28 @@ export function foldQueue(text: string): QueueState {
         if (e.summary !== undefined) a.summary = e.summary;
         if (e.mission !== undefined) a.mission = e.mission;
         if (e.brief !== undefined) a.brief = e.brief;
+        copyMeta(a, e);
         s.assigns.push(a);
       }
     } else if (e.t === "add") {
       if (seen.has(e.id)) continue;
       seen.add(e.id);
-      s.entries.push({ id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts });
-      if (e.title !== undefined && e.worker !== "lead") {
+      const en: QueueEntry = { id: e.id, worker: e.worker, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts };
+      if (e.title !== undefined) en.title = e.title;
+      if (e.summary !== undefined) en.summary = e.summary;
+      if (e.mission !== undefined) en.mission = e.mission;
+      copyMeta(en, e);
+      s.entries.push(en);
+      if (e.title !== undefined && (e.worker !== "lead" || e.owner === true)) {
         const base = e.brief.slice(e.brief.lastIndexOf("/") + 1);
         const brief = isBriefName(base) ? base : undefined;
         const existing = openAssign(e.worker, e.task);
         if (existing !== undefined) {
-          mergeAssign(existing, { summary: e.summary, mission: e.mission, brief, dependsOn: e.dependsOn });
+          mergeAssign(existing, {
+            summary: e.summary, mission: e.mission, brief, dependsOn: e.dependsOn,
+            owner: e.owner, parent: e.parent, revises: e.revises, replaces: e.replaces,
+            pri: e.pri, now: e.now, approval: e.approval, review: e.review,
+          });
           if (existing.entryId === undefined) existing.entryId = e.id;
         } else {
           const a: Assign = {
@@ -344,6 +511,7 @@ export function foldQueue(text: string): QueueState {
           if (e.summary !== undefined) a.summary = e.summary;
           if (e.mission !== undefined) a.mission = e.mission;
           if (brief !== undefined) a.brief = brief;
+          copyMeta(a, e);
           s.assigns.push(a);
           seenAssign.add(e.id);
         }
@@ -374,10 +542,11 @@ export function foldQueue(text: string): QueueState {
       let a: Assign | undefined;
       for (let i = s.assigns.length - 1; i >= 0; i--) {
         const x = s.assigns[i]!;
-        if (x.worker === e.worker && x.task === e.task && x.doneAt === undefined && !x.dropped) { a = x; break; }
+        if (x.worker === e.worker && x.task === e.task && !x.dropped && !isClosed(x)) { a = x; break; }
       }
       if (a !== undefined) {
         a.doneAt = e.ts;
+        a.doneBy = e.by;
         if (e.summary !== undefined) a.doneSummary = e.summary;
         if (e.report !== undefined) a.report = e.report;
         if (a.kind === "review" && e.verdict !== undefined) a.verdict = e.verdict;
@@ -389,7 +558,7 @@ export function foldQueue(text: string): QueueState {
       let a: Assign | undefined;
       for (let i = s.assigns.length - 1; i >= 0; i--) {
         const x = s.assigns[i]!;
-        if (x.worker === e.worker && x.task === e.task && x.doneAt === undefined && !x.dropped) { a = x; break; }
+        if (x.worker === e.worker && x.task === e.task && !x.dropped && !isClosed(x)) { a = x; break; }
       }
       if (a !== undefined && a.entryId !== undefined) {
         const en = s.entries.find((x) => x.id === a!.entryId);
@@ -409,6 +578,49 @@ export function foldQueue(text: string): QueueState {
         // done === total is also true when both are undefined: only real counts complete
         if (e.done !== undefined && e.total !== undefined && e.done === e.total) a.progressComplete = true;
       }
+    } else if (e.t === "amend") {
+      const apply = (x: QueueEntry | Assign): void => {
+        if (e.title !== undefined) x.title = e.title;
+        if (e.summary !== undefined) x.summary = e.summary;
+        if (e.mission !== undefined) {
+          if (e.mission === "") delete x.mission;
+          else x.mission = e.mission;
+        }
+        if (e.pri === null) delete x.pri;
+        else if (e.pri !== undefined) x.pri = e.pri;
+      };
+      for (const en of s.entries) if (en.id === e.id) apply(en);
+      for (const a of s.assigns) if (a.id === e.id || a.entryId === e.id) apply(a);
+    } else if (e.t === "cancel") {
+      const apply = (x: QueueEntry | Assign): void => {
+        if (x.doneAt !== undefined) return; // a cancel after done is ignored (finished work stays done)
+        if (x.cancelTs === undefined) x.cancelTs = e.ts;
+        if (e.final) x.cancelFinal = true;
+      };
+      for (const en of s.entries) if (en.id === e.id) apply(en);
+      for (const a of s.assigns) if (a.id === e.id || a.entryId === e.id) apply(a);
+    } else if (e.t === "deliver") {
+      if (seenDeliver.has(e.id)) continue;
+      let applied = false;
+      for (const a of s.assigns) {
+        if (a.id !== e.a) continue;
+        applied = true;
+        const delivery: Delivery = {
+          ts: e.ts, by: e.by,
+          ...(e.late !== undefined ? { late: true } : {}),
+          files: e.files.map((f) => ({ name: f.name, sha: f.sha, size: f.size })),
+        };
+        if (a.deliveries === undefined) a.deliveries = [];
+        a.deliveries.push(delivery);
+        const files = a.files !== undefined ? [...a.files] : [];
+        for (const f of e.files) {
+          const i = files.findIndex((x) => x.name === f.name);
+          if (i >= 0) files[i] = { ...f };
+          else files.push({ ...f });
+        }
+        a.files = files;
+      }
+      if (applied) seenDeliver.add(e.id);
     } else if (e.t === "wait") {
       s.waits.set(e.worker, { on: e.on, text: e.text, dir: e.dir, by: e.by, ts: e.ts });
     } else if (e.t === "resume") {
@@ -431,19 +643,34 @@ export function foldQueue(text: string): QueueState {
       if (e.worker === "*") s.holdAll = false; // lifts ONLY holdAll
       else s.holds.delete(e.worker); // lifts ONLY this role
     }
-    if (s.assigns.length > ASSIGNS_MAX) capAssigns();
+    if (s.assigns.length > cap) capAssigns();
   }
   return s;
 }
 
-/** Open = not sent, not dropped (an unsent-cancelled entry is open again), FIFO. */
-export const openEntries = (s: QueueState, worker: string): QueueEntry[] =>
-  s.entries.filter((e) => e.worker === worker && e.sentAt === undefined && !e.dropped);
+/** Closed for delivery: done, or final-cancelled without a done. */
+export const isClosed = (e: { doneAt?: number; cancelFinal?: true }): boolean =>
+  e.doneAt !== undefined || e.cancelFinal === true;
 
-/** The LAST entry with sentAt set (and not unsent), file order. */
+/** Open = not sent, not dropped, not closed (an unsent-cancelled entry is open again).
+ *  [lc98-w3a] Order: `now` first, then high, normal, low, then file order. One order for
+ *  delivery and lists; logs without now/pri keep plain file order. */
+const PRIO_RANK = { high: 0, normal: 1, low: 2 } as const;
+export const openEntries = (s: QueueState, worker: string): QueueEntry[] =>
+  s.entries
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => e.worker === worker && e.sentAt === undefined && !e.dropped && !isClosed(e))
+    .sort((a, b) =>
+      (a.e.now === true ? 0 : 1) - (b.e.now === true ? 0 : 1)
+      || PRIO_RANK[a.e.pri ?? "normal"] - PRIO_RANK[b.e.pri ?? "normal"]
+      || a.i - b.i)
+    .map(({ e }) => e);
+
+/** The entry SENT last (highest sentAt; in a tie the later one in the file). `now` and priorities
+ *  deliver out of file order, so the file says nothing about which brief the worker has. */
 export const lastSent = (s: QueueState, worker: string): QueueEntry | undefined => {
   let last: QueueEntry | undefined;
-  for (const e of s.entries) if (e.worker === worker && e.sentAt !== undefined && !e.unsent) last = e;
+  for (const e of s.entries) if (e.worker === worker && e.sentAt !== undefined && !e.unsent && (last === undefined || e.sentAt >= last.sentAt!)) last = e;
   return last;
 };
 
@@ -456,4 +683,17 @@ export function goText(a: { task: string; brief: string; prefix: string }): stri
     throw new Error("bad goText input");
   }
   return `GO ${a.task}: read ${a.brief} and follow it. When it is DONE (not blocked), run herdr-queue done ${a.task}, then send DONE ${a.task} to ${a.prefix}.lead with intercom send.`;
+}
+
+/** [lc98-w3a] The delivery text for the lead's own objective (no prefix: the lead coordinates it). */
+export function goLeadText(a: { task: string; brief: string }): string {
+  if (!isTask(a.task) || !isBrief(a.brief) || !GO_BRIEF_RE.test(a.brief)) throw new Error("bad goLeadText input");
+  return `GO ${a.task}: the owner gave you an objective. Read ${a.brief} and coordinate it.`;
+}
+
+/** [lc98-w3a] The delivery text for a read-only member: no shell, so it reports by intercom and the
+ *  lead records the result with `done <task> --for <role> --report <task>.md`. */
+export function goReadOnlyText(a: { task: string; brief: string; prefix: string }): string {
+  if (!isTask(a.task) || !isRole(a.prefix) || !isBrief(a.brief) || !GO_BRIEF_RE.test(a.brief)) throw new Error("bad goReadOnlyText input");
+  return `GO ${a.task}: read ${a.brief} and follow it. You have no shell. Send your result with intercom to ${a.prefix}.lead, first line \`DONE ${a.task} |\`.`;
 }

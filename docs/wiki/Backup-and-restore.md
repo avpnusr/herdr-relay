@@ -30,6 +30,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 - the ideas files of every session
 - the activity log (the alerts behind the timeline markers)
 - the background pictures
+- the work records of every session: the worker queue log (`queue/<session>.jsonl`), its archive segments (`queue/archive/<session>/NNNNNN.jsonl`) and the mission work log (`work/<session>/log.jsonl`). They are read from the service's data folder (`~/.local/share/herdr-webui`). The records keep assignments, missions, reviews, decisions and the list of handed-in file names, but **not the handed-in files themselves**
 
 **Inside only when you do not use `--no-secrets`:**
 
@@ -42,6 +43,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 
 **Never inside, with or without `--no-secrets`:**
 
+- the **handed-in files** of the deliverables (`work/<session>/blobs/`): the backup lists them as left out ("handed-in files are not backed up"). After a restore into a host without them the viewer shows **File no longer available.**
 - the Claude OAuth credentials file (`~/.claude/.credentials.json`)
 - the Claude token of the container sessions
 - `install.json` (the record of the install on this host)
@@ -114,6 +116,14 @@ On the new host you set those up by hand:
 - the container keys: create them again (see [Container sessions setup](Container-sessions-setup.md))
 - the login: `node src/server/main.ts init`, then the phones subscribe to the push alerts again
 
+**Work records: what the restore does with them**
+
+- A backup that holds work records **cannot be restored by an older version of herdr-webui**. The old restore refuses the whole backup and writes nothing: `error: entry "…" is not allowed` (for a queue log, an archive segment or a work log). There is no partial restore: update the target host first, then restore.
+- The backup's live queue log is **never written as `queue/<session>.jsonl`**. Its segments and the live log become new archive segments with the next free numbers (`queue/archive/<session>/NNNNNN.jsonl`). **After a restore the queue log is history only:** nothing in it is delivered again and an open assignment stays open in the history for ever. Assign open work again if the agents should continue; the pages still show the records.
+- A queue or work record the host already holds is skipped ("already there"): a restore on the same host, or twice, adds nothing. An existing work log of the host is kept and the backup's is not written over it ("a work log is already there; it is kept and the one in the backup is not restored"); move the host's log aside and restore again to get the backup's.
+- The records have their own limits: **16 MiB** per file, **32 MiB** and **1,000 files** for all work records together. Work logs and live queue logs go first, then the newest archive segments; anything over the limit is listed as left out ("left out: the work records are over their size limit" or "N older segments left out: the work records are over their size limit"), never silently dropped.
+- A session whose history on the host cannot be read has its queue records refused; everything else is restored.
+
 ## Paths on the new host
 
 The configuration holds absolute paths. If the home directory of the old host was different from the home directory of the new one, every value that pointed under the old home moves to the new home. Each change is printed as `key: old -> new`.
@@ -142,6 +152,7 @@ If the rewritten configuration does not pass the validator, the restore stops **
 |---|---|
 | `wrong passphrase or damaged file` | the passphrase is not the one of this file, or the file is damaged. The text is the same on purpose, so it tells you nothing about which |
 | `this backup is from a newer version` | the file was made by a newer build. Update the checkout on the new host |
+| `entry "…" is not allowed` | the restore program is older than the backup's work records (a queue log, its archive or a work log). Update the checkout on the new host; an older version refuses the whole backup and writes nothing |
 | a limit is hit | the limits are 64 MiB for the file, 2000 entries, 16 MiB per entry and 128 MiB decompressed in total. A bigger archive is refused before anything is decoded |
 
 ## Good to know

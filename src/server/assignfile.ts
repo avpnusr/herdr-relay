@@ -1,14 +1,16 @@
 // lc67 B3a: the write side of assignments (no CLI here). Fixed whys only, never a path or input text.
 import { statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { newId } from "../shared/ideas.ts";
 import {
-  PROGRESS_LINE_MAX, PROGRESS_LOG_MAX, PROGRESS_MIN_MS, ROLE_RE, TASK_RE, encodeQueueEvent, type Assign, type QueueBy, type QueueEvent, type QueueState,
+  PROGRESS_LINE_MAX, PROGRESS_LOG_MAX, PROGRESS_MIN_MS, QUEUE_LINE_MAX, ROLE_RE, TASK_RE, encodeQueueEvent, isClosed, type Assign, type QueueBy, type QueueEvent, type QueueState,
 } from "../shared/queue.ts";
 import {
   ASSIGN_OPEN_PER_WORKER, isAssignFrom, isBriefName, isDepends, isKind, isMission, isProgressLabel, isSummary, isTitle, isVerdict, parseProgressBody,
   type ProgressStage,
 } from "../shared/queueassign.ts";
 import { isSessionName } from "./ids.ts";
+import { REVISION_FILES_MAX, ingestFiles, type IngestRefusal } from "./blobstore.ts";
 import {
   appendQueue, callerOf, checkDoc, ensureQueueDir, readQueue, type Team,
 } from "./queuefile.ts";
@@ -28,6 +30,7 @@ export interface AssignArgs {
   kind?: "task" | "review";
   brief?: string; // NAME only
   dependsOn?: string[];
+  parent?: string; // the lead's open task this is a part of
   now: number;
   rand?: () => string;
   uid?: number;
@@ -86,16 +89,23 @@ export function assignEntry(a: AssignArgs): { ok: true; id: string } | { ok: fal
   const r = readQueue(a.dir, a.session);
   if (r === undefined) return { ok: false, why: "queue log unreadable", code: "failed" };
   if (r.state === "too_large") return { ok: false, why: "queue log too large", code: "full" };
-  const open = r.q.assigns.filter((x) => x.worker === a.worker && x.doneAt === undefined && !x.dropped).length;
+  const open = r.q.assigns.filter((x) => x.worker === a.worker && !isClosed(x) && !x.dropped).length;
   if (open >= ASSIGN_OPEN_PER_WORKER) return { ok: false, why: "the worker has too many open assignments", code: "full" };
+  let mission = a.mission;
+  if (a.parent !== undefined) {
+    const p = parentOf(r.q, a.parent, a.projectDir, a.task);
+    if (!p.ok) return refused(p.why);
+    mission ??= p.mission;
+  }
   // (6) id + append
   const id = newId([...r.q.entries.map((e) => e.id), ...r.q.assigns.map((x) => x.id)], a.rand);
   const ev: Extract<QueueEvent, { t: "assign" }> = {
     t: "assign", id, task: a.task, worker: a.worker, from, by, kind, title: a.title,
     ...(a.summary !== undefined ? { summary: a.summary } : {}),
-    ...(a.mission !== undefined ? { mission: a.mission } : {}),
+    ...(mission !== undefined ? { mission } : {}),
     ...(a.brief !== undefined ? { brief: a.brief } : {}),
     ...(a.dependsOn !== undefined ? { dependsOn: [...a.dependsOn] } : {}),
+    ...(a.parent !== undefined ? { parent: a.parent } : {}),
     dir: a.projectDir, ts: a.now,
   };
   const w = appendQueue(a.dir, a.session, ev);
@@ -114,7 +124,7 @@ export function pickAssign(
   projectDir?: string,
 ): Assign | undefined | "ambiguous" {
   const open = q.assigns.filter((a) => {
-    if (a.task !== task || a.doneAt !== undefined || a.dropped) return false;
+    if (a.task !== task || isClosed(a) || a.dropped) return false;
     if (projectDir !== undefined && a.dir !== projectDir) return false;
     if (a.entryId !== undefined) {
       const en = q.entries.find((x) => x.id === a.entryId);
@@ -134,6 +144,101 @@ export function pickAssign(
   if (open.length === 0) return undefined;
   if (new Set(open.map((a) => a.worker)).size > 1) return "ambiguous";
   return open[open.length - 1];
+}
+
+/** `--parent`: the lead's own open task of this project. Parts do not nest, so no cycle can lock a task open. */
+export function parentOf(q: QueueState, parent: string, projectDir: string, task: string): { ok: true; mission?: string } | { ok: false; why: string } {
+  if (!isTask(parent)) return { ok: false, why: "bad parent task id" };
+  if (parent === task) return { ok: false, why: "a task cannot be its own parent" };
+  const p = q.assigns.filter((a) => a.worker === "lead" && a.task === parent && a.dir === projectDir && !a.dropped && !isClosed(a) && a.parent === undefined).at(-1);
+  if (p === undefined) return { ok: false, why: "--parent must name an open task of the lead" };
+  return { ok: true, ...(p.mission !== undefined ? { mission: p.mission } : {}) };
+}
+
+/** How many parts of the lead's task are still open (a part not sent yet counts). */
+export const openParts = (q: QueueState, a: Assign): number =>
+  a.worker !== "lead" ? 0 : q.assigns.filter((x) => x.parent === a.task && x.id !== a.id && x.dir === a.dir && !x.dropped && !isClosed(x)).length;
+
+/** Was the caller's task stopped (final cancel, never done)? Asked only when no open one is left. */
+export const wasCancelled = (q: QueueState, task: string, worker?: string): boolean =>
+  q.assigns.some((a) => a.task === task && a.cancelFinal === true && a.doneAt === undefined && !a.dropped && (worker === undefined || a.worker === worker));
+
+/** What `deliver` hands in to: the open assignment as for `done`, else the last one that is done (next revision). */
+export function pickDelivery(
+  q: QueueState,
+  task: string,
+  caller: { who: "lead" } | { who: "role"; role: string },
+  forRole: string | undefined,
+  projectDir: string,
+): Assign | undefined | "ambiguous" {
+  const open = pickAssign(q, task, caller, forRole, projectDir);
+  if (open !== undefined) return open;
+  const worker = caller.who === "role" ? caller.role : forRole;
+  const done = q.assigns.filter((a) => a.task === task && a.dir === projectDir && !a.dropped && a.doneAt !== undefined && (worker === undefined || a.worker === worker));
+  if (new Set(done.map((a) => a.worker)).size > 1) return "ambiguous";
+  return done.at(-1);
+}
+
+const STORE_WHY: Record<IngestRefusal | "too_many" | "same_name", string> = {
+  bad_session: "bad session",
+  bad_dir: "the file store folder is not usable",
+  too_large: "larger than 8 MiB",
+  full: "the file store of this session is full (512 MiB)",
+  failed: "could not store the file",
+  missing: "file not found",
+  outside: "not inside the project folder",
+  dot_path: "a folder or file that starts with a dot (copy it to .herdr-team/reports/ first)",
+  secret_name: "the name looks like a secret or key file",
+  bad_name: "bad file name",
+  not_file: "not a regular file",
+  foreign_owner: "owned by another user",
+  hardlink: "the file has several links",
+  world_writable: "the file is world-writable",
+  changed: "the file changed while it was read",
+  too_many: `at most ${REVISION_FILES_MAX} files for one task`,
+  same_name: "two files have the same name",
+};
+
+export interface DeliverArgs {
+  dir: string; // queue dir; the file store is its sibling `work`
+  session: string;
+  assign: Assign; // picked with the project dir of the caller's team, never one taken from the log
+  by: QueueBy;
+  paths: string[]; // absolute
+  now: number;
+  rand?: () => string;
+}
+
+export type DeliverResult =
+  | { ok: true; wrote: boolean; count: number; replaced: string[] }
+  | { ok: false; why: string; code: "refused" | "full" | "failed" };
+
+/** Copies the files into the store and records them as ONE `deliver` event: all of them or none. */
+export function deliverEntry(a: DeliverArgs): DeliverResult {
+  const refused = (why: string): DeliverResult => ({ ok: false, why, code: "refused" });
+  const had = new Map((a.assign.files ?? []).map((f) => [f.name, f.sha]));
+  // the limit holds for the whole revision, so it is checked before anything is copied
+  if (new Set([...had.keys(), ...a.paths.map((p) => basename(resolve(p)))]).size > REVISION_FILES_MAX) return refused(STORE_WHY.too_many);
+  const got = ingestFiles(`${dirname(a.dir)}/work`, a.session, a.assign.dir, a.paths);
+  if (!got.ok) {
+    const code = got.why === "full" ? "full" : got.why === "failed" || got.why === "bad_dir" ? "failed" : "refused";
+    return { ok: false, why: `${got.index === undefined ? "" : `file ${got.index + 1}: `}${STORE_WHY[got.why]}`, code };
+  }
+  const files = got.files.filter((f) => had.get(f.name) !== f.sha);
+  if (files.length === 0) return { ok: true, wrote: false, count: 0, replaced: [] };
+  const r = readQueue(a.dir, a.session);
+  if (r === undefined) return { ok: false, why: "queue log unreadable", code: "failed" };
+  if (r.state === "too_large") return { ok: false, why: "queue log too large", code: "full" };
+  const ev: Extract<QueueEvent, { t: "deliver" }> = {
+    t: "deliver", id: newId([...r.q.entries.map((e) => e.id), ...r.q.assigns.map((x) => x.id)], a.rand),
+    task: a.assign.task, worker: a.assign.worker, a: a.assign.id, files, by: a.by, dir: a.assign.dir, ts: a.now,
+  };
+  // never split: after `done` every event is a revision of its own
+  if (new TextEncoder().encode(encodeQueueEvent(ev)).length > QUEUE_LINE_MAX) return refused("too many or too long file names for one hand-in: hand in fewer at once");
+  const w = appendQueue(a.dir, a.session, ev);
+  if (w === "full") return { ok: false, why: "queue log is full", code: "full" };
+  if (w === "failed") return { ok: false, why: "queue write failed", code: "failed" };
+  return { ok: true, wrote: true, count: files.length, replaced: files.filter((f) => had.has(f.name)).map((f) => f.name) };
 }
 
 /** Validate the optional extras of a `done` event: report is checked as a doc NAME in

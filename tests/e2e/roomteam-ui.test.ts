@@ -266,7 +266,7 @@ test("roomteam-ui (10): the phone's More sheet reaches every destination; Escape
     await sheet.waitFor({ state: "detached" });
   };
   await onRoute("more-queue", (x) => x === `${room}/room/queue`);
-  await onRoute("more-activity", (x) => x === "#/timeline");
+  await onRoute("more-activity", (x) => x === "#/activity");
   await onRoute("more-usage", (x) => x === "#/usage");
 
   // the three that open inside the sheet, each with a way back

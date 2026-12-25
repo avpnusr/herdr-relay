@@ -8,6 +8,9 @@ export const ASSIGN_KINDS = ["task", "review"] as const;
 export const VERDICTS = ["approved", "changes"] as const;
 export const DEPENDS_MAX = 5;
 export const ASSIGN_OPEN_PER_WORKER = 20;
+export const QUEUE_PRIORITIES = ["high", "low"] as const;
+export type QueuePriority = (typeof QUEUE_PRIORITIES)[number];
+export const DELIVER_NAME_MAX = 120;
 export const ASK_OPTION_MAX = 40;
 export const ASK_OPTIONS_MAX = 4;
 const ASK_OPTION_RE = /^(?!.*[\u115F\u1160\u3164\uFFA0])[\p{L}\p{N} .,:;'()\/+_&!?%#@-]{1,40}$/u;
@@ -146,6 +149,35 @@ export function isDepends(v: unknown, isTask: (x: unknown) => x is string): v is
 }
 export function isBriefName(v: unknown): v is string {
   return isSafeString(v) && BRIEF_NAME_RE.test(v);
+}
+export function isQueuePriority(v: unknown): v is QueuePriority {
+  return v === "high" || v === "low";
+}
+/** A deliver file's shown name: 1..120 chars, no control/bidi, no path separators or dot names. */
+const DELIVER_NAME_BAD_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+export function isDeliverName(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const n = Array.from(v).length;
+  if (n < 1 || n > DELIVER_NAME_MAX) return false;
+  if (v === "." || v === ".." || v.includes("/") || v.includes("\\")) return false;
+  return !DELIVER_NAME_BAD_RE.test(v);
+}
+export const DELIVER_SHA_RE = /^[0-9a-f]{64}$/;
+export interface DeliverFile { name: string; sha: string; size: number }
+export function isDeliverFile(v: unknown): v is DeliverFile {
+  if (typeof v !== "object" || v === null || Array.isArray(v) || Object.getPrototypeOf(v) !== Object.prototype) return false;
+  const o = v as Record<string, unknown>;
+  if (Object.keys(o).length !== 3) return false;
+  if (!Object.prototype.hasOwnProperty.call(o, "name") || !Object.prototype.hasOwnProperty.call(o, "sha") || !Object.prototype.hasOwnProperty.call(o, "size")) return false;
+  return isDeliverName(o.name) && typeof o.sha === "string" && DELIVER_SHA_RE.test(o.sha)
+    && typeof o.size === "number" && Number.isSafeInteger(o.size) && o.size >= 0;
+}
+export function isDeliverFiles(v: unknown): v is DeliverFile[] {
+  if (!Array.isArray(v) || v.length < 1 || Object.keys(v).length !== v.length) return false;
+  for (let i = 0; i < v.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(v, i) || !isDeliverFile(v[i])) return false;
+  }
+  return true;
 }
 
 /** Pure CLI flag parser: a token starting with -- is a flag only if its name is in `allowed`;

@@ -15,6 +15,8 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 
 A session opens on its [Team room](Team-room.md): a summary of how the team is doing, the request that needs you at the top, and a card per agent with its face, the logo of its model provider and its state (`working`, `blocked`, `done` or `idle`). Under **Terminals** you see every tab and every pane. You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
 
+From the browser you can also give the team work ([New assignment](New-assignment.md)), follow it as a [mission](Missions.md), and read and approve what it hands in ([Deliverables](Deliverables.md)).
+
 The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, assignments, reports, bookmarks, settings tabs and ideas) and the usage rings. The sidebar lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
 
 ## The three promises
@@ -44,21 +46,24 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 
 **Everyday use**
 
-- [Team room](Team-room.md): the home of a session: the team summary, the requests that need you (also the lead's questions with answer buttons), a card per agent with its face and state, live collaboration between the agents, and their conversations.
+- [Team room](Team-room.md): the home of a session: the team summary, the requests that need you (also the lead's questions with answer buttons, results ready for your review and the active missions), a card per agent with its face and state, live collaboration between the agents, and their conversations.
+- [New assignment](New-assignment.md): hand work to the lead or directly to teammates from the browser: the brief, priority, an optional mission and reviewer, and your approval; edit, reassign, cancel, stop or assign again.
+- [Missions](Missions.md): a larger goal with an objective and success criteria, the assignments that work towards it, progress, blockers, decisions, results and estimated cost.
+- [Deliverables](Deliverables.md): the files agents hand in, a searchable library and a viewer for reports, pictures, code and diffs; ask a question, request changes, approve.
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md): the session list, status dots, the terminals page with its grid and tabs, your own order, renaming a tab.
 - [Terminals: reading, control and history](Terminals-fill-and-control.md): reading versus typing, Take control, fill mode, the History view.
 - [Replying to agents](Replying-to-agents.md): the Reply box, the agent's last message, the `r` shortcut, quick replies, attaching a picture.
 - [New sessions and teams](New-sessions-and-teams.md): start, stop and delete a session, start a team.
 - [Ideas](Ideas.md): a shared list of ideas and tasks for each session, written in the browser or by the agents.
 - [Managing your team](Managing-your-team.md): add, edit, copy and remove the agents of a running team, templates, restart, and what survives a herdr restart.
-- [Worker queue](Worker-queue.md): the `herdr-queue` command: the lead queues several briefs per worker and the server feeds the next one when the worker has acknowledged the last; assignments with titles, waits between agents and questions to you (`ask`) show up in the Team room; a read-only queue screen shows the queue in the browser.
+- [Worker queue](Worker-queue.md): the `herdr-queue` command: the lead queues briefs per worker and the server feeds the next one when the worker has acknowledged the last; recorded assignments with titles, hand-ins, waits between agents and questions to you (`ask`) show in the browser; a queue screen shows the queue in the browser.
 
 **Stay informed**
 
 - [Usage and quota](Usage-and-quota.md): the Claude, Ollama, Radius and OpenAI meters, the **Usage & budget** page, the quota guard, usage alerts.
 - [Diagnostics](Diagnostics.md): the System health tab - one verdict with reasons, the real machine numbers, and the four versions.
 - [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the activity log and the icon badge.
-- [Activity (work timeline)](Work-timeline.md): who of your agents worked when, the handoffs between them and the alerts, on one chart.
+- [Activity: highlights, timeline and missions](Work-timeline.md): three views over recorded work and pi session files: Highlights (briefing and expandable entries), Timeline (who worked when, handoffs and alerts on one chart) and By mission.
 - [Spend limits](Spend-limits.md): a monthly budget per herdr session; at the limit its agents pause and you get a push alert, until you continue.
 
 **Personalize**

@@ -32,7 +32,6 @@ import type { ModelProbeService } from "./modelprobe.ts";
 import type { ModelLinkService } from "./modellink.ts";
 import type { MemberOps } from "./memberops.ts";
 import type { TemplatesService } from "./templateservice.ts";
-import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
 import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore } from "./ideasstore.ts";
 import type { BackgroundStore } from "./backgroundstore.ts";
@@ -41,6 +40,10 @@ import { BG_V_RE } from "../shared/background.ts";
 import { JPEG_MAX_BYTES, stripJpeg } from "./jpegstrip.ts";
 import { stripPng } from "./pngstrip.ts";
 import { UPLOAD_MAX_BYTES, type UploadStore } from "./uploadstore.ts";
+import { createArtifactHandler, type ArtifactDeps } from "./artifacthttp.ts";
+import type { WorkService } from "./workservice.ts";
+import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
+import { WORK_WRITES_PER_SEC, WORK_WRITES_PER_MIN } from "./workwrites.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
 
 export type { Limits } from "./ws-handler.ts";
@@ -80,6 +83,12 @@ export interface ServerDeps {
   timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
   /** [lc55 T4] the spend limits: OPTIONAL; absent = every budget.get answers nothing. */
   budget?: () => Promise<BudgetAnswer>;
+  /** [lc98-w5] handed-in files: OPTIONAL; absent = /api/artifact is not a route. */
+  artifacts?: ArtifactDeps;
+  /** [lc98-w4e] the work screens' server surface: OPTIONAL; absent = work.* answers failed. */
+  works?: WorkService;
+  /** [lc98-w4e] optional shared prompt limiter (workwrites Stop/steer use the same budget as pane.prompt). */
+  promptLimiter?: PromptLimiter;
   /** [lc59] the queue page view: OPTIONAL; absent = every queue.get answers nothing. */
   queue?: (session: string) => QueueAnswer;
   /** Session-name prefixes the browser's session list leaves out (cfg.hideSessions). */
@@ -148,7 +157,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const audit = deps.audit;
   const hosts = new Set(deps.allowedHosts.map((h) => h.toLowerCase()));
   const stopFailAudit = createCodeAuditLimiter(audit, now); // 1/s per (event, code): no journal flood
-  const prompts: PromptLimiter = createPromptLimiter({ now, perMin: limits.promptPerMin, gapMs: limits.promptGapMs, globalPerMin: limits.promptGlobalPerMin }); // ONE per server
+  const prompts: PromptLimiter = deps.promptLimiter ?? createPromptLimiter({ now, perMin: limits.promptPerMin, gapMs: limits.promptGapMs, globalPerMin: limits.promptGlobalPerMin }); // ONE per server
   const settingsLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.settingsPerSec, perMin: limits.settingsPerMin }); // ONE per server, shared by settings.order and settings.put
   const ideasLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.ideasPerSec, perMin: limits.ideasPerMin }); // the SECOND instance: idea writes have their own budget
   const backgroundLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.backgroundPerSec, perMin: limits.backgroundPerMin }); // the THIRD instance: picture uploads have their own budget
@@ -156,6 +165,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const uploadRefusedAudit = createCodeAuditLimiter(audit, now); // upload refusals: the same shape
   const uploadLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.uploadPerSec, perMin: limits.uploadPerMin }); // the FOURTH instance: reply-picture uploads have their own budget
   const templatesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.templatesPerSec, perMin: limits.templatesPerMin }); // [lc94-p5b A] template.save/delete per login
+  const workWritesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: WORK_WRITES_PER_SEC, perMin: WORK_WRITES_PER_MIN }); // [lc98-w4e] work writes per login
   let uploadsInFlight = 0; // the server-wide memory bound: at most limits.uploadInflight bodies in flight
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
   const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
@@ -409,6 +419,13 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     }
   }
 
+  const artifact = deps.artifacts === undefined ? undefined : createArtifactHandler({ ...deps.artifacts, now, audit: createCodeAuditLimiter(audit, now) });
+  /** GET /api/artifact: preflight -> cookie (401) -> parameters (404) -> limiter (429) -> records (404) -> blob (410). */
+  function artifactGet(req: IncomingMessage, res: ServerResponse): void {
+    const id = sessionIdOf(req, COOKIE);
+    artifact!(req, res, store.valid(id) ? fpOf(id!) : undefined);
+  }
+
   const apiRoutes: Record<string, [method: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown] | undefined> = {
     "/api/login": ["POST", login],
     "/api/logout": ["POST", logout],
@@ -417,6 +434,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     "/api/background": ["PUT", backgroundUpload],
     "/api/bg": ["GET", backgroundGet],
     "/api/upload": ["POST", uploadFile],
+    "/api/artifact": artifact && ["GET", artifactGet],
   };
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -493,6 +511,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
         ...(deps.members !== undefined ? { members: deps.members } : {}), // [lc94-p5a] the membership surface
         ...(deps.templates !== undefined ? { templates: deps.templates } : {}), // [lc94-p7w] the templates surface
+        ...(deps.works !== undefined ? { works: deps.works } : {}), // [lc98-w4e] the work screens' surface
+        workWritesLimiter,
         ideas: deps.ideas,
         ideasLimiter,
         activity: deps.activity,

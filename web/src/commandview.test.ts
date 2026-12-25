@@ -83,7 +83,7 @@ test("navInputOf: the sidebar's inline input, extracted: the session's state, th
   const sel = { session: "alpha" };
   const n = navInputOf({ sessions: [ses("alpha")], sel, ideasCount: "3", queue: undefined });
   assert.deepEqual(n, { session: "alpha", state: "running", sel, ideasCount: "3", queueCount: undefined });
-  assert.equal(navEntries(n).length, 5, "a running session has its five pages");
+  assert.equal(navEntries(n).length, 7, "a running session has its seven pages");
   assert.equal(navInputOf({ sessions: [], sel: {}, queue: undefined }).state, undefined);
   const q = { a: { state: "ok", workers: [{ queuedCount: 2, running: {} }] }, session: "alpha" } as never;
   assert.equal(navInputOf({ sessions: [ses("alpha")], sel, queue: q }).queueCount, 3, "waiting plus running");

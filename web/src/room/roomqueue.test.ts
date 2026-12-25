@@ -62,7 +62,7 @@ test("source: held, running, queued, done and the two warnings are all rendered"
 test("source: the room page shows it for view=queue and the Shell passes the view; the nav items link to it", () => {
   assert.match(page, /view\?: "queue"/);
   assert.match(page, /view === "queue"/);
-  assert.match(page, /<RoomQueue session=\{session\} cards=\{cards\} \/>/);
+  assert.match(page, /<RoomQueue session=\{session\} cards=\{cards\} item=\{item\} \/>/); // [lc98-f6, G2] the address can name one assignment
   assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\}/);
   assert.match(readFileSync(new URL("../sidebarview.ts", import.meta.url), "utf8"), /href: roomQueueHref\(s\)/, "the sidebar's queue entry is the room's queue view, never the Classic page");
   assert.match(nav, /phoneNavItems\(session, current\)/);

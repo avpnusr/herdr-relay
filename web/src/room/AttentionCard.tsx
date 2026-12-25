@@ -20,6 +20,7 @@ import { Icon } from "./Icon.tsx";
 import { RoomComposer } from "./RoomComposer.tsx";
 import { tapGuard, tapAsk } from "./askhide.ts";
 import { askAnswerText, askKeyOf, asksPending } from "./askview.ts";
+import { cardOfMember } from "./roomwork.ts";
 import { roleLine } from "./rolelabel.ts";
 import { chatMode, heroView, questionOf, type Card, type HeroItem } from "./roomview.ts";
 import { Markdown } from "../Markdown.tsx";
@@ -29,8 +30,8 @@ import { mdPlain } from "../md.ts";
 const ASKS_WAIT_MS = 4_000;
 
 /** Several asks share the lead's pane: the pane alone does not name an item. */
-const keyOf = (i: HeroItem): string => (i.kind === "ask" ? `ask:${i.ask?.id}:${i.ask?.since}` : `${i.kind}:${i.paneId}`);
-const needsOf = (i: HeroItem, card: Card): string => (i.kind === "blocked" ? "Needs your approval" : i.kind === "ask" || card.state === "input" ? "Needs your answer" : "Finished");
+const keyOf = (i: HeroItem): string => (i.kind === "ask" ? `ask:${i.ask?.id}:${i.ask?.since}` : i.kind === "review" ? `review:${i.review?.id}` : `${i.kind}:${i.paneId}`);
+const needsOf = (i: HeroItem, card: Card): string => (i.kind === "review" ? (i.review?.changes === true ? "Changes requested" : "Ready for your review") : i.kind === "blocked" ? "Needs your approval" : i.kind === "ask" || card.state === "input" ? "Needs your answer" : "Finished");
 
 /** `items` is the room page's ONE hero list (heroItemsFor: asks, blocked agents, finished leads); several asks share the lead's pane, so an item is never keyed by its pane alone. */
 export function AttentionCard({ tree, cards, session, items, now, openId, focusPane, narrow = false, onReply }: { tree: SessionTree; cards: Card[]; session: string; items: readonly HeroItem[]; now: number; openId?: string; focusPane?: string; narrow?: boolean; onReply?: (paneId: string) => void }) {
@@ -61,6 +62,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   const item = items[at];
   held.current = { ...(item !== undefined ? { key: keyOf(item) } : {}), at, picked };
   const pick = (i: number): void => { held.current = { key: keyOf(items[i]!), at: i, picked: true }; redraw((n) => n + 1); };
+  const cardFor = (i: HeroItem): Card | undefined => (i.review !== undefined ? cardOfMember(cards, session, i.review.member) : cards.find((c) => c.paneId === i.paneId));
   const paneId = item?.paneId;
   const kind = item?.kind;
   const itemKey = item === undefined ? undefined : keyOf(item);
@@ -89,7 +91,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   useEffect(() => { if (composeFor !== undefined && composeFor === paneId) setComposeFor(undefined); }, [composeFor, paneId]); // the composer mounted with the focus: once
 
   if (item === undefined) return null; // nothing needs you: the briefing above says how the team is (Briefing.tsx)
-  const card = cards.find((c) => c.paneId === item.paneId);
+  const card = cardFor(item);
   if (card === undefined) return null;
   const role = roleLine(card.label, card.roleName ?? card.role);
   const v = heroView(item, last, ready ? quick : [], card.label);
@@ -102,6 +104,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   const messageOf = (i: HeroItem) => { const m = lastMessageOf(last, session, i.paneId); return m?.status === "ok" ? m : undefined; };
   /** Since when an item waits; no recorded time = undefined, never a guess. */
   const waited = (i: HeroItem, c: Card): { at: number; text: string } | undefined => {
+    if (i.kind === "review") return undefined; // the record does not say since when
     if (i.kind === "ask" && i.ask !== undefined) return { at: i.ask.since, text: `Asked ${ageLabel(i.ask.since, now) ?? "a while ago"}` };
     const asking = i.kind === "done" && c.state === "input"; // the lead's question: the time of its message
     const since = asking ? messageOf(i)?.at : tree.panes[i.paneId]?.since;
@@ -117,6 +120,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   /** The one-line headline of a row; a finished agent whose message is not loaded has none. */
   const headlineOf = (i: HeroItem): string | undefined => {
     if (i.kind === "ask") return i.ask?.text;
+    if (i.review !== undefined) return i.review.title;
     if (i.kind === "blocked") return "Waiting for your approval in the terminal";
     const m = messageOf(i);
     return m === undefined ? undefined : questionOf(m.text).headline || undefined;
@@ -132,7 +136,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
     <section ref={box} class="r-hero" data-testid="room-hero" aria-label={needs}>
       <div class="r-hero-art"><Avatar card={card} size={220} /></div>
       <div class="r-hero-body">
-        <div class="r-hero-who"><b>{card.label}</b>{role !== undefined && <span>· {role}</span>}<span class={`r-chip ${item.kind === "blocked" ? "r-s-blocked" : ask !== undefined ? "r-s-ask" : card.state === "input" ? "r-s-input" : "r-s-done"}`}><i aria-hidden="true" />{needs}</span>
+        <div class="r-hero-who"><b>{card.label}</b>{role !== undefined && <span>· {role}</span>}<span class={`r-chip ${item.kind === "blocked" ? "r-s-blocked" : item.kind === "review" ? "r-s-input" : ask !== undefined ? "r-s-ask" : card.state === "input" ? "r-s-input" : "r-s-done"}`}><i aria-hidden="true" />{needs}</span>
           {items.length > 1 && (
             <div class="r-pager" data-testid="room-hero-pager" onKeyDown={onPagerKey}>
               <button type="button" aria-label="Previous request" onClick={() => go(-1)}>‹</button>
@@ -157,7 +161,9 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
             {chipsDisabled && (rv.note ?? rv.chipNote) !== undefined && <p class="r-hero-ask-note" data-testid="room-hero-ask-note" role="status">{rv.note ?? rv.chipNote}</p>}
           </>
         )}
-        {v.kind === "terminal" ? (
+        {item.review !== undefined ? (
+          <a class="r-btn is-primary r-hero-reply" data-testid="room-hero-review" href={item.review.href}>Review result</a>
+        ) : v.kind === "terminal" ? (
           tabId !== undefined && <a class="r-btn is-primary" data-testid="room-hero-terminal" href={tabHref(session, tabId, item.paneId)}><Icon name="terminal" />Open live terminal</a>
         ) : (
           <>
@@ -194,7 +200,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
             {listOpen && (
               <ul class="r-hero-list" id="r-hero-list">
                 {items.map((other, i) => {
-                  const c = cards.find((x) => x.paneId === other.paneId);
+                  const c = cardFor(other);
                   if (i === at || c === undefined) return null;
                   const head = headlineOf(other);
                   const t = waited(other, c);

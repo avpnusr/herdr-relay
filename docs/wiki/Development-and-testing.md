@@ -115,11 +115,13 @@ checkout** that you built there (see the container tests above), then copy the n
 (cd "$D" && timeout 600 node scripts/shoot-docs.mts)       # D is the build copy; the pictures land in $D/docs/screenshots
 ```
 
-The script does not make `team-add-member.png` and `team-member-menu.png`: they were taken by hand from a run with real herdr and pi against a local fake model.
+The script does not make `team-add-member.png` and `team-member-menu.png`: they come from a separate run with real herdr and pi against a local fake model (the add form and a My team row menu).
 
 For the background pictures set `DOCS_BG_PICTURE=<path to a JPEG>`; the file is only read. Without it those shots are skipped and the rest still run. `node scripts/make-docs-bg.mts /tmp/docs-bg.jpg` draws a neutral picture for that. The Team room pictures (`team-room-*.png`, `command-menu.png`, `room-queue.png`) come from
 `scripts/shoot-docs-room.mts`: it starts fake `pi` agents (a `sleep` named `pi`) in the demo herdr, plants their session files and a worker queue, and shoots the room;
-`DOCS_ONLY_ROOM=1` runs only those shots. A full run takes about three minutes.
+`DOCS_ONLY_ROOM=1` runs only those shots. With `DOCS_THEMES_DIR=<dir>` it also saves the desktop room as `light.png` and `dark.png` for the blended `team-room-themes.png`.
+The Team Room 3.0 pictures (`new-assignment-dialog.png`, `mission-page.png`, `deliverable-viewer.png`, `activity-highlights.png`) come from `scripts/shoot-docs-work.mts`,
+called at the end of `shoot-docs.mts`: it seeds the demo home with a mission, assignments, deliverables and queue events through the product's file rules, restarts the demo app and shoots them. A full run takes a few minutes.
 
 ### Where things are
 

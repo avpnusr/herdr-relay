@@ -333,6 +333,7 @@ test("recentactivity (7): the Activity page's event type filter narrows the list
   assert.ok((await work.count()) >= 1, "the list has work rows");
   assert.ok((await events.count()) > (await handoffs.count()), "the full list has more than the handoffs");
 
+  await page.getByTestId("activity-filters").locator("summary").click(); // the event select lives under More filters
   await page.getByTestId("timeline-kind").selectOption("handoff");
   await waitUntil("only handoff rows", async () => {
     const total = await events.count(), h = await handoffs.count();

@@ -10,7 +10,7 @@ export const NOTICE_GAP_MS = 600_000;
 export const NOTICE_LINE_MAX = 400;
 export const SCREEN_MAX_CHARS = 262_144;
 
-export type NoticeKind = "free" | "stuck" | "down" | "blocked";
+export type NoticeKind = "free" | "stuck" | "down" | "blocked" | "owner";
 
 export interface NoticeFacts {
   worker: string;
@@ -23,6 +23,9 @@ export interface NoticeFacts {
   absentMs: number; // how long it had no single matching pane (0 when it has)
   blockedMs: number; // how long the head brief was refused by the delivery recheck (0 when not)
   headId?: string; // id of the head open entry
+  /** [lc98-w3a] open owner-assigned entries for this worker and the newest one's id (the key). */
+  owner?: number;
+  ownerKey?: string;
 }
 
 export interface NoticeItem {
@@ -31,9 +34,10 @@ export interface NoticeItem {
   key: string;
   task?: string;
   minutes?: number;
+  count?: number; // owner only: how many direct tasks
 }
 
-type TextItem = { worker: string; kind: NoticeKind; task?: string; minutes?: number };
+type TextItem = { worker: string; kind: NoticeKind; task?: string; minutes?: number; count?: number };
 
 export function noticeKinds(f: NoticeFacts): NoticeItem[] {
   const out: NoticeItem[] = [];
@@ -54,6 +58,9 @@ export function noticeKinds(f: NoticeFacts): NoticeItem[] {
   if (f.headId !== undefined && f.blockedMs >= NOTICE_BLOCKED_MS) {
     out.push({ worker: f.worker, kind: "blocked", key: `${f.worker}|blocked:${f.headId}` });
   }
+  if (f.owner !== undefined && f.owner > 0) {
+    out.push({ worker: f.worker, kind: "owner", key: `${f.worker}|owner:${f.ownerKey ?? f.owner}`, count: f.owner });
+  }
   return out;
 }
 
@@ -67,6 +74,7 @@ function compose(items: TextItem[], names: readonly string[]): string {
     if (i < 0) throw new Error(BAD);
     if (it.task !== undefined && !(typeof it.task === "string" && TASK_RE.test(it.task))) throw new Error(BAD);
     if (it.minutes !== undefined && !(Number.isSafeInteger(it.minutes) && it.minutes >= 0)) throw new Error(BAD);
+    if (it.count !== undefined && !(Number.isSafeInteger(it.count) && it.count >= 1)) throw new Error(BAD);
     let s: string;
     switch (it.kind) {
       case "free":
@@ -81,6 +89,10 @@ function compose(items: TextItem[], names: readonly string[]): string {
         break;
       case "blocked":
         s = `${it.worker}: next brief cannot be delivered`;
+        break;
+      case "owner":
+        if (it.count === undefined) throw new Error(BAD);
+        s = `${it.worker}: the owner assigned ${it.count} ${it.count === 1 ? "task" : "tasks"} directly`;
         break;
       default:
         throw new Error(BAD);

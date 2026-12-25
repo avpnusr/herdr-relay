@@ -1,6 +1,7 @@
 // [lc94-p12] Removing a member: the facts first, then the choice; over the real store and the server's own message parser.
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { membersStateOf } from "../../src/shared/membersview.ts";
 import { parseRecord } from "../../src/shared/members.ts";
 import { parseClientMsg } from "../../src/shared/protocol.ts";
@@ -192,4 +193,17 @@ test("only a lost connection ends the running removal; an 'up' changes nothing",
   assert.equal(r().phase, "sending");
   setConnection("down");
   assert.equal(r().phase, "lost");
+});
+
+test("a waiting brief from the owner cannot be moved: no removal now, no member to choose [lc98-f13]", () => {
+  open({ queuedBriefs: ["lc14", "lc15"], ownerBriefs: 1 });
+  assert.deepEqual(offerOf(r().facts!), { free: false, now: false, move: false, whenFree: true, offline: false, reassign: [] });
+  setMoveTo("docs");
+  sendRemove("inst-1", "now");
+  assert.equal(sent.filter((m) => m.t === "member.remove").length, 0);
+  open({ status: "gone", queuedBriefs: ["lc14"], ownerBriefs: 1 });
+  assert.equal(offerOf(r().facts!).now, false, "nor for an offline member");
+  const ui = readFileSync(new URL("./RemoveDialog.tsx", import.meta.url), "utf8");
+  assert.match(ui, /\(r\.facts\.ownerBriefs \?\? 0\) > 0 && <p class="r-rm-queue" data-testid="remove-owner-briefs"><a href=\{roomQueueHref\(r\.session\)\} onClick=\{close\}>Reassign or cancel them in the Worker queue first<\/a><\/p>/);
+  assert.match(readFileSync(new URL("./room/room-memberdialog.css", import.meta.url), "utf8"), /\.r-rm-queue a \{[^}]*min-height: 2\.75rem/);
 });

@@ -152,7 +152,7 @@ const tabUrlOf = (t: Throwaway): string => `${h.url}/#/s/${encodeURIComponent(t.
 
 // ---- the cases --------------------------------------------------------------------------------------------------------------------------
 
-test("timeline (a): an empty root: the empty notice, a sidebar row without a count, the old #/activity opens the timeline", async () => {
+test("timeline (a): an empty root: the empty notice, a sidebar row without a count, the old #/activity bookmark opens Highlights", async () => {
   const { page, problems } = await open();
   await page.goto(`${h.url}/#/timeline`);
   await page.getByTestId("timeline-view").waitFor({ timeout: 20_000 });
@@ -164,9 +164,11 @@ test("timeline (a): an empty root: the empty notice, a sidebar row without a cou
   assert.equal(await page.getByTestId("drawer-dot").count(), 0, "the drawer dot is gone");
   assert.equal(await page.getByTestId("activity-open").count(), 0, "the old activity row is gone");
 
-  // the old bookmark opens the timeline (the URL may stay)
+  // the old bookmark opens the Activity page's Highlights (the URL stays #/activity)
   await page.goto(`${h.url}/#/activity`);
-  await page.getByTestId("timeline-view").waitFor({ timeout: 20_000 });
+  await page.getByTestId("activity-page").waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByTestId("timeline-view").count(), 0, "#/activity opens Highlights, not the Timeline view");
+  assert.equal(await page.getByTestId("activity-tab-highlights").getAttribute("aria-pressed"), "true", "Highlights is the default view");
   assert.equal(await page.getByTestId("activity-view").count(), 0, "the feed view is gone");
   assert.deepEqual(await cspViolations(page), [], "no CSP violation");
   assert.deepEqual(problems, { console: [], pageErrors: [], csp: [] });
@@ -182,7 +184,7 @@ test("timeline (b): the planted lanes, the bars, the handoff, the cancelled bar 
   const { page, problems } = await open();
   await openTimeline(page);
   await page.getByTestId("timeline-bar").first().waitFor({ timeout: 30_000 });
-  assert.equal(await page.locator('[data-testid="timeline-view"] h2').innerText(), "Activity", "the page title is the sidebar's word");
+  assert.equal(await page.locator('[data-testid="activity-page"] h2').innerText(), "Activity", "the page title is the sidebar's word");
   assert.deepEqual(await laneLabels(page), ["Milo Lead", "Kit Backend developer", "pi"], "the lane labels: persona name and role, the team group first, the plain lane last");
   assert.equal(await page.getByTestId("timeline-bar").count(), 3, "one bar per lane");
   assert.equal(await page.getByTestId("timeline-link").count(), 1, "the handoff has a connector");
@@ -190,7 +192,7 @@ test("timeline (b): the planted lanes, the bars, the handoff, the cancelled bar 
   assert.equal(await page.locator('[data-testid="timeline-bar"].tl-bar-delegated').count(), 1, "the delegated bar");
 
   // [lc60] the first picture is fitted to the data and opens at now: the Now line and every bar lie inside the scroll area
-  assert.equal(await page.getByTestId("timeline-view").getAttribute("data-zoom"), "3", "minutes of data open at the 3 h floor, not at the 24 h default");
+  assert.equal(await page.getByTestId("timeline-view").getAttribute("data-zoom"), "1", "minutes of data open at the 1 h floor (G23), not at the 24 h default");
   const box = (await page.getByTestId("timeline-scroll").boundingBox())!;
   const inside = (b: { x: number; width: number } | null): boolean => b !== null && b.x >= box.x - 1 && b.x + b.width <= box.x + box.width + 1;
   const nowBox = await page.getByTestId("timeline-now-line").boundingBox();

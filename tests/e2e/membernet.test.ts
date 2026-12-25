@@ -248,6 +248,7 @@ test("reorder: dragging a member with the pointer is stored and survives a reloa
   const handle = page.getByTestId("team-handle-reviewer");
   await handle.waitFor({ state: "visible", timeout: 10_000 });
   const target = page.locator('#side-team-list [data-member="backend"]');
+  await handle.scrollIntoViewIfNeeded(); // the sidebar scrolls as one column: the team list can start below the fold
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   assert.ok(hb !== null && tb !== null, "the drag handle and the target row have boxes");

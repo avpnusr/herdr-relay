@@ -9,7 +9,7 @@ import { asksOf } from "./room/askview.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; roomDecisions?: true; timeline?: true; usage?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; roomDecisions?: true; missions?: true; deliverables?: true; timeline?: true; usage?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -26,6 +26,7 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     return { session: resolved.session, ideas: true, ...(ws ? { workspaceId: ws.workspaceId } : {}) };
   }
   if (resolved.kind === "room") return { session: resolved.session, room: true, ...(resolved.view === "queue" ? { roomQueue: true as const } : {}), ...(resolved.view === "messages" ? { roomMessages: true as const } : {}), ...(resolved.view === "decisions" ? { roomDecisions: true as const } : {}) }; // the room has no tab and no space
+  if (resolved.kind === "missions" || resolved.kind === "deliverables") return { session: resolved.session, [resolved.kind]: true };
   if (resolved.kind === "view") {
     const tree = trees.get(resolved.session);
     const ws = real(tree) ? tree.workspaces.find((w) => w.tabs.some((t) => t.tabId === resolved.tab)) : undefined;
@@ -110,7 +111,7 @@ export class RedirectGate {
 
 /** What the main area says when there is nothing to show, per case (a stopped session in the URL while others run is not "no session is running"). */
 export function emptyMessage(route: Route, sessions: Summary[]): string {
-  if (route.name === "session" || route.name === "terminals" || route.name === "tab" || route.name === "legacy" || route.name === "ideas" || route.name === "queue" || route.name === "room") {
+  if (route.name === "session" || route.name === "terminals" || route.name === "tab" || route.name === "legacy" || route.name === "ideas" || route.name === "queue" || route.name === "room" || route.name === "missions" || route.name === "deliverables") {
     const name = sanitizeLabel(route.session);
     const s = sessions.find((x) => x.name === route.session);
     if (s === undefined) return `Session ${name} was not found.`;

@@ -34,8 +34,8 @@ test("groups come in the plan's order and each item has a stable id, a group, a 
 
 test("Actions: New session, Settings, Usage & budget, Diagnostics, Sign out, with the ids and runs the UI maps", () => {
   const a = by(buildItems(input()), "Actions");
-  assert.deepEqual(a.map((i) => [i.id, i.label]), [["act:new", "New session"], ["act:settings", "Settings"], ["act:usage", "Usage & budget"], ["act:diagnostics", "Diagnostics"], ["act:models", "Show model assignments"], ["act:signout", "Sign out"]]);
-  assert.deepEqual(a.map((i) => i.run), [{ call: "newSession" }, { call: "settings" }, { href: usageHref() }, { call: "panel", arg: "diagnostics" }, { call: "models", session: "alpha" }, { call: "signout" }]);
+  assert.deepEqual(a.map((i) => [i.id, i.label]), [["act:new", "New session"], ["act:assign", "New assignment"], ["act:settings", "Settings"], ["act:usage", "Usage & budget"], ["act:diagnostics", "Diagnostics"], ["act:models", "Show model assignments"], ["act:signout", "Sign out"]]);
+  assert.deepEqual(a.map((i) => i.run), [{ call: "newSession" }, { call: "assign", session: "alpha" }, { call: "settings" }, { href: usageHref() }, { call: "panel", arg: "diagnostics" }, { call: "models", session: "alpha" }, { call: "signout" }]);
   assert.deepEqual(rank(buildItems(input()), "log out").map((i) => i.id), ["act:signout"], "Sign out is found by the words people try");
 });
 
@@ -46,10 +46,10 @@ test("Pages: the sidebar's exact labels and hrefs (workspace entries, then Termi
   assert.deepEqual(p.map((i) => i.id), want.map((e) => `page:${e.testid}`));
   assert.deepEqual(p.map((i) => i.label), want.map((e) => e.label));
   assert.deepEqual(p.map((i) => i.run), want.map((e) => ({ href: e.href })));
-  assert.deepEqual(p.map((i) => i.label).slice(0, 5), ["Team room", "Conversations", "Worker queue", "Ideas", "Activity"]);
+  assert.deepEqual(p.map((i) => i.label).slice(0, 7), ["Team room", "Missions", "Conversations", "Worker queue", "Deliverables", "Ideas", "Activity"]);
   assert.equal(p.find((i) => i.id === "page:timeline-open")!.run.hasOwnProperty("href"), true);
   assert.deepEqual((p.find((i) => i.id === "page:timeline-open")!.run as { href: string }).href, timelineHref);
-  assert.deepEqual(navEntries(nav).length, 5, "guard: the sidebar still has its five session entries");
+  assert.deepEqual(navEntries(nav).length, 7, "guard: the sidebar has its seven session entries");
 });
 
 test("without a showable session: only Activity as a page, no agents, no ideas (the empty state says why)", () => {

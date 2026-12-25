@@ -17,6 +17,9 @@ export function isAllowedEntry(name: string, cls: EntryClass): boolean {
   const parts = name.split("/");
   if (parts.some((p) => p === "")) return false;
   const [root, second, third] = parts;
+  // lc98-w7: the work records. restore.ts decides where they go: never onto a live queue log.
+  if (root === "data" && cls === "data" && (second === "queue" || second === "work")) return isRecordName(parts.slice(1));
+  if (parts.length > 3) return false;
   switch (root) {
     case "config":
       if (third !== undefined) return false;
@@ -42,6 +45,16 @@ export function isAllowedEntry(name: string, cls: EntryClass): boolean {
     default:
       return false;
   }
+}
+
+const jsonlSession = (s: string | undefined): boolean => s !== undefined && s.endsWith(".jsonl") && isSessionName(s.slice(0, -".jsonl".length));
+
+/** queue/<session>.jsonl, queue/archive/<session>/<6+ digits>.jsonl, work/<session>/log.jsonl. */
+function isRecordName([top, a, b, c, more]: string[]): boolean {
+  if (more !== undefined) return false;
+  if (top === "work") return isSessionName(a) && b === "log.jsonl" && c === undefined;
+  if (b === undefined) return jsonlSession(a);
+  return a === "archive" && isSessionName(b) && c !== undefined && /^[0-9]{6,}\.jsonl$/.test(c);
 }
 
 export interface Change { key: string; from: string; to: string }

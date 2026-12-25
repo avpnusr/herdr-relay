@@ -8,7 +8,7 @@ herdr organizes work as **sessions**. A [session](Home.md#session) has **spaces*
 
 The sidebar on the left lists all of this. A session opens on its [Team room](Team-room.md); the **Terminals** entry of the sidebar opens the terminals page, where the main area shows the tab you picked: a **grid** of the panes of that tab, laid out like herdr lays them out. The terminals are dark in every [palette](Settings-palettes-and-backgrounds.md#how-to-use-it). Above the panes sits the top bar: the session switcher on the left, the search button next to it and the usage rings on the right.
 
-![The Terminals page of the session shop: the sidebar with the sessions, the workspace entries (Team room, Conversations, Worker queue, Ideas, Activity) and the spaces, the top bar with the session switcher, the search button and four usage rings (Claude, Ollama, Radius, OpenAI), and a grid of four panes whose headers show working, blocked, done and idle](../screenshots/grid-desktop.png)
+![The Terminals page of the session shop: the sidebar with the sessions, the workspace entries (Team room, Missions, Conversations, Worker queue, Deliverables, Ideas, Activity) and the spaces, the top bar with the session switcher, the search button and four usage rings (Claude, Ollama, Radius, OpenAI), and a grid of four panes whose headers show working, blocked, done and idle](../screenshots/grid-desktop.png)
 
 The **⋯** menu of a session row opens over the list instead of pushing it down; a running session offers **Stop**.
 
@@ -28,10 +28,10 @@ The **⋯** menu of a session row opens over the list instead of pushing it down
 **Find a session or a page without the sidebar**
 
 1. Press **Ctrl** (or **Cmd**) with **K**, or tap the **search** button in the top bar. A search field opens with the hint "Search or jump to…".
-2. Type a few letters. The menu offers the actions (**New session**, **Settings**, **Usage & budget**, **Diagnostics**, **Sign out**, and when the selected session has them **Open latest review** and **Show model assignments**), the pages (**Team room**, **Conversations**, **Worker queue**, **Ideas**, **Activity**) and further down the sessions, the agents of the open session, its recorded **Assignments**, its **Reports**, its **Bookmarks**, the settings tabs and the ideas of that session. **Open latest review** opens the **Reports** list of the Worker queue when that review has a report file, otherwise the Worker queue. **Show model assignments** opens **Model overview** in the Team room and leaves Focus Mode. **Bookmarked message: <agent>** opens that agent's drawer at the saved row.
+2. Type a few letters. The menu offers the actions (**New session**, **New assignment**, **Settings**, **Usage & budget**, **Diagnostics**, **Sign out**, and when the selected session has them **Open latest review** and **Show model assignments**), the pages (**Team room**, **Missions**, **Conversations**, **Worker queue**, **Deliverables**, **Ideas**, **Activity**) and further down the sessions, the agents of the open session, its recorded **Assignments**, its **Reports**, its **Bookmarks**, the settings tabs and the ideas of that session. **Open latest review** opens the **Reports** list of the Worker queue when that review has a report file, otherwise the Worker queue. **Show model assignments** opens **Model overview** in the Team room and leaves Focus Mode. **Bookmarked message: <agent>** opens that agent's drawer at the saved row.
 3. The arrow keys move, **Enter** opens the chosen entry, **Esc** closes the menu.
 
-![The command menu: the search field "Search or jump to…" above the two groups ACTIONS (New session, Settings, Usage & budget, Diagnostics, Open latest review, Show model assignments, Sign out) and PAGES (Team room, Conversations, Worker queue), with the Team room behind it](../screenshots/command-menu.png)
+![The command menu: the search field "Search or jump to…" above the two groups ACTIONS (New session, New assignment, Settings, Usage & budget, Diagnostics, Open latest review, Show model assignments, Sign out) and PAGES (Team room, Missions, and the top of Conversations below the scroll), with the Team room behind it](../screenshots/command-menu.png)
 
 **Read the state dots**
 

@@ -6,13 +6,18 @@ import { leadPaneOf } from "../../src/shared/teamnames.ts";
 import { appendDraft, draftOf, setDraft } from "./composer.ts";
 import { IdeaDialog } from "./IdeaDialog.tsx";
 import { dropIdea, ideaLists, ideaStateText, ideaStatus, SAFETY_MS, setIdeaMeta, setIdeaNote, setIdeaStatus, setIdeaText } from "./ideas.ts";
-import { discussDraft, draftState, editOutcome, filterIdeas, groupIdeas, provenance, taskFacts, type EditField, type IdeaFilter } from "./ideasview.ts";
+import { discussDraft, draftState, editOutcome, filterIdeas, groupIdeas, provenance, taskFacts, taskHref, type EditField, type IdeaFilter } from "./ideasview.ts";
 import { OwnerAvatar } from "./OwnerAvatar.tsx";
 import { queueAnswer } from "./queueview.ts";
 import { goToAgent } from "./room/openagent.ts";
 import { personasOf } from "./room/roomview.ts";
 import { connection, trees } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
+import { MissionEditor } from "./work/MissionEditor.tsx";
+import { OBJECTIVE_MAX, TITLE_MAX } from "./work/missionlogic.ts";
+import { openAssign, submitWork, workWrites } from "./work/workclient.ts";
+import { writeText } from "./work/workmap.ts";
+import { missionsHref } from "./route.ts";
 import { members } from "./members.ts";
 import "./ideas.css";
 
@@ -24,6 +29,11 @@ const FIELD: Record<EditField, { label: string; max: number; ok(v: string): bool
   title: { label: "Idea title", max: IDEA_TITLE_MAX, ok: (v) => v.trim() === "" || normalizeIdeaText(v, IDEA_TITLE_MAX) !== undefined },
   task: { label: "Task id", max: 60, ok: (v) => v.trim() === "" || IDEA_TASK_RE.test(v.trim()) },
 };
+
+let missionForms = 0; // one intent per opened editor, like the Missions page
+const cut = (s: string, max: number): string => Array.from(s).slice(0, max).join("");
+/** What the mission editor starts with: the idea's title (else its first line) and its text. */
+const missionFrom = (i: Idea) => ({ title: cut(i.title ?? i.text.split("\n")[0]!, TITLE_MAX), objective: cut(i.text, OBJECTIVE_MAX) });
 
 export function IdeasView({ session }: { session: string }) {
   useSignal(members); // names [lc94]
@@ -38,7 +48,11 @@ export function IdeasView({ session }: { session: string }) {
   const [showDone, setShowDone] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [filter, setFilter] = useState<IdeaFilter>(NO_FILTER);
-  useEffect(() => { setAdding(false); setOpenId(undefined); setEditing(undefined); setRemoving(undefined); setShowDone(false); setShowArchived(false); setFilter(NO_FILTER); }, [session]);
+  const [toMission, setToMission] = useState<{ idea: Idea; intent: string }>(); // "Turn into mission" [lc98-f8 R109]
+  const write = useSignal(workWrites).get(toMission?.intent ?? "");
+  const [made, setMade] = useState(false);
+  useEffect(() => { if (write?.phase === "ok") { setToMission(undefined); setMade(true); } }, [write?.phase]);
+  useEffect(() => { setAdding(false); setOpenId(undefined); setEditing(undefined); setRemoving(undefined); setShowDone(false); setShowArchived(false); setFilter(NO_FILTER); setToMission(undefined); setMade(false); }, [session]);
   const tree = useSignal(trees).get(session);
   const qa = useSignal(queueAnswer); // read only: the Shell owns the loop
   const assignments = qa?.session === session ? qa.a.assignments : undefined;
@@ -94,6 +108,7 @@ export function IdeasView({ session }: { session: string }) {
         )}
         <span class="idea-when">Updated {when(i.updatedAt)}</span>
       </button>
+      {taskHref(session, i.task) !== undefined && <a class="idea-open-task" data-testid="idea-open-task" href={taskHref(session, i.task)}>Open the assignment</a>}
       {openId === i.id && (
         <div class="idea-detail">
           <div class="idea-statuses" role="group" aria-label="Status">
@@ -135,6 +150,8 @@ export function IdeasView({ session }: { session: string }) {
           ) : (
             <div class="idea-actions">
               {lead !== undefined && <button type="button" class="idea-action primary" data-testid="idea-discuss" onClick={() => discuss(i)}>Discuss with <bdi>{leadName}</bdi></button>}
+              <button type="button" class="idea-action" data-testid="idea-assign" onClick={() => openAssign(session, { text: i.text, ...(i.title !== undefined ? { title: i.title } : {}), idea: i.id })}>Turn into assignment</button>
+              <button type="button" class="idea-action" data-testid="idea-mission" onClick={() => { setMade(false); setToMission({ idea: i, intent: `idea-mission:${++missionForms}` }); }}>Turn into mission</button>
               <button type="button" class="idea-action" data-testid="idea-edit" disabled={busy} onClick={() => setEditing({ id: i.id, field: "text", text: i.text })}>Edit text</button>
               <button type="button" class="idea-action" data-testid="idea-edit-title" disabled={busy} onClick={() => setEditing({ id: i.id, field: "title", text: i.title ?? "" })}>{i.title === undefined ? "Add title" : "Edit title"}</button>
               <button type="button" class="idea-action" data-testid="idea-link-task" disabled={busy} onClick={() => setEditing({ id: i.id, field: "task", text: i.task ?? "" })}>{i.task === undefined ? "Link task" : "Change task"}</button>
@@ -174,6 +191,7 @@ export function IdeasView({ session }: { session: string }) {
         </div>
       )}
       {filtering && <p class="hint" role="status">{matches.length === 0 ? "No idea matches." : `${matches.length} of ${all.length} loaded ${all.length === 1 ? "idea" : "ideas"}.`}{(list?.doneTotal ?? 0) > loadedDone ? " Older done ideas are not loaded and not searched." : ""}</p>}
+      {made && <p class="hint" role="status" data-testid="idea-mission-made">Mission created from the idea. <a href={missionsHref(session)}>Open Missions</a></p>}
       {stateText !== undefined && <p class="banner" role="alert">{stateText}</p>}
       {list !== undefined && list.skipped > 0 && <p class="hint">{list.skipped} damaged {list.skipped === 1 ? "line was" : "lines were"} skipped.</p>}
       {list === undefined ? <><p class="empty" role="status">Loading ideas…</p><div class="page-skel" aria-hidden="true" /><div class="page-skel" aria-hidden="true" /><div class="page-skel" aria-hidden="true" /></> : list.items.length === 0 && stateText === undefined && <p class="empty">No ideas yet. Tap + Add.</p>}
@@ -198,6 +216,11 @@ export function IdeasView({ session }: { session: string }) {
         </section>
       )}
       {adding && <IdeaDialog session={session} onClose={() => setAdding(false)} />}
+      {toMission !== undefined && (
+        <MissionEditor initial={missionFrom(toMission.idea)} busy={write?.phase === "sending"} {...(writeText(write) !== undefined ? { error: writeText(write)! } : {})}
+          onClose={() => setToMission(undefined)}
+          onSubmit={(d) => submitWork(toMission.intent, { t: "mission.create", session, title: d.title!, objective: d.objective!, ...(d.criteria !== undefined ? { criteria: d.criteria } : {}), ideas: [toMission.idea.id] })} />
+      )}
     </div>
   );
 }

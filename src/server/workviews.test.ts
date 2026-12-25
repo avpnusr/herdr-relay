@@ -1,0 +1,874 @@
+// lc98-w4c: the read model behind the missions, assignment, deliverables and teammate screens.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { encodeQueueEvent, type Assign, type Ask } from "../shared/queue.ts";
+import { encodeWorkEvent, foldWork, revisionDigestInput, revisionsOf, type WorkEvent, type WorkFoldResult } from "../shared/work.ts";
+import { parseWorkClientMsg, parseWorkServerMsg, WORK_ANSWER_MAX_BYTES, type WorkServerMsg } from "../shared/workproto.ts";
+import {
+  workAssignment, workDeliverables, workMembers, workMission, workMissionCounts, workMissions,
+  type WorkObserved, type WorkTeamInput, type WorkViewsInput,
+} from "./workviews.ts";
+
+const NOW = 2_000_000_000_000;
+const S = "shop";
+const MID = "m-1a2b3c4d";
+const MID2 = "m-2b3c4d5e";
+const sha = (c: string): string => c.repeat(64).slice(0, 64);
+const hash = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+const team = (over: Partial<WorkTeamInput> = {}): WorkTeamInput => ({
+  lead: { name: "Milo", avatar: "milo", working: false },
+  members: [
+    { key: "backend", name: "Kit", role: "Backend developer", avatar: "kit", access: "write", state: "active", availability: "free" },
+    { key: "frontend", name: "Ada", role: "Frontend developer", avatar: "ada", access: "write", state: "active", availability: "busy" },
+    { key: "reviewer", name: "Remy", role: "Reviewer", avatar: "sky", access: "read", state: "active", availability: "offline" },
+  ],
+  former: [{ key: "docs", name: "Dee", role: "Writer", avatar: "pearl" }],
+  ...over,
+});
+
+const assign = (over: Partial<Assign> = {}): Assign => ({
+  id: "aaaaaa01", task: "t1", worker: "backend", from: "lead", by: "lead", kind: "task", title: "First task",
+  dependsOn: [], dir: "/p", ts: NOW - 10_000, ...over,
+});
+
+const asks = (...list: Ask[]): Map<string, Ask> => new Map(list.map((a) => [a.task ?? "", a]));
+
+const fold = (assigns: Assign[] = [], askList: Ask[] = [], workText = ""): Pick<WorkViewsInput, "fold" | "work"> => ({
+  fold: { assigns, asks: asks(...askList) },
+  work: foldWork(workText),
+});
+
+const input = (over: Partial<WorkViewsInput> = {}): WorkViewsInput => ({
+  session: S, now: NOW, team: team(), incomplete: false, observed: {}, hash, ...fold(), ...over,
+});
+
+const wire = <T extends WorkServerMsg["t"]>(raw: string, t: T): Extract<WorkServerMsg, { t: T }> => {
+  const m = parseWorkServerMsg(raw);
+  assert.ok(m, `answer must parse as a work server message (${t})`);
+  assert.equal(m.t, t);
+  assert.ok(Buffer.byteLength(raw) <= WORK_ANSWER_MAX_BYTES, "answer under 512 KiB");
+  return m as Extract<WorkServerMsg, { t: T }>;
+};
+
+const op = (n: number): string => n.toString(16).padStart(16, "0");
+const workLog = (...events: WorkEvent[]): string => events.map(encodeWorkEvent).join("");
+const missionCreate = (id = MID, over: Partial<Extract<WorkEvent, { t: "mission.create" }>> = {}): WorkEvent => ({
+  t: "mission.create", ts: NOW - 9_000, op: op(1), id, title: "Ship checkout", objective: "Guests can pay.", criteria: ["Tests pass"], ...over,
+});
+const asked = (over: Partial<Ask> = {}): Ask => ({
+  id: "dddddd01", text: "Which card?", options: ["Visa", "Invoice"], task: "w1a2b3c4d-backend", dir: "/p", ts: NOW - 2_000, ...over,
+});
+
+test("[lc98-w4c] 1: empty recorded data gives parseable empty answers", () => {
+  const m = workMissions(input());
+  const parsed = wire(JSON.stringify(m), "work.missions");
+  assert.deepEqual(parsed.missions, []);
+  assert.deepEqual(parsed.assignments, []);
+  const d = wire(JSON.stringify(workDeliverables(input())), "work.deliverables");
+  assert.deepEqual(d.items, []);
+  const mem = wire(JSON.stringify(workMembers(input())), "work.members");
+  assert.ok(Array.isArray(mem.members));
+  assert.equal(workMission(input(), MID), undefined);
+  assert.equal(workAssignment(input(), "aaaaaaaa"), undefined);
+});
+
+const missionFixture = () => {
+  const wl = workLog(missionCreate());
+  const assigns = [
+    assign({ id: "aaaaaa01", task: "w1a2b3c4d-backend", worker: "backend", title: "Payment API", mission: MID, ts: NOW - 8_000, entryId: "aaaaaa01" }),
+    assign({ id: "bbbbbb02", task: "w1a2b3c4d-frontend", worker: "frontend", title: "Payment form", mission: MID, ts: NOW - 7_000, entryId: "bbbbbb02" }),
+    assign({ id: "cccccc03", task: "t3", worker: "docs", title: "Old task", mission: MID, ts: NOW - 6_000, doneAt: NOW - 5_000, doneSummary: "Wrote it" }),
+  ];
+  const observed: Record<string, WorkObserved> = {
+    aaaaaa01: { sent: true, progress: { label: "Coding", at: NOW - 1_000 } },
+    bbbbbb02: { sent: true, progress: { label: "Coding", at: NOW - 1_000 } },
+  };
+  return input({ ...fold(assigns, [asked()], wl), observed });
+};
+
+test("[lc98-w4c] 2: missions group objective rows (C5), derive states, progress, status, asks and participants", () => {
+  const i = missionFixture();
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.equal(m.missions.length, 1);
+  const card = m.missions[0]!;
+  assert.equal(card.id, MID);
+  assert.equal(card.title, "Ship checkout");
+  assert.equal(card.status, "needs_attention", "an open ask on a task of the mission needs attention");
+  assert.deepEqual(card.lead, { name: "Milo", avatar: "milo" });
+  assert.deepEqual(card.progress, { completed: 1, total: 2 }, "the objective group counts once and the finished legacy task once");
+  assert.equal(card.decisions, 1);
+  assert.equal(card.deliverables, 0);
+  assert.deepEqual(card.blockers, []);
+  assert.deepEqual(card.update, { text: "Coding", ts: NOW - 1_000 });
+  assert.deepEqual(card.participants.map((p) => p.name), ["Kit", "Ada", "Dee"]);
+  assert.deepEqual(m.assignments.map((r) => [r.title, r.state, r.parts.length]), [["Payment API", "working", 2], ["Old task", "done", 1]]);
+  const group = m.assignments[0]!;
+  assert.equal(group.id, "aaaaaa01");
+  assert.equal(group.root, "aaaaaa01");
+  assert.deepEqual(group.parts.map((p) => [p.id, p.task, p.member.name, p.state]), [
+    ["aaaaaa01", "w1a2b3c4d-backend", "Kit", "working"], ["bbbbbb02", "w1a2b3c4d-frontend", "Ada", "working"],
+  ]);
+  assert.equal(group.fileCount, 0);
+  assert.ok(group.historyHref !== undefined);
+
+  const d = wire(JSON.stringify(workMission(i, MID)), "work.mission");
+  assert.equal(d.mission.id, MID);
+  assert.equal(d.mission.status, card.status);
+  assert.deepEqual(d.mission.progress, card.progress);
+  assert.deepEqual(d.mission.criteria, ["Tests pass"]);
+  assert.deepEqual(d.mission.asks, [{ id: "dddddd01", text: "Which card?", options: ["Visa", "Invoice"], ts: NOW - 2_000 }]);
+  assert.deepEqual(d.mission.assignments, m.assignments);
+  assert.deepEqual(d.mission.participants!.map((p) => [p.name, p.role, p.former === true]), [["Kit", "Backend developer", false], ["Ada", "Frontend developer", false], ["Dee", "Writer", true]]);
+  assert.equal(workMission(i, MID2), undefined);
+});
+
+test("[lc98-w4c] 2: blockers, busy is not a blocker, no_result and stuck queued make needs_attention", () => {
+  const wl = workLog(missionCreate());
+  const hold = assign({ id: "aaaaaa01", task: "t1", title: "Held task", mission: MID, ts: NOW - 5_000, entryId: "aaaaaa01" });
+  const held = workMissions(input({ ...fold([hold], [], wl), observed: { aaaaaa01: { sent: false, queueReason: "hold" } } }));
+  const hm = wire(JSON.stringify(held), "work.missions");
+  assert.deepEqual(hm.missions[0]!.blockers, [{ id: "aaaaaa01", title: "Held task", kind: "hold" }]);
+  assert.equal(hm.missions[0]!.status, "active", "queued briefly is not stuck");
+
+  const stuck = workMissions(input({ ...fold([{ ...hold, ts: NOW - 200_000 }], [], wl), observed: { aaaaaa01: { sent: false, queueReason: "hold" } } }));
+  assert.equal(wire(JSON.stringify(stuck), "work.missions").missions[0]!.status, "needs_attention");
+
+  const busy = workMissions(input({ ...fold([{ ...hold, ts: NOW - 200_000 }], [], wl), observed: { aaaaaa01: { sent: false, queueReason: "busy" } } }));
+  const bm = wire(JSON.stringify(busy), "work.missions");
+  assert.deepEqual(bm.missions[0]!.blockers, []);
+  assert.equal(bm.missions[0]!.status, "active", "busy queued is never a blocker or stuck");
+
+  const noResult = assign({ id: "bbbbbb02", task: "t2", title: "Silent task", mission: MID, ts: NOW - 800_000, entryId: "bbbbbb02", sentAt: NOW - 700_000 });
+  const nr = workMissions(input({ ...fold([noResult], [], wl), observed: { bbbbbb02: { sent: true, status: "idle", idleSince: NOW - 650_000 } } }));
+  const nrm = wire(JSON.stringify(nr), "work.missions");
+  assert.equal(nrm.assignments[0]!.state, "no_result");
+  assert.deepEqual(nrm.missions[0]!.blockers, [{ id: "bbbbbb02", title: "Silent task", kind: "no_result" }]);
+  assert.equal(nrm.missions[0]!.status, "needs_attention");
+});
+
+test("[lc98-w4c] 2: incomplete history says at least; a finished lead container wraps", () => {
+  const wl = workLog(missionCreate());
+  const lead = assign({ id: "aaaaaa01", task: "w1a2b3c4d", worker: "lead", title: "Ship checkout", mission: MID, ts: NOW - 9_000, entryId: "aaaaaa01", sentAt: NOW - 8_000 });
+  const part = assign({ id: "bbbbbb02", task: "w1a2b3c4d-backend", worker: "backend", title: "Payment API", mission: MID, parent: "w1a2b3c4d", ts: NOW - 7_000, doneAt: NOW - 6_000, doneSummary: "Done" });
+  const i = input({ ...fold([lead, part], [], wl), incomplete: true, observed: { aaaaaa01: { progress: { label: "Coordinating", at: NOW - 1_000 } } } });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.deepEqual(m.missions[0]!.progress, { completed: 1, total: 1, incomplete: true });
+  const d = wire(JSON.stringify(workMission(i, MID)), "work.mission");
+  assert.deepEqual(d.mission.progress, { completed: 1, total: 1, incomplete: true });
+  assert.equal(d.mission.wrapping, true, "all parts are done and the lead objective is still open");
+});
+
+test("[lc98-w4c] 2: hostile titles stay safe text and 500 assignments are cut under 512 KiB", () => {
+  const wl = workLog(missionCreate(MID, { title: "<img src=x onerror=1>", objective: "Do <b>it</b> & report" }));
+  const hostile = assign({ id: "aaaaaa01", task: "t1", title: "Fix <script>alert(1)</script> \u0000 now", mission: MID, ts: NOW - 1_000 });
+  const hm = wire(JSON.stringify(workMissions(input({ ...fold([hostile], [], wl) }))), "work.missions");
+  assert.equal(hm.missions[0]!.title, "<img src=x onerror=1>");
+  assert.equal(hm.assignments[0]!.title.includes("<"), false, "a queue title is filtered to the queue title set");
+  const hd = wire(JSON.stringify(workMission(input({ ...fold([hostile], [], wl) }), MID)), "work.mission");
+  assert.equal(hd.mission.objective, "Do <b>it</b> & report");
+
+  const many = Array.from({ length: 500 }, (_, n) => assign({
+    id: (n + 1).toString(16).padStart(8, "0"), task: `t${n}`, title: `Task ${n}`, mission: MID, ts: NOW - 50_000 + n,
+  }));
+  const mi = input({ ...fold(many, [], wl) });
+  const mm = workMissions(mi);
+  const pm = wire(JSON.stringify(mm), "work.missions");
+  assert.equal(pm.more, true);
+  assert.ok(pm.assignments.length <= 400 && pm.assignments.length > 0);
+  assert.equal(pm.missions.length, 1);
+  const dm = workMission(mi, MID);
+  assert.ok(dm !== undefined);
+  const pd = wire(JSON.stringify(dm), "work.mission");
+  assert.equal(pd.more, true);
+  assert.ok(pd.mission.assignments.length <= 400);
+});
+
+const chainFixture = () => {
+  const f1 = { name: "report.md", sha: sha("a"), size: 10 };
+  const f2 = { name: "report.md", sha: sha("b"), size: 12 };
+  const f3 = { name: "shot.png", sha: sha("c"), size: 20 };
+  const root = assign({
+    id: "aaaaaa01", task: "t1", title: "First task", ts: NOW - 8_000, entryId: "aaaaaa01", sentAt: NOW - 7_000,
+    deliveries: [{ ts: NOW - 6_000, by: "worker", files: [f1] }], doneAt: NOW - 5_000, doneSummary: "First pass",
+  });
+  const rework = assign({
+    id: "bbbbbb02", task: "t1-r1", title: "First task", revises: "aaaaaa01", ts: NOW - 4_000, entryId: "bbbbbb02", sentAt: NOW - 3_900,
+    review: "reviewer", deliveries: [{ ts: NOW - 3_000, by: "worker", files: [f2, f3] }], doneAt: NOW - 2_000, doneSummary: "Second pass",
+  });
+  const rev = assign({
+    id: "cccccc03", kind: "review", task: "t1-rev1", worker: "reviewer", from: "lead", parent: "t1", title: "Review first task",
+    ts: NOW - 1_800, entryId: "cccccc03", sentAt: NOW - 1_700, doneAt: NOW - 1_000, doneSummary: "Good", verdict: "approved",
+  });
+  const rr = revisionsOf([root, rework]);
+  const wl = workLog(
+    { t: "review", ts: NOW - 4_800, op: op(2), a: "aaaaaa01", rev: 1, digest: hash(revisionDigestInput(rr[0]!)), verdict: "approved", note: "Looks good" },
+    { t: "review", ts: NOW - 1_500, op: op(3), a: "aaaaaa01", rev: 2, digest: hash(revisionDigestInput(rr[1]!)), verdict: "approved" },
+  );
+  const i = input({ ...fold([root, rework, rev], [], wl) });
+  return { i, root, rework, rev, rr, f1, f2, f3 };
+};
+
+test("[lc98-w4c] 3: work.assignment returns the chain, revisions with digests, owner reviews, history and the passed brief", () => {
+  const { i, rr, f2, f3 } = chainFixture();
+  const brief = "# Brief\n\nDo it <b>now</b>.\n";
+  const a = wire(JSON.stringify(workAssignment(i, "bbbbbb02", { brief })), "work.assignment");
+  assert.equal(a.id, "bbbbbb02");
+  assert.equal(a.root, "aaaaaa01");
+  assert.equal(a.brief, brief, "the brief passed in is carried as text");
+  assert.equal(a.assignment.id, "aaaaaa01");
+  assert.equal(a.assignment.root, "aaaaaa01");
+  assert.equal(a.assignment.state, "done", "the agent approved the newest revision");
+  assert.equal(a.assignment.title, "First task");
+  assert.deepEqual(a.assignment.parts.map((p) => [p.id, p.state]), [["bbbbbb02", "done"]]);
+  assert.ok(a.assignment.reviews.some((r) => r.includes("Remy approved")), "the review assignment appears as a review sentence");
+  assert.deepEqual(a.chain.map((c) => [c.id, c.kind]), [["aaaaaa01", "task"], ["bbbbbb02", "task"], ["cccccc03", "review"]]);
+  assert.equal(a.chain[1]!.revises, "aaaaaa01");
+  assert.equal(a.chain[2]!.parent, "t1");
+  assert.equal(a.chain[2]!.verdict, "approved");
+  assert.deepEqual(a.revisions.map((r) => [r.rev, r.digest, r.doneSummary, r.files.map((f) => [f.name, f.sha])]), [
+    [1, hash(revisionDigestInput(rr[0]!)), "First pass", [["report.md", sha("a")]]],
+    [2, hash(revisionDigestInput(rr[1]!)), "Second pass", [["report.md", f2.sha], ["shot.png", f3.sha]]],
+  ]);
+  assert.ok(a.revisions.every((r) => r.doneAt !== undefined));
+  assert.deepEqual(a.reviews.map((r) => [r.a, r.rev, r.verdict]), [["aaaaaa01", 1, "approved"], ["aaaaaa01", 2, "approved"]]);
+  assert.equal(a.history.some((h) => h.kind === "deliver"), true);
+  assert.equal(a.history.some((h) => h.kind === "done"), true);
+  assert.equal(a.more, undefined);
+});
+
+test("[lc98-w4c] 3: cancel and reassign history, brief safety and injected hasher", () => {
+  const old = assign({ id: "eeeeee05", task: "t2", title: "Old task", ts: NOW - 5_000, entryId: "eeeeee05", dropped: true });
+  const neu = assign({
+    id: "ffffffff", task: "t2", title: "New task", ts: NOW - 4_000, entryId: "ffffffff", replaces: "eeeeee05", sentAt: NOW - 3_900,
+    doneAt: NOW - 3_000, doneSummary: "Done", deliveries: [{ ts: NOW - 3_100, by: "worker", files: [{ name: "out.md", sha: sha("z"), size: 3 }] }],
+  });
+  const canceled = assign({ id: "11111111", task: "t3", title: "Canceled task", ts: NOW - 3_500, entryId: "11111111", sentAt: NOW - 3_400, cancelTs: NOW - 3_200, cancelFinal: true });
+  const i = input({ ...fold([old, neu, canceled]) });
+  const rn = wire(JSON.stringify(workAssignment(i, "ffffffff")), "work.assignment");
+  assert.equal(rn.history.some((h) => h.kind === "reassign" && h.replaces === "eeeeee05"), true);
+  const ro = wire(JSON.stringify(workAssignment(i, "eeeeee05")), "work.assignment");
+  assert.equal(ro.assignment.state, "cancelled");
+  assert.equal(ro.history.some((h) => h.kind === "drop" && h.ts === neu.ts), true, "the replacement's timestamp is when the old one was reassigned");
+  const rc = wire(JSON.stringify(workAssignment(i, "11111111")), "work.assignment");
+  assert.equal(rc.assignment.state, "cancelled");
+  assert.equal(rc.history.some((h) => h.kind === "cancel" && h.final === true), true);
+
+  const badBrief = "x\u0000y";
+  const rbad = wire(JSON.stringify(workAssignment(i, "ffffffff", { brief: badBrief })), "work.assignment");
+  assert.equal(rbad.brief, undefined, "a brief the wire cannot carry is omitted, never fails the answer");
+
+  let called = 0;
+  const hi = input({ ...fold([old, neu, canceled]), hash: (s) => { called++; return hash(s); } });
+  const hr = wire(JSON.stringify(workAssignment(hi, "ffffffff")), "work.assignment");
+  assert.ok(called > 0);
+  assert.equal(hr.revisions[0]!.digest, hash(revisionDigestInput(revisionsOf([neu])[0]!)));
+});
+
+test("[lc98-x6 r10-4/U3] a page cut near the answer limit leaves room for file classification", () => {
+  const files = Array.from({ length: 100 }, (_, i) => ({ name: `report-${String(i).padStart(3, "0")}.md`, sha: sha("a"), size: i + 1 }));
+  const list: Assign[] = [];
+  let prev: string | undefined;
+  for (let n = 0; n < 35; n++) {
+    const id = (0x10000000 + n).toString(16).padStart(8, "0");
+    list.push(assign({
+      id, task: `t0${n}`, title: `Task ${n}`, ...(prev !== undefined ? { revises: prev } : {}),
+      ts: NOW - 10_000 + n * 10, entryId: id, sentAt: NOW - 10_000 + n * 10 + 1,
+      doneAt: NOW - 10_000 + n * 10 + 5, doneSummary: `Done ${n}`,
+      deliveries: [{ ts: NOW - 10_000 + n * 10 + 4, by: "worker", files }],
+    }));
+    prev = id;
+  }
+  const lastId = list.at(-1)!.id;
+  const meta = (f: { size: number }) => ({ type: "markdown" as const, available: f.size % 2 === 0 ? false : true });
+  const answer = workAssignment(input({ ...fold(list), fileMeta: meta }), lastId, { brief: "a" });
+  assert.ok(answer !== undefined);
+  const raw = JSON.stringify(answer);
+  assert.equal(answer.more, true, "the file overhead is reserved before fit stops");
+  assert.ok(Buffer.byteLength(raw) <= WORK_ANSWER_MAX_BYTES, "answer stays under 512 KiB after classification");
+  const parsed = wire(raw, "work.assignment");
+  assert.equal(parsed.more, true);
+  assert.ok(parsed.revisions.length > 0 && parsed.revisions.length < 35, "fit trimmed revisions to make room for the file fields");
+});
+
+test("[lc98-w4c] 3: 120 revisions are cut with more:true under 512 KiB", () => {
+  const list: Assign[] = [];
+  let prev = "";
+  for (let n = 0; n < 120; n++) {
+    const id = (0x10000000 + n).toString(16).padStart(8, "0");
+    const a = assign({
+      id, task: `t0${n === 0 ? "" : `-r${n}`}`, title: `Task ${n}`, revises: prev === "" ? undefined : prev,
+      ts: NOW - 10_000 + n * 10, entryId: id, sentAt: NOW - 10_000 + n * 10 + 1, doneAt: NOW - 10_000 + n * 10 + 5,
+      doneSummary: `Done ${n}`, deliveries: [{ ts: NOW - 10_000 + n * 10 + 4, by: "worker", files: [{ name: "report.md", sha: hash(`f${n}`), size: n + 1 }] }],
+    });
+    list.push(a);
+    prev = id;
+  }
+  const last = list.at(-1)!;
+  const d = workAssignment(input({ ...fold(list) }), last.id);
+  assert.ok(d !== undefined);
+  const p = wire(JSON.stringify(d), "work.assignment");
+  assert.equal(p.more, true);
+  assert.equal(p.revisions.length, 100);
+  assert.ok(p.chain.length <= 100);
+  assert.equal(p.revisions.at(-1)!.rev, 120);
+});
+
+const deliverablesFixture = () => {
+  const file = (name: string, tag: string, size = 10) => ({ name, sha: sha(tag), size });
+  const rootA = assign({
+    id: "aaaaaa01", task: "t1", title: "Payment API", mission: MID, ts: NOW - 9_000, entryId: "aaaaaa01", sentAt: NOW - 8_000,
+    doneAt: NOW - 5_000, doneSummary: "First pass", deliveries: [{ ts: NOW - 5_100, by: "worker", files: [file("report.md", "a")] }],
+  });
+  const reworkA = assign({
+    id: "bbbbbb02", task: "t1-r1", title: "Payment API", mission: MID, revises: "aaaaaa01", ts: NOW - 4_000, entryId: "bbbbbb02", sentAt: NOW - 3_900,
+    doneAt: NOW - 2_000, doneSummary: "Second pass",
+    deliveries: [{ ts: NOW - 2_100, by: "worker", files: [file("report.md", "b"), file("shot.png", "c", 20)] }],
+  });
+  const rootB = assign({
+    id: "cccccc03", task: "t2", title: "Frontend polish", worker: "frontend", mission: MID2, ts: NOW - 7_000, entryId: "cccccc03", sentAt: NOW - 6_900,
+    doneAt: NOW - 4_000, doneSummary: "Polish done", approval: true,
+    deliveries: [{ ts: NOW - 4_100, by: "worker", files: [file("index.html", "d")] }],
+  });
+  const rootC = assign({
+    id: "dddddd04", task: "t3", title: "Ready review", mission: MID, ts: NOW - 3_000, entryId: "dddddd04", sentAt: NOW - 2_900,
+    doneAt: NOW - 1_000, doneSummary: "Ready", approval: true,
+    deliveries: [{ ts: NOW - 1_100, by: "worker", files: [file("ready.md", "e")] }],
+  });
+  const rootD = assign({
+    id: "eeeeee05", task: "t4", title: "No files", mission: MID, ts: NOW - 2_500, entryId: "eeeeee05", sentAt: NOW - 2_400,
+    doneAt: NOW - 1_500, doneSummary: "Nothing attached",
+  });
+  const rr = revisionsOf([rootA, reworkA]);
+  const wl = workLog(
+    missionCreate(),
+    missionCreate(MID2, { ts: NOW - 8_000, op: op(4), title: "After launch", objective: "Later work." }),
+    { t: "review", ts: NOW - 3_900, op: op(3), a: "cccccc03", rev: 1, digest: hash(revisionDigestInput(revisionsOf([rootB])[0]!)), verdict: "changes", note: "Fix" },
+    { t: "review", ts: NOW - 1_900, op: op(2), a: "aaaaaa01", rev: 2, digest: hash(revisionDigestInput(rr[1]!)), verdict: "approved", note: "Good" },
+  );
+  return { i: input({ ...fold([rootA, reworkA, rootB, rootC, rootD], [], wl) }), rr };
+};
+
+test("[lc98-w4c] 4: work.deliverables filters, search, before paging and only revisions with files", () => {
+  const { i } = deliverablesFixture();
+  const ids = (q: Parameters<typeof workDeliverables>[1] = {}) => {
+    const a = wire(JSON.stringify(workDeliverables(i, q)), "work.deliverables");
+    return a.items.map((x) => `${x.id}:${x.rev}`).sort();
+  };
+  const all = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  assert.deepEqual(all.items.map((x) => `${x.id}:${x.rev}`), ["dddddd04:1", "aaaaaa01:2", "cccccc03:1", "aaaaaa01:1"], "newest first");
+  assert.equal(all.items.some((x) => x.id === "eeeeee05"), false, "a revision without files is not a deliverable");
+  assert.equal(all.items.length, 4);
+  const approved = all.items.find((x) => x.id === "aaaaaa01" && x.rev === 2)!;
+  assert.equal(approved.worker, "backend");
+  assert.equal(approved.workerName, "Kit");
+  assert.equal(approved.workerRole, "Backend developer");
+  assert.equal(approved.mission, MID);
+  assert.equal(approved.newest, 2);
+  assert.equal(approved.fileCount, 2);
+  assert.deepEqual(approved.files.map((f) => f.name), ["report.md", "shot.png"]);
+  assert.equal(approved.history.some((h) => h.verdict === "approved" && h.rev === 2), true);
+
+  assert.deepEqual(ids({ mission: MID }), ["aaaaaa01:1", "aaaaaa01:2", "dddddd04:1"]);
+  // [lc98-t8] the mission card counts what the library lists: one per assignment, not per version
+  assert.equal(workMissions(i).missions.find((m) => m.id === MID)!.deliverables, 2);
+  assert.deepEqual(ids({ assignment: "aaaaaa01" }), ["aaaaaa01:1", "aaaaaa01:2"]);
+  assert.deepEqual(ids({ assignment: "bbbbbb02" }), ["aaaaaa01:1", "aaaaaa01:2"]);
+  assert.deepEqual(ids({ member: "backend" }), ["aaaaaa01:1", "aaaaaa01:2", "dddddd04:1"]);
+  assert.deepEqual(ids({ member: "frontend" }), ["cccccc03:1"]);
+  assert.deepEqual(ids({ state: "all" }), ["aaaaaa01:1", "aaaaaa01:2", "cccccc03:1", "dddddd04:1"]);
+  assert.deepEqual(ids({ state: "approved" }), ["aaaaaa01:2"]);
+  assert.deepEqual(ids({ state: "changes" }), ["cccccc03:1"]);
+  assert.deepEqual(ids({ state: "ready" }), ["dddddd04:1"]);
+  assert.deepEqual(ids({ state: "none" }), ["aaaaaa01:1"]);
+  assert.deepEqual(ids({ state: "working" }), []);
+  assert.deepEqual(ids({ q: "payment" }), ["aaaaaa01:1", "aaaaaa01:2"]);
+  assert.deepEqual(ids({ q: "shot.png" }), ["aaaaaa01:2"]);
+  assert.deepEqual(ids({ q: "frontend polish" }), ["cccccc03:1"]);
+  assert.deepEqual(ids({ q: "frontend developer" }), ["cccccc03:1"]);
+  assert.deepEqual(ids({ q: "ship checkout" }), ["aaaaaa01:1", "aaaaaa01:2", "dddddd04:1"]);
+  assert.deepEqual(ids({ q: "second pass" }), ["aaaaaa01:2"]);
+  assert.deepEqual(ids({ q: "zzz" }), []);
+  assert.deepEqual(ids({ mission: MID, member: "backend", state: "approved", q: "report" }), ["aaaaaa01:2"]);
+  assert.deepEqual(ids({ before: NOW - 2_000 }), ["aaaaaa01:1", "cccccc03:1"], "before is exclusive");
+  assert.deepEqual(ids({ mission: MID, before: NOW - 2_000 }), ["aaaaaa01:1"]);
+  const partial = wire(JSON.stringify(workDeliverables(input({ ...fold([], []), incomplete: true }))), "work.deliverables");
+  assert.ok(partial.notice !== undefined);
+
+  const many: Assign[] = [];
+  for (let n = 0; n < 205; n++) {
+    const id = (0x20000000 + n).toString(16).padStart(8, "0");
+    many.push(assign({
+      id, task: `d${n}`, title: `Delivery ${n}`, ts: NOW - 30_000 - n * 10, entryId: id, sentAt: NOW - 30_000 - n * 10 + 1,
+      doneAt: NOW - n * 10, doneSummary: `Done ${n}`,
+      deliveries: [{ ts: NOW - n * 10 - 1, by: "worker", files: [{ name: "out.txt", sha: hash(`m${n}`), size: 1 }] }],
+    }));
+  }
+  const bigI = input({ ...fold(many) });
+  const page1 = wire(JSON.stringify(workDeliverables(bigI)), "work.deliverables");
+  assert.equal(page1.items.length, 200);
+  assert.equal(page1.more, true);
+  const cursor = page1.items.at(-1)!.ts;
+  assert.equal(cursor, NOW - 1990);
+  const page2 = wire(JSON.stringify(workDeliverables(bigI, { before: cursor })), "work.deliverables");
+  assert.equal(page2.items.length, 5);
+  assert.equal(page2.more, undefined);
+  assert.ok(page2.items.every((x) => x.ts < cursor));
+  const combined = [...page1.items, ...page2.items];
+  assert.equal(new Set(combined.map((x) => `${x.id}:${x.rev}`)).size, 205);
+});
+
+test("[lc98-w4c] 5: work.members says who can be assigned, busy/offline as text, read-only note and disabled reasons", () => {
+  const t = team({ members: [
+    { key: "backend", name: "Kit", role: "Backend developer", avatar: "kit", access: "write", state: "active", availability: "free" },
+    { key: "frontend", name: "Ada", role: "Frontend developer", avatar: "ada", access: "write", state: "active", busy: true },
+    { key: "reviewer", name: "Remy", role: "Reviewer", avatar: "sky", access: "read", state: "active", offline: true },
+    { key: "tests", name: "Pip", role: "Tester", avatar: "pip", access: "write", state: "joining" },
+    { key: "leaving", name: "Lou", role: "Writer", avatar: "pearl", access: "write", state: "leaving" },
+    { key: "gate", name: "Vera", role: "Gate", avatar: "sky", access: "write", state: "active", foreign: true },
+  ] });
+  const m = wire(JSON.stringify(workMembers(input({ team: t }))), "work.members");
+  const by = Object.fromEntries(m.members.map((x) => [x.key, x]));
+  assert.equal(m.lead?.name, "Milo");
+  assert.equal(m.lead?.avatar, "milo");
+  assert.equal(m.lead?.working, false);
+  assert.deepEqual(by.backend, { key: "backend", name: "Kit", role: "Backend developer", avatar: "kit", availability: "Free" });
+  assert.equal(by.frontend!.availability, "Busy: starts when Ada is free");
+  assert.equal(by.frontend!.disabled, undefined, "busy is never disabled");
+  assert.equal(by.reviewer!.availability, "Offline: waits until Remy is back");
+  assert.equal(by.reviewer!.disabled, undefined, "offline is never disabled");
+  assert.equal(by.reviewer!.note, "Milo records the result", "read-only members can be assigned; the lead records the result");
+  assert.equal(by.tests!.disabled, "That teammate is still joining. Try again in a moment.");
+  assert.equal(by.leaving!.disabled, "That teammate is leaving the team.");
+  assert.equal(by.gate!.disabled, "That agent is not managed by the team script.");
+  assert.equal(by.tests!.note, undefined);
+  assert.equal(m.why, undefined);
+
+  const leadWorking = wire(JSON.stringify(workMembers(input({ team: team({ lead: { name: "Nova", avatar: "rose", working: true }, members: [team().members![2]!] }) }))), "work.members");
+  assert.equal(leadWorking.lead?.working, true);
+  assert.equal(leadWorking.members[0]!.note, "Nova records the result");
+
+  const noTeam = wire(JSON.stringify(workMembers(input({ team: undefined }))), "work.members");
+  assert.deepEqual(noTeam.members, []);
+  assert.equal(noTeam.lead, undefined);
+  assert.equal(noTeam.why, "This session has no team folder, so nothing can be assigned.");
+  const noTeamNull = wire(JSON.stringify(workMembers(input({ team: null }))), "work.members");
+  assert.equal(noTeamNull.why, noTeam.why);
+
+  const container = wire(JSON.stringify(workMembers(input({ team: team({ container: true }) }))), "work.members");
+  assert.deepEqual(container.members, []);
+  assert.equal(container.why, "Assignments are not available in a container session.");
+  assert.equal(container.lead?.name, "Milo");
+
+  const avail = (extra: Partial<NonNullable<WorkTeamInput["members"]>[number]>) => {
+    const a = wire(JSON.stringify(workMembers(input({ team: team({ members: [{ ...team().members![0]!, ...extra }] }) }))), "work.members");
+    return a.members[0]!;
+  };
+  assert.equal(avail({ availability: "busy" }).availability, "Busy: starts when Kit is free");
+  assert.equal(avail({ offline: true }).availability, "Offline: waits until Kit is back");
+  assert.equal(avail({ availability: "free" }).disabled, undefined);
+  assert.equal(avail({ availability: "unknown" }).disabled, undefined);
+  assert.ok(avail({ availability: "unknown" }).availability.length > 0);
+
+  const messy = team({
+    lead: { name: "  Milo  ", avatar: "milo", working: false },
+    members: [
+      team().members![0]!,
+      team().members![0]!,
+      { key: "bad key", name: "Bad", role: "Bad", avatar: "kit", access: "write", state: "active" },
+      { key: "badname", name: "<script>", role: "Bad", avatar: "kit", access: "write", state: "active" },
+      ...Array.from({ length: 30 }, (_, n): NonNullable<WorkTeamInput["members"]>[number] => ({
+        key: `m${n}`, name: `Member ${n}`, role: "Tester", avatar: "pip", access: "write", state: "active",
+      })),
+    ],
+  });
+  const mm = wire(JSON.stringify(workMembers(input({ team: messy }))), "work.members");
+  assert.ok(mm.members.length <= 24);
+  assert.equal(new Set(mm.members.map((x) => x.key)).size, mm.members.length);
+  assert.equal(mm.members.some((x) => x.key === "bad key" || x.name === "<script>"), false);
+  assert.equal(mm.lead?.name, "Milo");
+});
+
+test("[lc98-w4e] fileMeta sets the server content type/availability and workDeliverables filters by type", () => {
+  const root = assign({ id: "aaaaaa01", task: "t1", worker: "backend", files: [
+    { name: "report.md", sha: sha("a"), size: 10 },
+    { name: "shot.bin", sha: sha("b"), size: 20 },
+  ], doneAt: NOW - 1_000 });
+  const i = input({ ...fold([root], [], workLog()), fileMeta: (f) => f.name === "report.md" ? { type: "markdown" } : { type: "image", available: false } });
+  const all = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  assert.deepEqual(all.items[0]!.files, [
+    { name: "report.md", sha: sha("a"), size: 10, type: "markdown" },
+    { name: "shot.bin", sha: sha("b"), size: 20, type: "image", available: false },
+  ]);
+  const md = wire(JSON.stringify(workDeliverables(i, { type: "markdown" })), "work.deliverables");
+  assert.equal(md.items.length, 1);
+  const img = wire(JSON.stringify(workDeliverables(i, { type: "image" })), "work.deliverables");
+  assert.equal(img.items.length, 1);
+  const code = wire(JSON.stringify(workDeliverables(i, { type: "code" })), "work.deliverables");
+  assert.equal(code.items.length, 0);
+  // no injected meta: the name decides the filter fallback
+  const plain = input({ ...fold([root], [], workLog()) });
+  const d = wire(JSON.stringify(workDeliverables(plain, { type: "markdown" })), "work.deliverables");
+  assert.equal(d.items.length, 1);
+});
+
+// ---------------------------------------------------------------- lc98-x4: r7-3, r8 server fields
+
+test("[lc98-x4 r8] buildsOnIds carries the dependency chain root ids beside the titles", () => {
+  const dep = assign({ id: "bbbb0001", task: "t1", worker: "backend", title: "Base work", doneAt: NOW - 1000, doneSummary: "ok" });
+  const child = assign({ id: "cccc0001", task: "t2", worker: "frontend", title: "Next work", dependsOn: ["t1"] });
+  const m = wire(JSON.stringify(workMissions(input({ ...fold([dep, child]) }))), "work.missions");
+  const row = m.assignments.find((a) => a.id === "cccc0001")!;
+  assert.deepEqual(row.buildsOn, ["Base work"]);
+  assert.deepEqual(row.buildsOnIds, ["bbbb0001"]);
+});
+
+test("[lc98-x4 r7-3] a late copy file is dated by the assignment doneAt and carries the copy ts in late", () => {
+  const f = { name: "report.md", sha: sha("a"), size: 10 };
+  const a = assign({
+    id: "aaaa0001", task: "t1", doneAt: NOW - 2000, doneSummary: "done",
+    deliveries: [{ ts: NOW - 1000, by: "worker", late: true, files: [f] }],
+  });
+  const i = input({ ...fold([a]) });
+  const d = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  const item = d.items.find((x) => x.files.some((y) => y.name === "report.md"))!;
+  assert.equal(item.ts, NOW - 2000, "library date is the assignment's doneAt");
+  const file = item.files.find((y) => y.name === "report.md")!;
+  assert.equal(file.late, NOW - 1000, "file view carries the copy ts");
+  const det = wire(JSON.stringify(workAssignment(i, "aaaa0001")), "work.assignment");
+  const rev = det.revisions.find((r) => r.files.some((y) => y.name === "report.md"))!;
+  assert.equal(rev.at, NOW - 2000, "late revision is dated by doneAt");
+  assert.equal(rev.files.find((y) => y.name === "report.md")!.late, NOW - 1000);
+  const lateHist = det.history.find((h) => h.kind === "deliver" && h.late === true)!;
+  assert.equal(lateHist.ts, NOW - 2000);
+  assert.equal(lateHist.files!.find((y) => y.name === "report.md")!.late, NOW - 1000);
+});
+
+
+// ---------------------------------------------------------------- lc98-x7: audit gaps
+
+test("[lc98-x7] R103/R140/R108/R229: a revision awaiting approval is listed and linked with 0 files", () => {
+  const a = assign({
+    id: "aaaa0001", task: "t1", title: "No attachments", approval: true, ts: NOW - 5_000,
+    sentAt: NOW - 4_000, doneAt: NOW - 1_000, doneSummary: "Finished without files",
+  });
+  const i = input({ ...fold([a]) });
+  const d = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  const item = d.items.find((x) => x.id === "aaaa0001")!;
+  assert.ok(item !== undefined);
+  assert.equal(item.state, "ready_for_review");
+  assert.deepEqual(item.files, []);
+  assert.equal(item.fileCount, 0);
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  const row = m.assignments.find((x) => x.id === "aaaa0001")!;
+  assert.ok(row.deliverables.some((x) => x.href === "#/s/shop/deliverables/aaaa0001"), "row links to the deliverable viewer");
+  const det = wire(JSON.stringify(workAssignment(i, "aaaa0001")), "work.assignment");
+  assert.ok(det.assignment.deliverables.some((x) => x.href === "#/s/shop/deliverables/aaaa0001"));
+  assert.equal(det.revisions[0]!.files.length, 0);
+
+  // still not listed when a finished revision has neither files nor an awaiting approval
+  const plain = assign({ id: "bbbb0002", task: "t2", title: "Plain", ts: NOW - 3_000, sentAt: NOW - 2_500, doneAt: NOW - 1_500 });
+  const pd = wire(JSON.stringify(workDeliverables(input({ ...fold([plain]) }))), "work.deliverables");
+  assert.equal(pd.items.some((x) => x.id === "bbbb0002"), false);
+});
+
+test("[lc98-x7] R37/N3: a later revision without a review is marked notReviewed until a review is requested", () => {
+  const f = { name: "report.md", sha: sha("a"), size: 10 };
+  const root = assign({
+    id: "aaaa0001", task: "shop-backend", title: "Build it", worker: "backend", review: "frontend",
+    ts: NOW - 6_000, sentAt: NOW - 5_500, doneAt: NOW - 1_000, doneSummary: "Done",
+    deliveries: [{ ts: NOW - 1_500, by: "worker", files: [f] }],
+  });
+  const i = input({ ...fold([root]) });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  const row = m.assignments[0]!;
+  assert.equal(row.notReviewed, true);
+  assert.equal(row.parts[0]!.notReviewed, true);
+  const d = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  assert.equal(d.items[0]!.notReviewed, true);
+  const det = wire(JSON.stringify(workAssignment(i, "aaaa0001")), "work.assignment");
+  assert.equal(det.assignment.notReviewed, true);
+
+  const rev = assign({
+    id: "bbbb0002", kind: "review", task: "shop-backend-rev1", worker: "frontend", from: "lead",
+    parent: "shop-backend", title: "Review Build it", ts: NOW - 900, entryId: "bbbb0002", sentAt: NOW - 800,
+  });
+  const j = input({ ...fold([root, rev]) });
+  const jm = wire(JSON.stringify(workMissions(j)), "work.missions");
+  assert.equal(jm.assignments[0]!.notReviewed, undefined);
+  assert.equal(jm.assignments[0]!.parts[0]!.notReviewed, undefined);
+  const jd = wire(JSON.stringify(workDeliverables(j)), "work.deliverables");
+  assert.equal(jd.items[0]!.notReviewed, undefined);
+});
+
+test("[lc98-x7] R54/R58/R92/R93: row and assignment carry brief text, expected outcome, extra instructions, responsibility and versions", () => {
+  const a = assign({ id: "aaaa0001", task: "shop-backend", worker: "backend", title: "Build it", entryId: "aaaa0001" });
+  const brief = "# Build it\n\n## Objective\n\n> Build the API\n> with tests\n\n## Expected outcome\n\n> All tests pass\n\n## Additional instructions\n\n> Keep it small\n\n## Your responsibility\n\n> The API layer\n";
+  const old = brief.replace("Build the API", "Old API");
+  const bi = input({ ...fold([a]), briefOf: (id) => id === "aaaa0001" ? brief : undefined });
+  const m = wire(JSON.stringify(workMissions(bi)), "work.missions");
+  const row = m.assignments[0]!;
+  assert.equal(row.text, undefined, "list answers carry no brief texts");
+  assert.equal(row.expect, undefined);
+  assert.equal(row.extra, undefined);
+  assert.equal(row.parts[0]!.responsibility, "The API layer");
+  const det = wire(JSON.stringify(workAssignment(bi, "aaaa0001", {
+    brief, briefs: [{ sha: sha("b"), ts: NOW - 100, text: old }, { sha: sha("c"), ts: NOW - 50, text: brief }],
+  })), "work.assignment");
+  assert.equal(det.assignment.text, "Build the API\nwith tests");
+  assert.equal(det.assignment.expect, "All tests pass");
+  assert.equal(det.assignment.extra, "Keep it small");
+  assert.equal(det.assignment.parts[0]!.responsibility, "The API layer");
+  assert.equal(det.briefs!.length, 2);
+  assert.match(det.briefs![0]!.text, /Old API/);
+  assert.match(det.briefs![1]!.text, /Build the API/);
+});
+
+test("[lc98-x7] R190: progress events become history rows with label, stages and next", () => {
+  const a = assign({ id: "aaaa0001", task: "t1", worker: "backend", ts: NOW - 10_000, sentAt: NOW - 9_000, doneAt: NOW - 1_000, doneSummary: "Done" });
+  const queueTexts = [
+    encodeQueueEvent({ t: "progress", task: "t1", worker: "backend", ts: NOW - 4_000, label: "Build", done: 1, total: 3, next: "Tests" }),
+    encodeQueueEvent({ t: "progress", task: "t1", worker: "backend", ts: NOW - 3_000, label: "Tests", stages: [{ name: "Build", state: "ok" }, { name: "Tests", state: "now" }] }),
+  ];
+  const det = wire(JSON.stringify(workAssignment(input({ ...fold([a]), queueTexts }), "aaaa0001")), "work.assignment");
+  const rows = det.history.filter((h) => h.kind === "progress");
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => [r.ts, r.worker, r.progress!.label]), [[NOW - 4_000, "backend", "Build"], [NOW - 3_000, "backend", "Tests"]]);
+  assert.equal(rows[0]!.progress!.done, 1);
+  assert.equal(rows[0]!.progress!.next, "Tests");
+  assert.deepEqual(rows[1]!.progress!.stages, [{ name: "Build", state: "ok" }, { name: "Tests", state: "now" }]);
+});
+
+test("[lc98-x7/x8] R97/R65: messages only in work.assignment; list has none; old work links conversations", () => {
+  const open = assign({ id: "aaaa0001", task: "t1", worker: "backend", ts: NOW - 3_700_000, sentAt: NOW - 3_600_000, doneSummary: undefined });
+  const feed = [
+    { id: "m1", at: NOW - 1_000, from: "shop.backend", to: "shop.lead", text: "API is ready", state: "confirmed" as const },
+    { id: "m2", at: NOW - 900, from: "Kit", to: "Milo", fromPane: "w1:p5", toPane: "w1:p1", text: "Testing now", state: "confirmed" as const },
+    { id: "m3", at: NOW - 800, from: "shop.frontend", to: "shop.lead", text: "Other work", state: "confirmed" as const },
+    { id: "m4", at: NOW - 25 * 3600_000, from: "shop.backend", to: "shop.lead", text: "Too old", state: "confirmed" as const },
+  ];
+  const paneKey = (p: string) => p === "w1:p5" ? "backend" : p === "w1:p1" ? "lead" : undefined;
+  const i = input({
+    ...fold([open]), feed, paneKey,
+    conversationHref: (k) => `#/s/shop/t/t/p/${k}`,
+  });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  const row = m.assignments[0]!;
+  assert.deepEqual(row.messages, [], "list answers carry no messages");
+  const d = wire(JSON.stringify(workAssignment(i, "aaaa0001")), "work.assignment");
+  assert.deepEqual(d.assignment.messages.map((x) => [x.from, x.to, x.text]), [
+    ["Kit", "Milo", "API is ready"],
+    ["Kit", "Milo", "Testing now"],
+  ]);
+  assert.deepEqual(d.assignment.conversations, []);
+
+  // an old finished assignment ignores the feed and links to the workers' conversations instead
+  const file = { name: "report.md", sha: sha("a"), size: 10 };
+  const old = assign({
+    id: "bbbb0002", task: "t2", worker: "backend", ts: NOW - 48 * 3600_000, sentAt: NOW - 47 * 3600_000,
+    doneAt: NOW - 46 * 3600_000, doneSummary: "Done",
+    deliveries: [{ ts: NOW - 46 * 3600_000 - 10, by: "worker", files: [file] }],
+  });
+  const oi = input({
+    ...fold([old]),
+    feed: [{ id: "m5", at: NOW - 1_000, from: "shop.backend", to: "shop.lead", text: "Recent chatter", state: "confirmed" }],
+    conversationHref: (k) => k === "backend" ? "#/s/shop/t/t/p/w1%3Ap5" : undefined,
+  });
+  const od = wire(JSON.stringify(workAssignment(oi, "bbbb0002")), "work.assignment");
+  assert.deepEqual(od.assignment.messages, []);
+  assert.deepEqual(od.assignment.conversations, [{ name: "Kit", href: "#/s/shop/t/t/p/w1%3Ap5" }]);
+});
+
+test("[lc98-x8 V1] only own-session names or validated panes prove a participant; unconfirmed entries are dropped", () => {
+  const open = assign({ id: "aaaa0001", task: "t1", worker: "backend", ts: NOW - 3_700_000, sentAt: NOW - 3_600_000 });
+  const feed = [
+    { id: "a", at: NOW - 2_000, from: "shop.backend", to: "shop.lead", text: "own", state: "confirmed" as const },
+    { id: "b", at: NOW - 1_900, from: "other-team.backend", to: "other-team.lead", text: "foreign", state: "confirmed" as const },
+    { id: "c", at: NOW - 1_800, from: "other-team.lead", to: "shop.backend", text: "foreign two", state: "confirmed" as const },
+    { id: "d", at: NOW - 1_700, from: "backend", to: "lead", text: "bare key", state: "confirmed" as const },
+    { id: "e", at: NOW - 1_600, from: "Kit", to: "Milo", text: "display name", state: "confirmed" as const },
+    { id: "f", at: NOW - 1_500, from: "shop.backend", to: "shop.lead", text: "claimed", state: "unconfirmed" as const },
+  ];
+  const paneKey = (p: string) => p === "w1:p5" ? "backend" : p === "w1:p1" ? "lead" : undefined;
+  const i = input({ ...fold([open]), feed, paneKey, conversationHref: (k) => `#/s/shop/t/t/p/${k}` });
+  const d = wire(JSON.stringify(workAssignment(i, "aaaa0001")), "work.assignment");
+  assert.deepEqual(d.assignment.messages.map((m) => m.text), ["own"]);
+});
+
+test("[lc98-x8 r12-3] a zero-file revision with changes requested is listed and linked", () => {
+  const rev = revisionsOf([assign({ id: "aaaa0001", task: "t1", doneAt: NOW - 1000, approval: true, deliveries: [] })])[0]!;
+  const wl = workLog({ t: "review", ts: NOW - 500, op: op(2), a: "aaaa0001", rev: 1, digest: hash(revisionDigestInput(rev)), verdict: "changes", note: "Fix" });
+  const i = input({ ...fold([assign({ id: "aaaa0001", task: "t1", doneAt: NOW - 1000, approval: true })], [], wl) });
+  const dl = wire(JSON.stringify(workDeliverables(i)), "work.deliverables");
+  assert.equal(dl.items.length, 1);
+  assert.deepEqual(dl.items[0]!.files, []);
+  assert.equal(dl.items[0]!.state, "changes_requested");
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.ok(m.assignments[0]!.deliverables.some((x) => x.href.includes("/deliverables/aaaa0001")));
+});
+
+test("[lc98-x8 r12-9] old brief versions and messages are cut before the handed-in result", () => {
+  const file = { name: "report.md", sha: sha("a"), size: 10 };
+  const done = assign({
+    id: "aaaa0001", task: "t1", ts: NOW - 10_000, sentAt: NOW - 9_000, doneAt: NOW - 8_000, doneSummary: "Done",
+    deliveries: [{ ts: NOW - 8_100, by: "worker", files: [file] }],
+  });
+  const briefs = Array.from({ length: 50 }, (_, i) => ({ sha: sha("a"), ts: NOW - 100 + i, text: "x".repeat(20_000) }));
+  const feed = [{ id: "m", at: NOW - 1000, from: "shop.backend", to: "shop.lead", text: "m".repeat(4000), state: "confirmed" as const }];
+  const i = input({ ...fold([done]), feed, briefOf: () => "## Objective\n\nDo it", conversationHref: (k) => `#/s/shop/t/t/p/${k}` });
+  const a = workAssignment(i, "aaaa0001", { brief: "y".repeat(30_000), briefs });
+  assert.ok(a !== undefined);
+  const raw = JSON.stringify(a);
+  assert.ok(Buffer.byteLength(raw) <= WORK_ANSWER_MAX_BYTES);
+  const p = wire(raw, "work.assignment");
+  assert.equal(p.more, true);
+  assert.ok(p.revisions.length > 0, "the handed-in revision survives");
+  assert.ok(p.history.some((h) => h.kind === "deliver"), "the delivery row survives");
+  assert.ok(p.briefs === undefined || p.briefs.length < 50, "old brief versions are cut first");
+  assert.ok(p.assignment.messages.length <= 1, "messages are cut before the result");
+  assert.ok(p.chain.length > 0 && p.reviews.length >= 0);
+});
+
+test("[lc98-x8 r12-10] progress history keeps the newest 500 lines, not the oldest", () => {
+  const done = assign({ id: "aaaa0001", task: "t1", ts: NOW - 10_000, sentAt: NOW - 9_000, doneAt: NOW - 8_000, doneSummary: "Done" });
+  const lines = Array.from({ length: 510 }, (_, i) => JSON.stringify({
+    t: "progress", task: "t1", worker: "backend", ts: NOW - 9_000 + i, label: `p${i}`, done: 1, total: 2,
+  })).join("\n") + "\n";
+  const i = input({ ...fold([done]), queueTexts: [lines] });
+  const a = workAssignment(i, "aaaa0001");
+  assert.ok(a !== undefined);
+  const p = wire(JSON.stringify(a), "work.assignment");
+  const labels = p.history.filter((h) => h.kind === "progress").map((h) => h.progress!.label);
+  assert.equal(labels.at(-1), "p509", "the newest progress line survives");
+  assert.ok(labels.length >= 399 && labels.length <= 400, "history page cap 400, all newest");
+  assert.notEqual(labels[0], "p10", "the oldest 10 of 510 were dropped from the map");
+});
+
+test("[lc98-x8/f10] work.assignment on one part of a split assignment carries the group's messages", () => {
+  const backend = assign({ id: "a1000001", task: "w1a2b3c4d-backend", worker: "backend", ts: NOW - 10_000, sentAt: NOW - 9_000 });
+  const tests = assign({ id: "a1000002", task: "w1a2b3c4d-tests", worker: "tests", ts: NOW - 10_000, sentAt: NOW - 9_000 });
+  const feed = [
+    { id: "m1", at: NOW - 1_000, from: "shop.backend", to: "shop.tests", text: "API is ready for tests", state: "confirmed" as const },
+    { id: "m2", at: NOW - 900, from: "shop.tests", to: "shop.lead", text: "Tests are running", state: "confirmed" as const },
+  ];
+  const i = input({
+    ...fold([backend, tests]), feed,
+    team: team({
+      members: [
+        ...team().members!,
+        { key: "tests", name: "Pip", role: "Tester", avatar: "kit", access: "write", state: "active", availability: "free" },
+      ],
+    }),
+  });
+  const b = wire(JSON.stringify(workAssignment(i, "a1000001")), "work.assignment");
+  assert.deepEqual(b.assignment.messages.map((m) => m.text), ["API is ready for tests", "Tests are running"]);
+  const t = wire(JSON.stringify(workAssignment(i, "a1000002")), "work.assignment");
+  assert.deepEqual(t.assignment.messages.map((m) => m.text), ["API is ready for tests", "Tests are running"]);
+});
+
+
+test("[lc98-x10 8] group rows get meta when all parts agree; handed-in work drops the start text", () => {
+  const split = [
+    assign({ id: "a1000001", task: "w1a2b3c4d-backend", worker: "backend", title: "Checkout", ts: NOW - 8_000, entryId: "a1000001", now: true, approval: true }),
+    assign({ id: "a1000002", task: "w1a2b3c4d-frontend", worker: "frontend", title: "Checkout", ts: NOW - 7_500, entryId: "a1000002", now: true, approval: true }),
+  ];
+  const live = wire(JSON.stringify(workMissions(input(fold(split)))), "work.missions");
+  assert.equal(live.assignments[0]!.meta, "Normal priority · Immediately · Approval required");
+
+  const disagree = [ { ...split[0]!, pri: "high" as const }, split[1]! ];
+  assert.equal(workMissions(input(fold(disagree))).assignments[0]!.meta, undefined, "parts that disagree have no shared meta");
+
+  const handed = [assign({ id: "c1000003", task: "w9z8y7x6", title: "Done task", ts: NOW - 5_000, entryId: "c1000003", doneAt: NOW - 1_000, now: true, approval: true })];
+  const doneRow = workMissions(input(fold(handed))).assignments[0]!;
+  assert.equal(doneRow.state, "ready_for_review");
+  assert.equal(doneRow.meta, "Normal priority · Approval required", "handed in: no Immediately and no start text");
+});
+
+test("[lc98-x10 1] mission counts: queued and open are not running; queued counts queued only", () => {
+  const i = input(fold([
+    assign({ id: "a1000001", task: "w1a2b3c4d-backend", mission: MID, ts: NOW - 5_000, entryId: "a1000001" }),
+    assign({ id: "b1000002", task: "t2", worker: "frontend", mission: MID, ts: NOW - 4_000, entryId: "b1000002", sentAt: NOW - 3_000 }),
+    assign({ id: "c1000003", task: "t3", worker: "backend", mission: MID, ts: NOW - 2_000 }),
+  ], [], workLog(missionCreate())));
+  const counts = workMissionCounts({ ...i, observed: { b1000002: { sent: true, status: "working" } } }, MID);
+  assert.deepEqual(counts, { ready: 0, questions: 0, blockers: 0, running: 1, queued: 1, open: 1 });
+});
+
+test("[lc98-x11 6] deliverable filter in_review is separate from ready", () => {
+  const wl = workLog(missionCreate());
+  const ready = assign({
+    id: "a1000001", task: "w1a2b3c4d", title: "Ready", mission: MID, ts: NOW - 5_000, entryId: "a1000001", sentAt: NOW - 4_900,
+    doneAt: NOW - 1_000, doneSummary: "Ready", approval: true,
+    deliveries: [{ ts: NOW - 1_100, by: "worker", files: [{ name: "ready.md", sha: sha("r"), size: 9 }] }],
+  });
+  const inRev = assign({
+    id: "b1000002", task: "w1a2b3c4d-frontend", worker: "frontend", title: "In review", mission: MID, ts: NOW - 4_000, entryId: "b1000002", sentAt: NOW - 3_900,
+    doneAt: NOW - 800, doneSummary: "For review", review: "reviewer",
+    deliveries: [{ ts: NOW - 900, by: "worker", files: [{ name: "review.md", sha: sha("v"), size: 9 }] }],
+  });
+  const i = input(fold([ready, inRev], [], wl));
+  const ids = (q: Parameters<typeof workDeliverables>[1] = {}) => {
+    const a = wire(JSON.stringify(workDeliverables(i, q)), "work.deliverables");
+    return a.items.map((x) => `${x.id}:${x.rev}`).sort();
+  };
+  assert.deepEqual(ids({ state: "ready" }), ["a1000001:1"]);
+  assert.deepEqual(ids({ state: "in_review" }), ["b1000002:1"]);
+  const msg = parseWorkClientMsg(JSON.stringify({ t: "work.deliverables", session: S, state: "in_review" }));
+  assert.ok(msg !== undefined && msg.t === "work.deliverables" && msg.state === "in_review", "the wire accepts the new filter value");
+  assert.equal(workMissionCounts(i, MID)?.ready, 1, "ready count does not include in_review");
+});
+
+test("[lc98-x13 1/3] a lead objective with an open part stays Working, reports openParts, and goes no_result once closed", () => {
+  const wl = workLog(missionCreate());
+  const lead = assign({ id: "aaaa0011", task: "w1a2b3c4d", worker: "lead", title: "Ship checkout", mission: MID, ts: NOW - 900_000, entryId: "aaaa0011", sentAt: NOW - 800_000 });
+  const part = assign({ id: "bbbb0022", task: "w1a2b3c4d-backend", worker: "backend", title: "Payment API", mission: MID, parent: "w1a2b3c4d", ts: NOW - 790_000, entryId: "bbbb0022", sentAt: NOW - 780_000 });
+  const idle = { sent: true, status: "idle", idleSince: NOW - 700_000 };
+  const open = input({ ...fold([lead, part], [], wl), observed: { aaaa0011: idle, bbbb0022: { sent: true, progress: { label: "Coding", at: NOW - 1_000 } } } });
+  const m = wire(JSON.stringify(workMissions(open)), "work.missions");
+  assert.equal(m.missions[0]!.status, "active");
+  assert.deepEqual(m.missions[0]!.blockers, []);
+  const row = m.assignments[0]!;
+  assert.equal(row.state, "working");
+  assert.equal(row.parts.find((p) => p.id === "aaaa0011")!.state, "working");
+  assert.equal(row.openParts, 1, "open parts of the lead task reach the row");
+  const closed = input({ ...fold([lead, { ...part, doneAt: NOW - 500_000, doneSummary: "Done" }], [], wl), observed: { aaaa0011: idle } });
+  const cm = wire(JSON.stringify(workMissions(closed)), "work.missions");
+  assert.equal(cm.missions[0]!.status, "needs_attention");
+  assert.equal(cm.assignments[0]!.state, "no_result");
+});
+
+test("[lc98-x13 2] observed offline turns a sent running assignment into no_result", () => {
+  const wl = workLog(missionCreate());
+  const sent = assign({ id: "aaaa0021", task: "t1", worker: "backend", title: "Gone task", mission: MID, ts: NOW - 800_000, entryId: "aaaa0021", sentAt: NOW - 700_000 });
+  const i = input({ ...fold([sent], [], wl), observed: { aaaa0021: { sent: true, progress: { label: "Coding", at: NOW - 1_000 }, offline: true } } });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.equal(m.assignments[0]!.state, "no_result");
+  assert.deepEqual(m.missions[0]!.blockers, [{ id: "aaaa0021", title: "Gone task", kind: "no_result" }]);
+});
+
+test("[lc98-r18] a gone lead with open parts is no_result, and an unsent part with work goes no_result offline", () => {
+  const wl = workLog(missionCreate());
+  const lead = assign({ id: "aaaa0011", task: "w1a2b3c4d", worker: "lead", title: "Ship checkout", mission: MID, ts: NOW - 900_000, entryId: "aaaa0011", sentAt: NOW - 800_000 });
+  const part = assign({ id: "bbbb0022", task: "w1a2b3c4d-backend", worker: "backend", title: "Payment API", mission: MID, parent: "w1a2b3c4d", ts: NOW - 790_000 });
+  const i = input({ ...fold([lead, part], [], wl), observed: { aaaa0011: { sent: true, offline: true }, bbbb0022: { workedAt: NOW - 700_000, offline: true } } });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.equal(m.missions[0]!.status, "needs_attention");
+  assert.deepEqual(m.assignments[0]!.parts.map((p) => p.state), ["no_result", "no_result"]);
+});
+
+test("[lc98-r18] no Close without a result while the idle lead still has open parts", () => {
+  const wl = workLog(missionCreate());
+  const lead = assign({ id: "aaaa0011", task: "w1a2b3c4d", worker: "lead", title: "Ship checkout", mission: MID, ts: NOW - 900_000, entryId: "aaaa0011", sentAt: NOW - 800_000 });
+  const part = assign({ id: "bbbb0022", task: "w1a2b3c4d-backend", worker: "backend", title: "Payment API", mission: MID, parent: "w1a2b3c4d", ts: NOW - 790_000, entryId: "bbbb0022", sentAt: NOW - 780_000 });
+  const i = input({ ...fold([lead, part], [], wl), observed: { aaaa0011: { sent: true, status: "idle", idleSince: NOW - 700_000 }, bbbb0022: { sent: true } } });
+  const m = wire(JSON.stringify(workMissions(i)), "work.missions");
+  assert.notEqual(m.assignments[0]!.parts.find((p) => p.id === "aaaa0011")!.idle, true);
+});
+
+test("[lc98-x13 9] work.members says why no_cli when the herdr-queue command is missing", () => {
+  const m = wire(JSON.stringify(workMembers(input({ hasQueueCli: false }))), "work.members");
+  assert.equal(m.why, "no_cli");
+  assert.equal(m.members.length, 3, "the team is still listed");
+  assert.equal(workMembers(input({ hasQueueCli: true })).why, undefined);
+});

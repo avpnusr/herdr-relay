@@ -129,10 +129,10 @@ export function movedTo(order: readonly string[], key: string, to: number): stri
   return rest;
 }
 
-export type ActionId = "open" | "message" | "edit" | "model" | "duplicate" | "template" | "restart" | "remove" | "keep";
+export type ActionId = "open" | "message" | "assign" | "edit" | "model" | "duplicate" | "template" | "restart" | "remove" | "keep";
 export interface Action { id: ActionId; label: string; icon: IconName; danger?: true }
 const ACTIONS: Record<ActionId, [string, IconName]> = {
-  open: ["Open details", "info"], message: ["Send message", "chat"], edit: ["Edit team member", "user"], model: ["Change model", "sliders"],
+  open: ["Open details", "info"], message: ["Send message", "chat"], assign: ["Assign a task", "send"], edit: ["Edit team member", "user"], model: ["Change model", "sliders"],
   duplicate: ["Duplicate team member", "copy"], template: ["Save as template", "bookmark"], restart: ["Restart", "bolt"],
   remove: ["Remove from team", "logout"], keep: ["Cancel removal", "restore"],
 };
@@ -146,6 +146,7 @@ export function memberActions(e: Pick<TeamEntry, "key" | "member" | "row" | "dea
   const show: Record<ActionId, boolean> = {
     open: o.drawer !== true && e.row !== undefined,
     message: o.canMessage,
+    assign: e.member !== undefined && managed && e.member.state !== "leaving",
     edit: e.key !== undefined && can,
     model: e.key !== undefined && can && managed,
     duplicate: e.member !== undefined && can && managed,

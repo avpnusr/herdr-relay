@@ -578,3 +578,66 @@ test(".pre-restore- copies in the keyDir are never collected", () => {
   assert.equal(nameOf(p).some((n) => n.includes(".pre-restore-")), false, nameOf(p).join(" | "));
   assert.equal(p.manifest.omitted.some((o) => o.name.includes(".pre-restore-")), false);
 });
+
+// ---------- lc98-w7: the work records ----------
+
+const put = (home: string, rel: string, data: string | Buffer): string => {
+  const file = join(DATA_ROOT(home), rel);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, data);
+  return file;
+};
+const records = (p: { files: { name: string }[] }): string[] => nameOf(p).filter((n) => n.startsWith("data/queue/") || n.startsWith("data/work/")).sort();
+
+test("collects the queue log, the queue archive and the work log of every session; handed-in files are listed as left out", () => {
+  const { home, configPath } = makeHome();
+  put(home, "queue/shop.jsonl", "live\n");
+  put(home, "queue/archive/shop/000001.jsonl", "one\n");
+  put(home, "queue/archive/shop/000002.jsonl", "two\n");
+  put(home, "queue/archive/docs/000001.jsonl", "docs one\n"); // no live log: still collected
+  put(home, "work/shop/log.jsonl", "work\n");
+  put(home, `work/shop/blobs/${"a".repeat(64)}`, "handed in");
+  put(home, "queue/.shop.rotate.tmp", "temp");
+  put(home, "queue/archive/shop/notes.txt", "other");
+  const p = collectState({ configPath, home, noSecrets: false });
+  assert.deepEqual(records(p), [
+    "data/queue/archive/docs/000001.jsonl", "data/queue/archive/shop/000001.jsonl", "data/queue/archive/shop/000002.jsonl",
+    "data/queue/shop.jsonl", "data/work/shop/log.jsonl",
+  ]);
+  assert.equal(dataOf(p, "data/queue/shop.jsonl")?.toString(), "live\n");
+  assert.equal(dataOf(p, "data/work/shop/log.jsonl")?.toString(), "work\n");
+  assert.ok(p.files.every((f) => !f.name.startsWith("data/") || f.cls === "data"));
+  assert.deepEqual(p.manifest.omitted.filter((o) => o.name.startsWith("data/work")), [{ name: "data/work/shop/blobs/*", reason: "handed-in files are not backed up" }]);
+  // and it seals: the format accepts the names
+  assert.deepEqual(records(openArchive(sealArchive(p, PASS), PASS)), records(p));
+});
+
+test("work records: a symlinked folder or file is left out, never followed", () => {
+  const { home, configPath } = makeHome();
+  const other = tmp();
+  writeFileSync(join(other, "shop.jsonl"), "elsewhere\n");
+  writeFileSync(join(other, "log.jsonl"), "elsewhere\n");
+  mkdirSync(join(DATA_ROOT(home), "queue"), { recursive: true });
+  symlinkSync(join(other, "shop.jsonl"), join(DATA_ROOT(home), "queue", "shop.jsonl"));
+  symlinkSync(other, join(DATA_ROOT(home), "queue", "archive"));
+  mkdirSync(join(DATA_ROOT(home), "work"), { recursive: true });
+  symlinkSync(other, join(DATA_ROOT(home), "work", "shop"));
+  const p = collectState({ configPath, home, noSecrets: false });
+  assert.deepEqual(records(p), []);
+  const left = p.manifest.omitted.map((o) => o.name);
+  for (const n of ["data/queue/shop.jsonl", "data/queue/archive/*", "data/work/shop/*"]) assert.ok(left.includes(n), `${n} in ${left.join(" ")}`);
+});
+
+test("work records have a size budget: live and work logs first, then the newest segments; the rest is listed", () => {
+  const { home, configPath } = makeHome();
+  const mib = Buffer.alloc(1024 * 1024, "x");
+  // segment 4 is too big for what is left; 3 would fit, but a history with a hole is not taken
+  for (let n = 1; n <= 6; n++) put(home, `queue/archive/shop/00000${n}.jsonl`, n === 4 ? Buffer.concat([mib, mib]) : mib);
+  put(home, "queue/shop.jsonl", mib);
+  put(home, "work/shop/log.jsonl", mib);
+  const p = collectState({ configPath, home, noSecrets: false, recordsMax: 5 * mib.length });
+  assert.deepEqual(records(p), ["data/queue/archive/shop/000005.jsonl", "data/queue/archive/shop/000006.jsonl", "data/queue/shop.jsonl", "data/work/shop/log.jsonl"]);
+  assert.deepEqual(p.manifest.omitted.filter((o) => o.name.startsWith("data/queue")), [
+    { name: "data/queue/archive/shop/*", reason: "4 older segments left out: the work records are over their size limit" },
+  ]);
+});

@@ -1,6 +1,6 @@
 // The room's icons [lc62 A5d]: hand-written stroke paths on a 24x24 grid (no library, no remote asset). Icon.tsx draws them.
 export type IconName = "session" | "ideas" | "queue" | "timeline" | "menu" | "settings" | "team" | "plus" | "terminal" | "chevron" | "paperclip" | "send" | "chat"
-  | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore" | "bookmark" | "sliders" | "info" | "filter" | "camera" | "user";
+  | "layers" | "bars" | "doc" | "arrow-right" | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore" | "bookmark" | "sliders" | "info" | "filter" | "camera" | "user" | "flag";
 
 export const ICON_PATHS: Record<IconName, string> = {
   session: "M8 7l-5 5l5 5M16 7l5 5l-5 5",
@@ -41,4 +41,9 @@ export const ICON_PATHS: Record<IconName, string> = {
   filter: "M3 5h18l-7 8v5l-4 2v-7z",
   camera: "M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 10.5a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
   user: "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M4 21c0-4 3.6-6 8-6s8 2 8 6",
+  flag: "M5 22V3h8l2 2h6v10h-6l-2-2H5", // lc98: Missions
+  layers: "M12 3l9 5l-9 5l-9-5zM3 12l9 5l9-5M3 16l9 5l9-5", // lc98-f11: Highlights
+  bars: "M4 4v16h16M8 7h7M8 11h11M8 15h5", // lc98-f11: Timeline
+  doc: "M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7", // lc98-f11: a report
+  "arrow-right": "M5 12h14M13 6l6 6l-6 6",
 };

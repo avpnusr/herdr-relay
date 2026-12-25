@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 import { initToken } from "./auth.ts";
 import { createServer, type Limits } from "./http.ts";
+import type { WorkService } from "./workservice.ts";
+import type { PromptLimiter } from "./promptlimits.ts";
 import { createAudit } from "./audit.ts";
 import type { Diag } from "../shared/diag.ts";
 import type { DayUsage } from "../shared/usageday.ts";
@@ -328,7 +330,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
+export async function start(over: { works?: WorkService; promptLimiter?: PromptLimiter; hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -423,6 +425,8 @@ export async function start(over: { hideSessions?: readonly string[]; limits?: P
     ...(over.inputLog !== undefined ? { inputLog: over.inputLog } : {}), // [lc58 N1] the input log pass-through
     ...(over.members !== undefined ? { members: over.members } : {}), // [lc94-p5a] the membership pass-through
     ...(over.templates !== undefined ? { templates: over.templates } : {}), // [lc94-p7w] the templates pass-through
+    ...(over.works !== undefined ? { works: over.works } : {}), // [lc98-w4e] the work.* pass-through
+    ...(over.promptLimiter !== undefined ? { promptLimiter: over.promptLimiter } : {}), // [lc98-w4e]
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

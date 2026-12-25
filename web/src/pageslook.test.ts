@@ -23,8 +23,8 @@ test("pages.css: tokens only (no colour literal, no !important outside the backg
   assert.deepEqual([...new Set(px)], [".tl-tick-label"]);
 });
 
-test("page title: the same big dark sans title on Ideas and Timeline, with a muted subtitle span (the session name), never the accent colour", () => {
-  const t = rule(look, ".ideas-head h2, .timeline-view .tl-head h2");
+test("page title: a big dark sans title on Ideas (Activity has the work page's), with a muted subtitle span (the session name), never the accent colour", () => {
+  const t = rule(look, ".ideas-head h2");
   assert.match(t, /font-size:\s*1\.75rem/);
   assert.match(t, /font-weight:\s*700/);
   assert.match(t, /color:\s*var\(--fg\)/);
@@ -32,17 +32,18 @@ test("page title: the same big dark sans title on Ideas and Timeline, with a mut
   assert.match(rule(look, ".ideas-head h2 span"), /font-weight:\s*400/);
   assert.doesNotMatch(all, /h2\s*{[^}]*color:\s*var\(--accent\)/, "no page title in the accent colour any more");
   assert.match(src("IdeasView.tsx"), /<h2>Ideas<span> · \{session\}<\/span><\/h2>/);
-  const head = rule(look, ".ideas-head, .tl-head");
+  const head = rule(look, ".ideas-head");
   assert.match(head, /border-bottom:\s*1px solid var\(--line\)/);
+  assert.doesNotMatch(all, /\.tl-head[^{}]*\{[^}]*border-bottom/, "no line under the timeline's toolbar [lc98-f11 r14-16]");
 });
 
 test("page ground: roomy padding on the space tokens, a centred reading column for Ideas, tighter on a phone", () => {
-  const g = rule(look, ".ideas-view, .timeline-view");
+  const g = rule(look, ".ideas-view");
   assert.match(g, /padding:\s*var\(--space-5\) var\(--space-6\) var\(--space-6\)/);
-  assert.match(rule(look, ".ideas-view"), /padding-inline:\s*max\(var\(--space-6\), calc\(\(100% - 56rem\) \/ 2\)\)/);
-  assert.match(rule(phone, ".ideas-view, .timeline-view"), /padding:\s*var\(--space-4\)/);
-  assert.match(rule(phone, ".ideas-view"), /padding-inline:\s*var\(--space-4\)/);
-  assert.match(rule(phone, ".ideas-head h2, .timeline-view .tl-head h2"), /font-size:\s*1\.5rem/);
+  assert.match(look, /\.ideas-view\s*{\s*padding-inline:\s*max\(var\(--space-6\), calc\(\(100% - 56rem\) \/ 2\)\)/);
+  assert.match(rule(phone, ".ideas-view"), /padding:\s*var\(--space-4\)/);
+  assert.match(phone, /\.ideas-view\s*{\s*padding-inline:\s*var\(--space-4\)/);
+  assert.match(rule(phone, ".ideas-head h2"), /font-size:\s*1\.5rem/);
 });
 
 test("ideas: rows are cards of the room (surface, line, card radius, card shadow), group heads are muted capitals, the open row's button keeps its own corners (no clipped focus ring)", () => {
@@ -107,7 +108,6 @@ test("timeline head: the range buttons are one segmented pill group (selected on
   assert.match(s, /background:\s*var\(--sel\)/);
   assert.match(s, /color:\s*var\(--on-sel\)/);
   assert.match(rule(all, ".tl-zoom button"), /border-radius:\s*var\(--radius-ctl\)/);
-  assert.match(rule(all, ".tl-group select"), /border-radius:\s*var\(--radius-ctl\)/);
   assert.match(rule(all, ".timeline-view p"), /color:\s*var\(--muted\)/);
 });
 
@@ -125,10 +125,14 @@ test("timeline chart: the body and the selected-bar card are cards of the room, 
   assert.match(rule(all, ".tl-label-group"), /background:\s*var\(--accent-bg\)/);
   assert.match(rule(all, ".tl-band-group"), /fill:\s*var\(--accent-bg\)/);
   assert.match(rule(all, ".tl-bar"), /rx:\s*6px/);
-  for (const sel of [".tl-bar", ".tl-bar-delegated", ".tl-bar-cancelled"]) {
+  // [lc98-f7] a work bar has an accent edge and no outline; a delegated one is pale with an outline, so its name stays readable
+  assert.match(rule(all, ".tl-bar"), /fill:\s*var\(--accent-bg\);\s*stroke:\s*none/);
+  assert.match(rule(all, ".tl-bar-edge"), /fill:\s*var\(--accent\)/);
+  assert.match(rule(all, ".tl-bar-delegated"), /fill:\s*var\(--st-idle-bg\)/);
+  for (const sel of [".tl-bar-delegated", ".tl-bar-cancelled"]) {
     const r = rule(all, sel);
-    assert.match(r, /fill:\s*var\(--st-/, sel);
-    assert.match(r, /stroke:\s*var\(--st-/, sel);
+    assert.match(r, /fill:\s*var\(--(?:st-|accent)/, sel);
+    assert.match(r, /stroke:\s*var\(--(?:st-|accent)/, sel);
   }
   assert.match(rule(all, ".timeline-view .tl-notice"), /border-radius:\s*var\(--radius-ctl\)/);
 });
@@ -151,7 +155,7 @@ test("today usage (Quota tab): a bigger dark total, a muted percent, the label a
 });
 
 test("phone: every control of the pages is at least 44 px (2.75rem) high", () => {
-  const sel = ".idea-status-chip, .idea-kind-chip, .idea-action, .idea-head, .ideas-head button, .tl-ranges button, .tl-zoom button, .tl-group select, .timeline-view .tl-card-actions .link";
+  const sel = ".idea-status-chip, .idea-kind-chip, .idea-action, .idea-head, .ideas-head button, .tl-ranges button, .tl-zoom button, .timeline-view .tl-card-actions .link";
   assert.match(rule(phone, sel), /min-height:\s*2\.75rem/);
 });
 

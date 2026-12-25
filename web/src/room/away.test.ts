@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AssignmentView } from "../../../src/shared/assignview.ts";
-import { AWAY_MIN_MS, awayUpdates, cameBack, leftAway, markRead, provenEmpty, readAway } from "./away.ts";
+import { AWAY_MIN_MS, awayUpdates, cameBack, leftAway, markRead, provenEmpty, readAway, visitSince } from "./away.ts";
 
 const NOW = 1_000_000_000_000;
 const MIN = 60_000;
@@ -101,4 +101,18 @@ test("lc85 F4: `results` counts the finished records of the absence", () => {
   const base = { from: 0, to: 100, nameOf: String };
   assert.equal(awayUpdates(base).results, 0);
   assert.equal(awayUpdates({ ...base, assignments: [{ task: "t", worker: "w", from: "lead", title: "x", state: "done", at: 1, doneAt: 5 }, { task: "u", worker: "w", from: "lead", title: "y", state: "running", at: 6 }] as never }).results, 1);
+});
+
+test("visitSince [lc98-f7]: per key; a short absence keeps the mark the last visit counted from", () => {
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  assert.equal(visitSince(store, "@activity:a", 1_000_000), undefined, "a first visit");
+  leftAway(store, "@activity:a", 1_000_000);
+  assert.equal(visitSince(store, "@activity:a", 1_000_000 + 5_000), undefined, "a reload: still the first visit");
+  leftAway(store, "@activity:a", 1_010_000);
+  const later = 1_010_000 + AWAY_MIN_MS;
+  assert.equal(visitSince(store, "@activity:a", later), 1_010_000);
+  leftAway(store, "@activity:a", later + 3_000);
+  assert.equal(visitSince(store, "@activity:a", later + 4_000), 1_010_000, "the older mark stays");
+  assert.equal(visitSince(store, "@activity:b", later), undefined, "another session has its own");
 });

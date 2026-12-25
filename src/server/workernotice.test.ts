@@ -304,3 +304,37 @@ describe("dialogOpen", () => {
     assert.equal(dialogOpen(t + hint), true);
   });
 });
+
+describe("[lc98-w3a] noticeKinds owner", () => {
+  it("one owner item with the count and a key that changes with the newest owner entry", () => {
+    const f = base({ owner: 2, ownerKey: "ab12cd34" });
+    assert.deepEqual(noticeKinds(f), [{ worker: "backend", kind: "owner", key: "backend|owner:ab12cd34", count: 2 }]);
+    assert.equal(noticeKinds(base({ owner: 2, ownerKey: "ef56ab78" }))[0]!.key, "backend|owner:ef56ab78");
+  });
+  it("no owner count or zero: none", () => {
+    assert.deepEqual(kinds(base()), []);
+    assert.deepEqual(kinds(base({ owner: 0 })), []);
+  });
+  it("fires whatever the pane or queue state is (same gates as other kinds)", () => {
+    assert.deepEqual(kinds(base({ owner: 1, ownerKey: "ab12cd34", held: true, status: "working", open: 3 })), ["owner"]);
+  });
+  it("text: the owner assigned <n> tasks directly", () => {
+    assert.equal(
+      noticeText([{ worker: "backend", kind: "owner", count: 2 }]),
+      "[queue] backend: the owner assigned 2 tasks directly. Run herdr-queue list.",
+    );
+    assert.equal(
+      noticeText([{ worker: "backend", kind: "owner", count: 1 }]),
+      "[queue] backend: the owner assigned 1 task directly. Run herdr-queue list.",
+    );
+  });
+  it("order: owner is appended after the existing kinds of the same worker", () => {
+    const f = base({ lastSent: unacked, idleMs: 600_000, owner: 1, ownerKey: "ab12cd34" });
+    assert.deepEqual(kinds(f), ["stuck", "owner"]);
+  });
+  it("bad count refuses", () => {
+    assert.throws(() => noticeText([{ worker: "backend", kind: "owner" }]));
+    assert.throws(() => noticeText([{ worker: "backend", kind: "owner", count: 0 }]));
+    assert.throws(() => noticeText([{ worker: "backend", kind: "owner", count: 1.5 }]));
+  });
+});

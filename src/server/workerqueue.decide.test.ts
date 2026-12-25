@@ -148,3 +148,22 @@ test("decide does not mutate its input", () => {
   decide(inp);
   assert.deepEqual(inp, before);
 });
+
+// ---- [lc98-w3a] now entries settle in 5 s instead of 60 s -----------------------------------
+test("[lc98-w3a] an immediate entry settles in 5 s; a normal entry still needs 60 s; every other condition stays", () => {
+  const imm = (id: string, worker = "backend"): string => line({
+    t: "add", id, worker, brief: `/x/${id}.md`, task: id, dir: "/p", by: "lead", ts: 1000, title: "Now", now: true,
+  });
+  const q = fold(imm("00000001"));
+  assert.deepEqual(ids(decide(base({ queue: q, workers: { backend: facts({ idleMs: 4_999 }) } }))), []);
+  assert.deepEqual(ids(decide(base({ queue: q, workers: { backend: facts({ idleMs: 5_000 }) } }))), ["00000001"]);
+  // other gates still hold for a now entry
+  const q2 = fold(imm("00000001"), hold("backend"));
+  assert.deepEqual(ids(decide(base({ queue: q2, workers: { backend: facts({ idleMs: 5_000 }) } }))), []);
+  const q3 = fold(imm("00000001"), sent("00000001"));
+  assert.deepEqual(ids(decide(base({ queue: q3, workers: { backend: facts({ idleMs: 5_000 }) } }))), []);
+  // normal entry at 5 s is not enough, at 60 s it is
+  const q4 = fold(add("00000002", "backend", "b"));
+  assert.deepEqual(ids(decide(base({ queue: q4, workers: { backend: facts({ idleMs: 5_000 }) } }))), []);
+  assert.deepEqual(ids(decide(base({ queue: q4, workers: { backend: facts({ idleMs: 60_000 }) } }))), ["00000002"]);
+});

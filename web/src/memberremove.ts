@@ -30,7 +30,8 @@ export function offerOf(f: Facts): Offer {
   const offline = f.status === "gone", joining = f.status === "joining";
   const open = f.openAssignments.length > 0, queued = f.queuedBriefs.length > 0;
   // no pi running, or still joining: there is nothing to wait for, open work or not
-  const now = offline || joining || ((f.status === "idle" || f.status === "done") && !open);
+  const owned = (f.ownerBriefs ?? 0) > 0; // the server neither moves the owner's briefs nor removes with them waiting
+  const now = !owned && (offline || joining || ((f.status === "idle" || f.status === "done") && !open));
   const free = now && !open && !queued;
   return { free, now, move: now && queued, whenFree: !free && !offline && !joining, offline, reassign: f.openAssignments };
 }

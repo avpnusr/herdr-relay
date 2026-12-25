@@ -7,8 +7,10 @@
 import { basename, dirname, join, resolve } from "node:path";
 import { readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { validateConfig } from "../config.ts";
+import { isSessionName } from "../ids.ts";
 import { ideasDir } from "../ideasfile.ts";
 import { readPrivateBuffer } from "../privatefile.ts";
+import { segmentNames } from "../queuerotate.ts";
 import { BackupError, type Payload, type PayloadFile } from "./format.ts";
 import { isAllowedEntry, keyPathProblem, keyTargetProblem } from "./paths.ts";
 import { componentProblem } from "./pathwalk.ts";
@@ -23,7 +25,13 @@ const CAPS = {
   activity: 4 * 1024 * 1024,
   backgrounds: 1024 * 1024,
   key: 4096,
+  record: 16 * 1024 * 1024, // one queue log, segment or work log (their readers' own limit)
 } as const;
+
+// lc98-w7: all work records together. Logs only grow, and a backup that used to work must not start to fail
+// on the format's limits (128 MiB and 2000 entries in all, 64 MiB packed).
+const RECORDS_MAX = 32 * 1024 * 1024;
+const RECORDS_COUNT_MAX = 1000;
 
 const SECRET_OMITTED = "left out by --no-secrets";
 
@@ -68,7 +76,77 @@ const collectDir = (files: PayloadFile[], omitted: { name: string; reason: strin
   }
 };
 
-export function collectState(o: { configPath: string; home: string; noSecrets: boolean; uid?: number; now?: () => Date }): Payload {
+/** The names in a data folder, or [] when it is absent; an unsafe folder is listed in `omitted`. */
+const listDir = (omitted: { name: string; reason: string }[], dir: string, label: string, homeReal: string, uid: number): Dirent[] => {
+  const problem = componentProblem(join(dir, "x"), homeReal, { uid });
+  if (problem) {
+    omitted.push({ name: label, reason: problem });
+    return [];
+  }
+  try { return readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+};
+
+/** lc98-w7: queue logs, queue archive and work logs. Handed-in files (work/<session>/blobs) stay behind.
+ *  The live logs are read BEFORE the archive: a rotation in between then only repeats lines. */
+const collectRecords = (files: PayloadFile[], omitted: { name: string; reason: string }[], dataRoot: string, homeReal: string, uid: number, max: number): void => {
+  let total = 0;
+  let count = 0;
+  const overBudget = "left out: the work records are over their size limit";
+  const take = (name: string, file: string): boolean => {
+    const r = readPrivateBuffer(file, CAPS.record, { requireUid: uid });
+    if (!r.ok) {
+      if (r.reason !== "missing") omitted.push({ name, reason: r.reason });
+      return true;
+    }
+    if (total + r.data.length > max || count >= RECORDS_COUNT_MAX) return false;
+    total += r.data.length;
+    count++;
+    files.push({ name, cls: "data", data: r.data });
+    return true;
+  };
+
+  const queue = join(dataRoot, "queue");
+  const work = join(dataRoot, "work");
+  for (const e of listDir(omitted, work, "data/work/*", homeReal, uid)) {
+    if (!isSessionName(e.name)) continue;
+    const dir = join(work, e.name);
+    if (listDir(omitted, dir, `data/work/${e.name}/*`, homeReal, uid).some((x) => x.name === "blobs")
+      && listDir(omitted, join(dir, "blobs"), `data/work/${e.name}/blobs/*`, homeReal, uid).length > 0) {
+      omitted.push({ name: `data/work/${e.name}/blobs/*`, reason: "handed-in files are not backed up" });
+    }
+    if (componentProblem(join(dir, "x"), homeReal, { uid })) continue; // listed above
+    const name = `data/work/${e.name}/log.jsonl`;
+    if (!take(name, join(dir, "log.jsonl"))) omitted.push({ name, reason: overBudget });
+  }
+
+  for (const e of listDir(omitted, queue, "data/queue/*", homeReal, uid)) {
+    if (!e.name.endsWith(".jsonl") || !isSessionName(e.name.slice(0, -".jsonl".length))) continue;
+    const name = `data/queue/${e.name}`;
+    if (!take(name, join(queue, e.name))) omitted.push({ name, reason: overBudget });
+  }
+
+  // newest segments first, over all sessions; what does not fit is counted per session
+  const segments: { session: string; name: string; age: number }[] = [];
+  const archive = join(queue, "archive");
+  for (const e of listDir(omitted, archive, "data/queue/archive/*", homeReal, uid)) {
+    if (!isSessionName(e.name)) continue;
+    const folder = join(archive, e.name);
+    if (listDir(omitted, folder, `data/queue/archive/${e.name}/*`, homeReal, uid).length === 0) continue;
+    segmentNames(folder).reverse().forEach((n, age) => segments.push({ session: e.name, name: n, age }));
+  }
+  const left = new Map<string, number>();
+  for (const s of segments.sort((a, b) => a.age - b.age)) {
+    // once one segment of a session is out, all older ones are: no holes in the history
+    if (left.has(s.session) || !take(`data/queue/archive/${s.session}/${s.name}`, join(archive, s.session, s.name))) {
+      left.set(s.session, (left.get(s.session) ?? 0) + 1);
+    }
+  }
+  for (const [session, n] of left) {
+    omitted.push({ name: `data/queue/archive/${session}/*`, reason: `${n} older segments left out: the work records are over their size limit` });
+  }
+};
+
+export function collectState(o: { configPath: string; home: string; noSecrets: boolean; uid?: number; now?: () => Date; recordsMax?: number }): Payload {
   const uid = o.uid ?? process.getuid?.() ?? 0;
   let homeReal: string;
   try {
@@ -130,6 +208,7 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
     const activityProblem = componentProblem(join(activityDir, "x"), homeReal, { uid });
     if (activityProblem) omitted.push({ name: "data/activity/*", reason: activityProblem });
     else readInto(files, omitted, "data/activity/events.jsonl", "data", join(activityDir, "events.jsonl"), CAPS.activity, uid);
+    collectRecords(files, omitted, dataRoot, homeReal, uid, o.recordsMax ?? RECORDS_MAX);
   }
 
   // key files: the two configured paths plus the container key directory. A path given in

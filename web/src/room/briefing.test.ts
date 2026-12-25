@@ -279,3 +279,16 @@ test("the one-line summary [lc90 r1f]: only when there is nothing else to say: n
   assert.equal(one.title, "Ada’s state is unknown");
   assert.equal(at([unknown("frontend", "Ada"), unknown("tests", "Remy")]).title, "2 agents’ state is unknown");
 });
+
+test("a result in the banner: nothing says that nothing needs you [lc98-f8]", () => {
+  const cards = [working("frontend", "Ada", "X")];
+  const calm = briefingOf({ ...base, cards, asksKnown: true });
+  const waiting = briefingOf({ ...base, cards, asksKnown: true, results: 1, banner: true });
+  assert.ok(calm.lines.includes("Nothing needs your input."));
+  assert.ok(!waiting.lines.includes("Nothing needs your input."));
+});
+
+test("results that were not read yet: nothing says that nothing needs you [lc98-f10 r12-6]", () => {
+  const cards = [working("frontend", "Ada", "X")];
+  assert.ok(!briefingOf({ ...base, cards, asksKnown: true, resultsUnread: true }).lines.includes("Nothing needs your input."));
+});

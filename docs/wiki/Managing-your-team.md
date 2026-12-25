@@ -8,13 +8,13 @@ The **My team** list in the sidebar shows the lead and one row per member. From 
 
 This needs the same setup as [starting a team](New-sessions-and-teams.md) (`teamSetupDir`) and a session on the host. When your team cannot be changed, the **+** button says why.
 
-![The Team room of a demo session with the menu of one row in My team open: Open details, Send message, Edit team member, Change model, Duplicate team member, Save as template and Remove from team](../screenshots/team-member-menu.png)
+![The Team room of a demo session with the menu of one row in My team open: Open details, Send message, Assign a task, Edit team member, Change model, Duplicate team member, Save as template and Remove from team](../screenshots/team-member-menu.png)
 
 ## How to use it
 
 **Once, for a team that is already running**
 
-1. After you install or update Relay: run `scripts/deploy-team-setup.sh`, restart the Relay service, then run `bash deploy/quota-guard/install.sh` and `bash deploy/queue/install.sh`.
+1. After you install or update Relay: run `bash deploy/queue/install.sh` first (an older `herdr-queue` can lose a line when the new server rotates the queue log), then `scripts/deploy-team-setup.sh`, restart the Relay service, then run `bash deploy/quota-guard/install.sh`.
 2. Open the **⋯** menu of **My team** and tap **Activate for this team**. Relay types `/reload` into the agents that are free and tells you who got it.
 3. An agent listed as **Waiting** is busy, has unsent text in its terminal or is not running. When it is free, activate again or type `/reload` in its terminal.
 

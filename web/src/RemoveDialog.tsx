@@ -9,6 +9,7 @@ import { roleLine } from "./room/rolelabel.ts";
 import { lockBehind } from "./room/useModalLock.ts";
 import { connection, trees } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
+import { roomQueueHref } from "./route.ts";
 
 const STATUS: Record<Facts["status"], string> = { joining: "Joining", idle: "Available", done: "Finished", working: "Working", blocked: "Blocked", unknown: "Status unknown", gone: "Offline, pi is not running" };
 
@@ -103,6 +104,7 @@ function Dialog({ r }: { r: Removing }) {
                     {drafted && <p class="hint" role="status" data-testid="remove-drafted">Added to the message box of <bdi>{lead.name}</bdi>. Nothing was sent.</p>}
                   </div>
                 )}
+                {(r.facts.ownerBriefs ?? 0) > 0 && <p class="r-rm-queue" data-testid="remove-owner-briefs"><a href={roomQueueHref(r.session)} onClick={close}>Reassign or cancel them in the Worker queue first</a></p>}
                 {offer.move && (targets.length === 0 ? <p data-testid="remove-no-target">No other member can take the waiting briefs.</p> : (
                   <label class="r-rm-move">
                     <span>Move waiting briefs to</span>

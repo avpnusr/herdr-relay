@@ -11,7 +11,7 @@ import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
 import { createWorkerQueue } from "./workerqueue.ts";
 import { createQueueView } from "./queueview.ts";
-import { queueDir } from "./queuefile.ts";
+import { queueCliInstalled, queueDir } from "./queuefile.ts";
 import { createConversationReader } from "./conversation.ts";
 import { createThreadService } from "./threadservice.ts";
 import { createFeedScanner } from "./feedscan.ts";
@@ -59,6 +59,10 @@ import { createMonthScanner } from "./usagemonth.ts";
 import { createBudgetService } from "./budgetservice.ts";
 import { createDayMapper, panesOfHost, type PaneDirs } from "./usagemap.ts";
 import type { DayUsage } from "../shared/usageday.ts";
+import { createWorkStore, workDir } from "./workstore.ts";
+import { createQueueHistory } from "./queuehistory.ts";
+import { createWorkService } from "./workservice.ts";
+import { createPromptLimiter } from "./promptlimits.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -296,6 +300,39 @@ async function serve(): Promise<void> {
     audit: (event, fields) => audit.log(event, fields),
   });
   const stopBudgetWarm = budgetService.warm(); // the first budget.get finds the month already read
+  const convReader = createConversationReader();
+  const threadService = createThreadService({ reader: convReader, root: sessionsRoot, now: Date.now });
+  const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now, pending: (session, pane) => modelLink.pendingOf(session, pane) });
+  const activityService = createActivityService({ scanner: createActivityScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
+  // [lc98-w4e] the work screens: one service over the queue (live + history), work store and team record.
+  const workStore = createWorkStore({ dir: workDir(homedir()) });
+  const queueHistory = createQueueHistory({ dir: queueDir(homedir()) });
+  const workPromptLimiter = createPromptLimiter({ now: Date.now, perMin: 6, gapMs: 1500, globalPerMin: 30 });
+  let workerQueueRef: ReturnType<typeof createWorkerQueue> | undefined;
+  const works = createWorkService({
+    dir: queueDir(homedir()), workDir: workDir(homedir()), work: workStore, history: queueHistory,
+    hub: {
+      sessions: () => hub.sessions(), tree: (n) => hub.tree(n),
+      workedAt: (n, p) => hub.workedAt?.(n, p),
+      prompt: (n, p, i, g, t, o) => hub.prompt(n, p, i, g, t, o),
+    },
+    record: (session) => {
+      const r = memberStore.read(session);
+      if (r.ok) return r.record;
+      if (r.code === "missing") return null;
+      return r.code === "other_project" ? "other-project" : "unusable";
+    },
+    isContainer: (n) => containers?.reachOf(n) !== undefined,
+    hasQueueCli: () => queueCliInstalled(homedir()),
+    paused: (s, p) => memberOps.paused?.(s, p) === true,
+    pausedSessions: () => budgetService.pausedSessions(),
+    promptLimiter: workPromptLimiter,
+    waitingOf: (s, w) => workerQueueRef?.waitingOf(s, w),
+    ideas: { read: (s) => ideas.read(s), append: (s, input) => ideas.append(s, input) },
+    now: Date.now,
+    feed: feedService,
+    audit: (event, fields, login) => audit.log(event, fields, login),
+  });
   // [lc56] the worker-queue delivery service: reads the queue logs, decides, prompts the worker panes.
   const workerQueue = createWorkerQueue({
     dir: queueDir(homedir()),
@@ -307,16 +344,15 @@ async function serve(): Promise<void> {
     inputLog,
     paused: (s, p) => memberOps.paused?.(s, p) === true,
     settleLeaving: (s) => memberOps.settleLeaving?.(s) ?? Promise.resolve(),
+    briefCheck: (session, entry) => works.briefCheck(session, entry),
+    onTick: (live) => works.tick(live),
   });
+  workerQueueRef = workerQueue;
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
   const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, inputAt: (s, p) => inputLog.at(s, p), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
-  const convReader = createConversationReader();
-  const threadService = createThreadService({ reader: convReader, root: sessionsRoot, now: Date.now });
-  const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now, pending: (session, pane) => modelLink.pendingOf(session, pane) });
-  const activityService = createActivityService({ scanner: createActivityScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
+    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); return die((err as Error).message); }

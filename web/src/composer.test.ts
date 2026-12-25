@@ -679,3 +679,20 @@ test("[lc94-p16] busy (a removal is running): the text stays and the reason says
   assert.deepEqual(composerState.get(), { status: "failed", reason: "Not sent: this agent is being removed from the team. Your text is kept.", key: `${S}/${P}` });
   assert.equal(draftOf(S, P).text, "hello");
 });
+
+test("'Answer to <ask id>: ...' carries the ask, so the server can record the decision: only once it speaks work.* [lc98-f1w]", () => {
+  sendQuick(S, P, "Answer to 0123abcd: Yes");
+  assert.equal("ask" in prompts()[0]!, false, "an older server would refuse the unknown field");
+  result();
+  applyServerMsg({ t: "work.head", session: S, rev: 1 } as never);
+  sendQuick(S, P, "Answer to 0123abcd: Yes");
+  assert.equal((prompts()[1] as { ask?: string }).ask, "0123abcd");
+  result();
+  type("first note\nAnswer to 0123abcd: in my own words");
+  sendPrompt(S, P);
+  assert.equal((prompts()[2] as { ask?: string }).ask, "0123abcd");
+  result();
+  type("Answer to 0123abcd: ");
+  sendPrompt(S, P);
+  assert.equal("ask" in prompts()[3]!, false, "nothing was answered");
+});

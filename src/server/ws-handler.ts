@@ -38,8 +38,12 @@ import { normalizePrompt, promptRef } from "../shared/prompt.ts";
 import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
 import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
 import { feedFrame, threadFrame, formerThreadFrame, threadPageFrame } from "../shared/teamfeed.ts";
+import { tryFeedSlot } from "./feedlimit.ts";
 import { activityFrame } from "../shared/teamactivity.ts";
 import type { ActivityService } from "./activityservice.ts";
+import type { WorkService } from "./workservice.ts";
+import { isWorkWriteMsg, type WorkWriteMsg } from "./workwrites.ts";
+import type { WorkClientMsg } from "../shared/workproto.ts";
 
 export interface Limits {
   loginMax: number; // attempts per source address per window
@@ -145,8 +149,6 @@ const pageReads = new WeakMap<object, number>();
 const threadPageBy = new WeakMap<object, Map<string, number>>();
 const FEED_COOLDOWN_MS = 2_000; // one team.messages read per session per 2 s
 // team conversations feed [lc64]: its own server-wide cap (2), never sharing the other counters
-const FEED_MAX_CONCURRENT = 2;
-const feedReads = new WeakMap<object, number>();
 const ACTIVITY_COOLDOWN_MS = 2_000; // one team.activity read per session per 2 s
 // recent activity [lc65]: its own server-wide cap (2), never sharing the other counters
 const ACTIVITY_MAX_CONCURRENT = 2;
@@ -259,6 +261,10 @@ export function runConnection(ws: WebSocket, ctx: {
   members?: MemberOps;
   /** [lc94-p7w] personal + built-in templates; absent = templates.get answers off, template.* answer off. */
   templates?: TemplatesService;
+  /** [lc98-w4e] the work screens' server surface; absent = every work.* answers failed. */
+  works?: WorkService;
+  /** [lc98-w4e] work writes per login (2/s + 30/min, from workwrites.ts). */
+  workWritesLimiter: SettingsLimiter;
   prompts: PromptLimiter; // the server's ONE prompt budget set (reply box spec)
   /** Session-name prefixes left out of the session list sent to the browser (cfg.hideSessions); absent = none. */
   hideSessions?: readonly string[];
@@ -397,6 +403,9 @@ export function runConnection(ws: WebSocket, ctx: {
   let renameInFlight = false;
   const treeUnsubs = new Map<string, () => void>();
   const memberSubs = new Map<string, () => void>(); // [lc94-p5a] members.get subscriptions per session
+  const workSubs = new Map<string, () => void>(); // [lc98-w4e] work.sub subscriptions per connection
+  let workReadWindowStart = 0;
+  let workReadCount = 0;
   let templatesUnsub: (() => void) | undefined; // [lc94-p7w] ONE templates.get subscription per connection
   let templateTextInFlight = 0; // [lc94-p7w] B15 in-flight cap for template.text
   let memberTextInFlight = 0; // [lc94-p5b] B15 in-flight cap for member.text
@@ -442,6 +451,8 @@ export function runConnection(ws: WebSocket, ctx: {
     treeUnsubs.clear();
     for (const u of memberSubs.values()) u();
     memberSubs.clear();
+    for (const u of workSubs.values()) u();
+    workSubs.clear();
     templatesUnsub?.();
     templatesUnsub = undefined;
     for (const u of ideaSubs.values()) u();
@@ -473,7 +484,56 @@ export function runConnection(ws: WebSocket, ctx: {
     return true;
   };
 
+  // [lc98-w4e] work reads: 8 per second per connection, errors named by the read kind
+  const workReadAllowed = (ref: string): boolean => {
+    const t = ctx.now();
+    if (t - workReadWindowStart >= 1000) { workReadWindowStart = t; workReadCount = 0; }
+    if (++workReadCount > 8) { send({ t: "error", code: "limit", ref }); return false; }
+    return true;
+  };
+
+  const handleWork = (m: WorkClientMsg) => {
+    const works = ctx.works;
+    if (isWorkWriteMsg(m)) {
+      const op = m.op;
+      if (works === undefined) return send({ t: "work.result", op, ok: false, code: "failed" });
+      if (!ctx.workWritesLimiter.take(ctx.browserFp)) return send({ t: "work.result", op, ok: false, code: "rate" });
+      void works.write(m as WorkWriteMsg, { login: ctx.browserFp }).then(
+        (r) => send(r),
+        () => send({ t: "work.result", op, ok: false, code: "failed" }),
+      );
+      return;
+    }
+    if (m.t === "work.sub") {
+      if (works === undefined) return send({ t: "error", code: "failed", ref: "work.sub" });
+      if (!works.known(m.session)) return send({ t: "error", code: "not_found", ref: "work.sub" });
+      workSubs.get(m.session)?.();
+      const unsub = works.subscribe(m.session, (head) => send(head));
+      workSubs.set(m.session, unsub);
+      return;
+    }
+    if (m.t === "work.unsub") {
+      workSubs.get(m.session)?.();
+      workSubs.delete(m.session);
+      return;
+    }
+    if (works === undefined) return send({ t: "error", code: "failed", ref: m.t });
+    if (!workReadAllowed(m.t)) return;
+    const msg = m;
+    void works.read(msg as Exclude<WorkClientMsg, WorkWriteMsg | { t: "work.sub" | "work.unsub" }>).then(
+      (ans) => {
+        if ("error" in ans) send({ t: "error", code: ans.error, ref: ans.ref });
+        else send(ans);
+      },
+      () => send({ t: "error", code: "failed", ref: msg.t }),
+    );
+  };
+
   const handle = (m: ClientMsg) => {
+    if (m.t.startsWith("work.") || isWorkWriteMsg(m as WorkClientMsg)) {
+      handleWork(m as WorkClientMsg);
+      return;
+    }
     switch (m.t) {
       case "list.sub":
         listUnsub?.();
@@ -770,12 +830,9 @@ export function runConnection(ws: WebSocket, ctx: {
           else send(feedFrame(m.session, hit));
           return;
         }
-        const feedInFlight = feedReads.get(ctx.hub) ?? 0;
-        if (feedInFlight >= FEED_MAX_CONCURRENT) return send({ t: "error", code: "limit", ref: fref });
-        feedReads.set(ctx.hub, feedInFlight + 1);
-        const doneFeed = (): void => {
-          feedReads.set(ctx.hub, Math.max(0, (feedReads.get(ctx.hub) ?? 1) - 1));
-        };
+        const releaseFeed = tryFeedSlot((ctx.conversation?.feed ?? ctx.hub) as object);
+        if (releaseFeed === undefined) return send({ t: "error", code: "limit", ref: fref });
+        const doneFeed = releaseFeed;
         void feed.get(m.session).then(
           (r) => {
             doneFeed();
@@ -1340,6 +1397,10 @@ export function runConnection(ws: WebSocket, ctx: {
           () => {
             promptInFlight = false;
             audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: text.length, result: "ok" }, ctx.browserFp);
+            // [lc98-w4e] an answer to an open ask becomes a decision event after the send succeeded; never the text in an audit line
+            if (m.ask !== undefined && ctx.works !== undefined) {
+              try { ctx.works.recordDecision(m.session, m.ask, text, { login: ctx.browserFp }); } catch { /* the answer was sent; the record is best effort */ }
+            }
             send({ t: "prompt.result", session: m.session, pane: m.pane });
           },
           (err: unknown) => {

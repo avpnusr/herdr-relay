@@ -996,3 +996,131 @@ test("a symlink directory planted after planning is refused with the entry name 
   );
   assert.equal(readFileSync(join(other, "through.key"), "utf8"), "THROUGH");
 });
+
+// ---------- lc98-w7: the work records (Sable N2) ----------
+
+const recordsPayload = (records: Record<string, string>): Payload =>
+  payload([["config/config.json", "config", "{}"], ...Object.entries(records).map(([n, d]): [string, "data", string] => [n, "data", d])]);
+const dataDir = (home: string): string => join(home, ".local", "share", "herdr-webui");
+const read = (home: string, rel: string): string | undefined => {
+  try { return readFileSync(join(dataDir(home), rel), "utf8"); } catch { return undefined; }
+};
+const seed = (home: string, rel: string, text: string): void => {
+  const file = join(dataDir(home), rel);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, text, { mode: 0o600 });
+};
+const restore = (i: { home: string; configDir: string }, records: Record<string, string>, force = false) => {
+  const plan = planRestore(recordsPayload(records), { ...i, force });
+  // config.json is not the subject here: it collides on a second run
+  plan.writes = plan.writes.filter((w) => w.rel !== "config/config.json");
+  plan.collisions = plan.collisions.filter((c) => !c.endsWith("config.json"));
+  return { plan, report: applyPlan(plan, { force, dryRun: false }) };
+};
+const recordFiles = (home: string): Record<string, string> => Object.fromEntries(["queue", "work"].flatMap((top) =>
+  snap(join(dataDir(home), top)).filter((f) => f.endsWith(".jsonl")).map((f) => [f.slice(dataDir(home).length + 1), readFileSync(f, "utf8")])));
+
+test("records into an empty home: segments in order, then the live log as the next segment, never as the live log", () => {
+  const i = newInstall();
+  const { plan } = restore(i, {
+    "data/queue/shop.jsonl": "live\ntorn",
+    "data/queue/archive/shop/000007.jsonl": "seven\n",
+    "data/queue/archive/shop/000003.jsonl": "three\n",
+    "data/work/shop/log.jsonl": "work\ntorn",
+  });
+  assert.deepEqual(recordFiles(i.home), {
+    "queue/archive/shop/000001.jsonl": "three\n",
+    "queue/archive/shop/000002.jsonl": "seven\n",
+    "queue/archive/shop/000003.jsonl": "live\n",
+    "work/shop/log.jsonl": "work\n",
+  });
+  assert.equal(existsSync(join(dataDir(i.home), "queue", "shop.jsonl")), false);
+  assert.deepEqual(plan.kept, []);
+  for (const rel of ["queue", "queue/archive", "queue/archive/shop", "work", "work/shop"]) assert.equal(statSync(join(dataDir(i.home), rel)).mode & 0o777, 0o700, rel);
+  for (const rel of ["queue/archive/shop/000001.jsonl", "work/shop/log.jsonl"]) assert.equal(statSync(join(dataDir(i.home), rel)).mode & 0o777, 0o600, rel);
+});
+
+test("records over existing ones: nothing is overwritten, also with force; new history takes the next free number", () => {
+  const i = newInstall();
+  seed(i.home, "queue/shop.jsonl", "host live\n");
+  seed(i.home, "queue/archive/shop/000001.jsonl", "host one\n");
+  seed(i.home, "queue/archive/shop/000004.jsonl", "host four\n");
+  seed(i.home, "work/shop/log.jsonl", "host work\n");
+  const { plan, report } = restore(i, {
+    "data/queue/shop.jsonl": "backup live\n",
+    "data/queue/archive/shop/000001.jsonl": "backup one\n",
+    "data/work/shop/log.jsonl": "backup work\n",
+  }, true);
+  assert.deepEqual(recordFiles(i.home), {
+    "queue/shop.jsonl": "host live\n",
+    "queue/archive/shop/000001.jsonl": "host one\n",
+    "queue/archive/shop/000004.jsonl": "host four\n",
+    "queue/archive/shop/000005.jsonl": "backup one\n",
+    "queue/archive/shop/000006.jsonl": "backup live\n",
+    "work/shop/log.jsonl": "host work\n",
+  });
+  assert.deepEqual(plan.kept, ["data/work/shop/log.jsonl: a work log is already there; it is kept and the one in the backup is not restored"]);
+  assert.deepEqual(report.preRestore.filter((p) => p.includes(".jsonl")), []);
+});
+
+test("records the host already holds are not added again: same host later, or a second run", () => {
+  const i = newInstall();
+  // after the backup the log was rotated (the old live file is segment 2) and both logs grew
+  seed(i.home, "queue/archive/shop/000001.jsonl", "one\n");
+  seed(i.home, "queue/archive/shop/000002.jsonl", "a\nb\nc\n");
+  seed(i.home, "queue/shop.jsonl", "carry\n");
+  seed(i.home, "queue/archive/docs/000001.jsonl", "kept\n");
+  seed(i.home, "queue/docs.jsonl", "d\ne\n");
+  seed(i.home, "work/shop/log.jsonl", "w\nx\n");
+  const before = recordFiles(i.home);
+  const backup = {
+    "data/queue/archive/shop/000001.jsonl": "one\n",
+    "data/queue/shop.jsonl": "a\nb\n",
+    "data/queue/docs.jsonl": "d\n",
+    "data/work/shop/log.jsonl": "w\n",
+  };
+  const { plan } = restore(i, backup);
+  assert.deepEqual(recordFiles(i.home), before);
+  assert.deepEqual(plan.kept.filter((k) => !k.includes("work log")), [
+    "data/queue/archive/shop/000001.jsonl: already there",
+    "data/queue/docs.jsonl: already there",
+    "data/queue/shop.jsonl: already there",
+  ]);
+  assert.deepEqual(plan.collisions.filter((c) => c.includes(".jsonl")), []);
+
+  const fresh = newInstall();
+  restore(fresh, backup);
+  const once = recordFiles(fresh.home);
+  restore(fresh, backup);
+  assert.deepEqual(recordFiles(fresh.home), once);
+});
+
+test("records: a live log copied in the middle of a rotation is restored once; an empty one not at all", () => {
+  const i = newInstall();
+  restore(i, { "data/queue/archive/shop/000001.jsonl": "a\nb\n", "data/queue/shop.jsonl": "a\nb\n", "data/queue/docs.jsonl": "torn", "data/work/docs/log.jsonl": "" });
+  assert.deepEqual(recordFiles(i.home), { "queue/archive/shop/000001.jsonl": "a\nb\n" });
+});
+
+test("records: a file that appears between plan and apply is not replaced, and a second run adds after it", () => {
+  const i = newInstall();
+  const plan = planRestore(recordsPayload({ "data/queue/shop.jsonl": "backup\n" }), { ...i, force: false });
+  seed(i.home, "queue/archive/shop/000001.jsonl", "late\n");
+  plan.writes = plan.writes.filter((w) => w.rel !== "config/config.json");
+  assert.throws(() => applyPlan(plan, { force: true, dryRun: false }), RestoreError);
+  assert.equal(read(i.home, "queue/archive/shop/000001.jsonl"), "late\n");
+  restore(i, { "data/queue/shop.jsonl": "backup\n" });
+  assert.equal(read(i.home, "queue/archive/shop/000002.jsonl"), "backup\n");
+});
+
+test("records: history that cannot be read or is a symlink refuses that session's queue records, nothing else", () => {
+  const i = newInstall();
+  const other = tmp();
+  mkdirSync(join(dataDir(i.home), "queue", "archive"), { recursive: true, mode: 0o700 });
+  symlinkSync(other, join(dataDir(i.home), "queue", "archive", "shop"));
+  symlinkSync(join(other, "x"), join(dataDir(i.home), "queue", "docs.jsonl"));
+  const { plan } = restore(i, { "data/queue/shop.jsonl": "s\n", "data/queue/docs.jsonl": "d\n", "data/queue/web.jsonl": "w\n" });
+  assert.deepEqual(recordFiles(i.home), { "queue/archive/web/000001.jsonl": "w\n" });
+  assert.deepEqual(readdirSync(other), []);
+  assert.equal(plan.refused.length, 2);
+  assert.ok(plan.refused.every((r) => /^data\/queue\/(docs|shop)\.jsonl: the queue history on this host cannot be read/.test(r)), plan.refused.join("\n"));
+});

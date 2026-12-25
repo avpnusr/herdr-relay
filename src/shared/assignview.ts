@@ -1,5 +1,5 @@
 // lc67 B2a: pure AssignmentView builder over QueueState.assigns (browser-safe, no fs/process/timers).
-import { DEPENDS_MAX, ROLE_RE, TASK_RE, type QueueBy, type QueueState } from "./queue.ts";
+import { DEPENDS_MAX, ROLE_RE, TASK_RE, isClosed, type QueueBy, type QueueState } from "./queue.ts";
 import { isBriefName, isKind, isMission, isSummary, isTitle, isVerdict, parseProgressBody, type AssignmentProgress } from "./queueassign.ts";
 
 export type { AssignmentProgress } from "./queueassign.ts";
@@ -37,6 +37,7 @@ export function buildAssignments(q: QueueState): AssignmentView[] {
   for (let i = 0; i < assigns.length; i++) {
     const a = assigns[i];
     if (!a || a.dropped) continue;
+    if (isClosed(a) && a.doneAt === undefined) continue; // final-cancelled: closed, not live work
     const entry = a.entryId !== undefined ? entries.find((e) => e !== null && e !== undefined && e.id === a.entryId) : undefined;
     const state: AssignmentView["state"] = a.doneAt !== undefined ? "done"
       : entry !== undefined && entry.sentAt === undefined ? "queued" : "open";

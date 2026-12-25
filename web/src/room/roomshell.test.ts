@@ -31,7 +31,7 @@ test("the room has no banner and no sidebar of its own (the Shell's .banner and 
 });
 test("Shell renders the room inside the ONE .shell (its page slot), passes onNewSession, and the shared New-session dialog sits once at the end", () => {
   const shell = readFileSync(new URL("../Shell.tsx", import.meta.url), "utf8");
-  assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\} onNewSession=\{\(\) => setNewOpen\(true\)\} dialogOpen=\{newOpen\} \/>/);
+  assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\} item=\{resolved\.item\} onNewSession=\{\(\) => setNewOpen\(true\)\} dialogOpen=\{newOpen\} \/>/);
   assert.equal(count(shell, /<RoomPage\b/g), 1);
   assert.equal(count(shell, /<div class=\{`shell/g), 1, "one shell for both routes");
   assert.ok(shell.indexOf('<div class="work">') < shell.indexOf("<RoomPage") && shell.indexOf("<TopBar") < shell.indexOf("<RoomPage") && shell.indexOf("<RoomPage") < shell.indexOf("<PhoneNav"), "the page slot is inside .work, below the top bar");

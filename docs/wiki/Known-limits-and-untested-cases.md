@@ -100,11 +100,13 @@ Feature page: [Backup and restore](Backup-and-restore.md).
 - A backup written to a FAT or exFAT USB stick (the code has a fallback for file systems without hard links, tested with a fake error only).
 - A restore with a config directory that is a symlink managed by a dotfile tool, on a real machine.
 - An archive close to the limits (64 MiB).
+- A backup and restore that carries the work records on a real second host, and an older version refusing such a backup (unit tests only).
 
 **Good to know**
 
 - The Claude credentials are never in the backup: log in to Claude again on the new host.
 - A key file that lives outside the config directory is restored only when it already exists on the new host.
+- **The work records** (`queue/<session>.jsonl`, `queue/archive/<session>/*.jsonl` and `work/<session>/log.jsonl`) are in the backup, within 32 MiB and 1,000 files (16 MiB per file); **handed-in files are not**, so the viewer says "File no longer available." after a restore and the file names stay in the records. A restored queue log is history only: assign open work again. A live queue log is never written as `queue/<session>.jsonl`; it becomes new archive segments, and an older version refuses the whole backup with `error: entry "…" is not allowed` (update the older host first). A host's own work log is kept ("a work log is already there; it is kept and the one in the backup is not restored").
 
 ## Push alerts, snooze and quiet hours
 
@@ -161,18 +163,22 @@ Feature page: [Notifications and activity](Notifications-and-activity.md#the-act
 - The Activity screen is gone: usage rows are written to the log file but shown nowhere in the app. The container **.git** warnings moved to the [System health](Diagnostics.md) tab (read from the persisted container state, not from the log). The server still answers `activity.list` and `activity.clear`, but no screen sends them, so the log can only be emptied by removing the file.
 - If the activity log is lost and the new running number passes a device's old cursor before that device reconnects, that device **under-counts** (it misses some events in its badge). The other way round, a device counts every event of the new log as new.
 
-## Work timeline
+## Activity and the work timeline
 
-Feature page: [Work timeline](Work-timeline.md).
+Feature page: [Activity: highlights, timeline and missions](Work-timeline.md).
 
 **Not tried yet**
 
 - The page with a full month of a real team on a phone, and a 30-day cold read on a much larger home folder than the one it was tuned on.
 - Pi session names written by `pi --name` or an alias on every code path: the page trusts the last `session_info` entry of a file.
 - The **Event type** filter in the browser, and the skipped-lines and today's-assignments lines in the browser (unit tests only).
+- **By mission** in a real browser with real server data, and on a real phone: it was checked in a browser against stubbed answers only. **Highlights** and the **Timeline** have e2e checks with the real server and a fake pi (not a running real team). **Older**, a custom range, **All sessions** and **Follow handoff** were not clicked in a browser; an unrecorded-assignment entry ("Not attributable") was not tried on a real team.
 
 **Good to know**
 
+- **One page, three views.** The old Timeline page is now the **Timeline** view of the Activity page; `#/activity` opens **Highlights**, `#/timeline` opens the Timeline, and `#/activity?view=mission` opens **By mission**. View and filters live in the address. An old bookmark to the activity page shows Highlights instead of the old event list.
+- **An entry is an assignment and a day.** Highlights and By mission group the recorded work of an assignment on one day; an unrecorded assignment (work that started without one) is one entry per agent and day, shown only while no filter is set and the loaded journal is whole. An assignment whose "assigned" record is not loaded says "Not attributable".
+- **The order is frozen while an entry is open**, so it does not jump when new records arrive; an entry that got new records while open says "N new after closing".
 - **Bars are an estimate.** A pause of up to 3 minutes after a finished reply and up to 30 minutes while a tool or the model runs stay in one bar. A tool that runs longer than 30 minutes without writing anything splits the bar.
 - **Skipped lines** are counted as lines, not files: the page says **N lines were too long to read and were skipped.**
 - **Today's recorded assignments.** The line with today's recorded assignments counts only the newest recorded assignments the queue answer still holds, so it says **at least**; decisions are never counted because they are not recorded.
@@ -243,14 +249,15 @@ Feature page: [Ideas](Ideas.md).
 - `env | grep HERDR_` in a pane of the default session (the socket-path fallback covers a missing variable).
 - How the chip and the list feel on a phone.
 - The **title**, **priority**, linked **task** and **archive** of an idea, and the search and the two filters, were checked in the browser against mock data only.
+- **Turn into mission** has an e2e check with the real server and queue CLI in a throwaway session with a fake pi; **Turn into assignment** and the **Open the assignment** link of a linked idea were checked in a browser against stubbed data only, not on a real team.
 
 ## Worker queue
 
 Feature page: [Worker queue](Worker-queue.md).
 
-**Known limits:** the pane check of `herdr-queue` is advisory (any process of your user can claim a pane id); a worker that forgot `herdr-queue done` blocks until the lead runs `done`; the log is never compacted (delete it when nothing is open); the idle clocks live in memory. **The line to the lead:** the check for an open dialog in the lead's pane reads the last lines of the screen and knows the usual pi dialogs (`/model`, `/settings`, the fork picker and others that show an `Esc to cancel` style hint); it can miss `/tree`, `/resume`, the `/login` list and a dialog of an extension with its own hints, and a lead pane that is scrolled up is never written to. A draft typed on the physical terminal (not in the web interface) is not seen: only input from the web interface counts. Any key sent from the web interface to the lead's pane, including automatic replies of the terminal (focus changes, mouse reports) while a tab holds control, silences the lines until the next turn of the lead starts (merely viewing the pane, which takes the control lease by itself, does not); a turn shorter than the 5-second check can be missed, which also keeps the lines silent. Only the last 512 panes with web input are remembered. A `free` line costs the lead one extra turn per drained queue.
+**Known limits:** the pane check of `herdr-queue` is advisory (any process of your user can claim a pane id); a worker that forgot `herdr-queue done` blocks until the lead runs `done`; the idle clocks live in memory. **The log and its rotation:** the live log is rotated once it has grown past 384 KiB and the rotation would save at least 48 KiB, keeping all open work, holds, waits, asks and the newest 20 finished assignments; older closed work moves to `queue/archive/<session>/NNNNNN.jsonl`. The service reads both, but the `herdr-queue` command reads only the live log, so done, drop or deliver for an archived task answers `not found` until the lead updates the CLI or finishes open work first; a failed rotation waits for another 48 KiB of growth and loses nothing. The work log (`work/<session>/log.jsonl`) is capped at 16 MiB and is not compacted or split yet. **The line to the lead:** the check for an open dialog in the lead's pane reads the last lines of the screen and knows the usual pi dialogs (`/model`, `/settings`, the fork picker and others that show an `Esc to cancel` style hint); it can miss `/tree`, `/resume`, the `/login` list and a dialog of an extension with its own hints, and a lead pane that is scrolled up is never written to. A draft typed on the physical terminal (not in the web interface) is not seen: only input from the web interface counts. Any key sent from the web interface to the lead's pane, including automatic replies of the terminal (focus changes, mouse reports) while a tab holds control, silences the lines until the next turn of the lead starts (merely viewing the pane, which takes the control lease by itself, does not); a turn shorter than the 5-second check can be missed, which also keeps the lines silent. Only the last 512 panes with web input are remembered. A `free` line costs the lead one extra turn per drained queue.
 
-**Queue screen limits:** a worker that forgot `done` still shows as running; the "restarted" warning needs a team started or relaunched with the current team script (a pi restarted by hand is not detected); the screen is the server's view at the moment of the ask (every 5 seconds); two team-script runs at once on one `state.json` are last-writer-wins; a bare error answer from an old server while the screen asks ends its loop (reload after updating the server); the screen reads the team folder from the newest queued brief while the delivery uses the oldest open one; a queue log the server cannot read, or a queue folder that is not private, shows as "No queue yet" (the delivery does nothing for it either).
+**Queue screen limits:** a worker that forgot `done` still shows as running; the "restarted" warning needs a team started or relaunched with the current team script (a pi restarted by hand is not detected); the screen is the server's view at the moment of the ask (every 5 seconds); the assignment rows show the recorded work only when the work records answer, and the queue view still falls back to the old per-worker cards without them; two team-script runs at once on one `state.json` are last-writer-wins; a bare error answer from an old server while the screen asks ends its loop (reload after updating the server); the screen reads the team folder from the newest queued brief while the delivery uses the oldest open one; a queue log the server cannot read, or a queue folder that is not private, shows as "No queue yet" (the delivery does nothing for it either); an **old browser tab** refuses the queue answer with the new `assignments`, `waits` or `work.head` fields until it is reloaded.
 
 **Tried on the real host (2026-12-17):** the install through the Ideas installer, `herdr-queue add` with a relative path, a restart of the server with an idle worker (the first brief arrived about 76 seconds later), `done` by the worker and the second brief arriving about 1.5 minutes later (a 60-second idle wait plus the 5-second check), `herdr-queue list`.
 
@@ -259,6 +266,72 @@ Feature page: [Worker queue](Worker-queue.md).
 - A session paused by a spend limit: nothing is delivered until Continue (covered by tests only).
 - `hold` and `release` on a real team, and a worker that forgets `done`.
 - A pi that was restarted after the install loading the skill (the GO text already carries the instructions).
+- The queue-log rotation on the live service, and a backup of the work records restored on a real second host (unit and integration tests only).
+
+## New assignment
+
+Feature page: [New assignment](New-assignment.md).
+
+**Known limits**
+
+- **Assignments are recorded, not detected.** A task title, summary and "assigned by" exist only when the lead (or a role, for itself) ran `herdr-queue assign` or `add --title`, or when the assignment was created in the browser. Work sent by a plain message has no title and no record.
+- **Only in a running session with a team folder.** A stopped session and a container session do not show the form or the buttons that open it.
+- **What can change later.** While an assignment is queued, its title, description, expected outcome, additional instructions, priority and linked mission can be edited; an emptied title or description is left as it is, an emptied expected outcome or instruction clears it. Started assignments refuse edits and reassignment. Approval and independent review settings are fixed when the assignment is created.
+- **Work the lead queued with the command line** keeps the lead's brief: the browser can change only its title and priority, never its description, instructions or members, so it cannot be reassigned there. Use `herdr-queue` for that work.
+- **Assign again needs the record.** If the row's record cannot be read, no form opens and the page says "Nothing was opened."
+- **Text limits.** The free text of one assignment (text, expected outcome and instructions together) is limited to 16,000 characters; the form refuses more with "The text could not be used. Shorten it or remove unusual characters." A title is at most 80 characters stored. A description written with line breaks loses the breaks in the mission (the assignment keeps its text).
+- **Writes are limited** to 2 per second and 30 per minute per login; above that the form asks you to wait and keeps your input.
+- **A verdict starts nothing by itself.** An approval counts only for the newest version and digest of a hand-in; a review verdict does not start a rework assignment on its own.
+- In the queue screen and the agent drawer a recorded queue row now expands on tap, so reaching the agent ("Open <name>") takes one more tap than before.
+
+**Not tried yet**
+
+- Creating, editing, reassigning, cancelling and closing assignments against a **real team** with real agents: the browser checks used stubbed answers; the e2e tests create and run assignments with the real server and queue CLI in a throwaway session with a fake pi (editing, reassigning, cancelling and closing are not in e2e).
+- The whole form on a real phone; a screen reader on the dialog.
+
+## Missions
+
+Feature page: [Missions](Missions.md).
+
+**Known limits**
+
+- **One state per mission.** Active, Needs attention, Completed and Archived are exclusive: a mission with attention needs does not count as Active in the list or the filter.
+- **A mission is not a mission label.** A `herdr-queue --mission <label>` label only groups queue rows. A mission record carries the objective, criteria, state and linked assignments; the old Focus Mode mission line shows only while a team has no mission records.
+- **The briefing is a fixed template** built from the records, with no model and no invented summary. The lead's own words are shown separately only when they are newer than the newest completed result; assignments in progress and queued are counted apart.
+- **Progress** is counts, never a percentage: "3 of 4 complete", or "at least 3 complete" once the records are cut. A multi-member assignment counts once. "At least N complete" means older records were cut off by the cap.
+- **A mission with unreadable records** cannot be completed, and an unreadable work line stops the completion with its fixed message.
+- **Success criteria are never pre-ticked** in the Complete a mission dialog; a mission without criteria says "This mission has no success criteria." A mission refuses completion while linked assignments are open and lists the open ones.
+- **Limits:** title 80 characters, objective 2,000 characters, up to 10 criteria of 200 characters each, single-line texts; at most 200 missions and 400 assignment rows per session; a cut list says `more`. One mission per assignment. Only active missions can be edited, linked or completed; a completed or archived mission cannot be edited, linked or completed again, but its rows stay readable. A mission is never deleted.
+- **Usage estimate** comes from pi's cost estimates for the last 30 days only, and counts a lead never. If pi has no figures for linked work or the work is older than 30 days, the text is "Not attributable"; if the records could not be read it says "Could not be read". While a mission page with a usage section open is shown, the timeline range is 30 days; leaving the page restores it.
+- `herdr-queue release` stays a command-line action; the browser does not release a mission label.
+
+**Not tried yet**
+
+- The mission list, mission page, mission editor and Complete a mission dialog against a **real team** with real agents: browser checks used stubbed answers; the e2e tests cover creating a mission, assignments, progress, reports, review changes, approval, completion, usage, idea-to-mission and Activity with the real server and queue CLI in a throwaway session with a fake pi, not a running real team.
+- A real phone, a screen reader and a forced-colours theme on the mission pages.
+
+## Deliverables
+
+Feature page: [Deliverables](Deliverables.md).
+
+**Known limits**
+
+- **Handed-in files are not in the backup.** After a restore the records keep the file names, but the files themselves are gone and the viewer says "File no longer available."
+- **No version is ever overwritten or deleted.** Each hand-in is a new version; up to 20 files of distinct names per hand-in, each at most 8 MiB, and 512 MiB per session store; a file name is 1 to 120 characters. Files with secret-like names, dot files and dot folders (except `.herdr-team/reports/`) are refused; a later file with the same name replaces the earlier one inside the same hand-in, never a whole old version.
+- **One verdict per version and digest.** Approve and Request changes are fixed to the version and digest you opened; once a newer version exists the approve button says "A newer version exists. Review that one." and is off, and while the agent is still working changes are refused ("Still working…"). An approval on an older digest does not count for a newer version.
+- **Request changes** records the verdict and creates at most **one** rework assignment at a time. A `changes` verdict of an independent reviewer starts nothing by itself.
+- **Request review:** offered when an independent reviewer is configured and the newest version has no review; one review per version. A reviewer fixed at creation who can still review is the only choice; if that reviewer has left, is the author of the version or cannot take work, the server accepts the lead or another active teammate who is not the worker of the version. If the chosen reviewer was removed later or their queue is full, the assignment stays **In review** without a reason on screen. One unreadable line in the work records keeps automatic reviews off until it is gone.
+- **A file that is gone** keeps its place in the record; the viewer says "File no longer available." and offers no Download link.
+- **Shown text is shortened at 512 KiB** with a download for the whole file; the viewer shows the newest version first and the library pages newest first. A report copied late from a finished assignment says "Copied on <when>, may differ from what was reported".
+- **Filters:** `From` and file type run over the loaded pages only (the page labels this); the other filters run on the server. Leaving the library drops older pages: Back shows the newest page again. Search covers title, mission title, agent name and role, and file names, at most 200 characters.
+- **Only approvals made from this browser login appear in a version's review history**; another owner's approvals are not in that list.
+- **A stopped session** shows the empty page instead of the library; a running or disconnected session with the records loaded shows the library.
+
+**Not tried yet**
+
+- Real artifact bytes and the PDF tab, image deliverables in a browser, and the viewer on a real phone.
+- The **library, viewer and review request** against a **real team** with real agents: browser checks used stubbed answers; the e2e tests cover the viewer, request changes, approval, a result without files, missing and no-login artifact, review request and history with the real server and queue CLI in a throwaway session with a fake pi, not a running real team.
+- A screen reader and a contrasted theme on the viewer; clicking Approve with a real login and another owner's approval.
 
 ## Team room
 
@@ -269,6 +342,8 @@ Feature page: [Team room](Team-room.md).
 - There is **no Error state**: herdr reports none, so an agent whose turn ended in an error shows as Idle or Finished. The drawer's Conversation tab marks such a reply **Reply failed** and shows any recorded text; the error message itself is never shown. An old open tab drops that row until it is reloaded.
 - **Model switches** in Overview come only from the part of the session file the drawer reads: at most the newest 10 are kept, older ones are dropped, and a cut tail says **Older history not read** (also when no switch is in that read part). The first confirmed model is the baseline, not a switch.
 - **Bookmark jump.** A bookmarked row older than the loaded messages opens at the latest messages instead; a jump remounts the drawer, so typed drafts stay and an open reply box closes.
+- **A verdict and a review request on a hand-in.** Approve and Request changes are fixed to the version and digest opened; a newer version switches the approve button off ("A newer version exists. Review that one."), and an approval of an older digest no longer counts. An independent reviewer's `changes` verdict starts nothing by itself; a manual review request needs an independent reviewer configured and a newest version with no review. See [Deliverables](Deliverables.md).
+- **Active missions and results in the banner** come from the mission records only: the **Active missions** block shows up to 3 missions (needs attention first), and the banner shows **Ready for your review** / **Changes requested** / **Review result** for results awaiting the owner. The old Focus Mode mission line shows only while there are no mission records. A mission is not a `--mission` label.
 - **Focus Mode mission line** needs a mission label recorded with `--mission` on an assignment and an assigned, unfinished task carrying it. Queued briefs and unlabelled work do not count.
 - **Results and Assignments** in Conversations match only confirmed `DONE <task>` messages to the lead and `BRIEF <task>:` messages from the lead; unconfirmed ones never count.
 - **Teams started with `--prefix`** show no message handoffs: the observed messages follow the team prefix, which differs from the session name. Handoffs from the queue log still show.
@@ -549,4 +624,3 @@ Feature page: [Team room](Team-room.md#how-to-use-it).
 - [Troubleshooting](Troubleshooting.md)
 - [FAQ](FAQ.md)
 - [Security model](Security-model.md)
-- **Assignments are recorded, not detected.** A task title, summary and "assigned by" exist only when the lead (or a role, for itself) ran `herdr-queue assign` or `add --title`; work sent by a plain message has no title. The records share the queue log (1 MiB for adds, 2 MiB in total, never compacted), and an **old browser tab** refuses the queue answer with the new `assignments` field until it is reloaded.

@@ -48,11 +48,12 @@ test("ideasHref round-trips through parseRoute", () => {
   assert.deepEqual(parseRoute(ideasHref("webui-test-1")), { name: "ideas", session: "webui-test-1" });
 });
 
-test("the timeline route: #/timeline parses, and an OLD #/activity bookmark opens it too; a trailing slash, extra segments, a query, another case go home; a session called `timeline` or `activity` is a session route; every other route is unchanged", () => {
+test("the timeline route: #/timeline parses, and an OLD #/activity bookmark opens it too; a trailing slash, extra segments, another case go home (only #/activity takes a query); a session called `timeline` or `activity` is a session route; every other route is unchanged", () => {
   assert.deepEqual(parseRoute("#/timeline"), { name: "timeline" });
-  assert.deepEqual(parseRoute("#/activity"), { name: "timeline" }, "the feed screen is gone: an old bookmark lands on the timeline");
+  assert.deepEqual(parseRoute("#/activity"), { name: "timeline", activity: true }, "Highlights [lc98]");
+  assert.deepEqual(parseRoute("#/activity?view=mission&q=a+b"), { name: "timeline", activity: true, query: "view=mission&q=a+b" });
   for (const base of ["timeline", "activity"]) {
-    for (const h of [`#/${base}/`, `#/${base}/x`, `#/${base}?a=1`, `#/${base[0]!.toUpperCase()}${base.slice(1)}`, `#/${base}#x`, `#/${base}x`, `#/ ${base}`]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+    for (const h of [`#/${base}/`, `#/${base}/x`, ...(base === "timeline" ? [`#/${base}?a=1`] : []), `#/${base[0]!.toUpperCase()}${base.slice(1)}`, `#/${base}#x`, `#/${base}x`, `#/ ${base}`]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
     assert.deepEqual(parseRoute(`#/s/${base}`), { name: "session", session: base });
     assert.deepEqual(parseRoute(`#/s/${base}/ideas`), { name: "ideas", session: base });
   }
@@ -60,8 +61,8 @@ test("the timeline route: #/timeline parses, and an OLD #/activity bookmark open
 });
 
 test("timelineHref round-trips through parseRoute", () => {
-  assert.equal(timelineHref, "#/timeline");
-  assert.deepEqual(parseRoute(timelineHref), { name: "timeline" });
+  assert.equal(timelineHref, "#/activity");
+  assert.deepEqual(parseRoute(timelineHref), { name: "timeline", activity: true });
 });
 
 // ---- the push tap marker: #/s/S/t/T?reply=P (lc47) ----

@@ -13,7 +13,7 @@ import type { RunOpts, RunResult } from "./teamrun.ts";
 import type { ModelList } from "../shared/models.ts";
 import type { Audit } from "./audit.ts";
 import { appendQueue, ensureQueueDir } from "./queuefile.ts";
-import { foldQueue, openEntries, type QueueEvent } from "../shared/queue.ts";
+import { foldQueue, openEntries, parseQueueLine, type QueueEvent } from "../shared/queue.ts";
 
 const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
@@ -2192,4 +2192,113 @@ test("[lc94-r11fix P2] settleLeaving skips the lifecycle mutex for a member stil
   assert.deepEqual(f.fake.mutexCalls, [], "queued brief: cheap checks skip the mutex");
   assert.equal(memberIn(f, "frontend")?.state, "leaving");
   assert.equal(removes(f).length, 0);
+});
+
+
+// ---------------------------------------------------------------- lc98-w3a
+
+test("[lc98-w3a] a final-cancelled sent brief is not open work: facts drop it and removal needs no moveTo", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  qAdd(f, { id: "dddddd01", worker: "frontend", brief: `${f.fake.proj}/b.md`, task: "lc40" });
+  assert.equal(appendQueue(f.fake.queueDir, "shop", { t: "sent", id: "dddddd01", ts: f.fake.clock.t }), "ok");
+  const c1 = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(c1.ok);
+  assert.deepEqual(c1.openAssignments, ["lc40"]);
+  assert.deepEqual(c1.queuedBriefs, []);
+  assert.equal(appendQueue(f.fake.queueDir, "shop", { t: "cancel", id: "dddddd01", ts: f.fake.clock.t + 1, final: true }), "ok");
+  const c2 = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(c2.ok);
+  assert.deepEqual(c2.openAssignments, [], "closed is not open work");
+  assert.deepEqual(c2.queuedBriefs, []);
+  const r = await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: "9200000000000001", key: "frontend", facts: c2.facts, mode: "now" });
+  assert.deepEqual(r, { op: "9200000000000001", ok: true, key: "frontend" });
+});
+
+test("[lc98-w3a] moveEntries writes replaces:<old entry id> on the new add", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  qAdd(f, { id: "dddddd02", worker: "frontend", brief: `${f.fake.proj}/b.md`, task: "lc41", title: "Move me" });
+  const c = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(c.ok);
+  const r = await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: "9200000000000002", key: "frontend", facts: c.facts, mode: "now", moveTo: "backend" });
+  assert.equal(r.ok, true);
+  const moved = openEntries(qRead(f), "backend")[0]!;
+  assert.equal(moved.task, "lc41");
+  const lines = readFileSync(join(f.fake.queueDir, "shop.jsonl"), "utf8").split("\n").filter((l) => l !== "");
+  const evs = lines.map((l) => parseQueueLine(l)).filter((e) => e !== undefined);
+  const newAdd = evs.find((e) => e.t === "add" && e.id === moved.id);
+  assert.ok(newAdd !== undefined && newAdd.t === "add");
+  assert.equal(newAdd.replaces, "dddddd02");
+});
+
+// ---------------------------------------------------------------- lc98-x3 (Sable R3, Remy 6)
+
+test("[lc98-x3] moveTo refuses the whole removal while an assignment of the owner is queued; nothing moves", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  qAdd(f, { id: "cccccc11", worker: "frontend", brief: `${f.fake.proj}/a.md`, task: "lc41", title: "Lead brief" });
+  qAdd(f, { id: "cccccc12", worker: "frontend", brief: `${f.fake.proj}/b.md`, task: "w12345678-frontend", title: "Owner brief", owner: true, approval: true });
+  const c = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(c.ok);
+  const r = await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: OP, key: "frontend", facts: c.facts, mode: "now", moveTo: "backend" });
+  assert.equal(r.code, "open_work");
+  assert.equal(removes(f).length, 0, "the pane is not closed");
+  assert.equal(openEntries(qRead(f), "frontend").length, 2);
+  assert.equal(openEntries(qRead(f), "backend").length, 0);
+
+  // queued while the script ran: still nothing moves
+  const g = fixture();
+  addOwn(g, ownMember("frontend"));
+  setStateRole(g, "frontend", "w1:p7", "term_e");
+  qAdd(g, { id: "cccccc13", worker: "frontend", brief: `${g.fake.proj}/a.md`, task: "lc42", title: "Lead brief" });
+  const cg = await g.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(cg.ok);
+  g.fake.onRun = (o) => {
+    if (o.args[0] === "member-remove") qAdd(g, { id: "cccccc14", worker: "frontend", brief: `${g.fake.proj}/b.md`, task: "w87654321-frontend", title: "Owner brief", owner: true });
+  };
+  const rg = await g.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: OP, key: "frontend", facts: cg.facts, mode: "now", moveTo: "backend" });
+  assert.equal(rg.code, "open_work");
+  assert.equal(openEntries(qRead(g), "frontend").length, 2);
+  assert.equal(openEntries(qRead(g), "backend").length, 0);
+});
+
+test("[lc98-x3] moveTo keeps parent, revises, priority, now, approval and reviewer - but never the new worker as reviewer", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  qAdd(f, { id: "cccccc21", worker: "frontend", brief: `${f.fake.proj}/a.md`, task: "lc43", title: "Part", parent: "lc40", revises: "aaaaaa99", pri: "high", now: true, approval: true, review: "docs" });
+  qAdd(f, { id: "cccccc22", worker: "frontend", brief: `${f.fake.proj}/b.md`, task: "lc44", title: "Self review", review: "backend" });
+  const c = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  assert.ok(c.ok);
+  const r = await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: OP, key: "frontend", facts: c.facts, mode: "now", moveTo: "backend" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const [part, self] = ["lc43", "lc44"].map((t) => openEntries(qRead(f), "backend").find((e) => e.task === t)!);
+  assert.deepEqual(
+    { parent: part!.parent, revises: part!.revises, pri: part!.pri, now: part!.now, approval: part!.approval, review: part!.review },
+    { parent: "lc40", revises: "aaaaaa99", pri: "high", now: true, approval: true, review: "docs" },
+  );
+  const a = qRead(f).assigns.find((x) => x.entryId === part!.id)!;
+  assert.deepEqual([a.parent, a.approval, a.review], ["lc40", true, "docs"]);
+  assert.equal(self!.review, undefined);
+});
+
+test("[lc98-x14] member.facts counts the waiting briefs that came from the owner", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  const facts = async () => {
+    const c = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+    assert.ok(c.ok);
+    return c;
+  };
+  qAdd(f, { id: "cccccc31", worker: "frontend", brief: `${f.fake.proj}/a.md`, task: "lc51", title: "Lead brief" });
+  assert.equal((await facts()).ownerBriefs, undefined);
+  qAdd(f, { id: "cccccc32", worker: "frontend", brief: `${f.fake.proj}/b.md`, task: "w12345678-frontend", title: "Owner brief", owner: true });
+  assert.equal((await facts()).ownerBriefs, 1);
+  assert.equal(appendQueue(f.fake.queueDir, "shop", { t: "sent", id: "cccccc32", ts: f.fake.clock.t }), "ok");
+  assert.equal((await facts()).ownerBriefs, undefined, "a sent brief is not waiting");
 });

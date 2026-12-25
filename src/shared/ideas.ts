@@ -287,10 +287,11 @@ const hex8 = (): string => {
 /** A fresh 8-hex id, redrawn while it collides with a used (live, done or dropped) id. */
 export function newId(used: Iterable<string>, rand?: () => string): string {
   const taken = new Set(used);
-  for (;;) {
+  for (let tries = 0; tries < 100; tries++) {
     const id = rand === undefined ? hex8() : rand();
     if (!taken.has(id)) return id;
   }
+  throw new Error("newId: no free id after 100 tries"); // [lc98-x8 V3] never spin forever on a bad log line
 }
 
 /** Encode ONE event as one JSON line + LF; undefined when the line would exceed the byte cap. */

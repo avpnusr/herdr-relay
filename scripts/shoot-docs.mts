@@ -38,6 +38,7 @@ import { makeTeamStub, type TeamStub } from "../tests/e2e/teamstub.ts";
 import { appendIdeaLine, ensureIdeasDir, ideasDir } from "../src/server/ideasfile.ts";
 import { encodeEvent, type IdeaBy, type IdeaKind, type IdeaStatus } from "../src/shared/ideas.ts";
 import { piBin, piKit, shootRoom } from "./shoot-docs-room.mts";
+import { shootWorkDocs } from "./shoot-docs-work.mts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(REPO, "docs", "screenshots");
@@ -394,16 +395,28 @@ try {
   const init = spawnSync(process.execPath, [main, "init"], { env: appEnv, encoding: "utf8", timeout: 30_000 });
   const token = init.stdout.trim();
   if (init.status !== 0 || token === "") throw new Error(`main.ts init failed: ${init.stderr.slice(0, 200)}`);
-  const app = spawn(process.execPath, [main, "serve"], { env: appEnv, detached: true, stdio: ["ignore", openSync(join(DEMO, "app.log"), "a"), openSync(join(DEMO, "app.log"), "a")] });
+  let app = spawn(process.execPath, [main, "serve"], { env: appEnv, detached: true, stdio: ["ignore", openSync(join(DEMO, "app.log"), "a"), openSync(join(DEMO, "app.log"), "a")] });
   procs.push(app);
   const url = `http://127.0.0.1:${port}`;
   await waitUntil("the app", () => fetch(`${url}/api/me`).then((r) => r.status === 401 || r.status === 200).catch(() => false), 30_000);
+  const restartApp = async (): Promise<void> => {
+    try { if (app.pid) process.kill(-app.pid, "SIGKILL"); } catch { /* gone */ }
+    await sleep(300);
+    app = spawn(process.execPath, [main, "serve"], { env: appEnv, detached: true, stdio: ["ignore", openSync(join(DEMO, "app.log"), "a"), openSync(join(DEMO, "app.log"), "a")] });
+    procs.push(app);
+    await waitUntil("the restarted app", () => fetch(`${url}/api/me`).then((r) => r.status === 401 || r.status === 200).catch(() => false), 30_000);
+    const again = await browser!.newContext();
+    const relogin = await again.request.post(`${url}/api/login`, { data: { token }, headers: { Origin: url, "Content-Type": "application/json" } });
+    if (!relogin.ok()) throw new Error(`login after restart failed: ${relogin.status()}`);
+    state = await again.storageState();
+    await again.close();
+  };
 
   browser = await chromium.launch({ env: cleanEnv() }); // the browser env is the real one; nothing of it is on a page
   const login = await browser.newContext();
   const res = await login.request.post(`${url}/api/login`, { data: { token }, headers: { Origin: url, "Content-Type": "application/json" } });
   if (!res.ok()) throw new Error(`login failed: ${res.status()}`);
-  const state = await login.storageState();
+  let state = await login.storageState();
   await login.close();
 
   const open = async (w: number, h: number, phone: boolean, scale = 1): Promise<{ ctx: BrowserContext; page: Page }> => {
@@ -707,13 +720,15 @@ try {
   await shot(tld.page, "timeline-desktop", { clip: { x: Math.max(0, tv.x), y: Math.max(0, tv.y), width: Math.min(1100 - Math.max(0, tv.x), tv.width), height: Math.min(900 - Math.max(0, tv.y), tlg.y + tlg.height + 12 - tv.y) } });
   await tld.ctx.close();
 
-  const tlp = await open(390, 844, true, 2);
+  const tlp = await open(390, 1300, true, 2);
   await tlp.page.goto(`${url}/#/timeline`);
   await tlp.page.getByTestId("timeline-view").waitFor();
   await waitUntil("the planted bars", async () => (await tlp.page.locator('[data-testid="timeline-bar"]').count()) >= 4, 30_000);
-  await tlp.page.getByTestId("timeline-group").selectOption({ label: "shop" });
+  // the picture is the Timeline view itself (as on desktop): the page heading and briefing would show only empty recorded work before the room is seeded
+  const tvp = (await tlp.page.getByTestId("timeline-view").boundingBox())!;
   const plg = (await tlp.page.locator('[data-testid="timeline-legend"]').boundingBox())!; // the picture ends with the legend (the page below it is empty)
-  await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: 0, width: 390, height: Math.min(844, plg.y + plg.height + 16) } });
+  const ty = Math.max(0, tvp.y);
+  await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: ty, width: 390, height: plg.y + plg.height + 4 - ty } });
   await tlp.ctx.close();
 
   // 12) Usage & budget > Monthly limits: invented spend, two limits typed through the real input (shop at 58 %, trading-bot over its limit = PAUSED)
@@ -738,7 +753,8 @@ try {
   await bd.ctx.close();
 
   // 13) the Team room, its drawer, the command menu, the strips, the phone and the worker queue (scripts/shoot-docs-room.mts: fake pi agents with planted session files and a planted queue)
-  await shootRoom({ url, demo: DEMO, session: "shop", workspace: shop.workspace, cwd: join(DEMO, "projects", "shop-api"), pi: piKit(hd, DEMO), piPath: piBin(DEMO), hd, oldTab: shop.tab, open, shot, sleep, waitUntil, out: OUT });
+  const roomPi = piKit(hd, DEMO);
+  await shootRoom({ url, demo: DEMO, session: "shop", workspace: shop.workspace, cwd: join(DEMO, "projects", "shop-api"), pi: roomPi, piPath: piBin(DEMO), hd, oldTab: shop.tab, open, shot, sleep, waitUntil, out: OUT, themesDir: process.env.DOCS_THEMES_DIR });
 
   // 14) the whole Usage & budget page (four provider cards, Today by session, the limits) in a tall window, after the spend is planted: the same numbers as the room's Usage strip
   const up = await open(1280, 1500, false);
@@ -748,6 +764,9 @@ try {
   await up.page.waitForTimeout(800);
   await shot(up.page, "usage-limits-desktop");
   await up.ctx.close();
+
+  // 15) the Team Room 3.0 pictures (New assignment dialog, a mission page, the Deliverables viewer, Activity Highlights)
+  await shootWorkDocs({ demo: DEMO, project: join(DEMO, "projects", "shop-api"), session: "shop", url, open, shot, sleep, waitUntil, restartApp, markWorking: (pane) => { roomPi.report("shop", pane, "working"); } });
 } finally {
   await browser?.close().catch(() => {});
   cleanup();

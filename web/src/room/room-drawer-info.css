@@ -9,6 +9,10 @@
 .r-ov-who .r-av { flex: none; width: 32px; height: 32px; }
 .r-ov-who > span, .r-ov-done { display: flex; flex-direction: column; min-width: 0; }
 .r-ov-done small { color: var(--muted); }
+/* the records' rows in the drawer [lc98-f6]: the owner is this agent, the title gets the width */
+.r-drawer .w-row-head { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title tag"; }
+.r-drawer .w-row-head > .w-owner { display: none; }
+.r-drawer ~ .backdrop { z-index: 31; } /* a row's dialog: above the drawer (31), which is above a plain dialog (30) */
 .r-ov .r-dd summary, .r-ag summary { min-height: 44px; align-content: center; cursor: pointer; }
 .r-ov .r-dd .r-btn { margin-top: 12px; text-decoration: none; }
 /* the clamp of a lead message: beats the drawer's "no inner clip" rule; overflow hidden is not a scroller */

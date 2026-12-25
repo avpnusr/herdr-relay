@@ -196,7 +196,7 @@ Your herdr sessions keep running while the web UI restarts.
 2. `deploy/install.sh`. The unit file is **generated** from the template `deploy/herdr-webui.service` and the script reloads systemd; it is harmless
    when nothing changed.
 3. If you use [teams](New-sessions-and-teams.md), run `scripts/deploy-team-setup.sh` **before** the restart, so the new server does not work with the old team script.
-   Then `systemctl --user restart herdr-webui`.
+   If you use the [worker queue](Worker-queue.md), run `bash deploy/ideas/install.sh` (it installs the new `herdr-queue` CLI) **before** the team script and **before** the restart: an older installed CLI can lose a line while the server rotates the queue log. The order is: new CLI, then team script, then `systemctl --user restart herdr-webui`. A team that is already running reads the new lead rules only after the team script rewrote `.herdr-team/lead.md` (every `up` and `relaunch` does, also of a single worker) and the lead ran `/reload`.
 4. Look at the `token_fingerprint` line of the journal (`journalctl --user -u herdr-webui | grep token_fingerprint`). It is the first 8 characters of a
    hash of your token hash. If it changed and you did not run `rotate`, someone replaced the token: see [Security model](Security-model.md).
 5. If you installed the extras, run their installers again, because they install **copies**: `bash deploy/quota-guard/install.sh` and
@@ -205,6 +205,8 @@ Your herdr sessions keep running while the web UI restarts.
    for the Claude bridge) again, then stop and start the container sessions so they use the new image (the app does not compare image ids; see
    [updating the image](Container-sessions-setup.md#updating-the-image)).
 7. A phone app that looks stale: close it and open it again.
+
+**Upgrade note: the queue log rotates.** From this version on the server rotates the worker queue log by itself when it grows: closed work moves into archive segments next to it (`queue/archive/<session>/NNNNNN.jsonl`) and the live log keeps the open work, the newest finished assignments and the holds, waits and asks. The service reads both, so history, missions and the queue page stay as they are; the installed `herdr-queue` CLI reads only the live log and must be installed first (step 3 above). The backup now includes the queue log, its archive and the work log, but not the handed-in files; an older version cannot restore such a backup ([Backup and restore](Backup-and-restore.md)).
 
 ## pi and its add-ons
 

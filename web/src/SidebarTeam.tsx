@@ -22,6 +22,7 @@ import { draftFromMember } from "./templatedraft.ts";
 import { templatesUnsupported } from "./templatestate.ts";
 import { MenuItem } from "./ui/Menu.tsx";
 import { useSignal } from "./useSignal.ts";
+import { openAssign } from "./work/workclient.ts";
 import { FILTER_FROM } from "./sidebarview.ts";
 
 /** `roomHome`: the plain room page is already on screen. `onNavigate` closes the phone drawer. */
@@ -91,6 +92,7 @@ export function SidebarTeam({ session, cards, now, roomHome, onNavigate, unfolde
     const key = e.key;
     if (id === "open") go(e.row!.paneId);
     else if (id === "message") { goToAgent(session, e.row!.paneId, roomHome, undefined, true); onNavigate(); }
+    else if (id === "assign") { openAssign(session, { members: [key!] }); onNavigate(); }
     else if (id === "restart") setRestarting(key);
     else if (id === "keep") keepMember(session, key!);
     else if (id === "remove") { if (tree === undefined) return; openRemove(session, key!, tree.instance); onNavigate(); }

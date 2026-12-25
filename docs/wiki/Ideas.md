@@ -8,7 +8,7 @@ Every [session](Home.md#session) can keep a list of **ideas, tasks, feature wish
 
 Only **running or disconnected** sessions have a list; a stopped session's list is not shown.
 
-![The Ideas page on a phone: the title "Ideas · shop" with the Add button, the Search ideas field and the Any priority and Changed by anyone filters, the Doing, Planned and Open groups with items marked "agent" or "you", one row open with the status chips, priority chips, Discuss with Milo, Edit text, Add title, Link task, Archive, Clear note and Remove buttons, and the bottom bar with Team, Chat, Ideas and More](../screenshots/phone-ideas.png)
+![The Ideas page on a phone: the title "Ideas · shop" with the Add button, the Search ideas field and the Any priority and Changed by anyone filters, the Doing and Planned groups with items marked task · agent, feature · agent and task · you, one row open with the status chips, priority chips, Discuss with Milo, Turn into assignment, Turn into mission, Edit text, Add title, Link task, Archive, Clear note and Remove buttons, and the bottom bar with Team, Chat, Ideas and More](../screenshots/phone-ideas.png)
 
 ## How to use it
 
@@ -30,10 +30,15 @@ Only **running or disconnected** sessions have a list; a stopped session's list 
 
 **Change or remove an item**
 
-1. Tap an item to open it. You see the status chips (`open`, `planned`, `doing`, `done`), the priority chips (**No priority**, **High**, **Normal**, **Low**) and the buttons **Discuss with <lead>**, **Edit text**, **Add title** or **Edit title**, **Link task** or **Change task**, **Archive** (or **Unarchive**), and, when the item has a note, **Clear note** and **Remove**.
+1. Tap an item to open it. You see the status chips (`open`, `planned`, `doing`, `done`), the priority chips (**No priority**, **High**, **Normal**, **Low**) and the buttons **Discuss with <lead>**, **Turn into assignment**, **Turn into mission**, **Edit text**, **Add title** or **Edit title**, **Link task** or **Change task**, **Archive** (or **Unarchive**), and, when the item has a note, **Clear note** and **Remove**.
 2. Pick a status to move it between the groups. The item also shows when it was last changed ("Updated ...").
 3. **Discuss with <lead>** (for example **Discuss with Milo**) puts one line ("Let's discuss idea <id>: <title>") into the lead's draft field and opens the lead. Nothing is sent: you read it and send it yourself.
 4. A linked task shows only what the queue records: the newest round per worker, its kind and state ("assigned", "queued", "done"), the verdict of a review and the name of a report file.
+
+**Turn an idea into work**
+
+- **Turn into assignment** opens the [New assignment](New-assignment.md) form filled with the idea's title and text. When the assignment is created, its task id is written into the idea's **task** field.
+- **Turn into mission** opens the [New mission](Missions.md) form with the idea's title and text (shortened to the limits) and the reference kept on the mission. A notice says "Mission created from the idea. Open Missions" with a link to the list.
 5. **Archive** hides the item from the groups and puts it under **Archived**; **Unarchive** brings it back. An archived item keeps its text.
 6. **Remove** asks "Remove this item?" (**Keep** or confirm). It hides the item; it does not delete the text from the log.
 

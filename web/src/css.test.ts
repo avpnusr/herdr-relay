@@ -609,7 +609,7 @@ test("timeline bars: SVG attributes are case-sensitive, so the bar uses lowercas
   const view = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
   assert.match(view, /tabindex=\{0\}/);
   assert.doesNotMatch(view, /tabIndex=/);
-  assert.match(view, /onFocus=\{\(\) => pick\(r\.lane, b\.s\)\}/);
+  assert.match(view, /onFocus=\{\(\) => pick\(lane, b\.s\)\}/);
 });
 
 test("timeline entry: the sidebar row is ALWAYS present, before settings, a plain link without a count; the drawer toggle keeps its test id and its fixed label and has no dot; Shell passes no count", () => {
@@ -625,11 +625,12 @@ test("timeline entry: the sidebar row is ALWAYS present, before settings, a plai
   for (const f of [side, strip]) assert.doesNotMatch(f, /\sstyle=/);
   assert.match(css, /data-testid="settings-open"|settings-entry/, "GUARD: the settings entry is still there");
   const tview = readFileSync(new URL("TimelineView.tsx", dir), "utf8");
-  assert.match(tview, /<div class="main-area timeline-view" data-testid="timeline-view" data-zoom=\{zoom\}>/);
-  assert.match(tview, /<h2>Activity<\/h2>/, "the page title is the sidebar's word [lc76 p2]");
-  assert.doesNotMatch(tview, /<h2>Timeline<\/h2>/);
+  assert.match(tview, /<div class="timeline-view" data-testid="timeline-view" data-zoom=\{zoom\}>/);
+  const page = readFileSync(new URL("work/ActivityPage.tsx", dir), "utf8");
+  assert.match(page, /title="Activity"/, "the page title is the sidebar's word [lc76 p2]");
+  assert.doesNotMatch(tview, /<h2>/, "the page holds the title");
   assert.doesNotMatch(tview, /\sstyle=|dangerouslySetInnerHTML/);
-  assert.match(shell, /resolved\.kind === "timeline" \? <TimelineView \/>/, "the route renders the view");
+  assert.match(shell, /resolved\.kind === "timeline" \? <ActivityPage /, "the route renders the page");
 });
 
 test("timeline entry CSS: its own block, a tap-size row, no colour literal", () => {

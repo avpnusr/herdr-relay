@@ -3,6 +3,7 @@ import type { CommandRun } from "./commanditems.ts";
 import { openAgent } from "./room/openagent.ts";
 import { askRoom } from "./room/roomrequest.ts";
 import { roomHref, roomQueueHref } from "./route.ts";
+import { openAssign } from "./work/workclient.ts";
 
 export interface RunDeps {
   setHash(hash: string): void;
@@ -26,6 +27,7 @@ export function runCommand(run: CommandRun, d: RunDeps): void {
     case "agent": return d.agent(run.session, run.pane);
     case "reports": return askRoom("reports", run.session, roomQueueHref(run.session), d.setHash);
     case "models": return askRoom("models", run.session, roomHref(run.session), d.setHash);
+    case "assign": return openAssign(run.session);
     case "bookmark": openAgent(run.session, run.pane, Date.now(), run.key); return d.setHash(roomHref(run.session));
   }
 }

@@ -10,6 +10,9 @@
 **Everyday use**
 
 - [Team room](Team-room.md)
+- [New assignment](New-assignment.md)
+- [Missions](Missions.md)
+- [Deliverables](Deliverables.md)
 - [Managing your team](Managing-your-team.md)
 - [Sessions and the pane grid](Sessions-and-the-pane-grid.md)
 - [Terminals: reading, control and history](Terminals-fill-and-control.md)
@@ -23,7 +26,7 @@
 - [Usage and quota](Usage-and-quota.md)
 - [Diagnostics](Diagnostics.md)
 - [Notifications and activity](Notifications-and-activity.md)
-- [Activity (work timeline)](Work-timeline.md)
+- [Activity: highlights, timeline and missions](Work-timeline.md)
 - [Spend limits](Spend-limits.md)
 
 **Personalize**

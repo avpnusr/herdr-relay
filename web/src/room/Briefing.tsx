@@ -14,7 +14,7 @@ import { Icon } from "./Icon.tsx";
 import { canMessage, type Card } from "./roomview.ts";
 import { useLeadFresh } from "./useLeadFresh.ts";
 
-export function Briefing({ session, cards, leadCard, heroCount, heroPanes, assignments, asksKnown, now, narrow, running, onMessage, onOpen, children }: { session: string; cards: Card[]; leadCard?: Card; heroCount: number; /** the panes the banner holds an item of */ heroPanes: ReadonlySet<string>; assignments: readonly AssignmentView[]; asksKnown: boolean; now: number; narrow: boolean; running: boolean; onMessage?: (c: Card) => void; onOpen?: (c: Card, tab: DrawerTab) => void; children?: ComponentChildren }) {
+export function Briefing({ session, cards, leadCard, heroCount, heroPanes, results = 0, resultsUnread = false, assignments, asksKnown, now, narrow, running, onMessage, onOpen, children }: { session: string; cards: Card[]; leadCard?: Card; heroCount: number; /** the panes the banner holds an item of */ heroPanes: ReadonlySet<string>; /** results in the banner that wait for the owner */ results?: number; resultsUnread?: boolean; assignments: readonly AssignmentView[]; asksKnown: boolean; now: number; narrow: boolean; running: boolean; onMessage?: (c: Card) => void; onOpen?: (c: Card, tab: DrawerTab) => void; children?: ComponentChildren }) {
   const [open, setOpen] = useState(false);
   const last = useSignal(lastMessages);
   const lead = briefLead(cards, leadCard);
@@ -24,7 +24,7 @@ export function Briefing({ session, cards, leadCard, heroCount, heroPanes, assig
   if (cards.length === 0) return null;
   const entry = leadPane === undefined ? undefined : lastMessageOf(last, session, leadPane);
   const heroLead = leadPane !== undefined && heroPanes.has(leadPane); // the banner holds the lead's words: no quote, no second primary button
-  const b = briefingOf({ cards, heroCount, assignments, asksKnown, now, banner: heroPanes.size > 0, heroLead, ...(lead !== undefined ? { leadName: lead.label, leadPane: lead.paneId } : {}), ...(entry?.status === "ok" ? { quote: { text: entry.text, ...(entry.at !== undefined ? { at: entry.at } : {}) } } : {}) });
+  const b = briefingOf({ cards, heroCount, assignments, asksKnown, now, results, resultsUnread, banner: heroPanes.size > 0, heroLead, ...(lead !== undefined ? { leadName: lead.label, leadPane: lead.paneId } : {}), ...(entry?.status === "ok" ? { quote: { text: entry.text, ...(entry.at !== undefined ? { at: entry.at } : {}) } } : {}) });
   const folds = !b.urgent && (b.lines.length > 1 || b.quote !== undefined);
   return (
     <section class={`r-brief is-${b.tone}${b.min ? " is-min" : ""}${folds ? " has-more" : ""}${open ? " is-open" : ""}`} data-testid="room-briefing" aria-label="Team summary">

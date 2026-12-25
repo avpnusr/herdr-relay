@@ -35,7 +35,7 @@ test("nav and selection: messages resolves like queue for a live session and set
 });
 test("sidebar: Messages comes right after Worker queue; Team room is not current under messages, Messages is", () => {
   const e = navEntries({ session: "a", state: "running", sel: { session: "a", room: true, roomMessages: true } });
-  assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-terminals", "nav-queue", "nav-messages", "nav-ideas"]);
+  assert.deepEqual(e.map((x) => x.testid), ["open-room", "nav-terminals", "nav-queue", "nav-messages", "nav-missions", "nav-deliverables", "nav-ideas"]);
   const m = e.find((x) => x.testid === "nav-messages")!;
   assert.deepEqual([m.label, m.href], ["Messages", roomMessagesHref("a")]);
   assert.deepEqual(e.filter((x) => x.current).map((x) => x.testid), ["nav-messages"]);
@@ -63,7 +63,7 @@ test("RoomPage: the view type, the three skip texts and h1 words, EVERY room blo
   assert.match(page, /Skip to team/);
   assert.match(page, /"Conversations"/);
   assert.match(page, /view === "messages" && <MessagesView session=\{session\} tree=\{tree\} feed=\{feed\} cards=\{cards\} attention=\{needsYou\} onMessage=\{messageFromFeed\} \/>/);
-  assert.equal((page.match(/view === undefined && /g) ?? []).length, 5, "skeleton, empty states, briefing [lc67 D5], hero, roster");
+  assert.equal((page.match(/view === undefined && /g) ?? []).length, 6, "skeleton, empty states, briefing [lc67 D5], hero, roster, the mission lines [lc98-f8]");
   assert.match(page, /\(view === undefined \|\| view === "messages" \|\| view === "decisions"\) && state === "ready"[^\n]*drawer !== undefined/, "the drawer is on the room, the Conversations page [lc85 D4] and the decision inbox [lc85 F1], never on the queue");
   assert.match(page, /view === "queue" && <RoomQueue/);
   assert.match(page, /useEffect\(\(\) => holdFeed\(session\), \[session\]\);[^\n]*\n\s*useEffect\(\(\) => holdFeed\(session\), \[session, tree\?\.instance\]\)/);

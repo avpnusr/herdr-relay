@@ -16,7 +16,7 @@ test("Shell resolves the route without a preference and renders the room page [l
   const shell = read("Shell.tsx");
   assert.doesNotMatch(shell, /uiMode|room\/pref/);
   assert.match(shell, /resolveRoute\(route, all, list, orderKnown \? order : undefined\)/);
-  assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\} onNewSession=/);
+  assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\} item=\{resolved\.item\} onNewSession=/);
 });
 test("RoomPage: the placeholder switch back, no style attribute, no innerHTML, the stylesheet", () => {
   const page = read("room/RoomPage.tsx");

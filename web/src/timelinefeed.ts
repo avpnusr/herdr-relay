@@ -2,7 +2,7 @@
 import type { QueueAnswer } from "../../src/shared/queueview.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { TimelineAnswer, TimelineLane } from "../../src/shared/timeline.ts";
-import { fmtClock, fmtDuration, GROUP_H, type Row } from "./timelinelayout.ts";
+import { fmtClock, fmtDuration, GROUP_H, type Row, ROW_H } from "./timelinelayout.ts";
 
 export const FEED_MAX = 200;
 
@@ -48,14 +48,18 @@ export const workedCount = (a: TimelineAnswer, lanes?: ReadonlySet<number>): num
 /** A plain (not team) group says so wherever it is named. */
 export const groupText = (group: string, plain?: boolean): string => `${group}${plain === true ? " (plain)" : ""}`;
 
-/** The chart narrowed to one lane: its group header and itself, from the top. The lane indexes stay, so the selection and the links keep their meaning. */
-export function oneLaneRows(rows: Row[], lane: number): Row[] {
-  let head: Row | undefined;
+/** Only these lanes, each under its group header; none of them in `rows` leaves the rows. */
+export function laneRows(rows: Row[], lanes: ReadonlySet<number>): Row[] {
+  const out: Row[] = [];
+  let head: Row | undefined, y = 0;
   for (const r of rows) {
-    if (r.kind === "group") head = r;
-    else if (r.lane === lane && head !== undefined) return [{ ...head, y: 0 }, { ...r, y: GROUP_H }];
+    if (r.kind === "group") { head = r; continue; }
+    if (!lanes.has(r.lane)) continue;
+    if (head !== undefined) { out.push({ ...head, y }); y += GROUP_H; head = undefined; }
+    out.push({ ...r, y });
+    y += ROW_H;
   }
-  return rows;
+  return out.length === 0 ? rows : out;
 }
 
 /** The timeline answer's `skipped`: LINES too long to read (not files). */

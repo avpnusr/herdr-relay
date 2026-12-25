@@ -3,8 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { TimelineAnswer } from "../../src/shared/timeline.ts";
-import { buildRows, GROUP_H } from "./timelinelayout.ts";
-import { FEED_MAX, feedOf, feedText, fmtWhen, groupText, laneKey, oneLaneRows, sessionCountsText, skippedText, workedCount } from "./timelinefeed.ts";
+import { buildRows, GROUP_H, ROW_H } from "./timelinelayout.ts";
+import { FEED_MAX, feedOf, feedText, fmtWhen, groupText, laneKey, laneRows, sessionCountsText, skippedText, workedCount } from "./timelinefeed.ts";
 
 const T = new Date(2026, 11, 22, 12, 0).getTime();
 const MIN = 60_000;
@@ -67,15 +67,17 @@ test("laneKey tells groups and plain lanes apart; workedCount counts lanes with 
   assert.equal(groupText("shop"), "shop");
 });
 
-test("oneLaneRows keeps the lane under its group header, from the top; a lane that is not there leaves the rows", () => {
+test("laneRows keeps the lanes under their group header, from the top; a lane that is not there leaves the rows", () => {
   const rows = buildRows(answer());
-  assert.deepEqual(oneLaneRows(rows, 1).map((r) => [r.kind, r.group, r.y]), [["group", "shop", 0], ["lane", "shop", GROUP_H]]);
-  assert.equal(oneLaneRows(rows, 9), rows);
+  assert.deepEqual(laneRows(rows, new Set([1])).map((r) => [r.kind, r.group, r.y]), [["group", "shop", 0], ["lane", "shop", GROUP_H]]);
+  assert.equal(laneRows(rows, new Set([9])), rows);
+  assert.deepEqual(laneRows(rows, new Set([0, 1])).map((r) => [r.kind, r.group, r.y]), [["group", "shop", 0], ["lane", "shop", GROUP_H], ["lane", "shop", GROUP_H + ROW_H]], "several lanes, each under its header [lc98-f7]");
 });
 
-test("TimelineView [lc85 d1]: the explanation is in a popover, the time zone is named, agent filter and list mode, no new loop", () => {
+test("TimelineView [lc85 d1]: the explanation is in the page's data notice, the time zone is named, agent filter and list mode, no new loop", () => {
   const view = readFileSync(new URL("TimelineView.tsx", import.meta.url), "utf8");
-  assert.match(view, /<Popover [^>]*label="How activity is calculated"/);
+  const page = readFileSync(new URL("work/ActivityPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /<p data-testid="timeline-help">Times are your browser's local time/);
   assert.match(view, /resolvedOptions\(\)\.timeZone/);
   assert.match(view, /data-testid="timeline-agent"/);
   assert.match(view, /data-testid=\{`timeline-mode-\$\{m\.id\}`\}/);
@@ -116,6 +118,6 @@ test("[lc89] the view: the type filter drives chart and list, the skipped note a
   const view = readFileSync(new URL("TimelineView.tsx", import.meta.url), "utf8");
   assert.match(view, /data-testid="timeline-kind"/);
   assert.match(view, /feedOf\(answer, shown, kind\)/);
-  assert.match(view, /data-testid="timeline-skipped"/);
-  assert.match(view, /data-testid="timeline-counts"/);
+  const page = readFileSync(new URL("work/ActivityPage.tsx", import.meta.url), "utf8");
+  for (const id of ["skipped", "counts", "partial", "reading", "marks-note"]) assert.match(page, new RegExp(`data-testid="timeline-${id}"`));
 });

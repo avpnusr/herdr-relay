@@ -24,6 +24,7 @@ import type { QueueAnswer } from "./queueview.ts";
 import { TIMELINE_RANGES, type TimelineRange, type TimelineServerMsg } from "./timeline.ts";
 import type { FeedFrame, ThreadFrame, ThreadPageFrame } from "./teamfeed.ts";
 import type { ActivityFrame } from "./teamactivity.ts";
+import { isWorkClientType, parseWorkClientMsg, type WorkClientMsg, type WorkServerMsg } from "./workproto.ts";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -128,7 +129,7 @@ export interface MemberEditBody { readonly t: "member.edit"; readonly session: s
 export type MemberFactsStatus = "joining" | "idle" | "done" | "working" | "blocked" | "unknown" | "gone";
 export interface MemberWaitFact { readonly worker: string; readonly text: string }
 export type MemberFactsBody =
-  | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: true; readonly facts: string; readonly status: MemberFactsStatus; readonly openAssignments: readonly string[]; readonly queuedBriefs: readonly string[]; readonly waitsFor: readonly MemberWaitFact[]; readonly handoffs: readonly string[] }
+  | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: true; readonly facts: string; readonly status: MemberFactsStatus; readonly openAssignments: readonly string[]; readonly queuedBriefs: readonly string[]; readonly waitsFor: readonly MemberWaitFact[]; readonly handoffs: readonly string[]; /** [lc98-x14] Waiting briefs from the owner: the server refuses to move them. Absent = none. */ readonly ownerBriefs?: number }
   | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: false; readonly code: MemberCode };
 
 export type ClientMsg =
@@ -173,7 +174,7 @@ export type ClientMsg =
   | { t: "push.add"; endpoint: string; p256dh: string; auth: string }
   | { t: "push.remove" | "push.test"; endpoint: string }
   | { t: "view"; session?: string; tab?: string }
-  | { t: "pane.prompt"; session: string; pane: string; instance: string; gen: string; text: string }
+  | { t: "pane.prompt"; session: string; pane: string; instance: string; gen: string; text: string; ask?: string }
   | { t: "tab.rename"; session: string; tab: string; instance: string; label: string; from?: string }
   | { t: "ideas.sub" | "ideas.unsub"; session: string }
   | { t: "containers.status" } // [lc35 T18] the container feature's one ask
@@ -193,7 +194,8 @@ export type ClientMsg =
   | { t: "templates.get" } // [lc94-p7w] subscribe + initial templates.state
   | { t: "template.text"; id: string } // [lc94-p7w] one template's role text
   | { t: "template.save"; op: string; id?: string; rev?: number; template: TemplateFields } // [lc94-p7w]
-  | { t: "template.delete"; id: string; rev: number }; // [lc94-p7w]
+  | { t: "template.delete"; id: string; rev: number } // [lc94-p7w]
+  | WorkClientMsg; // [lc98-w1c] Team Room 3.0 client messages
 
 export type ErrorCode =
   | "bad_request"
@@ -259,7 +261,8 @@ export type ServerMsg =
   | TemplatesState // [lc94-p7w]
   | { t: "template.text"; id: string; ok: true; text: string } // [lc94-p7w]
   | { t: "template.text"; id: string; ok: false; code: TemplateCode }
-  | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode };
+  | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode }
+  | WorkServerMsg; // [lc98-w1c] Team Room 3.0 answers and pushes
 
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
@@ -365,6 +368,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
   }
   if (typeof m !== "object" || m === null || Array.isArray(m)) return undefined;
   if (!isStr(m.t)) return undefined;
+  if (isWorkClientType(m.t)) return parseWorkClientMsg(raw); // [lc98-w1c] strict work protocol parser
   const sidOk = (v: unknown): v is number => isInt(v) && v >= 0;
 
   switch (m.t) {
@@ -636,12 +640,13 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (!isSessionName(m.session) || !isTabId(m.tab)) return undefined;
       return { t: "view", session: m.session, tab: m.tab };
     case "pane.prompt":
-      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "gen", "text"])) return undefined; // strict: no extra fields
+      if (!hasOnlyKeys(m, ["t", "session", "pane", "instance", "gen", "text", "ask"])) return undefined; // strict: no extra fields
       if (!isSessionName(m.session) || !isPaneId(m.pane)) return undefined;
       if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined; // like pane.history
       if (!isStr(m.gen) || !GEN_RE.test(m.gen)) return undefined;
       if (!isStr(m.text) || m.text.length > PROMPT_RAW_MAX) return undefined; // shape and raw ceiling only: emptiness and the 4000 cap are the handler's
-      return { t: "pane.prompt", session: m.session, pane: m.pane, instance: m.instance, gen: m.gen, text: m.text };
+      if (m.ask !== undefined && (!isStr(m.ask) || !/^[0-9a-f]{8}$/.test(m.ask))) return undefined; // [lc98-w1c] optional ask id for the decision event
+      return { t: "pane.prompt", session: m.session, pane: m.pane, instance: m.instance, gen: m.gen, text: m.text, ...(m.ask !== undefined ? { ask: m.ask } : {}) };
     case "ideas.sub":
     case "ideas.unsub":
       if (!hasOnlyKeys(m, ["t", "session"])) return undefined;

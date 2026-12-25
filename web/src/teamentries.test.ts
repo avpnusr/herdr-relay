@@ -71,13 +71,13 @@ test("what a row may do: nothing that cannot work", () => {
   const s = team(three);
   const list = entries(full(), s);
   const ids = (i: number, state: MembersState | undefined = s, over: Record<string, unknown> = {}) => memberActions(list[i]!, { state, canMessage: true, templates: true, ...over }).map((a) => a.id);
-  assert.deepEqual(ids(1), ["open", "message", "edit", "model", "duplicate", "template", "remove"]);
-  assert.deepEqual(ids(0), ["open", "message", "edit", "model"], "the lead: no copy of it, no template, never removed");
+  assert.deepEqual(ids(1), ["open", "message", "assign", "edit", "model", "duplicate", "template", "remove"]);
+  assert.deepEqual(ids(0), ["open", "message", "edit", "model"], "the lead: no copy of it, no template, never removed; its assignments are the header button");
   assert.deepEqual(ids(4), ["open", "message"], "not in the record");
-  assert.deepEqual(ids(1, team(three, {}, "off")), ["open", "message", "template"]);
-  assert.deepEqual(ids(1, s, { drawer: true, canMessage: false }), ["edit", "model", "duplicate", "template", "remove"], "the drawer is the details already");
+  assert.deepEqual(ids(1, team(three, {}, "off")), ["open", "message", "assign", "template"]);
+  assert.deepEqual(ids(1, s, { drawer: true, canMessage: false }), ["assign", "edit", "model", "duplicate", "template", "remove"], "the drawer is the details already");
   const gone = entries(tree(shell("w1:p2")), team([member("backend", "Kit", "w1:p2"), member("docs", "Lime", "w1:p3", { foreign: true })]));
-  assert.deepEqual(memberActions(gone[0]!, { state: s, canMessage: false, templates: false }).map((a) => a.id), ["edit", "model", "duplicate", "restart", "remove"]);
+  assert.deepEqual(memberActions(gone[0]!, { state: s, canMessage: false, templates: false }).map((a) => a.id), ["assign", "edit", "model", "duplicate", "restart", "remove"]);
   assert.deepEqual(memberActions(gone[1]!, { state: s, canMessage: false, templates: true }).map((a) => a.id), ["edit"], "not managed by the team script");
   const leaving = entries(full(), team([member("backend", "Kit", "w1:p2", { state: "leaving" })]));
   assert.deepEqual(memberActions(leaving[1]!, { state: s, canMessage: false, templates: false, drawer: true }).map((a) => a.id), ["edit", "model", "duplicate", "keep"], "a leaving member: take it back instead");

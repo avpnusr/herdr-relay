@@ -3,6 +3,7 @@ import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,11 +55,11 @@ test("install: wrapper, program, skill and data dir are created with the right m
     assert.equal(w[1], "# herdr-webui queue wrapper");
     assert.equal(w[2], `exec '${NODE}' '${prog}/deploy/queue/herdr-queue.ts' "$@"`, "the absolute node (the one on PATH) and the absolute installed program");
     // the program: copies, marker, baked dir.ts, package.json
-    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/server/blobstore.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts", "package.json", ".herdr-webui-installed"]) {
       assert.ok(existsSync(join(prog, f)), `${f} exists`);
       assert.equal(ls(join(prog, f)).isSymbolicLink(), false, `${f} is a copy, not a symlink`);
     }
-    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "deploy/queue/herdr-queue.ts"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/server/blobstore.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "deploy/queue/herdr-queue.ts"]) {
       assert.equal(readFileSync(join(prog, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy of the source`);
     }
     assert.match(readFileSync(join(prog, "deploy", "queue", "dir.ts"), "utf8"), new RegExp(`QUEUE_DIR: string \\| undefined = "${data.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}";`));
@@ -101,7 +102,7 @@ test("install: every import specifier of the installed program is node:* or a re
     assert.equal(s.run().status, 0);
     const prog = join(s.home, ".local", "share", "herdr-webui", "queue-cli");
     let checked = 0;
-    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
+    for (const f of ["src/server/queuefile.ts", "src/server/assignfile.ts", "src/server/blobstore.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/team.ts", "src/shared/members.ts", "src/shared/teampresets.ts", "src/shared/modellink.ts", "src/shared/ideas.ts", "src/server/ideasfile.ts", "src/server/ids.ts", "deploy/queue/herdr-queue.ts", "deploy/queue/dir.ts"]) {
       const text = readFileSync(join(prog, f), "utf8");
       for (const m of text.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bimport\s+["']([^"']+)["']/g)) {
         const spec = m[1] ?? m[2] ?? m[3];
@@ -387,6 +388,25 @@ test("install: the SKILL.md front matter is quoted and the text teaches waiting-
   assert.ok(count("herdr-queue waiting-for") >= 2, "waiting-for is taught at least twice");
   assert.ok(count("herdr-queue resume") >= 2, "resume is taught at least twice");
   assert.ok(text.includes("--for"), "the lead's --for form is documented");
+});
+
+test("[lc98-w3b] the installed command hands a file in: deliver, then done --report, into the store beside its queue", () => {
+  const s = setup();
+  try {
+    assert.equal(s.run().status, 0);
+    const { proj } = mkProj(s.root);
+    mkdirSync(join(proj, ".herdr-team", "reports"), { mode: 0o700 });
+    writeFileSync(join(proj, "note.md"), "hello\n");
+    writeFileSync(join(proj, ".herdr-team", "reports", "r.md"), "# r\n", { mode: 0o600 });
+    const q = (pane: string, ...args: string[]) => spawnSync(join(s.home, ".local", "bin", "herdr-queue"), args, { env: { HOME: s.home, PATH: "/usr/bin:/bin", HERDR_SESSION: "s1", HERDR_PANE_ID: pane }, cwd: proj, encoding: "utf8" });
+    assert.equal(q("w1:p1", "assign", "backend", "t1", "--title", "T").status, 0);
+    const d = q("w1:p5", "deliver", "t1", "note.md");
+    assert.equal(d.stdout, "ok t1 1 file handed in backend\n", d.stderr);
+    assert.equal(q("w1:p5", "done", "t1", "--report", "r.md").stdout, "ok t1 done\n");
+    const share = join(realpathSync(s.home), ".local", "share", "herdr-webui");
+    assert.deepEqual(readdirSync(join(share, "work", "s1", "blobs")).sort(), ["hello\n", "# r\n"].map((t) => createHash("sha256").update(t).digest("hex")).sort());
+    assert.equal(statSync(join(share, "work")).mode & 0o777, 0o700);
+  } finally { s.cleanup(); }
 });
 
 test("[lc94] the installed command queues an added member from the record beside its baked queue dir", () => {

@@ -2,10 +2,10 @@
 // time zone through the LOCAL getters of `new Date(ms)`. Every function takes plain data and never throws on hostile numbers (NaN, Infinity, huge).
 import type { TimelineAnswer, TimelineBar, TimelineLink } from "../../src/shared/timeline.ts";
 
-export const ROW_H = 28; // one lane row; the HTML label column and the SVG rows share it (a test of the view pins that)
+export const ROW_H = 56; // one lane row; the HTML label column and the SVG rows share it (a test of the view pins that)
 export const GROUP_H = 24;
 export const AXIS_H = 28;
-export const BAR_H = 18;
+export const BAR_H = 36;
 export const MIN_BAR_PX = 3;
 export const ZOOM_HOURS = [1, 3, 6, 12, 24, 72, 168, 744] as const; // hours per screen
 export const MIN_TICK_PX = 70;
@@ -58,6 +58,12 @@ export function buildRows(a: TimelineAnswer, onlyGroup?: string, onlyPlain?: boo
     }
   }
   return rows;
+}
+
+/** A chart of one team and nothing else needs no header over its lanes [lc98-f11]. */
+export function loneTeam(rows: Row[]): Row[] {
+  const heads = rows.filter((r) => r.kind === "group");
+  return heads.length === 1 && heads[0]!.plain !== true ? rows.flatMap((r) => (r.kind === "group" ? [] : [{ ...r, y: r.y - GROUP_H }])) : rows;
 }
 
 /** The phone's group select: the same order as the rows. */

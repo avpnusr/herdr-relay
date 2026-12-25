@@ -19,7 +19,7 @@ import { fixedPerson } from "../shared/people.ts";
 import { membersStateOf, type InstructionsState, type MemberCode, type MembersState } from "../shared/membersview.ts";
 import { TEAM_MODEL_RE, TEAM_PATH_RE } from "../shared/team.ts";
 import type { MemberAddForm, MemberEditPatch, MemberStep, SessionSummary, SessionTree, PaneNode, MemberFactsBody, MemberFactsStatus, MemberWaitFact } from "../shared/protocol.ts";
-import { lastSent, openEntries, type QueueEvent, type QueueState } from "../shared/queue.ts";
+import { isClosed, lastSent, openEntries, type QueueEvent, type QueueState } from "../shared/queue.ts";
 import { appendQueue, ensureQueueDir, readQueue, readTeam } from "./queuefile.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
 import { FREE_IDLE_MS } from "./workerqueue.ts";
@@ -1523,12 +1523,12 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
     if (q === undefined) return [];
     const out = new Set<string>();
     for (const a of q.assigns) {
-      if (a.worker !== key || a.doneAt !== undefined || a.dropped) continue;
+      if (a.worker !== key || isClosed(a) || a.dropped) continue;
       if (a.entryId !== undefined && a.sentAt === undefined) continue;
       out.add(a.task);
     }
     const ls = lastSent(q, key);
-    if (ls !== undefined && ls.doneAt === undefined) out.add(ls.task);
+    if (ls !== undefined && !isClosed(ls)) out.add(ls.task);
     return [...out].sort();
   };
   const factsOf = (session: string, tree: SessionTree | undefined, m: Member, state: import("./queuefile.ts").Team | undefined, q: QueueState): {
@@ -1550,7 +1550,7 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
     const waitsFor: MemberWaitFact[] = [];
     for (const [w, v] of q.waits) if (v.on === m.key) waitsFor.push({ worker: w, text: v.text });
     waitsFor.sort((a, b) => a.worker.localeCompare(b.worker) || a.text.localeCompare(b.text));
-    const handoffs = q.assigns.filter((a) => a.from === m.key && a.doneAt === undefined && !a.dropped).map((a) => a.task).sort();
+    const handoffs = q.assigns.filter((a) => a.from === m.key && !isClosed(a) && !a.dropped).map((a) => a.task).sort();
     const hash = createHash("sha256").update(JSON.stringify([status, openAssignments, queuedBriefs, waitsFor, handoffs])).digest("hex");
     return { status, openAssignments, queuedBriefs, waitsFor, handoffs, hash };
   };
@@ -1592,7 +1592,8 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
     const qr = readQState(session);
     if (!qr.ok) return { t: "member.facts", session, key, ok: false, code: "failed" }; // [lc94-r10fix P2-4]
     const f = factsOf(session, tree, m, state, qr.q);
-    return { t: "member.facts", session, key, ok: true, facts: f.hash, status: f.status, openAssignments: f.openAssignments, queuedBriefs: f.queuedBriefs, waitsFor: f.waitsFor, handoffs: f.handoffs };
+    const owned = ownerQueued(qr.q, m.key);
+    return { t: "member.facts", session, key, ok: true, facts: f.hash, status: f.status, openAssignments: f.openAssignments, queuedBriefs: f.queuedBriefs, waitsFor: f.waitsFor, handoffs: f.handoffs, ...(owned > 0 ? { ownerBriefs: owned } : {}) };
   };
 
   // [lc94-r10fix P2-8/N6] the session path was claimed BEFORE the script closed the pane; never re-read it here
@@ -1634,12 +1635,15 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
     if (m === undefined || m.state !== "active" || m.foreign === true || m.access !== "write") return false;
     return rec.former.every((f) => f.key !== moveTo);
   };
-  const moveEntries = (session: string, from: string, to: string, q: QueueState): { ok: true; moved: string[] } | { ok: false } => {
+  // [lc98-x3] an owner entry carries proof in the work log that a copy would not have: the owner moves it
+  const ownerQueued = (q: QueueState, worker: string): number => openEntries(q, worker).filter((e) => e.owner === true).length;
+  const moveEntries = (session: string, from: string, to: string, q: QueueState): { ok: true; moved: string[] } | { ok: false; code?: "open_work" } => {
     if (d.queueDir === undefined) return { ok: false };
     const dir = d.queueDir;
     if (ensureQueueDir(dir, uid) !== "ok") return { ok: false };
     const open = openEntries(q, from);
     if (open.length === 0) return { ok: true, moved: [] };
+    if (ownerQueued(q, from) > 0) return { ok: false, code: "open_work" };
     const used = new Set<string>([...q.entries.map((e) => e.id), ...q.assigns.map((a) => a.id)]);
     const moved: string[] = [];
     for (const e of open) {
@@ -1647,12 +1651,20 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
       for (let i = 1; used.has(nid); i++) nid = createHash("sha256").update(`move:${session}:${e.id}:${now()}:${i}`).digest("hex").slice(0, 8);
       used.add(nid);
       // [lc94-r10fix P2-6] keep the assignment metadata from the assign bound to this entry
-      const a = q.assigns.find((x) => x.entryId === e.id && x.worker === from && x.doneAt === undefined && !x.dropped);
+      const a = q.assigns.find((x) => x.entryId === e.id && x.worker === from && !isClosed(x) && !x.dropped);
+      const m = a ?? e;
+      const review = m.review === to ? undefined : m.review; // nobody reviews their own work
       const movedEv: QueueEvent = {
         t: "add", id: nid, worker: to, brief: e.brief, task: e.task, dir: e.dir, by: e.by, ts: e.ts,
-        ...(a !== undefined ? { title: a.title, kind: a.kind, ...(a.dependsOn.length > 0 ? { dependsOn: [...a.dependsOn] } : {}) } : {}),
+        ...(a !== undefined ? { title: a.title, kind: a.kind, replaces: e.id, ...(a.dependsOn.length > 0 ? { dependsOn: [...a.dependsOn] } : {}) } : {}),
         ...(a?.summary !== undefined ? { summary: a.summary } : {}),
         ...(a?.mission !== undefined ? { mission: a.mission } : {}),
+        // [lc98-x3] the rules of the work travel with it (only a titled line may carry them)
+        ...(a !== undefined ? {
+          ...(m.parent !== undefined ? { parent: m.parent } : {}), ...(m.revises !== undefined ? { revises: m.revises } : {}),
+          ...(m.pri !== undefined ? { pri: m.pri } : {}), ...(m.now === true ? { now: true as const } : {}),
+          ...(m.approval === true ? { approval: true as const } : {}), ...(review !== undefined ? { review } : {}),
+        } : {}),
       };
       if (appendQueue(dir, session, movedEv) !== "ok") return { ok: false };
       if (appendQueue(dir, session, { t: "drop", id: e.id }) !== "ok") return { ok: false };
@@ -1687,6 +1699,7 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
       if (!takeRate()) { finish({ ok: false, key, code: "rate" }); return; }
       const openAssigns = openAssignTasks(q, key);
       const queued = openEntries(q, key);
+      if (moveTo !== undefined && ownerQueued(q, key) > 0) { finish({ ok: false, key, code: "open_work" }); return; }
       if (mode === "now") {
         if (m.state !== "joining") {
           if (f.status === "working" || f.status === "blocked") { finish({ ok: false, key, code: "working" }); return; }
@@ -1720,7 +1733,7 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
           if (openEntries(qPost.q, key).length > 0) {
             if (moveTo === undefined) { finish({ ok: false, key, code: "open_work" }); return; }
             const mv = moveEntries(session, key, moveTo, qPost.q);
-            if (!mv.ok) { finish({ ok: false, key, code: "failed" }); return; }
+            if (!mv.ok) { finish({ ok: false, key, code: mv.code ?? "failed" }); return; }
           }
           if (m.state === "joining") { try { d.store.deleteText(session, key); } catch { /* best effort */ } }
           if (!promoteFormer(session, t.ctx.rec.dir, key, claimedSf)) { finish({ ok: false, key, code: "failed" }); return; }

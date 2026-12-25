@@ -19,9 +19,9 @@ const ORIGINAL = {
   chat: "M4 5h16v11H9l-5 4z",
   send: "M21 3L10 13.5M21 3l-6.5 18l-4-7.5l-7.5-4z",
 };
-const ADDED = ["usage", "diagnostics", "activity", "panel", "more", "check", "bolt", "circle", "logout", "search", "chevron-right", "chevron-down", "chevron-left", "close", "copy", "expand", "restore", "bookmark", "sliders", "info", "filter", "camera", "user"];
+const ADDED = ["usage", "diagnostics", "activity", "panel", "more", "check", "bolt", "circle", "logout", "search", "chevron-right", "chevron-down", "chevron-left", "close", "copy", "expand", "restore", "bookmark", "sliders", "info", "filter", "camera", "user", "flag", "layers", "bars", "doc", "arrow-right"];
 
-test("the icon set: the 13 old names with their old paths, the 23 new ones, each a non-empty path of drawing commands only", () => {
+test("the icon set: the 13 old names with their old paths, the 27 new ones, each a non-empty path of drawing commands only", () => {
   assert.deepEqual(Object.keys(ICON_PATHS).sort(), [...Object.keys(ORIGINAL), ...ADDED].sort());
   for (const [n, d] of Object.entries(ORIGINAL)) assert.equal(ICON_PATHS[n as keyof typeof ICON_PATHS], d, `${n} is unchanged`);
   for (const [n, d] of Object.entries(ICON_PATHS)) {
@@ -33,7 +33,7 @@ test("the icon set: the 13 old names with their old paths, the 23 new ones, each
 test("the icon set: no name is written twice and no two names draw the same shape (chevron-down is the old chevron under its sidebar name)", () => {
   const src = readFileSync(new URL("./icons.ts", import.meta.url), "utf8");
   const keys = [...src.matchAll(/^\s+("?[a-z-]+"?): "/gm)].map((m) => m[1].replaceAll('"', ""));
-  assert.equal(keys.length, 36);
+  assert.equal(keys.length, 41);
   assert.equal(new Set(keys).size, keys.length, "no duplicate name");
   const shapes = Object.entries(ICON_PATHS).filter(([n]) => n !== "chevron-down").map(([, d]) => d);
   assert.equal(new Set(shapes).size, shapes.length, "no duplicate shape");

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TimelineAnswer, TimelineBar, TimelineLane } from "../../src/shared/timeline.ts";
 import {
-  AXIS_H, BAR_H, barLabel, barRect, buildRows, chartWidth, fmtClock, fmtDuration, GROUP_H, groupChoices, legendItems, linkPath, markX, MIN_BAR_PX, MIN_TICK_PX, nowX, pxPerMs, ROW_H, ticks, ZOOM_HOURS,
+  AXIS_H, BAR_H, barLabel, barRect, buildRows, chartWidth, fmtClock, fmtDuration, GROUP_H, groupChoices, legendItems, linkPath, loneTeam, markX, MIN_BAR_PX, MIN_TICK_PX, nowX, pxPerMs, ROW_H, ticks, ZOOM_HOURS,
   type Row,
 } from "./timelinelayout.ts";
 
@@ -14,7 +14,7 @@ const MIN = 60_000;
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo, d, h, mi).getTime(); // local time on purpose
 
 test("constants", () => {
-  assert.deepEqual([ROW_H, GROUP_H, AXIS_H, BAR_H, MIN_BAR_PX, MIN_TICK_PX], [28, 24, 28, 18, 3, 70]);
+  assert.deepEqual([ROW_H, GROUP_H, AXIS_H, BAR_H, MIN_BAR_PX, MIN_TICK_PX], [56, 24, 28, 36, 3, 70]);
   assert.deepEqual([...ZOOM_HOURS], [1, 3, 6, 12, 24, 72, 168, 744]);
 });
 
@@ -184,7 +184,7 @@ test("linkPath: a cubic from the send point on lane a to the receive point on la
   const ya = GROUP_H + ROW_H / 2;
   const yb = GROUP_H + ROW_H + ROW_H / 2;
   assert.equal(p, `M 10 ${ya} C 30 ${ya} 30 ${yb} 50 ${yb}`);
-  assert.equal(linkPath({ a: 0, as: 1234, b: 1, bs: 5678 }, rowOf(rows2), 0, 0.0123), "M 15.2 38 C 42.5 38 42.5 66 69.8 66");
+  assert.equal(linkPath({ a: 0, as: 1234, b: 1, bs: 5678 }, rowOf(rows2), 0, 0.0123), "M 15.2 52 C 42.5 52 42.5 108 69.8 108");
 });
 
 test("linkPath: a hidden lane has no path", () => {
@@ -238,4 +238,13 @@ test("fmtClock and barLabel: local HH:MM, duration, delegated and cancelled", ()
 test("legendItems", () => {
   assert.deepEqual(legendItems.map((i) => i.id), ["work", "delegated", "cancelled", "mark-blocked", "mark-finished", "now"]);
   assert.deepEqual(legendItems.map((i) => i.text), ["work", "delegated", "cancelled", "needs you", "finished", "now"]);
+});
+
+test("one team needs no header row over its lanes [lc98-f11]", () => {
+  const rows = buildRows(answer([lane("shop", "lead"), lane("shop", "kit")]));
+  assert.deepEqual(loneTeam(rows).map((r) => [r.kind, r.y]), [["lane", 0], ["lane", ROW_H]]);
+  const two = buildRows(answer([lane("shop", "lead"), lane("docs", "kit")]));
+  assert.deepEqual(loneTeam(two), two);
+  const plain = buildRows(answer([lane("tools", "a", { plain: true })]));
+  assert.deepEqual(loneTeam(plain), plain, "a plain group says that it is none");
 });

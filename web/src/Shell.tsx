@@ -7,8 +7,10 @@ import { chipCounts, followIdeas, ideaLists } from "./ideas.ts";
 import { chipCount } from "./ideasview.ts";
 import { containerFlag, containersStatus, requestContainersStatus } from "./containers.ts";
 import { IdeasView } from "./IdeasView.tsx";
+import { DeliverablesPage } from "./work/DeliverablesPage.tsx";
+import { MissionsPage } from "./work/MissionsPage.tsx";
 import { UsagePage } from "./UsagePage.tsx";
-import { TimelineView } from "./TimelineView.tsx";
+import { ActivityPage } from "./work/ActivityPage.tsx";
 import { EmptyPage } from "./EmptyPage.tsx";
 import { TerminalsPage } from "./TerminalsPage.tsx";
 import { pushTapPending, resolveRoute } from "./nav.ts";
@@ -38,8 +40,7 @@ import { assignHash, type RunDeps } from "./commandrun.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NewSessionDialog } from "./NewSessionDialog.tsx";
 import { MemberDialog } from "./MemberDialog.tsx";
-import { RemoveDialog } from "./RemoveDialog.tsx";
-import { TeamHistory } from "./TeamHistory.tsx";
+import { ShellDialogs } from "./ShellDialogs.tsx";
 import { addShown } from "./memberadd.ts";
 import { editing } from "./memberedit.ts";
 import { manager } from "./templatedraft.ts";
@@ -282,10 +283,12 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
             <span>{sanitizeLabel(name)}: {codeText(p.code)}</span> <button type="button" onClick={() => dismissProgress(name)}>Dismiss</button>
           </p>
         ))}
-        {resolved.kind === "room" ? <RoomPage session={resolved.session} view={resolved.view} onNewSession={() => setNewOpen(true)} dialogOpen={newOpen} />
+        {resolved.kind === "room" ? <RoomPage session={resolved.session} view={resolved.view} item={resolved.item} onNewSession={() => setNewOpen(true)} dialogOpen={newOpen} />
           : view ? <TerminalsPage session={view.session} tab={view.tab} pane={view.pane} tree={tree} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} />
           : resolved.kind === "ideas" ? <IdeasView session={resolved.session} />
-          : resolved.kind === "timeline" ? <TimelineView />
+          : resolved.kind === "missions" ? <MissionsPage session={resolved.session} id={resolved.id} />
+          : resolved.kind === "deliverables" ? <DeliverablesPage session={resolved.session} id={resolved.id} query={resolved.query} />
+          : resolved.kind === "timeline" ? <ActivityPage activity={resolved.activity} query={resolved.query} />
           : resolved.kind === "usage" ? <UsagePage />
           : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}
@@ -305,8 +308,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
       )}
       {newDialog}
       {(adds || edits || templatesOnly) && <MemberDialog />}
-      <RemoveDialog />
-      <TeamHistory />
+      <ShellDialogs />
     </div>
     {open && <SettingsPanel />}
     {cmd && <CommandPalette sources={{ sessions: list, order, sel, ideasCount: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined), tree, ideas: ideaItems ?? [], now }} deps={deps} />}
