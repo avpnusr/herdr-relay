@@ -8,12 +8,13 @@
 import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createLifecycle, type SessionProgress } from "./lifecycle.ts";
+import { createSessionLeftovers, type SessionLeftovers } from "./sessionleftovers.ts";
 import type { ContainerRuntime, ContainerStart } from "./containerruntime.types.ts";
 import type { ContainerSpec } from "./podmanargv.ts";
 import type { CliSession } from "./herdr/cli.ts";
@@ -100,6 +101,7 @@ const makeRuntime = (o: {
   reach?: { root: string; dataDir: string; socket: string; env: NodeJS.ProcessEnv } | undefined;
   onCreateDir?: (name: string) => void; // begin "created" the session dir (the cleanupNew rows)
   removeErr?: boolean; // containers.remove throws (the failed podman delete)
+  projectDir?: string;
 }) => {
   const calls = o.calls;
   const rec = {
@@ -153,6 +155,7 @@ const makeRuntime = (o: {
       }
     },
     paneSize: async () => undefined, // [T17-fix2] the pane sizer is the runtime rows' concern
+    projectDir: (_name: string) => o.projectDir, // [lc102]
     adopt: (_name: string) => {}, // [T17-fix M3] the seam: adopted names are fed by T17's reconcile row
     list: () => [...rec.containerSessions], // the container half of the merged lookup
     begin: async (b) => {
@@ -206,7 +209,7 @@ const makeTeamSvc = (o: { calls?: string[]; prepareRoles?: (r: readonly string[]
   return { svc, calls };
 };
 
-const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; team?: (calls: string[]) => { svc: TeamService; calls: unknown[][] }; agentCap?: number } = {}) => {
+const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; team?: (calls: string[]) => { svc: TeamService; calls: unknown[][] }; agentCap?: number; leftovers?: SessionLeftovers } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     sessionPath: "/usr/bin:/bin", sessionNamePrefix: "", teamAgentCap: o.agentCap ?? 30,
@@ -298,6 +301,7 @@ const mk = (o: { runtime?: (calls: string[]) => ReturnType<typeof makeRuntime>; 
     audit,
     ...(runtime !== undefined ? { containers: runtime.rt } : {}),
     ...(teamFake !== undefined ? { team: teamFake.svc } : {}),
+    ...(o.leftovers !== undefined ? { leftovers: o.leftovers } : {}),
   });
   const P = (x: SessionProgress) => { progress.push(x); };
   const finishDone = async (name: string, p: Promise<unknown>) => {
@@ -991,4 +995,39 @@ test("[lc40] T6 (i): a HOST new on a dir overlapping a container dir is refused 
   await g3.finishDone("webui-test-1", p);
   assert.deepEqual(g3.progress.map((x) => x.step), ["server", "workspace", "agent", "done"], "no overlap: the host path");
   assert.deepEqual(g3.auditLines.filter((l) => l.event === "session_new_refused"), [], "no refusal line");
+});
+
+test("[lc102] a podman delete sets the project's state.json aside only after the runtime removed the session", async () => {
+  for (const removeErr of [true, false]) {
+    const cwd = realpathSync(tmpDir("lc102-c-"));
+    mkdirSync(join(cwd, ".herdr-team"), { mode: 0o700 });
+    const file = join(cwd, ".herdr-team", "state.json");
+    writeFileSync(file, '{"session":"webui-test-1"}', { mode: 0o600 });
+    const leftovers = createSessionLeftovers({ queueDir: cwd, store: { read: () => ({ ok: false, code: "missing" }) } });
+    const f = mk({ runtime: (calls) => makeRuntime({ calls, removeErr, projectDir: cwd }), leftovers });
+    f.runtime!.rec.modes.set("webui-test-1", "podman");
+    f.runtime!.rec.containerSessions.push(cliSession("webui-test-1", false));
+    const p = f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+    if (removeErr) await assert.rejects(p, /failed/);
+    else await p;
+    assert.equal(existsSync(file), removeErr);
+    assert.equal(existsSync(`${file}.old`), !removeErr);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("[lc102] a host delete leaves a folder alone that a container session uses, and any when the mode file is refused", async () => {
+  for (const [overlap, mode, kept] of [[true, "host", true], [false, "refused", true], [false, "host", false]] as const) {
+    const cwd = realpathSync(tmpDir("lc102-c-"));
+    mkdirSync(join(cwd, ".herdr-team"), { mode: 0o700 });
+    const file = join(cwd, ".herdr-team", "state.json");
+    writeFileSync(file, '{"session":"webui-test-1"}', { mode: 0o600 });
+    const leftovers = createSessionLeftovers({ queueDir: cwd, store: { read: () => ({ ok: true, record: { dir: cwd } as never }) } });
+    const f = mk({ runtime: (calls) => makeRuntime({ calls, overlapsDir: () => overlap }), leftovers });
+    if (mode === "refused") f.runtime!.rec.modes.set("webui-test-1", "refused");
+    f.sessions.push(cliSession("webui-test-1", false));
+    await f.lc.deleteSession("webui-test-1", "webui-test-1", "fp-1");
+    assert.equal(existsSync(file), kept, `${overlap} ${mode}`);
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

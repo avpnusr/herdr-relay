@@ -5,8 +5,8 @@
 // shrink = restart, header only at offset 0, a dead header remembered. Hostile input never
 // throws; no path or error text reaches the snapshot.
 import { TIMELINE_MAX_DAYS } from "../shared/timeline.ts";
-import { readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
-import { allPeriods, classifyLine, foldPoint, laneOf, mergePeriods, newFold, pruneFold, type Fold, type LaneId, type Period } from "./timelinefold.ts";
+import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
+import { allPeriods, classifyLine, foldPoint, laneOf, mergePeriods, newFold, pruneFold, type Fold, type LaneId, type Period, type Point } from "./timelinefold.ts";
 
 export interface TimelineScanOpts { root: string; seams?: ReadSeams; now?: () => number; chunk?: number; byteBudget?: number }
 export interface LaneData { id: LaneId; periods: Period[]; sent: Map<string, number>; recv: Map<string, number> } // merged over all files of one lane
@@ -14,8 +14,8 @@ export interface ScanSnapshot { lanes: LaneData[]; partial: boolean; reading: bo
 
 const CHUNK = 4 * 1024 * 1024; // spec: 4 MiB chunks
 const LINE_MAX = 1024 * 1024; // a line over 1 MiB is skipped and COUNTED, never sticky
-const BUDGET = 64 * 1024 * 1024; // the per-scan byte budget, shared by all files
-const FILES_MAX = 300;
+const BUDGET = 256 * 1024 * 1024; // the per-scan byte budget, shared by all files
+const FILES_MAX = 1000;
 const ENTRIES_MAX = 20_000;
 const DEPTH = 2; // root/<dir>/*.jsonl only: run-N and forks subdirs cost no cap
 const CACHE_MS = 5_000;
@@ -74,7 +74,28 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
       files.set(cand.key, st8);
       if (st8.dead === true) return { used: 0, failed: false, budgetHit: false }; // remembered dead: skip until it shrinks or its inode changes
       const start = Math.min(st8.pos, st.size);
-      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: st8.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: budgetLeft }, (line, first) => {
+      const applyPoint = (p: Point): void => {
+        if (st8.forkTs !== undefined && p.kind !== "name" && p.ts < st8.forkTs) return; // a fork's copied history reaches neither the id maps nor the fold (B7.2)
+        if (p.kind !== "name" && p.ts > t + 5 * 60_000) return; // a far-future entry (corrupt clock) must not clamp the file's remaining points into one bar (B7.3)
+        if (p.kind === "name") { st8.name = p.name; return; } // the LAST name wins
+        if (p.kind === "sent") {
+          if (!st8.sent.has(p.id)) st8.sent.set(p.id, p.ts); // FIRST wins on a duplicate id
+          capMap(st8.sent);
+        } else if (p.kind === "recv") {
+          if (!st8.recv.has(p.id)) st8.recv.set(p.id, p.ts);
+          capMap(st8.recv);
+        }
+        foldPoint(st8.fold, p, st8.forkTs); // sent/recv fold too; name never reaches the fold
+      };
+      // [lc105] user/toolResult need only their kind and the outer time from the head; assistant needs the full parse
+      const timelineHead = (head: string): boolean => {
+        const h = piMessageHead(head);
+        if (h === undefined || h.ts === undefined) return false;
+        if (h.role !== "user" && h.role !== "toolResult") return false;
+        applyPoint(h.role === "user" ? { kind: "user", ts: h.ts } : { kind: "tool", ts: h.ts });
+        return true;
+      };
+      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: st8.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: budgetLeft, onHead: timelineHead }, (line, first) => {
         if (first) {
           // the header is only ever the line at byte offset 0 (same checks as usagetoday)
           let parsed: unknown;
@@ -98,18 +119,7 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
           return;
         }
         const p = classifyLine(line);
-        if (p === undefined) return;
-        if (st8.forkTs !== undefined && p.kind !== "name" && p.ts < st8.forkTs) return; // a fork's copied history reaches neither the id maps nor the fold (B7.2)
-        if (p.kind !== "name" && p.ts > t + 5 * 60_000) return; // a far-future entry (corrupt clock) must not clamp the file's remaining points into one bar (B7.3)
-        if (p.kind === "name") { st8.name = p.name; return; } // the LAST name wins
-        if (p.kind === "sent") {
-          if (!st8.sent.has(p.id)) st8.sent.set(p.id, p.ts); // FIRST wins on a duplicate id
-          capMap(st8.sent);
-        } else if (p.kind === "recv") {
-          if (!st8.recv.has(p.id)) st8.recv.set(p.id, p.ts);
-          capMap(st8.recv);
-        }
-        foldPoint(st8.fold, p, st8.forkTs); // sent/recv fold too; name never reaches the fold
+        if (p !== undefined) applyPoint(p);
       });
       st8.pos = res.state.pos; // also after a read error: the lines before it are already folded, re-reading them would count them twice
       st8.skipping = res.state.skipping;

@@ -24,6 +24,7 @@ import type { TeamService } from "./team.ts";
 import { teamPreflight } from "./teampreflight.ts";
 import { teamEnv, type TakeToken } from "./team.ts";
 import { teamNamePathWhy } from "./teampreflight.ts";
+import type { SessionLeftovers } from "./sessionleftovers.ts";
 import type { ContainerWhy } from "../shared/containers.ts";
 import type { ContainerRuntime, ContainerStart } from "./containerruntime.types.ts";
 import { isAbsolute, join } from "node:path";
@@ -213,6 +214,8 @@ export function createLifecycle(deps: {
   members?: { add(input: MemberAddInput): Promise<MemberResultBody> };
   /** [lc94-p13] extras at team creation: resolve a template id to its fields and role text. */
   templates?: { state(): Promise<TemplatesState>; text(id: string): Promise<TemplateTextResult> };
+  /** [lc102] move aside what a deleted session left in its project and queue; absent = nothing is touched. */
+  leftovers?: SessionLeftovers;
   /** [lc94-p4b] the member wiring: seed after a team start finished, remove a host session's teams dir on delete. */
   memberWiring?: {
     teamStarting?(name: string): void;
@@ -676,6 +679,18 @@ export function createLifecycle(deps: {
           audit.log("session_new_refused", { name: req.name, reason: "overlap" }, fp);
           throw new Error("bad_request");
         }
+        // [lc102] the folder may still hold the team of a session that is gone (`list` is this op's fresh one)
+        if (req.container !== true) {
+          deps.leftovers?.setAside(resolved, (s) => {
+            try {
+              if (list.some((x) => x.name === s)) return false;
+              // containers switched off: their sessions are still recorded, and still exist
+              return containers !== undefined ? !containers.list().some((x) => x.name === s) : !deps.leftovers!.recordedContainer(s);
+            } catch {
+              return false;
+            }
+          });
+        }
 
         // --- the team pre-flight (start team spec): every foreseeable refusal happens HERE,
         // BEFORE the server exists, so a refusal leaves no unit, no session, no budget spent.
@@ -742,6 +757,12 @@ export function createLifecycle(deps: {
 
         // the ownership proof needs unified cgroup v2: without it nothing may spawn
         if (!cgroupV2()) throw new Error("failed");
+        // [lc102] nor may the new session be given the briefs still queued for an old one: a host log that
+        // cannot be retired stops the create here, before anything is taken or started
+        if (req.container !== true && deps.leftovers?.retireQueue(req.name) === false) {
+          audit.log("queue_leftover", { name: req.name }, fp);
+          throw new Error("failed");
+        }
         // the rate is taken LAST (after every other gate, still before anything spawns):
         // a refused name/path/cap/prepare consumes no budget (review cleanup).
         // [lc40] T5-FIX m4/T6] the take answers a TOKEN; a BEGIN refusal refunds exactly
@@ -774,6 +795,8 @@ export function createLifecycle(deps: {
         }
         // [lc94-r5fixb] S-P1-2: a NEW session of this name never inherits a stale teams/<name>/ record
         deps.memberWiring?.sessionCreating?.(req.name);
+        // [lc102] a container session is never delivered to from the queue: retire late, never refuse
+        if (req.container === true && deps.leftovers?.retireQueue(req.name) === false) audit.log("queue_leftover", { name: req.name }, fp);
         h.armed(); // from here on the op started something: the cooldown applies
         try {
           await cli.spawnServer(c !== undefined ? { ...spawnOpts(req.name, unit), container: c.spec, containerDataDir: c.dataDir } : spawnOpts(req.name, unit));
@@ -1101,6 +1124,8 @@ export function createLifecycle(deps: {
         if (!entry) throw new Error("not_found");
         if (entry.running) throw new Error("forbidden"); // stop first: never delete a running session
         if (entry.default) throw new Error("forbidden"); // herdr's default flag, never the literal name
+        // [lc102] the project folder is read BEFORE the records that name it are removed
+        const project = mode === "podman" ? containers?.projectDir?.(name) : deps.leftovers?.folderOf(name);
         if (mode === "podman" && containers !== undefined) {
           await containers.remove(name); // the dirs first, the mode entry LAST (remove's contract)
         } else {
@@ -1108,6 +1133,8 @@ export function createLifecycle(deps: {
           if (mode === "host") deps.memberWiring?.sessionDeleted(name); // [lc94-p4b] the host record goes too; a container session's nothing
           if (containers !== undefined) await containers.forget(name).catch(() => {}); // a stale entry of a host name, LAST
         }
+        // never in a folder a container session uses (its own entry is gone by now), nor when that is unknown
+        if (project !== undefined && mode !== "refused" && containers?.overlapsDir?.(project) !== true) deps.leftovers?.setAside(project, (s) => s === name);
         hub.refresh(); // the list must show the deletion at once
       }));
     },

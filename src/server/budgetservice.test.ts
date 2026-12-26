@@ -11,7 +11,7 @@ import type { Budgets, BudgetAnswer, Notified } from "../shared/budgets.ts";
 import { parseBudgetStateFile } from "../shared/budgets.ts";
 import type { MonthResult } from "./usagemonth.ts";
 import { decide, type BudgetEvent } from "./budgets.ts";
-import { createBudgetService, STATE_FILE, BUDGET_CAP_PER_HOUR } from "./budgetservice.ts";
+import { createBudgetService, FLOOR_FILE, STATE_FILE, BUDGET_CAP_PER_HOUR } from "./budgetservice.ts";
 
 const M = "2026-12";
 const M2 = "2027-01";
@@ -296,12 +296,10 @@ test("continue (until = month) lifts the pause at once from the settings change 
 test("an incomplete snapshot never lifts a pause; a complete one does", async () => {
   const dir = tmpDir("pi-bsvc-");
   try {
-    const w = mkWorld({ deliverOk: false });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, STATE_FILE), JSON.stringify({ v: 1, at: 1, month: M, paused: ["a"], notified: {} }), { mode: 0o600 });
+    const w = mkWorld({ spend: { a: 90 }, partial: true, deliverOk: false }); // below the limit, but incomplete
     const svc = mkSvc(w, dir);
-    await svc.get();
-    assert.deepEqual(stateOf(dir)?.paused, ["a"]);
-    w.spend = { a: 90 }; // below the limit now
-    w.partial = true; // but the snapshot is incomplete
     await svc.get();
     assert.deepEqual(stateOf(dir)?.paused, ["a"], "a partial snapshot may not lift a pause");
     w.partial = false;
@@ -335,9 +333,9 @@ test("a write failure is audited once and the service keeps running", async () =
     const w = mkWorld({ deliverOk: false });
     const svc = mkSvc(w, dir);
     await svc.get();
-    assert.deepEqual(w.audits, [{ event: "budget_state_failed", fields: {} }]);
+    assert.deepEqual(w.audits, [{ event: "budget_floor_failed", fields: {} }, { event: "budget_state_failed", fields: {} }]);
     await svc.get();
-    assert.equal(w.audits.length, 1, "audited once until the next success");
+    assert.equal(w.audits.length, 2, "each audited once until the next success");
     chmodSync(dir, 0o700);
     const a = await svc.get(); // and it keeps running
     assert.equal(a.rows.length, 1);
@@ -505,3 +503,157 @@ test("a state file with a paused session and a matching month is reflected after
     assert.deepEqual([...svc.pausedSessions()!], ["a"]);
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });
+
+// ---- [lc105] the spend floor ----------------------------------------------------------------
+
+const floorOf = (dir: string): { v: number; month: string; spend: Record<string, number> } => JSON.parse(readFileSync(join(dir, FLOOR_FILE), "utf8"));
+const inDir = async (fn: (dir: string) => Promise<void>): Promise<void> => {
+  const dir = tmpDir("pi-bsvc-");
+  try { await fn(dir); } finally { try { chmodSync(dir, 0o700); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+};
+const putFloor = (dir: string, v: unknown, mode = 0o600): void => {
+  const file = join(dir, FLOOR_FILE);
+  writeFileSync(file, typeof v === "string" ? v : JSON.stringify(v), { mode });
+  chmodSync(file, mode);
+};
+
+test("[lc105] a restart with a lower cold scan keeps the higher spend and the pause, also when that scan says complete", async () => {
+  for (const cold of [{ spend: { a: 3 }, reading: true }, { spend: {} as Record<string, number>, partial: true }, { spend: { a: 3 } }]) {
+    await inDir(async (dir) => {
+      await mkSvc(mkWorld(), dir).get(); // a spends 150 of 100
+      assert.equal(statSync(join(dir, FLOOR_FILE)).mode & 0o777, 0o600);
+      assert.deepEqual(floorOf(dir), { v: 1, month: M, spend: { a: 150 } });
+      const svc = mkSvc(mkWorld(cold), dir);
+      const answer = await svc.get();
+      assert.deepEqual(answer.rows, [{ session: "a", spent: 150, limit: 100, state: "paused" }]);
+      assert.deepEqual([...svc.pausedSessions()!], ["a"]);
+      assert.deepEqual(stateOf(dir)?.paused, ["a"]);
+      assert.equal(floorOf(dir).spend.a, 150, "never lowered");
+    });
+  }
+});
+
+test("[lc105] deleted session files: the spend and the row stay, also without a limit", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 150, gone: 7 } });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  w.spend = {};
+  const rows = (await svc.get()).rows;
+  assert.deepEqual(rows.map((r) => [r.session, r.spent, r.state]), [["a", 150, "paused"], ["gone", 7, "ok"]]);
+  assert.deepEqual((await mkSvc(mkWorld({ spend: {} }), dir).get()).rows.map((r) => [r.session, r.spent]), [["a", 150], ["gone", 7]]);
+}));
+
+test("[lc105] the higher of scan and floor is kept, per session", () => inDir(async (dir) => {
+  putFloor(dir, { v: 1, month: M, spend: { a: 40, b: 90 } });
+  const rows = (await mkSvc(mkWorld({ spend: { a: 60, b: 5 } }), dir).get()).rows;
+  assert.deepEqual(rows.map((r) => [r.session, r.spent]), [["a", 60], ["b", 90]]);
+  assert.deepEqual(floorOf(dir).spend, { a: 60, b: 90 });
+}));
+
+test("[lc105] after a restart a raised or cleared limit and continue still lift the pause", async () => {
+  for (const budgets of [{ sessions: { a: { limit: 200 } } }, { sessions: {} }, { sessions: { a: { limit: 100, until: M } } }] as Budgets[]) {
+    await inDir(async (dir) => {
+      await mkSvc(mkWorld(), dir).get();
+      const w = mkWorld({ spend: {} });
+      const svc = mkSvc(w, dir);
+      await svc.get();
+      assert.deepEqual([...svc.pausedSessions()!], ["a"]);
+      w.budgets = budgets;
+      await svc.get();
+      assert.deepEqual([...svc.pausedSessions()!], [], JSON.stringify(budgets));
+      assert.equal(floorOf(dir).spend.a, 150, "the spend itself stays");
+    });
+  }
+});
+
+test("[lc105] a new month starts at 0: at run time and from last month's file", () => inDir(async (dir) => {
+  const w = mkWorld({ deliverOk: false });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  w.month = M2;
+  w.spend = {};
+  assert.deepEqual((await svc.get()).rows, [{ session: "a", spent: 0, limit: 100, state: "ok" }]);
+  assert.deepEqual(floorOf(dir), { v: 1, month: M2, spend: {} });
+  putFloor(dir, { v: 1, month: M, spend: { a: 150 } });
+  const w2 = mkWorld({ spend: {}, month: M2 });
+  assert.equal((await mkSvc(w2, dir).get()).rows[0].spent, 0, "another month is discarded");
+}));
+
+test("[lc105] a corrupt, foreign-shaped or wrong-mode floor is ignored and replaced", async () => {
+  const good = { v: 1, month: M, spend: { a: 150 } };
+  for (const [body, mode] of [["not json", 0o600], [{ ...good, extra: 1 }, 0o600], [good, 0o644]] as const) {
+    await inDir(async (dir) => {
+      putFloor(dir, body, mode);
+      const w = mkWorld({ spend: { a: 5 } });
+      const svc = mkSvc(w, dir);
+      assert.equal((await svc.get()).rows[0].spent, 5, `${mode} ${JSON.stringify(body)}`);
+      assert.deepEqual([...svc.pausedSessions()!], []);
+      assert.deepEqual(floorOf(dir).spend, { a: 5 });
+      assert.equal(statSync(join(dir, FLOOR_FILE)).mode & 0o777, 0o600);
+      assert.deepEqual(w.audits, [{ event: "budget_floor_ignored", fields: {} }], "the owner can see that it was thrown away");
+    });
+  }
+});
+
+test("[lc105] the floor is read once and written only when a value or the month changed", () => inDir(async (dir) => {
+  const w = mkWorld();
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  const file = join(dir, FLOOR_FILE);
+  const ino = statSync(file).ino;
+  putFloor(dir, { v: 1, month: M, spend: { a: 999 } }); // same inode
+  assert.equal((await svc.get()).rows[0].spent, 150, "not read again");
+  assert.equal(statSync(file).ino, ino);
+  assert.equal(floorOf(dir).spend.a, 999, "nothing changed: not written");
+  w.spend = { a: 151 };
+  await svc.get();
+  assert.notEqual(statSync(file).ino, ino);
+  assert.equal(floorOf(dir).spend.a, 151);
+}));
+
+test("[lc105] a failed floor write is audited once, the floor holds in memory and is written later", () => inDir(async (dir) => {
+  chmodSync(dir, 0o500);
+  const w = mkWorld({ deliverOk: false });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  w.spend = {};
+  assert.equal((await svc.get()).rows[0].spent, 150);
+  assert.deepEqual([...svc.pausedSessions()!], ["a"]);
+  assert.deepEqual(w.audits.filter((x) => x.event === "budget_floor_failed"), [{ event: "budget_floor_failed", fields: {} }]);
+  chmodSync(dir, 0o700);
+  await svc.get();
+  assert.deepEqual(floorOf(dir).spend, { a: 150 });
+}));
+
+test("[lc105] nonsense sums never enter the floor or lower it; a huge one is capped", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 150, "a..b": 4, huge: 5e10, nan: NaN, inf: Infinity, zero: 0 } });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(floorOf(dir).spend, { a: 150, huge: 1e9 });
+  w.spend = { a: NaN };
+  assert.equal((await svc.get()).rows[0].spent, 150);
+  assert.deepEqual([...svc.pausedSessions()!], ["a"]);
+}));
+
+test("[lc105] more than 1000 names: the file stays readable and keeps the limited sessions, then the largest", () => inDir(async (dir) => {
+  const spend: Record<string, number> = { a: 0.5 };
+  for (let i = 0; i < 1000; i++) spend[`s${i}`] = 10 + i;
+  await mkSvc(mkWorld({ spend }), dir).get();
+  const kept = floorOf(dir).spend;
+  assert.equal(Object.keys(kept).length, 1000);
+  assert.equal(kept.a, 0.5, "it has a limit");
+  assert.equal(kept.s0, undefined, "the smallest unlimited one went");
+  assert.equal((await mkSvc(mkWorld({ spend: {} }), dir).get()).rows.find((r) => r.session === "a")?.spent, 0.5);
+}));
+
+test("[lc105 s1] the floor in memory is capped like the file, not only the file", () => inDir(async (dir) => {
+  const spend: Record<string, number> = { a: 0.5, small: 10 };
+  for (let i = 0; i < 999; i++) spend[`s${i}`] = 20 + i; // 1001 names, "small" is the smallest without a limit
+  const w = mkWorld({ spend });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  w.spend = {};
+  w.budgets = { sessions: { a: { limit: 100 }, small: { limit: 1 } } };
+  await svc.get();
+  assert.deepEqual([...svc.pausedSessions()!], [], "a name that was cut is not kept in memory either");
+}));

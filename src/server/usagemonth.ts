@@ -3,15 +3,15 @@
 // readNewLines) with the usagetoday cost rules and the herdr-session marker for attribution.
 // No path or error text reaches the result; failures only under-count, never over-count.
 import { isSessionName, MARKER_TYPE, monthKey, monthStart } from "../shared/budgets.ts";
-import { readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
+import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 
 export interface MonthResult { month: string; spend: Map<string, number>; partial: boolean; reading: boolean; at: number }
 
 const CHUNK = 4 * 1024 * 1024;
 const LINE_MAX = 1024 * 1024;
-const BUDGET = 64 * 1024 * 1024; // the per-scan byte budget, shared by all files
+const BUDGET = 256 * 1024 * 1024; // the per-scan byte budget, shared by all files
 const CACHE_MS = 5000;
-const DEPTH = 5;
+const DEPTH = 8;
 const FILES_MAX = 1000;
 const ENTRIES_MAX = 20_000;
 const STATES_MAX = 5000; // a hard cap on tracked files; over it the scan says partial
@@ -32,6 +32,11 @@ const parseTs = (v: unknown): number | undefined => {
 // a later line is parsed only when it can be a marker or a reply: everything else is ignored fast
 const MARKER_HINT = `"${MARKER_TYPE}"`;
 const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"') && line.includes('"usage"');
+// [lc105] canonical pi user/toolResult message lines are never markers or counted replies
+const skipHead = (head: string): boolean => {
+  const h = piMessageHead(head);
+  return h !== undefined && (h.role === "user" || h.role === "toolResult");
+};
 
 interface FileState {
   pos: number; skipping: boolean; size: number;
@@ -70,7 +75,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
       files.set(cand.key, st8);
       if (st8.dead === true) return { used: 0, failed: false, budgetHit: false }; // remembered dead: skip until it shrinks or its inode changes
       const start = Math.min(st8.pos, st.size);
-      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: st8.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: budgetLeft }, (line, first) => {
+      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: st8.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: budgetLeft, onHead: skipHead }, (line, first) => {
         if (first) {
           // the header is only ever the line at byte offset 0 (same checks as worktimeline/usagetoday)
           let parsed: unknown;

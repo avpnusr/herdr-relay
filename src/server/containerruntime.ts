@@ -670,6 +670,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       state.delete(name);
     },
     forget: async (name) => { modes.remove(name); },
+    projectDir: (name) => modes.get(name)?.dir,
     reachOf: (name) => {
       const s = state.get(name);
       if (s === undefined || !live.has(name)) return undefined;

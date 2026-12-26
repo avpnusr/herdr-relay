@@ -185,7 +185,7 @@ Feature page: [Activity: highlights, timeline and missions](Work-timeline.md).
 - **Alert markers** exist only for the last 500 alerts and only on the **lead** row of a team whose name equals the herdr session. A team without a lead row, or a lead whose pi session has no name (it shows as a plain `pi` row), gets no marker.
 - **Not shown:** container agents (their pi files live in the container), the runs of pi's sub-agents, a handoff whose other end is outside the range or the scanned files, and a file that is older than the longest range.
 - **Same name, one row.** Two agents with the same name merge into one row; a file named like another agent joins that agent's row (the names are labels in your own files).
-- **Caps.** At most 60 rows, 800 handoffs, a bounded number of bars (the oldest go first) and 300 files; a cut is shown as **incomplete**. A 30-day view of many teams will often say so: pick one team.
+- **Caps.** At most 60 rows, 800 handoffs, a bounded number of bars (the oldest go first) and 1000 files; a cut is shown as **incomplete**. A 30-day view of many teams will often say so: pick one team.
 - **Cost** is pi's own estimate, as in Today by session. No hover card: a bar opens on tap, click or Enter.
 
 ## The Reply box
@@ -540,7 +540,7 @@ Feature page: [Diagnostics](Diagnostics.md).
 - A file rewritten **in place** with the same or a larger size (pi appends, so this is rare) is not noticed until its size shrinks or the day changes.
 - A file whose first line is not a valid pi header is **ignored for the rest of the day**, even if valid lines are appended later.
 - After a restart, or at local midnight, the scan starts from zero: the first answer may take a moment on a large history.
-- *Incomplete* is shown when a limit was hit (300 files, 20 000 directory entries, a line over 1 MiB) and stays shown while the missing dollars are missing.
+- *Incomplete* is shown when a limit was hit (300 files, 20 000 directory entries, a reply line over 1 MiB; long tool output no longer counts) and stays shown while the missing dollars are missing.
 - **By provider and by model** use only replies that recorded both a provider and a model. A bar holds at most 16 provider/model pairs; pairs past that and work without both stay in **Unattributed**, together with rounding. The named rows and Unattributed make up the bar total; a remainder under a fraction of a cent is rounding noise and no row. Provider and model ids are recorded text shown as written.
 - **Trend** puts a work stretch on the day it started (local time; weeks start on Monday), so a stretch that began before the range can add a bucket before it. A bucket only partly in the range or still running is marked **part**. At most 70 buckets are drawn.
 

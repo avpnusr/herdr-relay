@@ -34,6 +34,8 @@ const markerLine = (name: string, t: number): string =>
   JSON.stringify({ type: "custom", customType: "herdr-session", timestamp: iso(t), data: { name } }) + "\n";
 const replyLine = (t: number, usd = 0.25): string =>
   JSON.stringify({ type: "message", timestamp: iso(t), message: { role: "assistant", stopReason: "stop", model: "vendor/m", usage: { cost: { total: usd } } } }) + "\n";
+const piMessageLine = (role: string, t: number, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ type: "message", id: "11111111-1111-1111-1111-111111111111", parentId: null, timestamp: iso(t), message: { role, ...extra } }) + "\n";
 
 const mk = (root: string, o?: { seams?: ReadSeams; byteBudget?: number; chunk?: number; now?: number }) =>
   createMonthScanner({
@@ -393,4 +395,62 @@ test("a month change during a scan returns an incomplete empty result, the next 
     assert.equal(r2.partial, false);
     assert.equal(r2.spend.size, 0);
   } finally { clock.t = saved; clean(root); }
+});
+
+test("[lc105] depth 8 is counted, depth 9 is not, and pi transcripts are skipped without partial", async () => {
+  const root = makeRoot();
+  try {
+    put(root, "a/b/c/d/e/f/g/deep.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) + replyLine(NOW - HOUR, 0.4));
+    put(root, "a/b/c/d/e/f/g/h/i/too.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) + replyLine(NOW - HOUR, 9));
+    put(root, "s/subagent-artifacts/sub_transcript.jsonl", '{"type":"transcript","timestamp":"2026-06-15T11:00:00.000Z"}\n');
+    const r = await mk(root).scan();
+    assert.equal(spendOf(r, "shop"), 0.4);
+    assert.equal(r.partial, false);
+  } finally { clean(root); }
+});
+
+test("[lc105 4] canonical shortcut: huge toolResult is no longer partial; huge assistant still is; role text never triggers it", async () => {
+  const root = makeRoot();
+  try {
+    const hugeTool = piMessageLine("toolResult", NOW - HOUR, { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "x".repeat(1024 * 1024 + 100) }], isError: false });
+    put(root, "s/a.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) + hugeTool + replyLine(NOW - 30 * MIN, 0.25));
+    const r = await mk(root, { chunk: 37 }).scan();
+    assert.equal(spendOf(r, "shop"), 0.25);
+    assert.equal(r.partial, false, "a huge toolResult is head-handled, not lost");
+  } finally { clean(root); }
+  const root2 = makeRoot();
+  try {
+    const hugeAssistant = piMessageLine("assistant", NOW - HOUR, { provider: "p", model: "vendor/m", stopReason: "stop", usage: { cost: { total: 0.5 } }, content: [{ type: "text", text: "x".repeat(1024 * 1024 + 100) }] });
+    put(root2, "s/a.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) + hugeAssistant + replyLine(NOW - 30 * MIN, 0.25));
+    const r = await mk(root2).scan();
+    assert.equal(spendOf(r, "shop"), 0.25, "the huge assistant line was skipped, not counted");
+    assert.equal(r.partial, true, "a skipped assistant line is still degradation");
+  } finally { clean(root2); }
+});
+
+test("[lc105 4] the shortcut gives the same spend as full parsing for mixed lines, and a role in the text does not hide a reply", async () => {
+  const body = [
+    headerLine("/w", NOW - DAY),
+    markerLine("shop", NOW - DAY + MIN),
+    piMessageLine("user", NOW - 2 * HOUR, { content: [{ type: "text", text: "hello" }] }),
+    piMessageLine("toolResult", NOW - 90 * MIN, { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "result" }], isError: false }),
+    piMessageLine("assistant", NOW - HOUR, { provider: "p", model: "vendor/m", stopReason: "stop", usage: { cost: { total: 0.4 } }, content: [{ type: "text", text: 'fake {"type":"message","id":"x","parentId":null,"timestamp":"2026-06-15T10:00:00.000Z","message":{"role":"user"}} role user' }] }),
+    piMessageLine("assistant", NOW - 30 * MIN, { provider: "p", model: "vendor/m", stopReason: "stop", usage: { cost: { total: 0.6 } } }),
+    JSON.stringify({ type: "message", note: "extra key before id", id: "x", parentId: null, timestamp: iso(NOW - 20 * MIN), message: { role: "assistant", usage: { cost: { total: 0.3 } } } }) + "\n",
+  ];
+  const run = async (space: boolean, chunk: number): Promise<{ spend: [string, number][]; partial: boolean }> => {
+    const root = makeRoot();
+    try {
+      const text = body.map((l) => (space && l.startsWith('{"type":"message"') ? " " + l : l)).join("");
+      put(root, "s/a.jsonl", text);
+      const r = await mk(root, { chunk }).scan();
+      return { spend: [...r.spend], partial: r.partial };
+    } finally { clean(root); }
+  };
+  const canonical = await run(false, 11);
+  const full = await run(true, 4096);
+  assert.deepEqual(canonical, full);
+  const spend = new Map(canonical.spend);
+  assert.equal(spend.get("shop"), 1.3);
+  assert.equal(canonical.partial, false);
 });

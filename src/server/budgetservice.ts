@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import {
   monthKey, STATE_MAX_BYTES, parseBudgetStateFile, serializeBudgetStateFile,
+  FLOOR_MAX_BYTES, FLOOR_NAMES_MAX, SPENT_MAX, isSessionName, parseSpendFloor, serializeSpendFloor,
   type Budgets, type BudgetAnswer, type BudgetRow, type BudgetRowState, type Notified,
 } from "../shared/budgets.ts";
 import type { MonthResult } from "./usagemonth.ts";
@@ -16,8 +17,9 @@ export const WARM_READING_MS = 5_100;
 export const WRITE_EVERY_MS = 30_000; // `at` is the heartbeat; far below the extension's 600 s staleness
 export const BUDGET_CAP_PER_HOUR = 6;
 export const RETRY_MS = 15 * 60_000; // a failed delivery waits this long: a dead device must not drain the shared push budget
-export const SPENT_MAX = 1e9; // the answer parser refuses more, so a hostile total cannot blank the tab
+export { SPENT_MAX }; // the answer parser refuses more, so a hostile total cannot blank the tab
 export const STATE_FILE = "budget-state.json";
+export const FLOOR_FILE = "spend-floor.json";
 
 export interface BudgetServiceDeps {
   scanner: { scan(): Promise<MonthResult> };
@@ -49,9 +51,51 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
   let started = false; // the state file is read once, at the first evaluation
   let lastWrite: { sig: string; at: number } | undefined;
   let writeFailed = false;
+  // [lc105] this month's highest spend per session: a restart or a deleted session file never lowers it
+  let floor = new Map<string, number>();
+  let floorMonth: string | undefined;
+  let floorDirty = false;
+  let floorFailed = false;
+  let lastSpend: ReadonlyMap<string, number> = new Map(); // scan and floor, the higher of both
   const stops = new Set<() => void>();
 
-  const statePath = (): string => join(d.stateDir, STATE_FILE);
+  const readOwn = (name: string, max: number) => readPrivateFile(join(d.stateDir, name), max, { requireUid: process.getuid?.(), requireMode: 0o600 });
+
+  const raiseFloor = (snap: MonthResult): Map<string, number> => {
+    if (floorMonth !== snap.month) {
+      floor = new Map();
+      floorMonth = snap.month;
+      floorDirty = true;
+    }
+    const spend = new Map(snap.spend);
+    for (const [name, v] of spend) {
+      const usd = Math.min(v, SPENT_MAX);
+      if (isSessionName(name) && Number.isFinite(v) && usd > (floor.get(name) ?? 0)) { floor.set(name, usd); floorDirty = true; }
+    }
+    for (const [name, usd] of floor) if (!((spend.get(name) ?? 0) >= usd)) spend.set(name, usd); // a NaN scan never wins
+    return spend;
+  };
+
+  const writeFloor = (limited: Budgets["sessions"]): void => {
+    if (!floorDirty || floorMonth === undefined) return;
+    try {
+      let kept = floor;
+      if (kept.size > FLOOR_NAMES_MAX) { // over the parser's cap: limited sessions first, then the largest
+        const rank = ([n]: [string, number]): number => (Object.hasOwn(limited, n) ? 0 : 1);
+        kept = new Map([...floor].sort((a, b) => rank(a) - rank(b) || b[1] - a[1]).slice(0, FLOOR_NAMES_MAX));
+        floor = kept; // the memory is bounded like the file
+      }
+      writePrivateFile(d.stateDir, FLOOR_FILE, serializeSpendFloor({ month: floorMonth, spend: kept }));
+      floorDirty = false;
+      floorFailed = false;
+    } catch {
+      if (!floorFailed) {
+        floorFailed = true;
+        try { d.audit("budget_floor_failed", {}); } catch { /* an audit must not break the service */ }
+      }
+    }
+  };
+
   const canon = (n: Notified): string =>
     Object.keys(n).sort().map((k) => `${k}:${n[k].month}:${n[k].warn ? 1 : 0}:${n[k].reached ? 1 : 0}`).join("|");
 
@@ -76,20 +120,27 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
 
   const runEvaluation = async (snap: MonthResult): Promise<boolean> => {
     try {
-      const budgets = d.settings.get().budgets;
       const month = snap.month;
       const complete = !snap.partial && !snap.reading;
       if (!started) {
         started = true;
         // seed the carried state from the file, but only for the CURRENT month (a restart
         // during a cold read keeps the old pause; last month's notifications are gone)
-        const r = readPrivateFile(statePath(), STATE_MAX_BYTES, { requireUid: process.getuid?.(), requireMode: 0o600 });
+        const r = readOwn(STATE_FILE, STATE_MAX_BYTES);
         const s = r.ok ? parseBudgetStateFile(r.text) : undefined;
         if (s !== undefined && s.month === month) {
           prevPaused = new Set(s.paused);
           notified = { ...s.notified };
         }
+        const f = readOwn(FLOOR_FILE, FLOOR_MAX_BYTES);
+        const floored = f.ok ? parseSpendFloor(f.text) : undefined;
+        if (floored !== undefined && floored.month === month) { floor = floored.spend; floorMonth = month; }
+        // [lc105] it is replaced by the next write: the owner must be able to see that totals may have dropped
+        if (floored === undefined && (f.ok || f.reason !== "missing")) { try { d.audit("budget_floor_ignored", {}); } catch { /* an audit must not break the service */ } }
       }
+      lastSpend = raiseFloor(snap); // before the settings: a failing get() must not lose a reading
+      const budgets = d.settings.get().budgets;
+      writeFloor(budgets.sessions); // before the deliveries: a crash there keeps the floor
       if (lastMonth !== undefined && month !== lastMonth) {
         prevPaused = new Set();
         notified = {};
@@ -103,7 +154,7 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
         const oldL = limits.get(name);
         if (row === undefined || row.until === month || (oldL !== undefined && row.limit > oldL)) prevPaused.delete(name);
       }
-      const decision = decide({ spend: snap.spend, budgets, month, prevPaused, complete, notified });
+      const decision = decide({ spend: lastSpend, budgets, month, prevPaused, complete, notified });
       prevPaused = new Set(decision.paused);
       limits = new Map(Object.entries(budgets.sessions).filter(([, r]) => typeof r?.limit === "number" && Number.isFinite(r.limit)).map(([n, r]) => [n, r.limit]));
       lastBudgets = budgets;
@@ -158,7 +209,7 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
     const snap = lastSnap;
     if (snap === undefined) return fallback();
     const names = new Set<string>();
-    for (const [n, v] of snap.spend) if (v > 0) names.add(n);
+    for (const [n, v] of lastSpend) if (v > 0) names.add(n);
     for (const n of Object.keys(lastBudgets.sessions)) names.add(n);
     let running: { name: string; container: boolean }[] = [];
     try { running = d.sessions() ?? []; } catch { /* a failing hub yields no rows */ }
@@ -169,7 +220,7 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
     for (const name of names) {
       const entry = lastBudgets.sessions[name];
       const hasLimit = entry !== undefined && typeof entry.limit === "number" && Number.isFinite(entry.limit);
-      const spentV = snap.spend.get(name) ?? 0;
+      const spentV = lastSpend.get(name) ?? 0;
       const state: BudgetRowState = hasLimit ? lastDecision.states.get(name) ?? "ok" : "ok";
       const row: BudgetRow = { session: name, spent: Math.min(Math.round(spentV * 100) / 100, SPENT_MAX), state };
       if (hasLimit) row.limit = entry.limit;

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
+import { readNewLines, piMessageHead, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 import { join } from "node:path";
 
 const REAL_PATH = process.env.PATH ?? "/usr/bin:/bin";
@@ -37,6 +37,20 @@ test("depth 2: root/a/x.jsonl found, root/a/run-1/y.jsonl not; found with maxFil
     assert.equal(r2.partial, false);
     const r3 = await walkJsonl(realReadSeams(), opts(root, { maxFileDepth: 3 }));
     assert.deepEqual([...r3.files.map((f) => f.path)].sort(), [join(root, "a/run-1/y.jsonl"), join(root, "a/x.jsonl")]);
+  } finally { clean(root); }
+});
+
+test("[lc105] walk depth 8 finds deep files and skips pi transcripts without partial", async () => {
+  const root = makeRoot();
+  try {
+    put(root, "a/b/c/d/e/f/g/deep.jsonl");
+    put(root, "a/subagent-artifacts/abc_transcript.jsonl");
+    put(root, "subagent-artifacts/one_transcript.jsonl");
+    put(root, "a/not-a-transcript.jsonl");
+    put(root, "a/other_transcript.jsonl");
+    const r = await walkJsonl(realReadSeams(), opts(root, { maxFileDepth: 8 }));
+    assert.deepEqual([...r.files.map((f) => f.path)].sort(), [join(root, "a/b/c/d/e/f/g/deep.jsonl"), join(root, "a/not-a-transcript.jsonl"), join(root, "a/other_transcript.jsonl")].sort());
+    assert.equal(r.partial, false);
   } finally { clean(root); }
 });
 
@@ -449,4 +463,92 @@ test("a byte budget stops a single big file even when a chunk ends mid-line, and
       assert.equal(st.pos, 10_000);
     } finally { void await s.close(fd).catch(() => undefined); }
   } finally { clean(root); }
+});
+
+test("[lc105 3] onHead: true skips a line without skipped even over lineMax; false is today; first line never calls it", async () => {
+  const root = makeRoot();
+  try {
+    const content = "hdr\n" + "A".repeat(1200) + "\n" + "B".repeat(3000) + "\n" + "BOOM\n" + "ok\n";
+    const p = file(root, "t.jsonl", content);
+    const got: string[] = [];
+    const heads: string[] = [];
+    const r = await withFd(p, (fd, size, s) => readNewLines(s, fd, size, { pos: 0, skipping: false }, {
+      chunk: 64, lineMax: 256, maxBytes: Infinity,
+      onHead: (h) => {
+        heads.push(h);
+        if (h.startsWith("BOOM")) throw new Error("head boom");
+        return h.startsWith("A");
+      },
+    }, (l) => { got.push(l); })) as Awaited<ReturnType<typeof readNewLines>>;
+    assert.deepEqual(got, ["hdr", "BOOM", "ok"]);
+    assert.equal(r.skipped, 1, "the B line is over lineMax and onHead said false");
+    assert.equal(r.state.pos, Buffer.byteLength(content));
+    assert.equal(heads.some((h) => h.startsWith("hdr")), false, "the header is never passed to onHead");
+    assert.equal(heads[0]!.startsWith("AAAAAAAA"), true);
+    assert.ok(heads[0]!.length < 1200, "onHead gets only the head of a long line");
+    assert.ok(heads[0]!.length <= 512, "the head is a few hundred bytes");
+  } finally { clean(root); }
+});
+
+test("[lc105 3] onHead true skips an oversized unterminated tail across chunks and calls without skipped", async () => {
+  const root = makeRoot();
+  try {
+    const p = file(root, "t.jsonl", "hdr\n" + "T".repeat(3000));
+    const got: string[] = [];
+    const s = realReadSeams();
+    const fd = await s.open(p);
+    const size = (await s.stat(fd)).size;
+    try {
+      const r1 = await readNewLines(s, fd, size, { pos: 0, skipping: false }, {
+        chunk: 64, lineMax: 256, maxBytes: 300, onHead: (h) => h.startsWith("T"),
+      }, (l) => { got.push(l); });
+      assert.equal(r1.skipped, 0, "a head-handled line is never counted skipped");
+      assert.equal(r1.state.skipping, true);
+      assert.equal(r1.budgetHit, true);
+      assert.ok(r1.state.pos > Buffer.byteLength("hdr\n"));
+      appendFileSync(p, "\nfinally\n");
+      const size2 = (await s.stat(fd)).size;
+      const r2 = await readNewLines(s, fd, size2, r1.state, {
+        chunk: 64, lineMax: 256, maxBytes: Infinity, onHead: (h) => h.startsWith("T"),
+      }, (l) => { got.push(l); });
+      assert.deepEqual(got, ["hdr", "finally"]);
+      assert.equal(r2.skipped, 0);
+      assert.equal(r2.state.skipping, false);
+      assert.equal(r2.state.pos, size2);
+    } finally { await s.close(fd); }
+  } finally { clean(root); }
+});
+
+test("[lc105 3] onHead gets a full few-hundred-byte head even when lineMax is smaller", async () => {
+  const root = makeRoot();
+  try {
+    const p = file(root, "t.jsonl", "hdr\n" + "P".repeat(1000) + "\nafter\n");
+    const got: string[] = [];
+    const r = await withFd(p, (fd, size, s) => readNewLines(s, fd, size, { pos: 0, skipping: false }, {
+      chunk: 32, lineMax: 64, maxBytes: Infinity, onHead: (h) => h.startsWith("P".repeat(200)),
+    }, (l) => { got.push(l); })) as Awaited<ReturnType<typeof readNewLines>>;
+    assert.deepEqual(got, ["hdr", "after"]);
+    assert.equal(r.skipped, 0, "the head-handled line is not counted despite being over lineMax");
+    assert.equal(r.state.pos, Buffer.byteLength("hdr\n" + "P".repeat(1000) + "\nafter\n"));
+  } finally { clean(root); }
+});
+
+test("[lc105 r1] a huge toolResult with non-ASCII text in its head is still skipped by the head, not counted", async () => {
+  const long = JSON.stringify({ type: "message", id: "abc12345", parentId: null, timestamp: "2026-12-01T00:00:00.000Z", message: { role: "toolResult", content: "✓ Größe → " + "x".repeat(3000) } });
+  const data = Buffer.from("hdr\n" + long + "\n");
+  const seam = { read: async (_fd: number, buf: Buffer, pos: number, len: number) => ({ bytes: data.copy(buf, 0, pos, pos + len) }) };
+  const r = await readNewLines(seam, 0, data.length, { pos: 0, skipping: false }, { chunk: 4096, lineMax: 1024, maxBytes: Infinity, onHead: (h) => piMessageHead(h)?.role === "toolResult" }, () => {});
+  assert.equal(r.skipped, 0);
+});
+
+test("[lc105 s1] a flood of empty lines yields the event loop and never reaches onHead", async () => {
+  const data = Buffer.from("hdr\n" + "\n".repeat(200_000));
+  const seam = { read: async (_fd: number, buf: Buffer, pos: number, len: number) => ({ bytes: data.copy(buf, 0, pos, pos + len) }) };
+  let ticks = 0, done = false, heads = 0;
+  const tick = (): void => { if (!done) { ticks++; setImmediate(tick); } };
+  setImmediate(tick);
+  await readNewLines(seam, 0, data.length, { pos: 0, skipping: false }, { chunk: 4 * 1024 * 1024, lineMax: 1024, maxBytes: Infinity, onHead: () => { heads++; return false; } }, () => {});
+  done = true;
+  assert.equal(heads, 0);
+  assert.ok(ticks >= 3, `ticks ${ticks}`);
 });

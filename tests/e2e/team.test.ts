@@ -276,7 +276,7 @@ describe("team e2e, group 2: the stub script", () => {
     const name = throwawayName("tf1");
     const dlg = await fillTeamDialog(page, { dir, name, preset: "small" });
     await confirmAndStart(dlg);
-    await waitUntil("the refusal text", async () => /already has a team/.test(await dlg.innerText()), 30_000);
+    await waitUntil("the refusal text", async () => /has the team of another session/.test(await dlg.innerText()), 30_000);
     noSession(name, "existing state.json", callsBefore);
   });
 

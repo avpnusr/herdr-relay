@@ -585,6 +585,8 @@ test("T9b t1 remove(): the dirs first, the mode entry LAST; a mid-way failure TH
   await bootSockets(f);
   await closeSockets(f);
   assert.ok(f.modes.get("s-t1"));
+  assert.equal(f.rt.projectDir!("s-t1"), f.projectDir, "[lc102] the project folder of the entry");
+  assert.equal(f.rt.projectDir!("s-none"), undefined);
   await f.rt.remove("s-t1");
   assert.ok(!existsSync(f.sessionDir), "the container session dir is gone");
   assert.ok(!existsSync(f.agentHome), "the agent home is gone");

@@ -98,9 +98,9 @@ A small diamond on the lead's row marks an alert: **needs you** (orange) or **fi
 **Limits and notes**
 
 - The chart shows at most 60 rows, a limited number of bars and 800 handoffs. If a range is cut, it says **incomplete**. The oldest bars go first. On a machine with many teams over 30 days, pick one team in the select, or use a shorter range.
-- The server reads the session files by itself from its start (at most 64 MiB per round) and then once a minute for what was appended, so the first click normally finds them read. Right after a restart on a large home folder the page can still say **still reading** for a short while and asks again by itself.
+- The server reads the session files by itself from its start (at most 256 MiB per round) and then once a minute for what was appended, so the first click normally finds them read. Right after a restart on a large home folder the page can still say **still reading** for a short while and asks again by itself.
 - Agents that run in a [container session](Container-sessions-daily-use.md) write their files inside the container. They are not shown, and neither are the runs of pi's sub-agents.
-- The server reads at most 300 files of the range (more makes the answer **incomplete**) and only the two directory levels `sessions/<folder>/*.jsonl`.
+- The server reads at most 1000 files of the range (more makes the answer **incomplete**) and only the two directory levels `sessions/<folder>/*.jsonl`.
 - **Highlights** goes back as far as the recorded work; the **Timeline** view reaches back 31 days at most. A custom range reaches back 31 days in the chart.
 - The notice says when the records are cut; counts then say "at least". The server reads at most 16 sessions in one view ("Only 16 of N sessions are read.").
 - Times live only in the session files and in the memory of the service for the timeline. The work records are kept in the session's work log (see [Backup and restore](Backup-and-restore.md)).

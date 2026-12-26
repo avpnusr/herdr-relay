@@ -12,6 +12,7 @@ import { createHub } from "./hub.ts";
 import { createWorkerQueue } from "./workerqueue.ts";
 import { createQueueView } from "./queueview.ts";
 import { queueCliInstalled, queueDir } from "./queuefile.ts";
+import { createSessionLeftovers } from "./sessionleftovers.ts";
 import { createConversationReader } from "./conversation.ts";
 import { createThreadService } from "./threadservice.ts";
 import { createFeedScanner } from "./feedscan.ts";
@@ -154,6 +155,7 @@ async function serve(): Promise<void> {
   });
   const lifecycle = createLifecycle({
     cfg, hub, audit, team, memberWiring, templates,
+    leftovers: createSessionLeftovers({ queueDir: queueDir(homedir()), store: memberStore }),
     members: { add: (input) => memberOps.add({ ...input, internal: true }) },
     ...(containers !== undefined ? { containers: containers.runtime } : {}),
   });

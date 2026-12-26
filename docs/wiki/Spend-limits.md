@@ -33,11 +33,12 @@ The amount is pi's own **list-price estimate** of each reply (the same figure as
 ## Good to know
 
 - **A long model call can overshoot.** The check happens before a turn starts, so a very long turn can spend more than the limit before it is held.
-- **The server must run.** The pause is a file the server keeps fresh. If the server is down for 10 minutes the file counts as stale and **nothing is held**. A restart reads the files again in the background; nothing is newly paused until that read is complete.
+- **The server must run.** The pause is a file the server keeps fresh. If the server is down for 10 minutes the file counts as stale and **nothing is held**. A restart reads the files again in the background. This month's totals are kept in a small file, so a restart does not lower them or lift a pause; spend made while the server was down counts once the read reaches it.
 - **Not counted:** the spend of a pi sub-agent run unless it carries the marker, spend of container sessions, and spend of pis started before the install or not restarted since.
-- **Incomplete reads** (a very large file, too many files, an unreadable folder) say so in the block and can only make the totals too low, never too high.
+- **Incomplete reads** (a very large file, too many files, an unreadable folder) say so in the block and can make the totals too low.
 - A session name is the key. A new session with the same name adds to the same total.
-- The limits are one Setting (`budgets`). They travel with [Backup and restore](Backup-and-restore.md); the state file does not.
+- **A total never goes down within a month.** The server keeps the highest reading per session, also after session files are deleted. To correct a wrong total, stop the server, delete `spend-floor.json` (in `~/.cache/herdr-webui` by default) and start it again.
+- The limits are one Setting (`budgets`). They travel with [Backup and restore](Backup-and-restore.md); the state file and `spend-floor.json` do not.
 - If you raise a limit while the server is down and the read is still incomplete after the restart, the old pause stays until you tap **Continue this month** or the month ends.
 
 **The guard is a courtesy brake, not a security boundary.** An agent that runs as your own user can edit the state file or the installed extension and un-pause itself, or run a pi with the herdr session variable of another session and charge that name. Any pi that has the herdr session variable set (your own shell inside a herdr pane, a sub-agent child) is charged to that session. For a hard boundary use the provider's own spend cap. To get out of a pause in an emergency tap **Continue this month**, or stop the server for ten minutes.

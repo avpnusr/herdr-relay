@@ -34,6 +34,10 @@ const sentLine = (t: number, id: string): string =>
 const recvLine = (t: number, id: string): string =>
   JSON.stringify({ type: "custom_message", customType: "intercom_message", timestamp: iso(t), details: { from: { name: "u" }, message: { id } } }) + "\n";
 const nameLine = (name: string, t: number): string => JSON.stringify({ type: "session_info", name, timestamp: iso(t) }) + "\n";
+const piMessageLine = (role: "user" | "toolResult" | "assistant", t: number, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ type: "message", id: "11111111-1111-1111-1111-111111111111", parentId: null, timestamp: iso(t), message: { role, ...extra } }) + "\n";
+const piAssistant = (t: number, usd: number, text?: string): string =>
+  piMessageLine("assistant", t, { provider: "p", model: "vendor/m", stopReason: "stop", usage: { cost: { total: usd } }, ...(text !== undefined ? { content: [{ type: "text", text }] } : {}) });
 
 const counterSeam = (): { s: ReadSeams; bytes: () => number; readdirs: () => number } => {
   let readBytes = 0;
@@ -190,10 +194,10 @@ test("a giant line is counted in skipped and partial stays false", async () => {
 test("the walk cap sets partial", async () => {
   const root = makeRoot();
   try {
-    for (let i = 0; i < 301; i++) put(root, `many/f${String(i).padStart(4, "0")}.jsonl`, headerLine(`/dir${i}`, T0) + nameLine(`d${i}.a`, T0));
+    for (let i = 0; i < 1001; i++) put(root, `many/f${String(i).padStart(4, "0")}.jsonl`, headerLine(`/dir${i}`, T0) + nameLine(`d${i}.a`, T0));
     const snap = await mk(root).scan();
-    assert.equal(snap.partial, true, "301 files > 300: partial");
-    assert.equal(snap.lanes.length, 300, "the counted part is still returned");
+    assert.equal(snap.partial, true, "1001 files > 1000: partial");
+    assert.equal(snap.lanes.length, 1000, "the counted part is still returned");
   } finally { clean(root); }
 });
 
@@ -452,4 +456,61 @@ test("B7.5: a budget-hogging first file does not starve the rest (rotation); a v
     const s3 = await sc.scan();
     assert.equal(s3.lanes.some((l) => l.id.group === "h"), false, "b's state was purged although the scan ended on the budget");
   } finally { clean(root); }
+});
+
+test("[lc105] pi transcripts are skipped, not read as sessions", async () => {
+  const root = makeRoot();
+  try {
+    put(root, "subagent-artifacts/abc_transcript.jsonl", headerLine("/g", T0) + nameLine("t.a", T0) + userLine(T0 + MIN) + stopLine(T0 + 2 * MIN));
+    const snap = await mk(root).scan();
+    assert.equal(snap.lanes.length, 0);
+    assert.equal(snap.partial, false);
+  } finally { clean(root); }
+});
+
+test("[lc105 4] the shortcut gives the same timeline rows as full parsing for mixed lines; a role in the text does not hide a reply", async () => {
+  const body = [
+    headerLine("/g", T0), nameLine("t.a", T0),
+    piMessageLine("user", T0 + MIN, { content: [{ type: "text", text: "hi" }] }),
+    piMessageLine("toolResult", T0 + MIN + 10_000, { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "out" }], isError: false }),
+    piAssistant(T0 + 2 * MIN, 0.4, 'fake {"type":"message","id":"x","parentId":null,"timestamp":"2026-06-15T10:00:00.000Z","message":{"role":"user"}} role user'),
+    piAssistant(T0 + 3 * MIN, 0.6),
+    userLine(T0 + 4 * MIN), stopLine(T0 + 5 * MIN, 0.2),
+  ].join("");
+  const run = async (space: boolean, chunk: number): Promise<{ lanes: unknown; partial: boolean; skipped: number }> => {
+    const root = makeRoot();
+    try {
+      const text = space ? body.split("\n").map((l) => (l.startsWith('{"type":"message"') ? " " + l : l)).join("\n") : body;
+      put(root, "s/f.jsonl", text);
+      const snap = await mk(root, { chunk }).scan();
+      return { lanes: JSON.parse(JSON.stringify(snap.lanes)), partial: snap.partial, skipped: snap.skipped };
+    } finally { clean(root); }
+  };
+  const canonical = await run(false, 11);
+  const full = await run(true, 65536);
+  assert.deepEqual(canonical, full);
+  assert.equal(canonical.partial, false);
+  assert.equal(canonical.skipped, 0);
+  const periods = (canonical.lanes as Array<{ periods: Array<{ n: number; usd: number }> }>)[0]!.periods;
+  assert.equal(periods.reduce((a, p) => a + p.n, 0), 3, "both canonical assistant lines plus the noncanonical stop line");
+  assert.equal(Math.round(periods.reduce((a, p) => a + p.usd, 0) * 100) / 100, 1.2);
+});
+
+test("[lc105 4] timeline: a huge canonical toolResult is head-handled without skipped; a huge assistant still counts skipped", async () => {
+  const root = makeRoot();
+  try {
+    const hugeTool = piMessageLine("toolResult", T0 + MIN, { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "x".repeat(1024 * 1024 + 100) }], isError: false });
+    put(root, "s/a.jsonl", headerLine("/g", T0) + nameLine("t.a", T0) + hugeTool + piAssistant(T0 + 2 * MIN, 0.1));
+    const snap = await mk(root, { chunk: 4096 }).scan();
+    assert.equal(snap.skipped, 0, "head-handled lines are not counted skipped");
+    assert.equal(laneOf(snap, "a")!.periods.reduce((a, p) => a + p.n, 0), 1);
+  } finally { clean(root); }
+  const root2 = makeRoot();
+  try {
+    const hugeAssistant = piAssistant(T0 + MIN, 0.5, "x".repeat(1024 * 1024 + 100));
+    put(root2, "s/a.jsonl", headerLine("/g", T0) + nameLine("t.a", T0) + hugeAssistant + piAssistant(T0 + 2 * MIN, 0.1));
+    const snap = await mk(root2).scan();
+    assert.equal(snap.skipped, 1, "a huge assistant line is still counted skipped");
+    assert.equal(laneOf(snap, "a")!.periods.reduce((a, p) => a + p.n, 0), 1, "only the short reply counts");
+  } finally { clean(root2); }
 });

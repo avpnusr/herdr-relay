@@ -19,6 +19,8 @@ const headerLine = (cwd: string, ts: number, parentSession?: string): string =>
 const replyLine = (iso: string, total: number): string =>
   JSON.stringify({ type: "message", timestamp: iso, message: { role: "assistant", provider: "p", model: "m", usage: { cost: { total } } } });
 const userLine = (): string => JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "user", text: "hi" } });
+const piMessageLine = (role: string, iso: string, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ type: "message", id: "11111111-1111-1111-1111-111111111111", parentId: null, timestamp: iso, message: { role, ...extra } });
 const tpsLine = (total: number, hostile: boolean): string => hostile
   ? JSON.stringify({ type: "custom", customType: "tps", message: { role: "assistant", usage: { cost: { total } } } }) // carries role+usage strings: only type distinguishes it
   : JSON.stringify({ type: "custom", customType: "tps", data: { cost: { total } } });
@@ -106,12 +108,14 @@ test("fork: parentSession files count only replies at or after the header timest
   });
 });
 
-test("a subagent child at depth 4 is counted, depth 5 is not", async () => {
+test("[lc105] a child up to depth 8 is counted; depth 9 and pi transcripts are not", async () => {
   await tmp(async (root) => {
-    write(root, "proj/parent/runX/run-1/session.jsonl", [headerLine("/proj-deep", NOW.mid), replyLine(noon(NOW.mid), 0.11)]);
-    write(root, "proj/parent/runX/run-1/too/deep/session.jsonl", [headerLine("/proj-too", NOW.mid), replyLine(noon(NOW.mid), 9)]); // depth 7
+    write(root, "proj/parent/runX/run-1/session.jsonl", [headerLine("/proj-deep", NOW.mid), replyLine(noon(NOW.mid), 0.11)]); // depth 5
+    write(root, "proj/parent/runX/run-1/too/deep/session.jsonl", [headerLine("/proj-deep8", NOW.mid), replyLine(noon(NOW.mid), 0.22)]); // depth 7
+    write(root, "proj/parent/runX/run-1/too/deep/lo1/lo2/session.jsonl", [headerLine("/proj-deep9", NOW.mid), replyLine(noon(NOW.mid), 9)]); // depth 9
+    write(root, "proj/subagent-artifacts/sub_transcript.jsonl", ["not a header", replyLine(noon(NOW.mid), 9)]);
     const r = await rescan(root);
-    assert.deepEqual(r?.dirs, [{ cwd: "/proj-deep", usd: 0.11 }]);
+    assert.deepEqual(r?.dirs, [{ cwd: "/proj-deep", usd: 0.11 }, { cwd: "/proj-deep8", usd: 0.22 }]);
     assert.equal(r?.partial, false);
   });
 });
@@ -653,4 +657,46 @@ test("B7: a leading empty line before the header kills the file (not counted, no
     await sc.scan();
     assert.equal(readBytes - afterFirst, 0, "the dead file was remembered, not re-read");
   });
+});
+
+test("[lc105 4] canonical shortcut: huge toolResult is no longer partial; huge assistant still is; role text never triggers it", async () => {
+  await tmp(async (root) => {
+    const hugeTool = piMessageLine("toolResult", noon(NOW.mid), { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "x".repeat(1024 * 1024 + 100) }], isError: false });
+    write(root, "proj/h.jsonl", [headerLine("/h", NOW.mid), replyLine(noon(NOW.mid), 0.25), hugeTool]);
+    const r = await rescan(root);
+    assert.deepEqual(r?.dirs, [{ cwd: "/h", usd: 0.25 }]);
+    assert.equal(r?.partial, false, "a huge toolResult is head-handled, not lost");
+  });
+  await tmp(async (root) => {
+    const hugeAssistant = piMessageLine("assistant", noon(NOW.mid), { provider: "p", model: "m", stopReason: "stop", usage: { cost: { total: 0.5 } }, content: [{ type: "text", text: "x".repeat(1024 * 1024 + 100) }] });
+    write(root, "proj/h.jsonl", [headerLine("/h", NOW.mid), replyLine(noon(NOW.mid), 0.25), hugeAssistant]);
+    const r = await rescan(root);
+    assert.deepEqual(r?.dirs, [{ cwd: "/h", usd: 0.25 }], "the huge assistant line was skipped, not counted");
+    assert.equal(r?.partial, true, "a skipped assistant line is still degradation");
+  });
+});
+
+test("[lc105 4] the shortcut gives the same sums as full parsing for mixed lines, and a role in the text does not hide a reply", async () => {
+  const lines = [
+    headerLine("/w", NOW.mid),
+    piMessageLine("user", noon(NOW.mid), { content: [{ type: "text", text: "hello" }] }),
+    piMessageLine("toolResult", noon(NOW.mid, 1000), { toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "result" }], isError: false }),
+    piMessageLine("assistant", noon(NOW.mid, 2000), { provider: "p", model: "m", stopReason: "stop", usage: { cost: { total: 0.4 } }, content: [{ type: "text", text: 'fake {"type":"message","id":"x","parentId":null,"timestamp":"2026-06-15T10:00:00.000Z","message":{"role":"user"}} role user' }] }),
+    piMessageLine("assistant", noon(NOW.mid, 3000), { provider: "p", model: "m", stopReason: "stop", usage: { cost: { total: 0.6 } } }),
+    JSON.stringify({ type: "message", note: "extra key before id", id: "x", parentId: null, timestamp: noon(NOW.mid, 4000), message: { role: "assistant", usage: { cost: { total: 0.3 } } } }),
+  ];
+  const run = async (space: boolean, chunk?: number): Promise<{ dirs: DirSpend[]; partial: boolean }> => {
+    let out: { dirs: DirSpend[]; partial: boolean } | undefined;
+    await tmp(async (root) => {
+      write(root, "proj/a.jsonl", lines.map((l) => (space && l.startsWith('{"type":"message"') ? " " + l : l)));
+      const r = await createDayScanner({ root, now: () => clock.t, ...(chunk !== undefined ? { chunk } : {}) }).scan();
+      out = { dirs: r.dirs, partial: r.partial };
+    });
+    return out!;
+  };
+  const canonical = await run(false, 11);
+  const full = await run(true);
+  assert.deepEqual(canonical, full);
+  assert.deepEqual(canonical.dirs, [{ cwd: "/w", usd: 1.3 }]);
+  assert.equal(canonical.partial, false);
 });

@@ -101,3 +101,27 @@ export function parseBudgetStateFile(text: string): BudgetStateFile | undefined 
   } catch { return undefined; }
 }
 export const serializeBudgetStateFile = (s: BudgetStateFile): string => JSON.stringify({ v: 1, at: s.at, month: s.month, paused: s.paused, notified: s.notified });
+
+// ---- [lc105] this month's spend floor (server only: the extension never reads it) ----
+export const SPENT_MAX = 1e9;
+export const FLOOR_NAMES_MAX = 1000;
+export const FLOOR_MAX_BYTES = 131_072; // 1000 names of 64 characters fit
+export interface SpendFloor { month: string; spend: Map<string, number> }
+
+export function parseSpendFloor(text: string): SpendFloor | undefined {
+  try {
+    if (typeof text !== "string" || new TextEncoder().encode(text).length > FLOOR_MAX_BYTES) return undefined;
+    const j: unknown = JSON.parse(text);
+    if (!isRec(j) || !onlyKeys(j, ["v", "month", "spend"]) || j.v !== 1) return undefined;
+    if (typeof j.month !== "string" || !MONTH_RE.test(j.month) || !isRec(j.spend)) return undefined;
+    const entries = Object.entries(j.spend);
+    if (entries.length > FLOOR_NAMES_MAX) return undefined;
+    const spend = new Map<string, number>();
+    for (const [n, v] of entries) {
+      if (!isSessionName(n) || !fin(v) || v < 0 || v > SPENT_MAX) return undefined;
+      spend.set(n, v);
+    }
+    return { month: j.month, spend };
+  } catch { return undefined; }
+}
+export const serializeSpendFloor = (f: SpendFloor): string => JSON.stringify({ v: 1, month: f.month, spend: Object.fromEntries(f.spend) });

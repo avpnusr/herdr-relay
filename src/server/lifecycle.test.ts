@@ -5,14 +5,18 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CEILING, createLifecycle, STEP_BUDGETS, unixInodesFor, unitCgroupPath, type SessionProgress } from "./lifecycle.ts";
 import type { CliSession } from "./herdr/cli.ts";
 import type { SessionState, SessionSummary, SessionTree } from "../shared/protocol.ts";
 import { isUnitName } from "./ids.ts";
+import { createQueueHistory } from "./queuehistory.ts";
+import { encodeQueueEvent, foldQueue, openEntries } from "../shared/queue.ts";
 import { createTeamService, type TeamService } from "./team.ts";
+import { createSessionLeftovers, type SessionLeftovers } from "./sessionleftovers.ts";
+import { modesPath } from "./sessionmodes.ts";
 import type { ModelProbeReply } from "./modelprobe.ts";
 
 // --- fixture -----------------------------------------------------------------------------------
@@ -123,7 +127,7 @@ const bootSocketServer = async (state: Record<string, unknown>) => {
   throw new Error("socket server did not come up");
 };
 
-const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService; memberWiring?: { teamStarted(name: string): void; sessionDeleted(name: string): void }; members?: { add(input: never): Promise<unknown> }; templates?: { state(): Promise<unknown>; text(id: string): Promise<unknown> } } = {}) => {
+const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService; memberWiring?: { teamStarted(name: string): void; sessionDeleted(name: string): void }; members?: { add(input: never): Promise<unknown> }; templates?: { state(): Promise<unknown>; text(id: string): Promise<unknown> }; leftovers?: SessionLeftovers } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     sessionPath: "/usr/bin:/bin", sessionNamePrefix: o.prefix ?? "", teamAgentCap: 30,
@@ -235,6 +239,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
     ...(o.memberWiring !== undefined ? { memberWiring: o.memberWiring } : {}),
     ...(o.members !== undefined ? { members: o.members as never } : {}),
     ...(o.templates !== undefined ? { templates: o.templates as never } : {}),
+    ...(o.leftovers !== undefined ? { leftovers: o.leftovers } : {}),
     ...(o.realPing ? {} : {
       ping: async () => {
         calls.push("ping");
@@ -1449,4 +1454,106 @@ test("[lc94-r11fix P2] the up deadline reserves the extras' 90 s steps and an ex
   assert.equal(adds2.length, 0, "no Add starts with too little time left");
   const done = g.progress.find((x) => x.step === "done")!;
   assert.deepEqual(done.team?.extras, [{ id: "frontend", ok: false, code: "failed" }]);
+});
+
+// --- [lc102] a deleted session must not block or disturb a new one in the same folder ------------
+const leftoverRig = (state?: string, o: { containerModes?: Record<string, unknown> } = {}) => {
+  const queueDir = realpathSync(tmpDir("lc102-q-"));
+  const cwd = realpathSync(tmpDir("lc102-p-"));
+  realDirs.push(queueDir, cwd);
+  mkdirSync(join(cwd, ".herdr-team"), { mode: 0o700 });
+  const file = join(cwd, ".herdr-team", "state.json");
+  if (state !== undefined) writeFileSync(file, state, { mode: 0o600 });
+  const home = realpathSync(tmpDir("lc102-h-"));
+  realDirs.push(home);
+  if (o.containerModes !== undefined) {
+    mkdirSync(join(home, ".local/share/herdr-webui"), { recursive: true, mode: 0o700 });
+    writeFileSync(modesPath(home), JSON.stringify({ v: 1, sessions: o.containerModes }), { mode: 0o600 });
+  }
+  const leftovers = createSessionLeftovers({ queueDir, home, store: { read: () => ({ ok: false, code: "missing" }) } });
+  const log: string[] = [];
+  let takes = 0;
+  const team = { ...extraTeam(log), take: () => { takes++; return { token: "t" } as never; } };
+  const f = mk({ team, leftovers });
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const addLine = (session: string) => writeFileSync(join(queueDir, `${session}.jsonl`), encodeQueueEvent({ t: "add", id: "cccccc01", worker: "backend", brief: `${cwd}/a.md`, task: "lc1", dir: cwd, by: "lead", ts: 1, title: "Old work" }), { mode: 0o600 });
+  const newTeam = () => f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: ["backend"] } }, f.P, "fp-1");
+  const started = async () => { const p = newTeam(); await finishNew(f); await p; };
+  return { f, log, cwd, file, queueDir, addLine, newTeam, started, takes: () => takes };
+};
+
+test("[lc102] delete, then a new team in the same folder starts", async () => {
+  const r = leftoverRig('{"session":"webui-test-2"}');
+  r.addLine("webui-test-2"); // no team record: the folder comes from the queue log
+  r.f.sessions.push(cliSession("webui-test-2", false));
+  await r.f.lc.deleteSession("webui-test-2", "webui-test-2", "fp-1");
+  assert.equal(existsSync(r.file), false, "set aside by the delete itself");
+  assert.equal(existsSync(`${r.file}.old`), true);
+  r.f.sessions.length = 0;
+  r.f.clock.t += 2001;
+  await r.started();
+  assert.deepEqual(r.log, ["prepare:backend", "start:backend"]);
+});
+
+test("[lc102] a failed delete sets nothing aside", async () => {
+  const r = leftoverRig('{"session":"webui-test-2"}');
+  r.addLine("webui-test-2");
+  r.f.sessions.push(cliSession("webui-test-2", false));
+  r.f.fl.deleteFail = true;
+  await assert.rejects(r.f.lc.deleteSession("webui-test-2", "webui-test-2", "fp-1"), /failed/);
+  assert.equal(existsSync(r.file), true);
+});
+
+test("[lc102] a state.json of a session that no longer exists does not block a new team (deleted before, or by the CLI)", async () => {
+  for (const session of ["webui-test-9", "webui-test-1"]) {
+    const r = leftoverRig(`{"session":"${session}"}`);
+    await r.started();
+    assert.equal(existsSync(`${r.file}.old`), true, session);
+  }
+});
+
+test("[lc102] a state.json of a stopped or running session is still refused and untouched", async () => {
+  for (const running of [false, true]) {
+    const r = leftoverRig('{"session":"webui-test-9"}');
+    r.f.sessions.push(cliSession("webui-test-9", running));
+    await assert.rejects(r.newTeam(), (e: Error & { why?: string }) => e.why === "state_exists");
+    assert.equal(existsSync(r.file), true);
+  }
+});
+
+test("[lc102] a failed session list sets nothing aside", async () => {
+  const r = leftoverRig('{"session":"webui-test-9"}');
+  r.f.fl.listHang = false;
+  r.f.fl.hold = Promise.reject(new Error("failed"));
+  r.f.fl.hold.catch(() => {});
+  await assert.rejects(r.newTeam(), /failed/);
+  assert.equal(existsSync(r.file), true);
+});
+
+test("[lc102] a new session with a reused name never sees the old queue log; history keeps it", async () => {
+  const r = leftoverRig();
+  r.addLine("webui-test-1");
+  await r.started();
+  assert.equal(existsSync(join(r.queueDir, "webui-test-1.jsonl")), false);
+  const h = await createQueueHistory({ dir: r.queueDir })("webui-test-1");
+  assert.deepEqual(h.assigns.map((a) => a.title), ["Old work"]);
+});
+
+test("[lc102] a queue log that cannot be retired refuses the create before anything is taken or started", async () => {
+  const r = leftoverRig();
+  r.addLine("webui-test-1");
+  mkdirSync(join(r.queueDir, "archive"), { mode: 0o700 });
+  chmodSync(join(r.queueDir, "archive"), 0o755);
+  await assert.rejects(r.newTeam(), /failed/);
+  assert.equal(r.takes(), 0, "no team budget");
+  assert.equal(r.f.spawnCalls.length, 0);
+  assert.ok(r.f.auditLines.some((l) => l.event === "queue_leftover"));
+  const q = foldQueue(readFileSync(join(r.queueDir, "webui-test-1.jsonl"), "utf8"), null); // still there
+  assert.deepEqual(openEntries(q, "backend"), [], "and nothing in it is delivered");
+});
+
+test("[lc102] containers switched off: a session of the mode file still counts as existing", async () => {
+  const r = leftoverRig('{"session":"webui-test-9"}', { containerModes: { "webui-test-9": { backend: "podman", dir: "/a" } } });
+  await assert.rejects(r.newTeam(), (e: Error & { why?: string }) => e.why === "state_exists");
+  assert.equal(existsSync(r.file), true);
 });

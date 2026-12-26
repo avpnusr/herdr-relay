@@ -5,7 +5,7 @@
 // The result leaves as cwd -> dollars only (T3 maps it to session names); no path or error
 // text is ever thrown out.
 import type { DirSpend } from "../shared/usageday.ts";
-import { readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
+import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 
 export type LstatInfo = import("./pisessionread.ts").LstatInfo;
 export type FdInfo = import("./pisessionread.ts").FdInfo;
@@ -20,7 +20,7 @@ const LINE_MAX = 1024 * 1024; // spec: a line over 1 MiB is skipped and sets par
 const MONEY_MAX = 1000; // spec: a reply cost is a finite number 0..1000
 const WALK_ENTRIES_MAX = 20_000;
 const FILES_MAX = 300;
-const MAX_FILE_DEPTH = 5; // root/<proj>/.../<run-N>/session.jsonl is a file at depth 5; a deeper file is never counted
+const MAX_FILE_DEPTH = 8; // [lc105] root/<proj>/.../<run-N>/session.jsonl up to depth 8
 const CACHE_MS = 5_000; // spec: a 5 s result cache
 const MTIME_SLACK_MS = 60_000; // spec: files modified at or after midnight minus one minute
 
@@ -39,6 +39,11 @@ const parseTs = (v: unknown): number | undefined => {
 };
 // the read fast path: only a line carrying BOTH strings can be a parsable assistant reply
 const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"') && line.includes('"usage"');
+// [lc105] canonical pi user/toolResult message lines carry no reply cost
+const skipHead = (head: string): boolean => {
+  const h = piMessageHead(head);
+  return h !== undefined && (h.role === "user" || h.role === "toolResult");
+};
 
 const consumeReplyLine = (line: string, spend: Map<string, number>, cwd: string, mid: number, fork: number | undefined, partialOut: { partial: boolean }): boolean => { // returns true when the file LOST content
   if (line.length > LINE_MAX) {
@@ -107,7 +112,7 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
         if (stale()) return; // P2-B
         files.set(key, { size: st.size, spend: new Map(), cwd: undefined, fork: undefined, lossy: false, skipping: false }); // the file is dead either way: its dollars were never countable
       };
-      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: isRestart ? false : prev!.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: Infinity }, (line, first) => {
+      const res = await readNewLines(s, fd, st.size, { pos: start, skipping: isRestart ? false : prev!.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: Infinity, onHead: skipHead }, (line, first) => {
         if (first) {
           // the header is only ever the line at byte offset 0 (P2-4/P2-5: same validation as before)
           let parsed: unknown;

@@ -7,6 +7,7 @@ import { isSessionName as idsIsSessionName } from "../server/ids.ts";
 import {
   DEFAULT_BUDGETS, LIMIT_MAX, SESSIONS_MAX, SESSION_NAME_RE, STATE_MAX_BYTES, isSessionName, monthKey, monthStart,
   parseBudgetAnswer, parseBudgetStateFile, serializeBudgetStateFile, validBudgets,
+  FLOOR_MAX_BYTES, FLOOR_NAMES_MAX, SPENT_MAX, parseSpendFloor, serializeSpendFloor,
 } from "./budgets.ts";
 
 const NOW = new Date(2026, 11, 16, 12, 0).getTime();
@@ -111,4 +112,25 @@ test("parseBudgetStateFile: round-trips and is strict", () => {
   assert.equal(parseBudgetStateFile('{"v":1,"at":1,"month":"2026-12","paused":[],"notified":{"__proto__":{"month":"2026-12","warn":true,"reached":true}}}'), undefined);
   assert.equal(parseBudgetStateFile("not json"), undefined);
   assert.equal(parseBudgetStateFile(" ".repeat(STATE_MAX_BYTES + 1)), undefined);
+});
+
+test("[lc105] parseSpendFloor: round-trips and is strict", () => {
+  const floor = (over: Record<string, unknown> = {}) => ({ v: 1, month: "2026-12", spend: { shop: 1.25, docs: 0, lead: SPENT_MAX }, ...over });
+  const f = parseSpendFloor(JSON.stringify(floor()));
+  assert.ok(f !== undefined);
+  assert.deepEqual([...f.spend], [["shop", 1.25], ["docs", 0], ["lead", SPENT_MAX]]);
+  assert.deepEqual(parseSpendFloor(serializeSpendFloor(f)), f);
+  const names = (n: number, name = (i: number) => `s${i}`) => Object.fromEntries(Array.from({ length: n }, (_, i) => [name(i), 1]));
+  for (const bad of [
+    floor({ v: 2 }), floor({ extra: 1 }), floor({ month: "2026-13" }), floor({ spend: [] }), floor({ spend: null }),
+    floor({ spend: { "a..b": 1 } }), floor({ spend: { shop: -1 } }), floor({ spend: { shop: "1" } }), floor({ spend: { shop: null } }),
+    floor({ spend: { shop: SPENT_MAX + 1 } }), floor({ spend: names(FLOOR_NAMES_MAX + 1) }),
+  ]) assert.equal(parseSpendFloor(JSON.stringify(bad)), undefined, JSON.stringify(bad).slice(0, 80));
+  assert.equal(parseSpendFloor('{"v":1,"month":"2026-12","spend":{"__proto__":1}}'), undefined);
+  assert.equal(parseSpendFloor('{"v":1,"month":"2026-12","spend":{"shop":1e999}}'), undefined);
+  assert.equal(parseSpendFloor("not json"), undefined);
+  assert.equal(parseSpendFloor(JSON.stringify(floor()) + " ".repeat(FLOOR_MAX_BYTES)), undefined);
+  // the fullest file the service can write still fits under the size cap
+  const full = serializeSpendFloor({ month: "2026-12", spend: new Map(Array.from({ length: FLOOR_NAMES_MAX }, (_, i) => [`${i}`.padStart(64, "n"), 123456789.12345679])) });
+  assert.equal(parseSpendFloor(full)?.spend.size, FLOOR_NAMES_MAX);
 });

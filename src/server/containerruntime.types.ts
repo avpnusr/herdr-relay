@@ -111,6 +111,8 @@ export interface ContainerRuntime {
    *  from two stop paths and a retry must never wedge. [T9-fix m4] the unit of the LAST
    *  start persists in the mode entry, so this works from the entry alone after a restart. */
   stopUnit(name: string): Promise<void>;
+  /** [lc102] the project folder of a container session (the mode entry); undefined = no entry. */
+  projectDir?(name: string): string | undefined;
   /* [T9-fix M1+/m4 - the T16 CONTRACT] a container that exits BY ITSELF (no stopped()
    *  call) must get the same STOP-side guardStop: T16's reconcile hooks the check into
    *  its 'unit gone' transition (poll the entries' units; a gone unit + a still-present

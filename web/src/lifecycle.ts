@@ -81,7 +81,7 @@ const TEAM_REFUSALS: Record<TeamWhy, string> = {
   name: "With a team the session name can have at most 41 characters.",
   path: "With a team the path may only contain letters, digits and . _ / @ + : = , -",
   coord: "The project's .herdr-team folder is not usable (a symlink or not a folder).",
-  state_exists: "This project already has a team (.herdr-team/state.json). Run down in a terminal first, or use another folder.",
+  state_exists: "This folder has the team of another session that still exists (.herdr-team/state.json). Delete that session, or use another folder. If there is no such session, remove that file in a terminal.",
   tracked: "This project tracks a .herdr-team folder in git, so no team is started there.",
   foreign: "The project's .herdr-team folder holds files of another user.",
   git_error: "git could not check this project (is the folder trusted by git?).",
