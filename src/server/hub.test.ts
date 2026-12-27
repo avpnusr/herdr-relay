@@ -10,7 +10,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setReachDataDir } from "./herdr/cli.ts";
 import type { SessionTree } from "../shared/protocol.ts";
-import { createHub, paneGen, type Hub } from "./hub.ts";
+import { createHub, paneGen, reportedModel, type Hub } from "./hub.ts";
+import { REPORT_KEYS, REPORT_MODEL_MAX } from "../shared/modellink.ts";
+import { createHash } from "node:crypto";
 import { normalizeTabLabel } from "../shared/tablabel.ts";
 import type { CliSession } from "./herdr/cli.ts";
 
@@ -2006,4 +2008,115 @@ test("lc62 hub.workedAt: idle -> working stamps it; unknown session/pane and nev
   assert.equal(hub.workedAt("nope", "w1:p1"), undefined, "unknown session");
   assert.equal(hub.workedAt("webui-test-1", "w1:p9"), undefined, "unknown pane");
   assert.equal(JSON.stringify(hub.tree("webui-test-1")).includes("workedAt"), false, "workedAt is never on the tree");
+});
+
+
+test("[w8869] reported: a matching pi token set is reported; a changed token pushes exactly one tree, an identical one none", { timeout: 20_000 }, async () => {
+  const S = "/home/u/.pi/agent/sessions/rep1.jsonl";
+  const H = createHash("sha256").update(S).digest("hex").slice(0, 16);
+  const sess = { kind: "path", source: "flag", value: S };
+  const agent = (tokens: Record<string, unknown>) => ({
+    agent: "pi", agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1",
+    terminal_id: "term_w1:p1", cwd: "/x", foreground_cwd: "/x", focused: false, revision: 1,
+    state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a",
+    agent_session: sess, tokens,
+  });
+  const tokens = (model: string) => ({ [REPORT_KEYS.provider]: "radius", [REPORT_KEYS.model]: model, [REPORT_KEYS.session]: H });
+  const s0 = snap({ agents: [agent(tokens("glm-5.3"))] });
+  await startServer({ snapshot: s0, liveSnapshot: true, eventEveryMs: 20, reqLog: reqLogPath() });
+  writeState({ sessions: [listed("webui-test-1", true)], snapshot: s0, reqLog: reqLogPath() });
+  const hub = newHub([listed("webui-test-1", true)]);
+  let notes = 0;
+  hub.onTree("webui-test-1", () => notes++);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.reported?.model === "glm-5.3", 3000, "initial reported model");
+  assert.deepEqual(hub.tree("webui-test-1")!.panes["w1:p1"]!.reported, { provider: "radius", model: "glm-5.3" });
+  await until(() => notes >= 1, 3000, "initial tree notification");
+  await sleep(300); // identical re-reads from the repeated events
+  assert.equal(notes, 1, "an identical reported value is never re-pushed");
+  writeStateMerged({ snapshot: snap({ agents: [agent(tokens("glm-5.4"))] }) });
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"]?.reported?.model === "glm-5.4", 3000, "changed reported model");
+  assert.equal(notes, 2, "a changed token pushes exactly one tree");
+  await sleep(300);
+  assert.equal(notes, 2, "the new tree is stable: identical re-reads push nothing");
+});
+
+test("[w8869] reported is absent for every refusal rule", async () => {
+  const S = "/home/u/.pi/agent/sessions/rep2.jsonl";
+  const H = createHash("sha256").update(S).digest("hex").slice(0, 16);
+  const sess = { kind: "path", source: "flag", value: S };
+  const M = "a".repeat(REPORT_MODEL_MAX);
+  const good = { [REPORT_KEYS.provider]: "radius", [REPORT_KEYS.model]: M, [REPORT_KEYS.session]: H };
+  const agent = (pane: string, o: Record<string, unknown> = {}) => ({
+    agent: "pi", agent_status: "idle", pane_id: pane, tab_id: "w1:t1", workspace_id: "w1",
+    terminal_id: `term_${pane}`, cwd: "/x", foreground_cwd: "/x", focused: false, revision: 1,
+    state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a",
+    agent_session: sess, tokens: good, ...o,
+  });
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4", "w1:p5", "w1:p6", "w1:p7", "w1:p8", "w1:p9", "w1:p10", "w1:p11", "w1:p12", "w1:p13"];
+  await startServer({
+    snapshot: snap({
+      panes: ids.map((id) => P(id)),
+      agents: [
+        agent("w1:p1"), // positive control: 79-char model is the maximum accepted
+        // p2: no agent entry (shell)
+        agent("w1:p3", { agent: "claude" }),
+        agent("w1:p4", { tokens: { [REPORT_KEYS.provider]: "radius", [REPORT_KEYS.model]: "glm-5.3" } }), // missing session token
+        agent("w1:p5", { tokens: { ...good, [REPORT_KEYS.session]: "0000000000000000" } }), // wrong session hash
+        agent("w1:p6", { tokens: { ...good, [REPORT_KEYS.provider]: "Bad Provider" } }), // bad provider
+        agent("w1:p7", { tokens: { ...good, [REPORT_KEYS.model]: "a".repeat(REPORT_MODEL_MAX + 1) } }), // 80-char model
+        agent("w1:p8", { tokens: { ...good, [REPORT_KEYS.model]: 42 } }), // non-string model
+        agent("w1:p9", { tokens: { ...good, [REPORT_KEYS.provider]: 42 } }), // non-string provider
+        agent("w1:p10", { tokens: { ...good, [REPORT_KEYS.session]: 42 } }), // non-string session token
+        agent("w1:p11", { agent_session: { kind: "path", source: "flag" } }), // no agent_session.value
+        agent("w1:p12", { tokens: JSON.parse('{"__proto__":{"relay_provider":"radius","relay_model":"glm-5.3","relay_session":"' + H + '"}}') }), // prototype payload
+        agent("w1:p13", { tokens: null }), // tokens not an object
+      ],
+    }),
+  });
+  const hub = newHub([listed("webui-test-1", true)]);
+  await until(() => hub.tree("webui-test-1")?.panes["w1:p1"] !== undefined, 3000, "tree");
+  const t = hub.tree("webui-test-1")!;
+  assert.deepEqual(t.panes["w1:p1"]!.reported, { provider: "radius", model: M }, "79-char model accepted");
+  for (const id of ids.slice(1)) {
+    assert.equal("reported" in t.panes[id]!, false, `${id} must have no reported field`);
+  }
+});
+
+test("[w8869] reportedModel reads own keys only (inherited keys are refused)", () => {
+  const S = "/home/u/.pi/agent/sessions/rep3.jsonl";
+  const H = createHash("sha256").update(S).digest("hex").slice(0, 16);
+  const good = { [REPORT_KEYS.provider]: "radius", [REPORT_KEYS.model]: "glm-5.3", [REPORT_KEYS.session]: H };
+  const sess = { kind: "path", value: S };
+  assert.deepEqual(reportedModel({ agent: "pi", agent_session: sess, tokens: good }), { provider: "radius", model: "glm-5.3" });
+  const inheritedTokens = Object.create(good) as Record<string, unknown>;
+  assert.equal(reportedModel({ agent: "pi", agent_session: sess, tokens: inheritedTokens }), undefined, "inherited token keys");
+  const inheritedSess = Object.create(sess) as Record<string, unknown>;
+  assert.equal(reportedModel({ agent: "pi", agent_session: inheritedSess, tokens: good }), undefined, "inherited agent_session.value");
+  const inheritedEntry = Object.create({ agent: "pi", agent_session: sess, tokens: good }) as Record<string, unknown>;
+  assert.equal(reportedModel(inheritedEntry), undefined, "inherited entry keys");
+  assert.equal(reportedModel(null), undefined);
+  assert.equal(reportedModel("x"), undefined);
+});
+
+test("[w8869] container snapshot with valid tokens has no reported field (guard)", async () => {
+  const S = "/home/u/.pi/agent/sessions/rep4.jsonl";
+  const H = createHash("sha256").update(S).digest("hex").slice(0, 16);
+  const a = {
+    agent: "pi", agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1",
+    terminal_id: "term_w1:p1", cwd: "/x", foreground_cwd: "/x", focused: false, revision: 1,
+    state_change_seq: 1, terminal_title: "a", terminal_title_stripped: "a",
+    agent_session: { kind: "path", source: "flag", value: S },
+    tokens: { [REPORT_KEYS.provider]: "radius", [REPORT_KEYS.model]: "glm-5.3", [REPORT_KEYS.session]: H },
+  };
+  const dataDir = join(dir, "appdata");
+  const reachRoot = join(dataDir, "r", "beef00c4");
+  const cSock = join(reachRoot, "herdr", "sessions", "c-rep", "herdr.sock");
+  mkdirSync(dirname(cSock), { recursive: true });
+  const hostile = snap({ agents: [a] });
+  await startServer({ snapshot: hostile, reqLog: reqLogPath() }, cSock);
+  writeState({ sessions: [{ ...listed("c-rep", true), socket_path: cSock }], snapshot: hostile, reqLog: reqLogPath() });
+  const chub = createHub({ bin: fakeBin, pollMs: 25, reachOf: (n) => (n === "c-rep" ? { root: reachRoot, dataDir } : undefined) });
+  hubs.push(chub);
+  await until(() => chub.tree("c-rep") !== undefined, 3000, "container tree");
+  assert.equal("reported" in chub.tree("c-rep")!.panes["w1:p1"]!, false, "containers never carry reported");
 });

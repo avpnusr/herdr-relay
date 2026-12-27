@@ -2,12 +2,12 @@
 // ModelLine: the reserved name line of a card with Show models on.
 import { Popover } from "../ui/Popover.tsx";
 import { ProviderMark } from "../ui/ProviderMark.tsx";
-import type { ModelFacts } from "./modelfacts.ts";
+import { SET_NOTE, type ModelFacts } from "./modelfacts.ts";
 
 export function ProviderLogo({ facts, agent }: { facts: ModelFacts; agent: string }) {
-  const { model, fallback, configured, lastUsed, pending } = facts;
-  const differs = model !== undefined && configured !== undefined; // modelFacts keeps `configured` next to a confirmed model only on a real mismatch [lc89]
-  const state = model === undefined ? "No model confirmed yet" : `${facts.provider} ${model.id}${fallback !== undefined ? `. ${fallback}` : differs ? ". Not the configured model" : ""}`;
+  const { model, set, lastReply, fallback, configured, lastUsed, pending } = facts;
+  const differs = model !== undefined && configured !== undefined; // modelFacts keeps `configured` next to a current model only on a real mismatch [lc89]
+  const state = model === undefined ? "No model confirmed yet" : `${set === true ? "Set to " : ""}${facts.provider} ${model.id}${fallback !== undefined ? `. ${fallback}` : differs ? ". Not the configured model" : ""}`;
   const summary = pending === undefined ? state : `${state}. ${pending}`;
   return (
     <Popover class="r-logo-wrap" label={`${agent}: ${summary}. Model details`} trigger={
@@ -22,6 +22,8 @@ export function ProviderLogo({ facts, agent }: { facts: ModelFacts; agent: strin
       <p class={`r-pm-head r-prov-${facts.mark}`}><ProviderMark provider={facts.provider} /><b dir="auto">{model === undefined ? "No model confirmed yet" : facts.provider}</b></p>
       {model !== undefined && <p class="r-pm-id" dir="auto">{model.id}</p>}
       {model !== undefined && model.short !== model.id && <p dir="auto">{model.short}</p>}
+      {set === true && <p>{SET_NOTE}</p>}
+      {lastReply !== undefined && <p class="r-pm-id" dir="auto">Last reply: {lastReply}</p>}
       {fallback !== undefined && <p>{fallback}</p>}
       {pending !== undefined && <p>{pending}</p>}
       {differs && <p>Not the configured model.</p>}

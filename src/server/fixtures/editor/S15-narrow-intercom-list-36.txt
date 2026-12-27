@@ -1,0 +1,30 @@
+
+[Extensions]
+  dist, herdr-agent-state.ts,
+pi-extension, pi-intercom,
+pi-subagents, pi-tps, plan, src,
+x.ts
+╭──────────────────────────────────╮
+│ Current session                  │
+├──────────────────────────────────┤
+│                                  │
+│  shop.backend (01a2b715) [self]  │
+│  /tmp/l120.0FlQvy/proj • m1      │
+│  Herdr unavailable (herdr_unavail│
+│                                  │
+├──────────────────────────────────┤
+│ Other sessions                   │
+│                                  │
+│→ shop.tests (01a2b715) [same cwd]│
+│  /tmp/l120.0FlQvy/proj • m1      │
+│  Herdr unavailable (herdr_unavail│
+│                                  │
+├──────────────────────────────────┤
+│ enter: Message • h: Hand over • e│
+╰──────────────────────────────────╯
+
+────────────────────────────────────
+
+────────────────────────────────────
+░▒▓ 🤖 m1 🪟 ctx 0.1%/128k
+🔌 ○ 🐴 ponytail: ⚡ FULL

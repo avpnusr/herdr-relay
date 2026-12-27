@@ -10,6 +10,12 @@ export const LINK_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"
 export type LinkFailCode = (typeof LINK_FAIL_CODES)[number];
 export type LinkThinking = (typeof LINK_THINKING)[number];
 export type LinkWhen = "now" | "settled";
+/** The herdr pane tokens a pi writes about its own model, and the server reads. */
+export const REPORT_KEYS = { provider: "relay_provider", model: "relay_model", session: "relay_session" } as const;
+/** herdr cuts a token value at 80 characters without saying so: a longer id is not reported at all. */
+export const REPORT_MODEL_MAX = 79;
+/** First 16 hex of sha256(session file path, or the session id when there is no file). */
+export const REPORT_SESSION_RE = /^[0-9a-f]{16}$/;
 export interface LinkRef { readonly provider: string; readonly model: string }
 export interface LinkPending { readonly id: string; readonly to: LinkRef; readonly when: "settled" }
 export interface LinkMember { readonly key: string; readonly promptRev: number; readonly rosterRev: number; readonly applied: boolean }

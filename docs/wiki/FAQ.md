@@ -54,7 +54,7 @@ Open **Settings > Appearance** and choose **Dark** under **Color palette**. The 
 A browser connection holds at most four live panes. Press **Go live** on a pane to swap it in. See [Sessions and the pane grid](Sessions-and-the-pane-grid.md).
 
 **Why did the terminal size change when I opened the page?**
-[Fill mode](Home.md#fill-mode) resizes the real pane to the size of its cell on a desktop. Use `?fill=off` in the address to keep the panes at their size. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
+[Fill mode](Home.md#fill-mode) resizes the real pane to the size of its cell or view on every device, including phones, tablets and narrow windows. The device in use sets the size; an idle device gives way. A waiting device says "Fitted to your other device. Tap or click to fit it here." and takes the size again when the other device leaves or you use this one. Use `?fill=off` in the address to keep the panes at their size. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
 
 **Moving to a new host**
 

@@ -1,0 +1,30 @@
+╭────────────────────────────────────────────╮
+│ Current session                            │
+├────────────────────────────────────────────┤
+│                                            │
+│  shop.backend (01a2b734) [self]            │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│                                            │
+├────────────────────────────────────────────┤
+│ Other sessions                             │
+│                                            │
+│→ shop.peer1 (01a2b737) [same cwd]          │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│                                            │
+│  shop.peer2 (01a2b737) [same cwd]          │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│                                            │
+│  shop.peer3 (01a2b737) [same cwd]          │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│                                            │
+│  shop.peer4 (01a2b737) [same cwd]          │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│                                            │
+│  shop.peer5 (01a2b737) [same cwd]          │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│

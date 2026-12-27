@@ -90,3 +90,10 @@ test("lc47: the field whitelist drops a raw since from a hostile pane", () => {
   const g = hardenTree({ name: "s", instance: "i", workspaces: [], panes: { "w1:p1": pane("w1:p1", { since: 1, gen: "0123abcd" }) } })!;
   assert.equal(g.panes["w1:p1"]!.gen, "0123abcd", "legitimate fields survive alongside the drop");
 });
+
+test("GUARD: hardenTree drops a reported model from a container snapshot pane", () => {
+  const t = small();
+  (t.panes["w1:p1"] as unknown as Record<string, unknown>).reported = { provider: "radius", model: "glm-5.3" };
+  const h = hardenTree(t)!;
+  assert.equal("reported" in h.panes["w1:p1"]!, false, "a container pane never carries reported");
+});

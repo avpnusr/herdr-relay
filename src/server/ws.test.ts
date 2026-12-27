@@ -79,6 +79,12 @@ test("term.* messages are routed to the stream manager with every field", async 
   c.send({ t: "term.takeover", sid: 7 });
   await until(() => calls.some(([op, s]) => op === "control" && s === 7 && calls.filter((x) => x[0] === "control").length === 2), "takeover");
   assert.deepEqual(calls.at(-1), ["control", 7, true]);
+  c.send({ t: "term.control", sid: 8, fill: "use" });
+  await until(() => calls.some(([op, s]) => op === "control" && s === 8), "fill control");
+  assert.deepEqual(calls.at(-1), ["control", 8, false, "use"]);
+  c.send({ t: "term.control", sid: 9 }); // plain control still passes no fill argument
+  await until(() => calls.some(([op, s]) => op === "control" && s === 9), "plain control");
+  assert.deepEqual(calls.at(-1), ["control", 9, false]);
 });
 
 test("malformed json gets error bad_request and the socket stays open", async () => {

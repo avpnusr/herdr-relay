@@ -127,7 +127,7 @@ test("[lc90-t5a] a model_change updates or clears the confirmed model across inc
   const { get } = rig({ [P1]: path });
   assert.deepEqual((await get()).models, [{ pane: P1, used: RADIUS }]);
   add(path, JSON.stringify({ type: "model_change", timestamp: iso(NOW + 1000), provider: "LocalAI", modelId: "llama-3" }));
-  assert.deepEqual((await get()).models, [{ pane: P1, used: { provider: "LocalAI", model: "llama-3" } }]);
+  assert.deepEqual((await get()).models, [{ pane: P1, used: { provider: "LocalAI", model: "llama-3", set: true } }]);
   add(path, JSON.stringify({ type: "model_change", timestamp: iso(NOW + 2000), provider: "Bad Provider", modelId: "llama-3" }));
   assert.equal("models" in (await get()), false, "an invalid model_change clears the value");
 });
@@ -141,10 +141,11 @@ test("[lc90] models: the old model's late reply does not undo a model change, in
   const one = newFile("late-one.jsonl", changed("radius", "glm-5.3"), reply("claude-bridge", "claude-sonnet-5-5", NOW - 1000));
   const two = newFile("late-two.jsonl", changed("radius", "glm-5.3"));
   const { get } = rig({ [P1]: one, [P2]: two });
-  const want = [{ pane: P1, used: RADIUS }, { pane: P2, used: RADIUS }];
+  const RC = { ...RADIUS, set: true };
+  const want = [{ pane: P1, used: RC }, { pane: P2, used: RC }];
   assert.deepEqual((await get()).models, want);
   add(two, reply("claude-bridge", "claude-sonnet-5-5", NOW - 1000));
   assert.deepEqual((await get()).models, want, "the change time is kept between reads");
   add(two, reply("claude-bridge", "claude-sonnet-5-5", NOW + 1000));
-  assert.deepEqual((await get()).models, [{ pane: P1, used: RADIUS }, { pane: P2, used: BRIDGE }], "a request after the change counts");
+  assert.deepEqual((await get()).models, [{ pane: P1, used: RC }, { pane: P2, used: BRIDGE }], "a request after the change counts");
 });

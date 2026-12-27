@@ -86,7 +86,7 @@ test("3: an answer alone writes nothing into the feed: only the open drawer reme
   assert.equal(used(), undefined);
   const drawer = readFileSync(new URL("room/AgentDrawer.tsx", import.meta.url), "utf8");
   assert.match(drawer, /if \(said\.current\.key !== agentKey\) said\.current = \{ key: agentKey \};/);
-  assert.match(drawer, /recorded\?\.used \?\? said\.current\.used/);
+  assert.match(drawer, /recorded\?\.used \?\? \(said\.current\.used !== undefined/);
   assert.match(drawer, /answeredModel\(modelState\)/);
 });
 

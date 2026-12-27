@@ -96,8 +96,8 @@ test("all-sessions inbox: answer another session's question without touching thi
   await take.waitFor({ state: "visible", timeout: 20_000 });
   await waitUntil("Take control to be live on B's blocked pane", () => take.isDisabled().then((d) => !d), 15_000);
   assert.match((await take.getAttribute("class")) ?? "", /(^|\s)primary(\s|$)/, "Take control is the bright action on B's blocked pane");
-  const control = log.sent.filter((m) => m.t === "term.control" || m.t === "term.takeover" || m.t === "term.input");
-  assert.deepEqual(control, [], "the other session's inbox link never requested control");
+  const control = log.sent.filter((m) => (m.t === "term.control" && m.fill === undefined) || m.t === "term.takeover" || m.t === "term.input");
+  assert.deepEqual(control, [], "the other session's inbox link never requested control (a size ask with fill is allowed; no plain term.control, takeover or input)");
   await blockedPane.locator(".term-wrap").click();
   await page.keyboard.type("echo OTHER-SESSION-MUST-NOT-RUN");
   await page.keyboard.press("Enter");

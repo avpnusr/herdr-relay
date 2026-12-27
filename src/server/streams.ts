@@ -42,7 +42,7 @@ const OBSERVE_COLS = 320;
 export interface ConnStreams {
   /** true only once the stream is actually registered (valid ids, pane exists, caps ok). */
   open(sid: number, session: string, pane: string, instance: string): boolean;
-  control(sid: number, takeover: boolean): void;
+  control(sid: number, takeover: boolean, fill?: "use" | "idle"): void;
   input(sid: number, lease: number, data: string): void;
   resize(sid: number, lease: number, cols: number, rows: number): void;
   release(sid: number): void;
@@ -77,9 +77,30 @@ interface StreamRec {
   pendingLease?: number; // the lease to confirm on the first frame
   pendingAudit?: "take_control" | "takeover"; // audited when the first frame confirms it
   pendingSizeSource?: "pty" | "applied" | "estimate" // audited with the pending audit event
+  pendingFill?: "use" | "idle"; // this pending lease is only for the size
   sizeLookup?: boolean; // a pty size lookup is in flight: duplicate control starts are ignored
   lookupTakeover?: boolean; // a takeover arrived during the lookup: the in-flight control must spawn with --takeover
+  lookupFill?: "use" | "idle"; // a size ask arrived during the lookup; undefined = a Take control ask
+  fillWait?: boolean; // this stream lost / was refused the size and waits for term.fit free
   controlSeq?: number; // bumped by release/close: an in-flight control start must not grant control
+}
+
+export const FILL_HOLD_MS = 2000;
+export function refuses(
+  h: { fill?: "use" | "idle"; at: number; confirmed?: boolean } | undefined,
+  sameConn: boolean,
+  takeover: boolean,
+  fill: "use" | "idle" | undefined,
+  now: number,
+): "control" | "fit" | undefined {
+  if (h === undefined) return undefined;
+  if (sameConn) return fill !== undefined && h.fill === undefined ? "control" : undefined; // never downgrade our own typing
+  if (takeover) return undefined;
+  if (h.fill === undefined) return "control"; // somebody pressed Take control: left alone
+  if (h.confirmed === false && fill !== undefined) return "fit"; // an unconfirmed size lease is never displaced by another size ask
+  if (fill === undefined) return undefined; // Take control beats a size lease
+  if (fill === "idle") return "fit";
+  return h.fill === "use" && now - h.at < FILL_HOLD_MS ? "fit" : undefined;
 }
 
 export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined>; reachOf?: (session: string) => import("./herdr/cli.ts").Reach | undefined; /** [T10] the container sizer: resolves to a promise for a container session, undefined = a host session (livePtySize as today). */ containerSize?: (session: string, pane: string) => Promise<PtySize | undefined> | undefined; /** [lc58 N1] the owner's input log: absent = not tracked. */ onInput?: (session: string, pane: string) => void }): StreamManager {
@@ -95,7 +116,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
     return hostSize(session, pane);
   };
   const conns = new Set<ConnRec>();
-  const controllers = new Map<string, { conn: ConnRec; sid: number; lease: number }>(); // keyed by pane; the holder is the connection, NOT the fp (two tabs share fp and sid numbering)
+  const controllers = new Map<string, { conn: ConnRec; sid: number; lease: number; fill?: "use" | "idle"; at: number; confirmed: boolean }>(); // keyed by pane; the holder is the connection, NOT the fp (two tabs share fp and sid numbering)
   const leaseCounters = new Map<string, number>();
   const respawnTimes = new Map<string, number[]>();
   const refusedAt = new Map<string, number>(); // pane -> last take_control_refused audit (rate-limited: a busy pane cannot flood the journal)
@@ -164,6 +185,24 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
     }
   };
 
+  const freed = (key: string): void => {
+    if (controllers.has(key)) return;
+    for (const c of conns) {
+      if (c.disposed) continue;
+      for (const st of c.streams.values()) {
+        if (paneKey(st) !== key || st.fillWait !== true) continue;
+        st.fillWait = undefined;
+        c.send({ t: "term.fit", sid: st.sid, state: "free" });
+      }
+    }
+  };
+
+  const fitElsewhere = (st: StreamRec): void => {
+    if (st.conn.disposed || st.conn.streams.get(st.sid) !== st) return;
+    st.fillWait = true;
+    st.conn.send({ t: "term.fit", sid: st.sid, state: "elsewhere" });
+  };
+
   const spawnSize = (st: StreamRec): { cols: number; rows: number } => {
     // observe NEVER uses appliedSizes (task 0 f2): a stale entry from an earlier
     // control lease cropped a pty that was widened afterwards. Frames are
@@ -194,9 +233,15 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       if (st.term !== term) return;
       onChildClose(st, reason);
     });
+    if (mode === "control") term.onClose(() => { freed(paneKey(st)); });
   };
 
   const demoteToObserve = (st: StreamRec) => {
+    st.confirmPending = false; // a displaced holder must never confirm its observe respawn as control
+    st.pendingLease = undefined;
+    st.pendingAudit = undefined;
+    st.pendingSizeSource = undefined;
+    st.pendingFill = undefined;
     releaseLeaseIfHeld(st);
     if (st.mode !== "observe") {
       st.mode = "observe";
@@ -234,9 +279,13 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       st.pendingAudit = undefined;
       const sizeSource = st.pendingSizeSource;
       st.pendingSizeSource = undefined;
-      if (lease !== undefined) st.conn.send({ t: "term.mode", sid: st.sid, mode: "control", lease });
+      const pendingFill = st.pendingFill;
+      st.pendingFill = undefined;
+      const holder = controllers.get(paneKey(st));
+      if (lease !== undefined && holder && holder.conn === st.conn && holder.sid === st.sid && holder.lease === lease) holder.confirmed = true;
+      if (lease !== undefined) st.conn.send({ t: "term.mode", sid: st.sid, mode: "control", lease, ...(pendingFill !== undefined ? { fill: true as const } : {}) });
       // [lc58] NO onInput here: the web UI's fill view takes the lease by itself (no typing), only accepted input counts
-      if (auditEvent !== undefined) audit.log(auditEvent, { session: st.session, pane: st.pane, lease: lease ?? 0, size_source: sizeSource! }, st.conn.fp); // set with pendingAudit, cleared together
+      if (auditEvent !== undefined) audit.log(auditEvent, { session: st.session, pane: st.pane, lease: lease ?? 0, size_source: sizeSource!, ...(pendingFill !== undefined ? { fit: 1 } : {}) }, st.conn.fp); // set with pendingAudit, cleared together
     }
     st.conn.send({ t: "term.frame", sid: st.sid, seq: f.seq, full: f.full, width: f.width, height: f.height, bytes: f.bytes });
     if (!st.waitingDrain && st.conn.bufferedAmount() > limits.highWaterBytes) {
@@ -268,22 +317,26 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       // rate-limited (or pane gone): this pane is done for now
       demoteToObserve(st);
       removeStream(st);
+      freed(key); // the lease is gone: tell a waiting device (no child close will come for a slow-reader kill)
       st.conn.send({ t: "term.closed", sid: st.sid, reason: "paused" });
       return;
     }
     if (cur !== st.instance) {
       // herdr restarted during the backpressure wait: never adopt the new instance (H1)
       removeStream(st);
+      freed(key);
       st.conn.send({ t: "term.closed", sid: st.sid, reason: "instance" });
       return;
     }
     times.push(nowMs);
     respawnTimes.set(key, times);
-    if (st.mode === "control") demoteToObserve(st); // never auto-respawn control
+    const wasControl = st.mode === "control";
+    if (wasControl) demoteToObserve(st); // never auto-respawn control
     spawnStream(st, "observe", false);
+    if (wasControl) freed(key); // the lease was released above; the killed child's close already ran too early
   };
 
-  const onChildClose = (st: StreamRec, reason: string) => {
+  const onChildClose = (st: StreamRec, reason: string): void => {
     st.term = null;
     if (st.conn.disposed || st.conn.streams.get(st.sid) !== st) return;
     if (st.mode === "control" && st.confirmPending && /attached client/.test(reason)) {
@@ -292,6 +345,9 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       st.confirmPending = false;
       st.pendingLease = undefined;
       st.pendingSizeSource = undefined;
+      st.pendingFill = undefined;
+      st.pendingAudit = undefined;
+      st.fillWait = undefined;
       st.mode = "observe"; // without a demote message: the client never saw control
       releaseLeaseIfHeld(st);
       respawnAsObserveIfPaneAlive(st);
@@ -304,6 +360,8 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       st.confirmPending = false;
       st.pendingLease = undefined;
       st.pendingSizeSource = undefined;
+      st.pendingFill = undefined;
+      st.fillWait = undefined;
       demoteToObserve(st);
       respawnAsObserveIfPaneAlive(st);
     } else {
@@ -313,6 +371,8 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
   };
 
   const closeInternal = (st: StreamRec, notify: boolean) => {
+    const key = paneKey(st);
+    const hadChild = st.term !== null;
     st.controlSeq = (st.controlSeq ?? 0) + 1; // an in-flight control start for this stream is cancelled
     if (st.drainTimer) {
       clearInterval(st.drainTimer);
@@ -321,6 +381,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
     st.waitingDrain = false;
     killTerm(st);
     removeStream(st);
+    if (!hadChild) freed(key); // no child close will run later; tell a waiting device the lease is gone
     if (notify) st.conn.send({ t: "term.closed", sid: st.sid });
   };
 
@@ -398,20 +459,66 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         return true;
       },
 
-      control(sid, takeover) {
+      control(sid, takeover, fill) {
         if (conn.disposed) return;
         const st = conn.streams.get(sid);
         if (!st) return err(sid, "not_found");
         if (st.waitingDrain) return err(sid, "busy"); // a resync is in flight: no orphan control child
         if (st.sizeLookup) {
-          if (takeover) st.lookupTakeover = true; // the dedupe must not lose a takeover: the in-flight lookup spawns with it
+          if (takeover) {
+            st.lookupTakeover = true; // the dedupe must not lose a takeover: the in-flight lookup spawns with it
+            st.lookupFill = undefined;
+          } else if (st.lookupFill !== undefined) {
+            if (fill === undefined) st.lookupFill = undefined; // explicit Take control upgrades a size ask
+            else st.lookupFill = fill; // another size ask: use the latest word
+          }
           return;
         }
         const key = paneKey(st);
         const holder = controllers.get(key);
-        if (holder && holder.conn !== conn && !takeover) {
-          auditRefused(st, conn);
-          return err(sid, "busy");
+        // [lc120-s1fix P2-4] the holder repeating its own size ask only changes its kind/hold:
+        // no lookup, no kill, no respawn and no audit line. A dead child (term null) or a
+        // waitingDrain (checked above) falls through to the normal path.
+        if (
+          fill !== undefined && holder !== undefined && holder.conn === conn && holder.sid === sid &&
+          holder.fill !== undefined && st.mode === "control" && st.term !== null
+        ) {
+          holder.fill = fill;
+          if (fill === "use") holder.at = Date.now();
+          // [lc120-s1fix2 P2-1] a confirmed holder that missed its grant gets the same
+          // lease again; an unconfirmed one gets no answer (its first frame will confirm).
+          if (holder.confirmed === true) st.conn.send({ t: "term.mode", sid, mode: "control", lease: holder.lease, fill: true });
+          return;
+        }
+        // [lc120-s1fix2 P1] plain Take control on the same stream while its size child is
+        // unconfirmed: upgrade the pending lease in place. Respawning without --takeover
+        // would be refused by our own dying child; respawning with it could throw out an
+        // external client. The running child confirms as real control or is refused busy.
+        if (
+          fill === undefined && !takeover && holder !== undefined && holder.conn === conn && holder.sid === sid &&
+          holder.fill !== undefined && holder.confirmed === false && st.mode === "control" && st.term !== null
+        ) {
+          delete holder.fill;
+          st.pendingFill = undefined;
+          return;
+        }
+        const sameConn = holder !== undefined && holder.conn === conn;
+        // [lc120-s1fix P1-2] another stream on the same connection asking for size while the
+        // holder lease is unconfirmed must not displace it either; a same-stream repeat is above.
+        if (fill !== undefined && sameConn && holder !== undefined && holder.sid !== sid && holder.fill !== undefined && holder.confirmed === false) {
+          fitElsewhere(st);
+          return;
+        }
+        const why = refuses(holder, sameConn, takeover, fill, Date.now());
+        if (why !== undefined) {
+          if (why === "fit") {
+            fitElsewhere(st);
+          } else {
+            if (fill !== undefined) st.fillWait = true; // a size ask waits for the holder to leave
+            if (holder !== undefined && holder.conn !== conn) auditRefused(st, conn);
+            return err(sid, "busy");
+          }
+          return;
         }
         // H1: only the instance the browser opened may be controlled, never the current one
         const cur = hub.instanceOf(st.session);
@@ -421,6 +528,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         // above is re-checked after the await below - the connection may be disposed, the
         // stream replaced or closed, the pane gone, or a takeover may have raced.
         st.sizeLookup = true;
+        st.lookupFill = fill;
         const seqAtStart = st.controlSeq ?? 0;
         void (async () => {
           try {
@@ -431,14 +539,24 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
               pty = undefined;
             }
             const take = takeover || st.lookupTakeover === true; // a Take over clicked during the lookup is merged in
+            const askedFill = take ? undefined : st.lookupFill;
             st.lookupTakeover = undefined; // consumed before any guard can return, so it never leaks into a later spawn
+            st.lookupFill = undefined;
             if (conn.disposed || conn.streams.get(sid) !== st) return; // the await raced a death/replacement
             if ((st.controlSeq ?? 0) !== seqAtStart) return; // a release/close during the await cancels the pending control
             if (st.waitingDrain) return err(sid, "busy");
             const holder2 = controllers.get(key);
-            if (holder2 && holder2.conn !== conn && !take) {
-              auditRefused(st, conn); // same line as the pre-await refusal, rate-limited with it
-              return err(sid, "busy"); // a takeover raced the await
+            const same2 = holder2 !== undefined && holder2.conn === conn;
+            const why2 = refuses(holder2, same2, take, askedFill, Date.now());
+            if (why2 !== undefined) {
+              if (why2 === "fit") {
+                fitElsewhere(st);
+              } else {
+                if (askedFill !== undefined) st.fillWait = true;
+                if (holder2 !== undefined && holder2.conn !== conn) auditRefused(st, conn); // same line as the pre-await refusal, rate-limited with it
+                return err(sid, "busy"); // a race refused the ask
+              }
+              return;
             }
             const cur2 = hub.instanceOf(st.session);
             if (!cur2 || cur2 !== st.instance || !hub.paneExists(st.session, st.pane, cur2)) return err(sid, "not_found");
@@ -459,28 +577,43 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
                 source = "estimate";
               }
             }
+            const displacedFill = holder2 !== undefined && holder2.fill !== undefined && (holder2.conn !== conn || holder2.sid !== sid);
+            const holderUnconfirmed = holder2 !== undefined && holder2.fill !== undefined && holder2.confirmed !== true; // a Take control double tap keeps --takeover
             if (holder2 && (holder2.conn !== conn || holder2.sid !== sid)) {
               const prev = findHolderStream(key);
               if (prev) {
                 demoteToObserve(prev);
+                if (holder2.fill !== undefined) {
+                  prev.fillWait = true;
+                  prev.conn.send({ t: "term.fit", sid: prev.sid, state: "elsewhere" });
+                }
                 killTerm(prev);
                 respawnAsObserveIfPaneAlive(prev);
               }
             }
             const lease = (leaseCounters.get(key) ?? 0) + 1;
             leaseCounters.set(key, lease);
-            controllers.set(key, { conn, sid, lease });
+            controllers.set(key, { conn, sid, lease, ...(askedFill !== undefined ? { fill: askedFill } : {}), at: Date.now(), confirmed: false });
             // when the previous attached client was the server's own child (this stream
             // was controlling, or the holder is ANY sid of this connection - two views of
             // one pane), the respawn MUST pass --takeover: the SIGTERMed child releases
             // asynchronously and a plain control would be refused (double tap, release
-            // then control) (I2, NEW-5)
+            // then control) (I2, NEW-5). [lc120-s1fix P1-2] never for an unconfirmed
+            // previous lease: its child may be about to be refused by an external client,
+            // and --takeover would throw that client out without the user asking.
             const ownPrev = st.mode === "control" || (holder2 !== undefined && holder2.conn === conn);
+            // [lc120-s1fix2 sec P2-1] a pending own size lease (release before the first
+            // frame, then a size ask) is unconfirmed: never pass --takeover for it. A
+            // double tap on Take control (no pendingFill) keeps --takeover.
+            const ownUnconfirmed = st.confirmPending === true && (askedFill !== undefined || st.pendingFill !== undefined);
+            const forceTakeover = take || ((ownPrev || displacedFill) && !holderUnconfirmed && !ownUnconfirmed);
             st.confirmPending = true; // term.mode control is sent on the child's FIRST frame
             st.pendingLease = lease;
             st.pendingAudit = take ? "takeover" : "take_control"; // audited on confirmation
+            st.pendingFill = askedFill;
             st.pendingSizeSource = source;
-            spawnStream(st, "control", take || ownPrev, size);
+            st.fillWait = undefined;
+            spawnStream(st, "control", forceTakeover, size);
           } finally {
             st.sizeLookup = false; // the slot is free for the next control start
           }
@@ -493,6 +626,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         if (!st || st.mode !== "control" || !st.term || st.waitingDrain) return;
         const holder = controllers.get(paneKey(st));
         if (!holder || holder.conn !== conn || holder.sid !== sid || holder.lease !== lease) return; // dropped silently
+        if (holder.fill !== undefined) return; // fail closed: a size lease can never type
         if (Buffer.byteLength(data, "utf8") > INPUT_CAP_BYTES) return; // spec: one paste <= 1 MB
         try { deps.onInput?.(st.session, st.pane); } catch { /* the log must never break the terminal */ }
         try {

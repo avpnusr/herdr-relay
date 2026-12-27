@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { transformSync } from "rolldown/utils";
 import { feeds } from "../feedstore.ts";
+import { trees } from "../store.ts";
 import { threadKey, threads } from "../threadstore.ts";
 import type { Card } from "./roomview.ts";
 import { readMode, setReadMode } from "./convprefs.ts";
@@ -114,6 +115,24 @@ test("model popover: provider, model id, configured on a real mismatch, and the 
   assert.ok(panel(view({ queue: queue("claude-bridge/claude-opus-4-6") })).includes("Configured: claude-bridge/claude-opus-4-6"));
   thread({ used });
   assert.equal(popover(view()).props.class, "r-dh-model", "always the shared popover, no native title only");
+});
+
+test("[w8869] the reported model: Set to, the sentence and the last reply; the drawer's own answer is Set too; edit and Keep never take it", () => {
+  const reported = { provider: "claude-bridge", model: "claude-opus-5-5" };
+  trees.set(new Map([["s", { name: "s", panes: { p1: { id: "p1", reported } } } as never]]));
+  thread({ used });
+  const v = view();
+  assert.equal(trigger(v).text, "claude-bridge · Set to Opus 5.5");
+  assert.equal(popover(v).props.label, "Model: Set to claude-bridge claude-opus-5-5. Details");
+  assert.ok(panel(v).includes("The agent is set to this model. No reply from it yet."));
+  assert.ok(panel(v).includes("Last reply: Opus 4.6 (radius)"));
+  trees.set(new Map());
+  thread({});
+  assert.equal(trigger(view({ said: used })).text, "radius · Set to Opus 4.6");
+
+  const drawer = readFileSync(new URL("./AgentDrawer.tsx", import.meta.url), "utf8");
+  assert.match(drawer, /openEdit\(session, own\.key!, team, used === undefined \? undefined : `\$\{used\.provider\}\/\$\{used\.model\}`/, "the edit form keeps the recorded model");
+  assert.match(drawer, /used\?\.provider === mismatch\.running\.provider && used\.model === mismatch\.running\.model[^\n]*onKeep/, "a reported model is never saved as the configured one");
 });
 
 test("[lc90-t9] switching possible: a Change button, and a tap on the model does the same; the label says so", () => {

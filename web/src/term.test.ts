@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import xtermHeadless from "@xterm/headless";
 import type { ITerminalOptions } from "@xterm/xterm";
 import {
-  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, dimsAtFont, endControl, CELL_STAGE_MARGIN, fitStep, growUsed, holdTitle, nextFont, stageOf, STAGE_MARGIN, hintVisible, isSafeLink, tailRows, visibleRows, cursorHidden, cursorViewRow, parseFill, fillEligible, fillFont, fillFontFor, terminalFont, termTitleKey, deskAtBottom, MIN_FONT, fillRetryDelay, fillAskEnded, TAIL_FRACTION, keySeq, MAX_PASTE, preparePaste,
+  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, dimsAtFont, endControl, CELL_STAGE_MARGIN, fitStep, growUsed, holdTitle, nextFont, stageOf, STAGE_MARGIN, hintVisible, isSafeLink, tailRows, visibleRows, cursorHidden, cursorViewRow, parseFill, fillRows, tallest, followDesk, followTop, fitAway, fillFont, fillFontFor, terminalFont, termTitleKey, MIN_FONT, fillRetryDelay, fillAskEnded, TAIL_FRACTION, keySeq, MAX_PASTE, preparePaste,
   NORMAL_MAX_FONT, ZOOM_MAX_FONT, hysteresis, canType, maxFontFor, stageFit, safeLinkHref, sanitizeInput, shouldStream, termTheme, controlError, stripControls, type ControlState, type TermLike,
 } from "./term.ts";
 
@@ -824,18 +824,6 @@ test("fill size: a 734x256 stage at 12 px (cell 7.2 x 14) holds 101x18 cells, cl
   assert.deepEqual(dimsAtFont(12, { cols: 0, rows: 9999 }, 12), { cols: 2, rows: 500 });
 });
 
-test("fill needs a fine pointer; the single view also >= 900 px wide; zoom never; fill=off turns it all off", () => {
-  const desk = { fine: true, width: 1715 };
-  assert.equal(fillEligible("cell", desk), true);
-  assert.equal(fillEligible("cell", { fine: false, width: 1400 }), false, "a touch device never resizes a real pane, not even in a grid cell");
-  assert.equal(fillEligible("cell", { fine: false, width: 390 }), false);
-  assert.equal(fillEligible("single", desk), true);
-  assert.equal(fillEligible("single", { fine: true, width: 899 }), false);
-  assert.equal(fillEligible("single", { fine: true, width: 900 }), true);
-  assert.equal(fillEligible("single", { fine: false, width: 1715 }), false, "touch: the phone shows one pane per screen and never resizes the real pane");
-  assert.equal(fillEligible("zoom", desk), false);
-});
-
 test("single fill font: 14 px by default, ?singlefont=8..18 overrides; cells keep fillfont (14); the single stage holds floor(stage/cell) cells", () => {
   assert.deepEqual(parseFill("").singleFont, 14);
   assert.equal(parseFill("?singlefont=13").singleFont, 13);
@@ -899,7 +887,129 @@ test("fillFontFor: fill mode keeps the real pane at 80 columns or more; without 
   assert.equal(fillFontFor("single", f, undefined, { width: 300 }, cell(0.6)), fillFont("single", f));
   assert.equal(fillFontFor("cell", f, 18, { width: 300 }, cell(0.6)), fillFont("cell", f));
   assert.equal(fillFontFor("single", { ...f, singleFont: 16, singleFontSet: true }, 12, { width: 300 }, cell(0.6)), 16);
-  assert.equal(fillFontFor("zoom", f, 18, { width: 1400 }, cell(0.6)), fillFont("zoom", f), "zoom is never fill-eligible");
+  assert.equal(fillFontFor("zoom", f, 18, { width: 700 }, cell(0.6)), fillFontFor("single", f, 18, { width: 700 }, cell(0.6)), "zoom is filled like the single view [lc120]");
+});
+
+test("[lc120] fillFontFor on a phone or tablet: the chosen size, Auto = 14 px, the font shrinks only below 32 columns", () => {
+  const f = { font: 14, singleFont: 14, singleFontSet: false };
+  const cell = (font: number) => font * 0.6;
+  for (const v of ["single", "zoom"] as const) {
+    assert.equal(fillFontFor(v, f, undefined, { width: 366 }, cell, true), 14, "Auto");
+    assert.equal(fillFontFor(v, f, 16, { width: 366 }, cell, true), 16, "38 columns are enough");
+    assert.equal(fillFontFor(v, f, 18, { width: 366 }, cell, true), 18, "33 columns are enough");
+    assert.equal(fillFontFor(v, f, 18, { width: 300 }, cell, true), 15, "the largest font with 32 columns");
+    assert.equal(fillFontFor(v, f, undefined, { width: 200 }, cell, true), 10, "Auto shrinks too");
+    assert.equal(fillFontFor(v, f, 12, { width: 10 }, cell, true), MIN_FONT);
+  }
+  assert.equal(fillFontFor("cell", f, 18, { width: 200 }, cell, true), 14, "a grid cell keeps fillfont");
+  assert.equal(fillFontFor("single", { ...f, singleFont: 16, singleFontSet: true }, 12, { width: 200 }, cell, true), 16, "?singlefont wins");
+});
+
+test("[lc120] fillRows: a phone keeps its rows while the keyboard is up and never goes below 12; a desktop follows the stage", () => {
+  assert.equal(fillRows({ now: 18, small: true, typing: true, tall: 40 }), 40, "keyboard open");
+  assert.equal(fillRows({ now: 44, small: true, typing: true, tall: 40 }), 44, "a taller stage is taken at once");
+  assert.equal(fillRows({ now: 18, small: true, typing: false, tall: 40 }), 18, "keyboard closed");
+  assert.equal(fillRows({ now: 18, small: true, typing: true }), 18, "nothing seen yet");
+  assert.equal(fillRows({ now: 7, small: true, typing: false }), 12);
+  assert.equal(fillRows({ now: 7, small: false, typing: false, tall: 40 }), 7, "desktop unchanged");
+});
+
+test("[lc120] rows while typing follow the tallest stage seen at this width: a turned phone starts over, the keyboard shrinks nothing", () => {
+  const rowsOf = (t: { h: number }) => Math.floor(t.h / 18);
+  const ask = (t: { h: number }, stage: number) => fillRows({ now: Math.floor(stage / 18), small: true, typing: true, tall: rowsOf(t) });
+  // turned during Take control: portrait 45 rows, then sideways
+  let t = tallest(undefined, "single 390", 810, true);
+  t = tallest(t, "single 844", 306, true);
+  assert.equal(ask(t, 306), 17, "the new width follows the new stage");
+  // keyboard up and down at the same width: unchanged
+  t = tallest(t, "single 844", 100, true);
+  assert.equal(ask(t, 100), 17);
+  // turned with the keyboard up: what is left of the stage, and one more resize when the keyboard closes
+  t = tallest(tallest(undefined, "single 390", 810, true), "single 844", 100, true);
+  assert.equal(ask(t, 100), 12);
+  assert.equal(ask(tallest(t, "single 844", 306, true), 306), 17);
+  // a view that never held the size: the stage was seen before the first tap opened the keyboard
+  t = tallest(tallest(undefined, "single 390", 810, false), "single 390", 360, true);
+  assert.equal(ask(t, 360), 45);
+  // the same width in another view (zoom, then a half-height grid cell) does not inherit
+  assert.equal(tallest(tallest(undefined, "single 390", 810, true), "cell 390", 400, true).h, 400);
+});
+
+test("[lc120] a layout that got shorter at the same width is the new height: the keyboard brings no old rows back", () => {
+  let t = tallest(undefined, "single 390", 810, false);
+  t = tallest(t, "single 390", 760, false); // a pane switcher or bigger interface text
+  t = tallest(t, "single 390", 400, true); // the keyboard
+  assert.equal(fillRows({ now: Math.floor(400 / 18), small: true, typing: true, tall: Math.floor(t.h / 18) }), Math.floor(760 / 18));
+});
+
+test("[lc120] followTop: the desk shows the cursor with the rows under it, the end when the cursor is unknown", () => {
+  const at = (cursorTop?: number) => followTop({ cursorTop, cursorBottom: cursorTop === undefined ? undefined : cursorTop + 16, view: 300, full: 700 });
+  assert.equal(at(40), 0, "a fresh pi at the top of an empty pane");
+  assert.equal(at(400), 164, "three rows stay visible under the cursor");
+  assert.equal(at(650), 400, "near the end");
+  assert.equal(at(undefined), 400, "unknown");
+  assert.equal(followTop({ cursorTop: 400, cursorBottom: 416, view: 40, full: 700 }), 400, "a view lower than those rows still shows the cursor");
+  assert.equal(followTop({ view: 700, full: 300 }), 0);
+});
+
+test("[lc120] followDesk: it follows until the owner scrolls away, and again once they are back", () => {
+  assert.deepEqual(followDesk({ at: 0, target: 164, max: 400 }), { stick: true, left: 164, move: 164 }, "a new view");
+  assert.deepEqual(followDesk({ at: 164, left: 164, stick: true, target: 200, max: 400 }), { stick: true, left: 200, move: 200 }, "the cursor moved");
+  assert.deepEqual(followDesk({ at: 50, left: 164, stick: true, target: 164, max: 400 }), { stick: false, left: 164 }, "the owner scrolled up");
+  assert.deepEqual(followDesk({ at: 50, left: 164, stick: false, target: 200, max: 400 }), { stick: false, left: 164 }, "left alone");
+  assert.deepEqual(followDesk({ at: 300, left: 0, stick: true, target: 0, max: 400 }), { stick: false, left: 0 }, "scrolled down from the top: not yanked back");
+  assert.deepEqual(followDesk({ at: 199, left: 164, stick: false, target: 200, max: 400 }), { stick: true, left: 199 }, "back again");
+  assert.deepEqual(followDesk({ at: 100, left: 300, stick: true, target: 60, max: 100 }), { stick: true, left: 60, move: 60 }, "the browser clamped the position: not the owner");
+  assert.deepEqual(followDesk({ at: 0, left: 164, stick: false, target: 0, max: 0 }), { stick: true }, "nothing to scroll: forget");
+});
+
+test("[lc120] fitAway: a view that lost the size waits without a timer and asks again when the pane is free or its owner uses it", () => {
+  assert.deepEqual(fitAway({}, "elsewhere", 1000), { next: { away: "elsewhere" }, ask: false });
+  assert.deepEqual(fitAway({}, "busy", 1000), { next: { away: "busy" }, ask: false }, "somebody pressed Take control: no hint, no timer");
+  assert.deepEqual(fitAway({ away: "elsewhere" }, "free", 1000), { next: {}, ask: true });
+  assert.deepEqual(fitAway({ away: "busy" }, "use", 1000), { next: { askedAt: 1000 }, ask: true });
+  assert.deepEqual(fitAway({}, "use", 1000), { next: {}, ask: false }, "a use of a view that is not waiting asks nothing");
+});
+
+test("[lc120] fitAway: a use asks at most once per second, also after the answer was elsewhere again", () => {
+  const asked = fitAway({ away: "elsewhere" }, "use", 1000).next;
+  const refused = fitAway(asked, "elsewhere", 1100).next;
+  assert.deepEqual(refused, { away: "elsewhere", askedAt: 1000 });
+  assert.deepEqual(fitAway(refused, "use", 1999), { next: refused, ask: false });
+  assert.deepEqual(fitAway(refused, "use", 2000), { next: { askedAt: 2000 }, ask: true });
+  assert.equal(fitAway(refused, "free", 1200).ask, true, "free is not limited");
+});
+
+test("[lc120] source: the fill ask says whether the device is in use, a size lease never shows Controlling, a waiting view has no timer", () => {
+  const src = readFileSyncLease(new URL("PaneTerminal.tsx", import.meta.url), "utf8");
+  assert.match(src, /send\(\{ t: "term\.control", sid: L\.sid, fill: inUse\(\) \? "use" : "idle" \}\)/);
+  assert.match(src, /m\.mode === "control" && \(m\.fill === true \|\| L\.fillAsk\)\) \{[^\n]*\n\s*if \(!L\.fillAsk\) return;/);
+  assert.match(src, /m\.t === "term\.fit"/);
+  assert.match(src, /if \(m\.state === "elsewhere"\) \{ setHeld\(false\); setNotice\(undefined\);/, "a size lease elsewhere: nobody types there, the busy note and Take over are over");
+  assert.match(src, /r\.kind === "busy"\) \{[^\n]*fitDo\("busy"\)/);
+  assert.doesNotMatch(src, /r\.kind === "busy"\) \{[^\n]*fillRetry\(/);
+  assert.match(src, /L\.fit\?\.away === undefined/);
+  assert.match(src, /onUse\(/);
+  assert.match(src, /data-testid="fit-elsewhere"[^\n]*\n?[^\n]*Fitted to your other device\. Tap or click to fit it here\./);
+  assert.match(readFileSyncLease(new URL("panes.css", import.meta.url), "utf8"), /\.frame-hint\.fit-elsewhere span \{[^}]*background: var\(--term-bg\)/);
+});
+
+test("[lc120] source: every device fills; only ?fill=off stops it", () => {
+  const read = (f: string) => readFileSyncLease(new URL(f, import.meta.url), "utf8");
+  const src = read("PaneTerminal.tsx");
+  assert.match(src, /const fillOk = FILL_CONFIG\.on;/);
+  assert.doesNotMatch(src, /useDesktopEnv|fillEligible/);
+  assert.match(src, /fillFontFor\([^\n]*, small\)/);
+  // the STAGE (the header taken off: a taller controlling header must not shrink it), seen on every refit, also while this view does not hold the size
+  assert.match(src, /const typing = coarse [^\n]*\n\s*L\.tall = tallest\(L\.tall, `\$\{variantRef\.current\} \$\{stage\.w\}`, stage\.h, typing\);/);
+  assert.match(src, /rows: fillRows\(\{ now: [^\n]*tall: Math\.floor\(L\.tall\.h \/ ch\) \}\)/);
+  assert.doesNotMatch(src, /sentRows/);
+  assert.match(src, /onFit=\{fillActive \? undefined : fitPane\}/);
+  assert.match(read("PaneHeader.tsx"), /\{p\.controlling && p\.onFit && <button type="button" onClick=\{p\.onFit\}/);
+  const main = read("MainArea.tsx");
+  assert.match(main, /const coarse = useMedia\("\(pointer: coarse\)"\);/);
+  assert.match(main, /if \(!coarse [^\n]*\) return;\s*return bindVisualHeight\(app, window\.visualViewport\);\s*\}, \[coarse\]\);/);
+  assert.match(read("base.css"), /#app \{ height: var\(--vvh, 100dvh\); position: relative; top: var\(--vvt, 0\);/);
 });
 
 test("termTitleKey differs per interface scale, stage, variant, fill/mode (the reserved header height must shrink again when the scale does)", () => {
@@ -912,14 +1022,6 @@ test("termTitleKey differs per interface scale, stage, variant, fill/mode (the r
   assert.notEqual(termTitleKey({ ...base, fill: true }), termTitleKey({ ...base, fill: true, cols: 120 }));
   assert.equal(termTitleKey({ ...base, fill: true, mode: "control" }), termTitleKey({ ...base, fill: true, mode: "observe" }), "fill: no mode in the key (taking control must not resize the pane)");
   assert.equal(k, termTitleKey({ ...base }));
-});
-
-test("deskAtBottom: within 2 px of the end counts as the bottom; nothing to scroll is the bottom", () => {
-  assert.equal(deskAtBottom(0, 400, 400), true);
-  assert.equal(deskAtBottom(100, 400, 500), true);
-  assert.equal(deskAtBottom(99, 400, 500), true, "1 px short");
-  assert.equal(deskAtBottom(97, 400, 500), false);
-  assert.equal(deskAtBottom(0, 400, 900), false);
 });
 
 test("PaneTerminal reads the chosen size AT CALL TIME and subscribes to both text signals (refit is a closure built once per terminal)", async () => {

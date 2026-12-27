@@ -19,6 +19,8 @@ test("parseClientMsg: valid messages round-trip", () => {
   ok('{"t":"term.open","sid":1,"session":"default","pane":"w1:p1","instance":"i123"}',
     { t: "term.open", sid: 1, session: "default", pane: "w1:p1", instance: "i123" });
   ok('{"t":"term.control","sid":7}', { t: "term.control", sid: 7 });
+  ok('{"t":"term.control","sid":7,"fill":"use"}', { t: "term.control", sid: 7, fill: "use" });
+  ok('{"t":"term.control","sid":7,"fill":"idle"}', { t: "term.control", sid: 7, fill: "idle" });
   ok('{"t":"term.takeover","sid":7}', { t: "term.takeover", sid: 7 });
   ok('{"t":"term.input","sid":7,"lease":3,"data":"ls\\r"}', { t: "term.input", sid: 7, lease: 3, data: "ls\r" });
   ok('{"t":"term.resize","sid":7,"lease":3,"cols":120,"rows":40}', { t: "term.resize", sid: 7, lease: 3, cols: 120, rows: 40 });
@@ -42,6 +44,11 @@ test("parseClientMsg: rejects malformed and unknown shapes", () => {
   bad('{"t":"term.close","sid":"7"}'); // non-integer sid
   bad('{"t":"term.close","sid":1.5}'); // non-integer sid
   bad('{"t":"term.control","sid":1.5}');
+  bad('{"t":"term.control","sid":7,"fill":"x"}'); // unknown fill word
+  bad('{"t":"term.control","sid":7,"fill":true}'); // fill is a word
+  bad('{"t":"term.takeover","sid":7,"fill":"use"}'); // takeover carries no fill
+  bad('{"t":"term.takeover","sid":7,"fill":"idle"}');
+  bad('{"t":"term.takeover","sid":7,"fill":null}');
   bad('{"t":"term.input","sid":7}'); // missing lease and data
   bad('{"t":"term.input","sid":7,"lease":3}'); // missing data
   bad('{"t":"term.input","sid":7,"lease":"3","data":"x"}'); // non-integer lease

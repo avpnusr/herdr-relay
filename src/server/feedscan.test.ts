@@ -189,3 +189,18 @@ test("dropped claim keeps entries (retired fileKey) while the pane is live; gone
   const expired = await s2.scan("s1", [], live(P1), NOW + 25 * 3600_000);
   assert.deepEqual(expired.files, [], "entries older than 24 h prune the rec away");
 });
+
+test("[w8869-b3] a repeated model_change across two reads does not turn a confirmed model back into set", async () => {
+  const B = "glm-5.3";
+  const mc = (at: number) => JSON.stringify({ type: "model_change", timestamp: new Date(at).toISOString(), provider: "radius", modelId: B });
+  const reply = JSON.stringify({ type: "message", timestamp: new Date(NOW - 2000).toISOString(), message: { role: "assistant", provider: "radius", model: B, content: [{ type: "text", text: "ok" }] } });
+  const path = newFile("repeat-mc.jsonl", mc(NOW - 3000) + "\n" + reply + "\n");
+  const s = makeScanner();
+  const files: ScanFile[] = [{ pane: P1, path }];
+  const r1 = await s.scan("s1", files, live(P1), NOW);
+  assert.deepEqual(r1.files[0]!.marks?.used, { provider: "radius", model: B }, "the reply settles the model");
+  appendFileSync(path, mc(NOW - 1000) + "\n");
+  const r2 = await s.scan("s1", files, live(P1), NOW);
+  assert.deepEqual(r2.files[0]!.marks?.used, { provider: "radius", model: B }, "the repeated change keeps it confirmed");
+  assert.equal(r2.files[0]!.marks?.changeAt, NOW - 1000, "changeAt is still updated");
+});

@@ -18,6 +18,7 @@ import { cmdOpen } from "./commandstate.ts";
 import { panelOpen } from "./panelstate.ts";
 import { composerSlot, openComposer } from "./composer.ts";
 import { trees, viewState } from "./store.ts";
+import { bindVisualHeight } from "./room/useVisualHeight.ts";
 import { useBackground } from "./useBackground.ts";
 import { useMedia } from "./usemedia.ts";
 import { useSignal } from "./useSignal.ts";
@@ -49,6 +50,13 @@ function Inner({ session, tab, pane }: { session: string; tab: string; pane?: st
   const tabNode = findTab(tree, tab);
   const mainRef = useRef<HTMLDivElement>(null);
   useBackground(mainRef, session, tabNode !== undefined); // above the early return: `.main` mounts later on a cold load
+  // iOS does not shrink the page for its keyboard: the app is made as high as what is visible, so the terminal stays above it [lc120]
+  const coarse = useMedia("(pointer: coarse)");
+  useLayoutEffect(() => {
+    const app = document.getElementById("app");
+    if (!coarse || app === null || window.visualViewport == null) return;
+    return bindVisualHeight(app, window.visualViewport);
+  }, [coarse]);
 
   const [focused, setFocused] = useState<string | undefined>();
   const [controlled, setControlled] = useState<string | undefined>();

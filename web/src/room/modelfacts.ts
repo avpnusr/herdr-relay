@@ -1,5 +1,7 @@
-// The model facts of one agent [lc76 MODEL RULES]: ONE source for tile, active card, list and drawer header. The logo comes from the CONFIRMED access provider only, never from a model name;
-// a configured or a last used model is only ever text. The strings are agent-writable (secrules 20): display only. Pure.
+// The model facts of one agent [lc76 MODEL RULES]: ONE source for tile, active card, list and drawer header. The current model is what the agent's pi reports, else the recorded one;
+// it is Confirmed only when a reply came from it, else "Set". The logo comes from its access provider only, never from a model name; a configured or a last used model is only ever text.
+// The strings are agent-writable (secrules 20): display only. Pure.
+import type { PaneNode, SessionTree } from "../../../src/shared/protocol.ts";
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
 import type { PaneModel, ThreadSwitch } from "../../../src/shared/teamfeed.ts";
 import { providerKey, type MarkKey } from "../ui/providermark.ts";
@@ -9,15 +11,19 @@ import { clock } from "./threadview.ts";
 export interface ModelFacts {
   /** closed result of providerKey(): the only thing a logo, class or colour may come from (secrules 19) */
   mark: MarkKey;
-  /** the confirmed access provider id, "" when nothing is confirmed */
+  /** the current access provider id, "" when no model is known */
   provider: string;
-  /** the confirmed model */
+  /** the current model: confirmed, or only set */
   model?: { id: string; short: string };
-  /** the configured id: shown while nothing is confirmed, or when the confirmed model really differs */
+  /** the agent is set to the model, no reply from it yet */
+  set?: true;
+  /** the last reply's model, when it is not the current one */
+  lastReply?: string;
+  /** the configured id: shown while no model is known, or when the current model really differs */
   configured?: string;
-  /** what the timeline saw last; only while nothing is confirmed */
+  /** what the timeline saw last; only while no model is known */
   lastUsed?: string;
-  /** "Fallback, normally …": a confirmed switch away from `home` */
+  /** "Fallback, normally …": a switch away from `home` */
   fallback?: string;
   /** a requested switch, in words [lc90-t9]; never shown as the model */
   pending?: string;
@@ -28,12 +34,23 @@ export interface ModelFacts {
 const shortOf = (id: string): string => modelChip(id.slice(id.indexOf("/") + 1)).short;
 const norm = (s: string): string => s.trim().toLowerCase();
 
+/** What the feed or the open thread recorded, plus what the agent's own pi says it is set to (the tree). */
+export type ShownModel = PaneModel & { reported?: PaneNode["reported"] };
+export const shownModel = (pane: string, record: Omit<PaneModel, "pane"> | undefined, tree: SessionTree | undefined): ShownModel => {
+  const reported = tree?.panes[pane]?.reported;
+  return { ...record, pane, ...(reported !== undefined ? { reported } : {}) };
+};
+
+export const SET_NOTE = "The agent is set to this model. No reply from it yet.";
+
 /** A provider is named by its real id everywhere (it matters for billing) [lc90-t18]; the logo comes from the same id. */
-export function modelFacts(pane: PaneModel | undefined, configured: string | undefined, lastUsed?: string): ModelFacts {
+export function modelFacts(pane: ShownModel | undefined, configured: string | undefined, lastUsed?: string): ModelFacts {
   const used = pane?.used;
+  const current = pane?.reported ?? used;
+  const differsFrom = (r: { provider: string; model: string }): boolean => r.provider !== current?.provider || r.model !== current.model;
   const next = pane?.pending;
-  const pending = next !== undefined && (next.provider !== used?.provider || next.model !== used.model) ? `Changes to ${modelChip(next.model).short} after this task` : undefined;
-  if (used === undefined) {
+  const pending = next !== undefined && differsFrom(next) ? `Changes to ${modelChip(next.model).short} after this task` : undefined;
+  if (current === undefined) {
     return {
       ...(pending !== undefined ? { pending } : {}),
       mark: "letter", provider: "",
@@ -41,14 +58,18 @@ export function modelFacts(pane: PaneModel | undefined, configured: string | und
       line: { text: configured !== undefined ? `Configured: ${shortOf(configured)}` : "Not confirmed", confirmed: false },
     };
   }
+  const reply = used?.set === true ? undefined : used; // a `set` record is no reply
+  const set = reply === undefined || differsFrom(reply);
+  const lastReply = set && reply !== undefined ? `${modelChip(reply.model).short}${reply.provider !== current.provider ? ` (${reply.provider})` : ""}` : undefined;
   const home = pane?.home;
-  const fallback = home !== undefined && (home.provider !== used.provider || home.model !== used.model) ? `Fallback, normally ${modelChip(home.model).short} (${home.provider})` : undefined;
-  const differs = configured !== undefined && fallback === undefined && norm(configured) !== norm(used.model) && norm(configured) !== norm(`${used.provider}/${used.model}`);
-  const short = modelChip(used.model).short;
+  const fallback = home !== undefined && differsFrom(home) ? `Fallback, normally ${modelChip(home.model).short} (${home.provider})` : undefined;
+  const differs = configured !== undefined && fallback === undefined && norm(configured) !== norm(current.model) && norm(configured) !== norm(`${current.provider}/${current.model}`);
+  const short = modelChip(current.model).short;
   return {
-    mark: providerKey(used.provider), provider: used.provider, model: { id: used.model, short },
+    mark: providerKey(current.provider), provider: current.provider, model: { id: current.model, short },
+    ...(set ? { set: true as const } : {}), ...(lastReply !== undefined ? { lastReply } : {}),
     ...(differs ? { configured } : {}), ...(fallback !== undefined ? { fallback } : {}), ...(pending !== undefined ? { pending } : {}),
-    line: { text: short, confirmed: true },
+    line: { text: set ? `Set to ${short}` : short, confirmed: !set },
   };
 }
 
@@ -72,7 +93,7 @@ export interface Mismatch {
   reason?: string;
 }
 
-/** [lc94-p10b] The confirmed running model against the configured one; undefined when they agree or either is not known. */
+/** [lc94-p10b] The running model against the configured one; undefined when they agree or either is not known. */
 export function mismatchOf(used: { provider: string; model: string } | undefined, configured: string | undefined, switches: readonly ThreadSwitch[] | undefined, now: number): Mismatch | undefined {
   if (used === undefined || configured === undefined || norm(configured) === norm(used.model) || norm(configured) === norm(`${used.provider}/${used.model}`)) return undefined;
   const cut = configured.indexOf("/");

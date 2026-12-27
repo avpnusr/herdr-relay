@@ -1,7 +1,7 @@
 // lc89-s1: model switch history from quota-guard markers, model_change entries and assistant model changes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMarkers } from "./threadparse.ts";
+import { markerDelta, parseMarkers } from "./threadparse.ts";
 import { THREAD_SWITCHES_MAX, validThreadSwitches } from "../shared/teamfeed.ts";
 
 const at = (min: number): string => new Date(Date.UTC(2026, 11, 19, 10, min, 0)).getTime().toString();
@@ -153,13 +153,13 @@ test("[lc90-t5a] used comes from the NEWER of the last assistant message and the
     assistant(0, "radius", "glm-5.3"),
     modelChange(5, "LocalAI", "llama-3"),
   ]);
-  assert.deepEqual(afterChange.used, { provider: "LocalAI", model: "llama-3" }, "model_change newer than the last assistant");
+  assert.deepEqual(afterChange.used, { provider: "LocalAI", model: "llama-3", set: true }, "model_change newer than the last assistant");
   const afterAssistant = parseMarkers([
     modelChange(0, "radius", "glm-5.3"),
     assistant(5, "LocalAI", "llama-3"),
   ]);
   assert.deepEqual(afterAssistant.used, { provider: "LocalAI", model: "llama-3" }, "assistant newer than the last model_change");
-  assert.deepEqual(parseMarkers([modelChange(0, "radius", "glm-5.3")]).used, { provider: "radius", model: "glm-5.3" }, "model_change alone");
+  assert.deepEqual(parseMarkers([modelChange(0, "radius", "glm-5.3")]).used, { provider: "radius", model: "glm-5.3", set: true }, "model_change alone");
 });
 
 test("[lc90-t5a] an invalid LAST model_change clears used, never falling back to an older marker", () => {
@@ -167,7 +167,7 @@ test("[lc90-t5a] an invalid LAST model_change clears used, never falling back to
   assert.deepEqual(parseMarkers([assistant(0, "radius", "glm-5.3"), modelChange(1, "radius", "bad model")]).used, undefined);
   assert.deepEqual(parseMarkers([modelChange(0, "radius", "glm-5.3"), assistant(1, "radius", "glm-5.3"), modelChange(2, "radius", null)]).used, undefined);
   // a valid model_change after an invalid one brings the value back
-  assert.deepEqual(parseMarkers([modelChange(0, "radius", null), modelChange(1, "LocalAI", "llama-3")]).used, { provider: "LocalAI", model: "llama-3" });
+  assert.deepEqual(parseMarkers([modelChange(0, "radius", null), modelChange(1, "LocalAI", "llama-3")]).used, { provider: "LocalAI", model: "llama-3", set: true });
 });
 
 test("[lc90-t5a] herdr-model-switch right after a matching model_change gives the switch direction owner", () => {
@@ -176,7 +176,7 @@ test("[lc90-t5a] herdr-model-switch right after a matching model_change gives th
     modelChange(1, "LocalAI", "llama-3"),
     switchEntry(2, { provider: "LocalAI", model: "llama-3" }),
   ]);
-  assert.deepEqual(m.used, { provider: "LocalAI", model: "llama-3" });
+  assert.deepEqual(m.used, { provider: "LocalAI", model: "llama-3", set: true });
   assert.deepEqual(m.switches, [{ at: AT(1), provider: "LocalAI", model: "llama-3", direction: "owner" }]);
   assert.ok(validThreadSwitches(m.switches), "the owner direction passes the shared guard");
 });
@@ -228,7 +228,7 @@ test("[lc90-t1] an assistant reply whose request started before the latest model
     assistantStarted(12, "provider-a", "a", ms(5)), // request started at min 5, before model_change at min 10
     modelChange(20, "provider-b", "b"), // the agent_settled rewrite (t0 finding A)
   ]);
-  assert.deepEqual(m.used, { provider: "provider-b", model: "b" });
+  assert.deepEqual(m.used, { provider: "provider-b", model: "b", set: true });
   assert.deepEqual(m.switches, [{ at: AT(10), provider: "provider-b", model: "b", direction: "owner" }]);
 });
 
@@ -249,4 +249,71 @@ test("[lc90-t1] without message.timestamp the assistant message still counts; a 
     assistantStarted(12, "provider-a", "a", ms(11)), // started after the model_change at min 10
   ]);
   assert.deepEqual(newer.used, { provider: "provider-a", model: "a" });
+});
+
+test("[w8869] a model_change sets used.set; a later assistant reply clears it", () => {
+  const changed = parseMarkers([modelChange(0, "radius", "glm-5.3")]);
+  assert.deepEqual(changed.used, { provider: "radius", model: "glm-5.3", set: true });
+  const replied = parseMarkers([
+    modelChange(0, "radius", "glm-5.3"),
+    assistant(1, "radius", "glm-5.3"),
+  ]);
+  assert.deepEqual(replied.used, { provider: "radius", model: "glm-5.3" });
+  assert.equal("set" in replied.used!, false);
+  // switches are still detected across the flag: model_change -> assistant with a new model
+  const switched = parseMarkers([
+    modelChange(0, "radius", "glm-5.3"),
+    assistant(1, "claude-bridge", "claude-sonnet-5-5"),
+  ]);
+  assert.deepEqual(switched.used, { provider: "claude-bridge", model: "claude-sonnet-5-5" });
+  assert.deepEqual(switched.switches, [{ at: AT(1), provider: "claude-bridge", model: "claude-sonnet-5-5" }]);
+  // an invalid last model_change still clears the value
+  assert.equal(parseMarkers([assistant(0, "radius", "glm-5.3"), modelChange(1, "Bad Provider", "glm-5.3")]).used, undefined);
+});
+
+test("[w8869] markerDelta marks a model_change used as set and an assistant reply as not set", () => {
+  assert.deepEqual(markerDelta(modelChange(0, "radius", "glm-5.3")), {
+    used: { provider: "radius", model: "glm-5.3", set: true }, changeAt: AT(0),
+  });
+  assert.deepEqual(markerDelta(assistant(1, "radius", "glm-5.3")), {
+    used: { provider: "radius", model: "glm-5.3" },
+  });
+  assert.deepEqual(markerDelta(modelChange(2, "Bad Provider", "glm-5.3")), { used: null });
+});
+
+test("[w8869-b3] a repeated model_change for the current used keeps its flag", () => {
+  // change B, reply B, change B -> no set
+  const replied = parseMarkers([
+    modelChange(0, "radius", "glm-5.3"),
+    assistant(1, "radius", "glm-5.3"),
+    modelChange(2, "radius", "glm-5.3"),
+  ]);
+  assert.deepEqual(replied.used, { provider: "radius", model: "glm-5.3" });
+  assert.equal("set" in replied.used!, false);
+  // change B, change B -> still set
+  const twice = parseMarkers([
+    modelChange(0, "radius", "glm-5.3"),
+    modelChange(1, "radius", "glm-5.3"),
+  ]);
+  assert.deepEqual(twice.used, { provider: "radius", model: "glm-5.3", set: true });
+  // reply A, change B, change A -> set
+  const back = parseMarkers([
+    assistant(0, "radius", "glm-5.3"),
+    modelChange(1, "claude-bridge", "claude-sonnet-5-5"),
+    modelChange(2, "radius", "glm-5.3"),
+  ]);
+  assert.deepEqual(back.used, { provider: "radius", model: "glm-5.3", set: true });
+});
+
+test("[w8869-b3] markerDelta keeps a same-model used as it was and still moves changeAt", () => {
+  const A = { provider: "radius", model: "glm-5.3" };
+  const B = { provider: "claude-bridge", model: "claude-sonnet-5-5" };
+  // reply A, change A -> stays confirmed (no set), changeAt moves
+  assert.deepEqual(markerDelta(modelChange(5, "radius", "glm-5.3"), undefined, A), { used: A, changeAt: AT(5) });
+  // change A, change A -> stays set
+  assert.deepEqual(markerDelta(modelChange(5, "radius", "glm-5.3"), undefined, { ...A, set: true }), { used: { ...A, set: true }, changeAt: AT(5) });
+  // reply A, change B, change A -> set
+  assert.deepEqual(markerDelta(modelChange(6, "radius", "glm-5.3"), undefined, { ...B, set: true }), { used: { ...A, set: true }, changeAt: AT(6) });
+  // no previous used -> set
+  assert.deepEqual(markerDelta(modelChange(7, "radius", "glm-5.3")), { used: { ...A, set: true }, changeAt: AT(7) });
 });

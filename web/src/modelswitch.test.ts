@@ -1,9 +1,10 @@
 // [lc90 t9] Change a running agent's model: what is sent, which answers count, and the words of every state. Pure and store only, no DOM.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { MODEL_SWITCH_CODES } from "../../src/shared/protocol.ts";
 import { feeds } from "./feedstore.ts";
-import { askModel, cancelSwitch, CODE_TEXT, dismissOutcome, dropAsk, modelApplied, setModel, switches, appliedToast, switchLine, switchOf, type Target } from "./modelswitch.ts";
+import { askModel, cancelSwitch, CODE_TEXT, dismissOutcome, dropAsk, modelApplied, setModel, switches, appliedToast, switchLine, switchOf, wantsModelOnOpen, type Target } from "./modelswitch.ts";
 import * as store from "./store.ts";
 import { threadKey, threads } from "./threadstore.ts";
 
@@ -103,9 +104,17 @@ test("applied: the feed and the open thread show the new model at once (no home 
   msg({ t: "model.pending", id, to: TO, when: "settled", at: 5 });
   assert.deepEqual(feeds.get().get("s")!.models![0]!.pending, { ...TO, at: 5 }, "the cards know it too");
   msg({ t: "model.applied", id, current: TO, thinking: "low" });
-  assert.deepEqual(feeds.get().get("s")!.models, [{ pane: "p1", used: TO }]);
+  assert.deepEqual(feeds.get().get("s")!.models, [{ pane: "p1", used: { ...TO, set: true } }]);
   const t = threads.get().get(threadKey("s", "p1"))!;
-  assert.deepEqual([t.used, t.home], [TO, undefined]);
+  assert.deepEqual([t.used, t.home], [{ ...TO, set: true }, undefined], "[w8869] Set until a reply");
+});
+
+test("[w8869] the agent's answer about the model a reply already proved leaves it confirmed", () => {
+  feed([{ pane: "p1", used: FROM }]);
+  const id = change("now");
+  msg({ t: "model.failed", op: "set", id, code: "unconfirmed" });
+  answer(); // it is still on FROM
+  assert.deepEqual(fed()?.used, FROM);
 });
 
 test("cancel: sends the pending id (any login's switch), and model.cancelled ends it", () => {
@@ -300,4 +309,10 @@ test("t14: no toast for the sentence the open drawer of that agent already says"
   assert.equal(appliedToast(a, "Ada", "p2"), "Ada now uses gpt-6.", "another agent's drawer");
   dismissOutcome("s", "p1");
   assert.equal(appliedToast(a, "Ada", "p1"), "Ada now uses gpt-6.", "the line says nothing");
+});
+
+test("[w8869] an agent that reports its model is not asked when the drawer opens", () => {
+  assert.equal(wantsModelOnOpen(undefined, TO, undefined), false);
+  const drawer = readFileSync(new URL("./room/AgentDrawer.tsx", import.meta.url), "utf8");
+  assert.match(drawer, /wantsModelOnOpen\(modelState, node\?\.reported \?\? thread\.used \?\? fed\?\.used, fed\?\.pending\)/);
 });

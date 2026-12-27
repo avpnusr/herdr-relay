@@ -71,6 +71,8 @@
 .pane-menu-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); } /* the directory as one text line */
 .pane-cell .term-frame { container-type: inline-size; } /* its width is explicit (--fw), so size containment changes nothing; the header queries it */
 @container (max-width: 28.75rem) { .cell-head-cell .pill:not(.pill-control) { display: none; } } /* a frame this narrow has no room for the badge next to the buttons: the dot carries the state */
+/* [lc120] lies over the terminal on a solid ground: a banner would change the height and resize the pane again */
+.frame-hint.fit-elsewhere span { padding: var(--space-1) var(--space-2); border-radius: var(--radius); background: var(--term-bg); }
 .frame-hint { position: absolute; left: 0; right: 0; bottom: 4px; margin: 0; display: flex; justify-content: center; align-items: center; gap: var(--space-2); color: var(--term-muted); font-size: var(--fs-xs); pointer-events: none; }
 .frame-hint button { pointer-events: auto; min-height: 22px; padding: 0 var(--space-2); font-size: var(--fs-xs); }
 .pane-hint { margin: var(--space-1) var(--space-2); color: var(--term-muted); }

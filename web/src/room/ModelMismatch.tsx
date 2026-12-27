@@ -1,4 +1,4 @@
-// [lc94-p10b] The running model is not the configured one: said in one line, opened to compare and to decide. Nothing changes without a press. Model ids are text nodes only.
+// [lc94-p10b] The current model is not the configured one: said in one line, opened to compare and to decide. Nothing changes without a press. Model ids are text nodes only.
 import { ProviderMark } from "../ui/ProviderMark.tsx";
 import { CODE_TEXT } from "../memberadd.ts";
 import type { TeamOp } from "../memberedit.ts";
@@ -7,6 +7,8 @@ import type { Mismatch } from "./modelfacts.ts";
 
 export interface ModelMismatchProps {
   mismatch: Mismatch;
+  /** [w8869b8f8] the agent is only set to it, no reply yet: it is not called "running" */
+  set?: true | undefined;
   /** [lc94-p17] B12: the configured model was seeded, the owner never saved it. */
   unsaved?: boolean;
   /** Both need a pi whose model can be changed. */
@@ -18,7 +20,7 @@ export interface ModelMismatchProps {
   op: TeamOp | undefined;
 }
 
-export function ModelMismatch({ mismatch: m, unsaved, onSwitch, onChoose, onKeep, op }: ModelMismatchProps) {
+export function ModelMismatch({ mismatch: m, set, unsaved, onSwitch, onChoose, onKeep, op }: ModelMismatchProps) {
   const row = (head: string, provider: string | undefined, model: string, note = "") => (
     <>
       <dt>{head}</dt>
@@ -27,9 +29,9 @@ export function ModelMismatch({ mismatch: m, unsaved, onSwitch, onChoose, onKeep
   );
   return (
     <details class="r-mm" data-testid="drawer-mismatch">
-      <summary>Model differs: running {modelChip(m.running.model).short}, configured {modelChip(m.configured.model).short}</summary>
+      <summary>Model differs: {set === true ? "set to" : "running"} {modelChip(m.running.model).short}, configured {modelChip(m.configured.model).short}</summary>
       <dl>
-        {row("Running", m.running.provider, m.running.model)}
+        {row(set === true ? "Set to" : "Running", m.running.provider, m.running.model)}
         {row("Configured", m.configured.provider, m.configured.model, unsaved === true ? " (not saved yet)" : "")}
       </dl>
       {m.reason !== undefined && <p class="r-dp r-dim" data-testid="drawer-mismatch-reason">{m.reason}</p>}

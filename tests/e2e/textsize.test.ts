@@ -126,7 +126,7 @@ test("text size (c): an interface change in fill mode resizes the pane, and the 
 
 // ---- d: a phone with a fixed terminal size -------------------------------------------------------------------------------------------
 
-test("text size (d): terminal 16 on a 390 px touch phone scrolls sideways, shows the bottom row and sends no resize", async () => {
+test("text size (d): terminal 16 on a 390 px touch phone resizes the real pane at 16 px and does not scroll sideways", async () => {
   const t = await h.newSession();
   await t.widen(t.pane, 150, 30);
   t.run("seq 1 40", t.pane);
@@ -134,26 +134,41 @@ test("text size (d): terminal 16 on a 390 px touch phone scrolls sideways, shows
   const { page, log } = await open({ touch: true, store: { "hw.termtext": "16" } });
   await page.goto(tabUrl(h, t, t.tab));
   await page.locator(".main .term-wrap").first().waitFor({ timeout: 20_000 });
-  await page.locator('.main [data-testid="take-control"]:not([disabled]), .main [data-testid="release"]').first().waitFor({ timeout: 20_000 });
-  await sleep(2500); // the refits settle
+  await waitUntil("the phone fill at 16 px", () => {
+    const r = log.sent.filter((m) => m.t === "term.resize").at(-1);
+    if (r === undefined) return false;
+    const real = ptySize(t, t.pane);
+    return real.cols === Number(r.cols) && real.rows === Number(r.rows);
+  }, 30_000);
+  await sleep(1200); // the refits settle
+  const resize = log.sent.filter((m) => m.t === "term.resize").at(-1) as { cols?: number; rows?: number } | undefined;
+  assert.ok(resize !== undefined && resize.cols !== undefined && resize.rows !== undefined, "the phone sent no term.resize");
+  assert.deepEqual(ptySize(t, t.pane), { cols: Number(resize.cols), rows: Number(resize.rows) }, "the real pane is not at the phone's fill size");
+  assert.ok(Number(resize.cols) >= 32 && Number(resize.cols) <= 50, `the real pane has ${resize.cols} columns (expected 32..50)`);
+  assert.ok(Number(resize.rows) >= 12, `the real pane has ${resize.rows} rows`);
   const m = await page.evaluate(() => {
     const scroll = document.querySelector(".main .term-scroll") as HTMLElement;
     const desk = document.querySelector(".main .desk") as HTMLElement;
+    const frame = document.querySelector(".main .term-frame") as HTMLElement;
     const rows = [...document.querySelectorAll(".main .xterm-rows > div")];
-    const last = rows[rows.length - 1]?.getBoundingClientRect();
     const d = desk.getBoundingClientRect();
     return {
       sw: scroll.scrollWidth, cw: scroll.clientWidth,
-      atBottom: desk.scrollTop + desk.clientHeight >= desk.scrollHeight - 2,
-      lastBottom: last?.bottom ?? -1, deskBottom: d.bottom, lastTop: last?.top ?? -1, deskTop: d.top,
+      deskSw: desk.scrollWidth, deskCw: desk.clientWidth,
+      rootSw: document.documentElement.scrollWidth, rootCw: document.documentElement.clientWidth,
       font: parseFloat(getComputedStyle(document.querySelector(".main .xterm-rows") as HTMLElement).fontSize),
+      frameW: frame.getBoundingClientRect().width,
+      deskW: d.width,
+      rows: rows.length,
+      mode: document.querySelector('.main [data-testid="pane"]')?.getAttribute("data-mode") ?? null,
     };
   });
-  assert.ok(m.sw > m.cw, `the terminal scrolls sideways (scrollWidth ${m.sw} > clientWidth ${m.cw})`);
-  assert.equal(m.atBottom, true, "the desk shows its end");
-  assert.ok(m.lastBottom <= m.deskBottom + 1 && m.lastTop >= m.deskTop - 1, `the last row is inside the desk (row ${m.lastTop}-${m.lastBottom}, desk ${m.deskTop}-${m.deskBottom})`);
+  assert.ok(m.sw <= m.cw + 1 && m.deskSw <= m.deskCw + 1, `the terminal scrolls sideways (scroll ${m.sw}/${m.cw}, desk ${m.deskSw}/${m.deskCw})`);
+  assert.ok(m.rootSw <= m.rootCw + 1, `the page scrolls sideways (${m.rootSw} > ${m.rootCw})`);
+  assert.ok(m.frameW <= m.deskW + 1, `the filled frame (${m.frameW}px) is wider than the desk (${m.deskW}px)`);
   assert.ok(m.font >= 15.5 && m.font <= 16.5, `the font is the chosen 16 px (${m.font})`);
-  assert.equal(log.sent.filter((x) => x.t === "term.resize").length, 0, "a touch context sends no term.resize");
+  assert.equal(m.mode, "observe", "the phone UI stays read-only under the fill lease");
+  assert.ok(m.rows >= 12, `only ${m.rows} rows are rendered`);
   // the extra keys stay usable: they render only while the pane is under control [lc46], so take control first
   assert.equal(await page.locator(".extra-keys").count(), 0, "no extra keys while the pane is only observed");
   await takeControl(page);

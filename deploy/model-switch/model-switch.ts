@@ -3,12 +3,14 @@
 // src/shared/modellink.ts. Only in the interactive TUI of a herdr pane: subagent children inherit the pane's
 // env and must not take the socket. The model is looked up exactly, never persisted as the default, and
 // nothing is thrown into pi. Installed by deploy/quota-guard/install.sh.
+// [w8869] It also reports the model it is set to as herdr pane tokens (HERDR_SOCKET_PATH), so the app knows it
+// before any reply and without asking; that does not need the switch socket.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import type { Server, Socket } from "node:net";
-import { join } from "node:path";
-import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkRequest } from "../../src/shared/modellink.ts";
+import { isAbsolute, join } from "node:path";
+import { LINK_MESSAGE_MAX, LINK_REQUEST_MAX, parseLinkRequest, REPORT_KEYS, REPORT_MODEL_MAX } from "../../src/shared/modellink.ts";
 import type { LinkFailCode, LinkMember, LinkRef, LinkRequest } from "../../src/shared/modellink.ts";
 import { PATHS } from "./paths.ts";
 
@@ -20,10 +22,18 @@ export interface RegisterOpts {
 
 const CONNECTIONS_MAX = 4;
 const IDLE_MS = 10_000;
+const REPORT_SOURCE = "herdr-relay:model";
+const REPORT_TIMEOUT_MS = 500;
+const REPORT_RETRY_MS = 1500;
+const REPORT_QUIT_MS = 400; // the whole wait at quit stays under 500 ms
+const VIRTUAL_API = "pi-virtual"; // pi's api id of a virtual model (a router): replies name the model it picked
 const ENTRY = "herdr-model-switch";
 // the same rules as src/server/ids.ts
 const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PANE_RE = /^w[0-9A-Z]+:p[0-9A-Z]+$/;
+// the same rules as THREAD_PROVIDER_RE and TEAM_MODEL_RE (pinned by a test): the installed copy has only modellink.ts
+export const REPORT_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+export const REPORT_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$/;
 
 // shortcut: a unix socket path over ~107 bytes (a very long HOME) does not listen, so the agent reads as not
 // loaded; move the directory under XDG_RUNTIME_DIR if that ever happens
@@ -32,6 +42,20 @@ export const linkPath = (dir: string, session: string, pane: string): string =>
 
 const refOf = (m: any): LinkRef | null => (m ? { provider: m.provider, model: m.id } : null);
 const same = (a: LinkRef | null, b: LinkRef): boolean => a !== null && a.provider === b.provider && a.model === b.model;
+
+/** One request line to herdr; true once anything comes back (the answer is not read). `keep`: hold the process for it. */
+const sendLine = (path: string, line: string, ms: number, keep: boolean): Promise<boolean> => new Promise((done) => {
+  try {
+    const c = createConnection(path);
+    const finish = (ok: boolean): void => { clearTimeout(t); c.destroy(); done(ok); };
+    const t = setTimeout(finish, ms, false);
+    if (!keep) { t.unref(); c.unref(); }
+    c.on("error", () => finish(false));
+    c.on("end", () => finish(false));
+    c.on("data", () => finish(true));
+    c.write(line);
+  } catch { done(false); }
+});
 
 /** Is something listening on this socket file? Only a refused connection proves it is stale. */
 const stale = (path: string): Promise<boolean> => new Promise((done) => {
@@ -68,6 +92,32 @@ export function register(pi: any, o: RegisterOpts): void {
       member = { key, promptRev, rosterRev, applied };
     });
   } catch { /* no event bus: member stays absent */ }
+
+  // [w8869] pane tokens: provider, model id, and a hash of the session herdr-agent-state reports for this pane, so
+  // the server shows them only for that session. No model, a virtual one or an id herdr would cut: all three are cleared.
+  let seq = Date.now() * 1000; // herdr drops a report that is not newer than the last one of this source
+  const report = async (clear: boolean): Promise<void> => {
+    try {
+      const { HERDR_ENV: inHerdr, HERDR_SOCKET_PATH: path, HERDR_PANE_ID: pane } = env;
+      if (ctx.mode !== "tui" || inHerdr !== "1" || !path || !isAbsolute(path) || !pane || !PANE_RE.test(pane)) return;
+      const tokens: Record<string, string | null> = { [REPORT_KEYS.provider]: null, [REPORT_KEYS.model]: null, [REPORT_KEYS.session]: null };
+      if (!clear) {
+        const provider = ctx.model?.provider;
+        const model = ctx.model?.id;
+        const file = ctx.sessionManager.getSessionFile();
+        const session = typeof file === "string" && isAbsolute(file) ? file : ctx.sessionManager.getSessionId();
+        if (ctx.model?.api !== VIRTUAL_API && typeof provider === "string" && REPORT_PROVIDER_RE.test(provider) && typeof model === "string"
+          && model.length <= REPORT_MODEL_MAX && REPORT_MODEL_RE.test(model) && typeof session === "string" && session !== "") {
+          tokens[REPORT_KEYS.provider] = provider;
+          tokens[REPORT_KEYS.model] = model;
+          tokens[REPORT_KEYS.session] = createHash("sha256").update(session).digest("hex").slice(0, 16);
+        }
+      }
+      const line = `${JSON.stringify({ id: REPORT_SOURCE, method: "pane.report_metadata", params: { pane_id: pane, source: REPORT_SOURCE, seq: ++seq, tokens } })}\n`;
+      if (clear) await sendLine(path, line, REPORT_QUIT_MS, true);
+      else if (!await sendLine(path, line, REPORT_TIMEOUT_MS, false)) await sendLine(path, line, REPORT_RETRY_MS, false);
+    } catch { /* reporting is optional: pi goes on */ }
+  };
 
   const send = (conn: Socket, message: unknown): void => {
     if (conn.destroyed) return;
@@ -223,13 +273,21 @@ export function register(pi: any, o: RegisterOpts): void {
   on("session_start", async () => {
     close();
     member = undefined;
+    void report(false); // first, and not awaited: the socket below may be refused
     const { HERDR_SESSION: session, HERDR_PANE_ID: pane } = env;
     if (ctx.mode !== "tui" || !session || !SESSION_RE.test(session) || session.includes("..") || !pane || !PANE_RE.test(pane)) return;
     link = randomBytes(16).toString("hex");
     await listen(session, pane);
   });
-  on("session_shutdown", close);
-  on("model_select", () => dropPending("changed")); // ours never runs with a request pending
+  on("session_shutdown", async (e) => {
+    close();
+    if (e?.reason === "quit") await report(true); // other reasons: the next session_start overwrites
+  });
+  on("model_select", () => {
+    void report(false);
+    dropPending("changed"); // ours never runs with a request pending
+  });
+  on("agent_start", () => { void report(false); }); // repairs a lost report; an unchanged one raises no event
   on("agent_settled", async () => {
     // a switch during the last answer of a run is lost on resume (pi writes model_change BEFORE that answer):
     // set the same model again, which writes it after the answer, and keep the thinking level as it is

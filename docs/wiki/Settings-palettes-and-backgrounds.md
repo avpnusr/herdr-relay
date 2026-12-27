@@ -78,9 +78,9 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 1. **Interface text**: **Default**, **Large** or **Extra large** (100 %, 115 %, 130 %). The whole interface grows with it. Touch targets stay at least 44 px.
 2. **Terminal text**: **Auto**, **12 px**, **14 px**, **16 px** or **18 px**. It applies to the single view and the zoom view only.
 
-- **Auto** is what the terminal did before: [fill mode](Home.md#fill-mode) uses the fixed 14 px, the other views fit their width.
+- **Auto** is what the terminal did before: [fill mode](Home.md#fill-mode) uses 14 px in grid cells and in the single and zoom views, and the other views fit their width.
 - **In fill mode on a desktop** a fixed terminal size, or a bigger interface text (which makes the sidebar and the [pane](Home.md#pane) header grow), makes herdr resize the real panes, like resizing the browser window. Panes never get fewer than **80 columns**.
-- **On a phone** the terminal keeps the chosen size, scrolls sideways when the pane is wider than the screen and stays at the bottom, so the agent's input line stays visible.
+- **On a phone or tablet** a bigger terminal text means fewer columns in the filled view. Auto is 14 px; 16 px stays 16 px, and the pane never gets fewer than **32 columns** (the font shrinks only below that). The page and the terminal do not scroll sideways. Grid cells keep their 14 px font.
 - **`?singlefont=` in the address still wins** over the setting. The grid cells keep fitting their own font; the setting does not touch them.
 - The home-screen app on an iPhone keeps its own choice, separate from the browser.
 

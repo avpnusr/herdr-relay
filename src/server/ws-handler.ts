@@ -573,7 +573,8 @@ export function runConnection(ws: WebSocket, ctx: {
         }
         return;
       case "term.control":
-        connStreams.control(m.sid, false);
+        if (m.fill !== undefined) connStreams.control(m.sid, false, m.fill);
+        else connStreams.control(m.sid, false);
         return;
       case "term.takeover":
         connStreams.control(m.sid, true);

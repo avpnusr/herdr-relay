@@ -1,19 +1,21 @@
 // One pane as a live terminal, reusable as a grid cell, zoomed, or a single big pane. Opens read-only (observe); "Take control" is an explicit
 // click. herdr owns the pty size: the view follows the frame size and scales the font to fit its STAGE (the full-size box around the framed
-// terminal; see stageFit), it never resizes the real pty except through the confirmed "Fit pane to this screen" action. Everything the pane prints is hostile (see term.ts).
+// terminal; see stageFit). The real pty is resized only by fill mode (below) and, with ?fill=off, by the confirmed "Fit pane to this screen" action. Everything the pane prints is hostile (see term.ts).
 // The xterm instance and the stream live in effects that do NOT depend on `variant`: zoom and back only change the layout around them, so
 // sid, lease and mode survive (re-mounting would end control).
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { PHONE_QUERY } from "./breakpoint.ts";
+import { inUse, onUse } from "./devuse.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { ServerMsg } from "../../src/shared/protocol.ts";
 import { connection, markStreamClosed, nextSid, registerTerminal, send, trees, unregisterTerminal } from "./store.ts";
 import { useSignal } from "./useSignal.ts";
 import { members } from "./members.ts";
 import {
-  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, deskAtBottom, dimsAtFont, fillFontFor, terminalFont, termTitleKey, refitOnNewLease, controlError, endControl, fitStep, CELL_STAGE_MARGIN, growUsed, hintVisible, holdTitle, keySeq, MAX_PASTE, maxFontFor, MIN_FONT,
-  PASTE_CHUNK, canType, fillAskEnded, fillEligible, fillFont, fillRetryDelay, parseFill, cursorHidden, cursorViewRow, nextFont, preparePaste, stageOf, STAGE_MARGIN, shouldStream, tailRows, termTheme, visibleRows, type BatchedSend, type ControlState, type FitCap, type ExtraKey, type PaneVariant,
+  batchInput, bufferCols, chunkPaste, createTerminal, ctrlOf, dimsAtFont, fillFontFor, fillRows, followDesk, followTop, tallest, terminalFont, termTitleKey, refitOnNewLease, controlError, endControl, fitStep, CELL_STAGE_MARGIN, growUsed, hintVisible, holdTitle, keySeq, MAX_PASTE, maxFontFor, MIN_FONT,
+  PASTE_CHUNK, canType, fillAskEnded, fillRetryDelay, parseFill, fitAway, cursorHidden, cursorViewRow, nextFont, preparePaste, stageOf, STAGE_MARGIN, shouldStream, tailRows, termTheme, visibleRows, type BatchedSend, type ControlState, type FitCap, type ExtraKey, type PaneVariant, type FitAway, type Tallest,
 } from "./term.ts";
 import { attachIme, parseInputDiag } from "./ime.ts";
 import { palette } from "./settingsstore.ts";
@@ -33,19 +35,8 @@ import { cutAttr, isWhole, toggleWhole, wholePanes } from "./tailview.ts";
 
 const FALLBACK_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace";
 const BASE_FONT = 14;
-// Fill mode (on unless ?fill=off): grid cells, and the single view on a desktop, hold the control lease underneath (the local mode stays observe) and resize the
+// Fill mode (on unless ?fill=off): every view on every device [lc120] (grid cells, single, zoom) holds the control lease underneath (the local mode stays observe) and resizes the
 // REAL pane to what the stage shows at a fixed font (fillfont / singlefont, see parseFill). Design: docs/superpowers/specs/2026-11-29-fill-pty-design.md.
-/** Desktop = a fine pointer and a viewport of at least 900 px (the single view only sizes the real pane there). Follows the window. */
-function useDesktopEnv(): { fine: boolean; width: number } {
-  const read = () => ({ fine: typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches, width: typeof innerWidth === "number" ? innerWidth : 0 });
-  const [env, setEnv] = useState(read);
-  useEffect(() => {
-    const on = () => setEnv((e) => { const n = read(); return n.fine === e.fine && n.width >= 900 === e.width >= 900 ? e : n; });
-    addEventListener("resize", on);
-    return () => removeEventListener("resize", on);
-  }, []);
-  return env;
-}
 const FILL_CONFIG = parseFill(typeof location === "undefined" ? "" : location.search);
 const INPUT_DIAG = parseInputDiag(typeof location === "undefined" ? "" : location.search); // ?inputdiag=1: the input events overlay (iOS dictation debugging)
 
@@ -74,8 +65,12 @@ interface Live extends ControlState {
   batch?: BatchedSend;
   /** Fill mode: a fill control request is out / the lease is held / the size last sent / wanted, and the debounce timer. */
   fillAsk?: boolean;
+  /** Another device sets the size: no timer, see fitAway. */
+  fit?: FitAway;
   fillHeld?: boolean;
   fillSent?: string;
+  /** The stage from before the on-screen keyboard: the rows while it is up. */
+  tall?: Tallest;
   fillWant?: string;
   fillTimer?: ReturnType<typeof setTimeout>;
   /** retry of a refused/lost fill lease: backoff (ms), do-not-ask-before time and its timer */
@@ -156,13 +151,21 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
   cb.current = { onControlChange, onFocus };
   const refitNow = useRef<() => void>(() => {});
   const fillOn = useRef(false);
-  const deskEnv = useDesktopEnv();
-  const fillOk = FILL_CONFIG.on && fillEligible(variant, deskEnv); // this variant sizes the real pane
+  const fillOk = FILL_CONFIG.on; // this view sizes the real pane
   const fillOkRef = useRef(fillOk);
   fillOkRef.current = fillOk;
   const [fillTick, setFillTick] = useState(0);
   const [fillHeldUi, setFillHeldUi] = useState(false); // L.fillHeld for rendering (the whole/tail toggle is not shown while fill holds the pane)
   const holdFill = (v: boolean) => { const L = live.current; L.fillHeld = v; L.fillHeldAt = v ? Date.now() : undefined; setFillHeldUi(v); };
+  const [away, setAway] = useState<FitAway["away"]>(); // L.fit.away for rendering (the hint)
+  const setFit = (next: FitAway) => { live.current.fit = next; setAway(next.away); };
+  const fitDo = (e: Parameters<typeof fitAway>[1]) => {
+    const L = live.current;
+    const r = fitAway(L.fit ?? {}, e, Date.now());
+    setFit(r.next);
+    if (r.next.away !== undefined || r.ask) clearTimeout(L.fillRetry);
+    if (r.ask) { L.fillBlockedUntil = undefined; setFillTick((n) => n + 1); }
+  };
 
   const tree = all.get(session);
   const node = tree !== undefined && Object.hasOwn(tree.panes, pane) ? tree.panes[pane] : undefined;
@@ -195,6 +198,10 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       L.title = fill ? ((L.mode === "control" || hasSelRef.current) && L.title?.key === titleKey ? L.title : { key: titleKey, h: titleNow }) : holdTitle(L.title, titleKey, titleNow);
       const titleH = L.title.h;
       const stage = stageOf({ w: stageEl.clientWidth, h: stageEl.clientHeight }, titleH, variantRef.current === "cell" ? CELL_STAGE_MARGIN : STAGE_MARGIN);
+      const coarse = matchMedia("(pointer: coarse)").matches;
+      const a = document.activeElement;
+      const typing = coarse && (L.mode === "control" || (a instanceof HTMLElement && (a.matches("input, textarea") || a.isContentEditable))); // the on-screen keyboard may be up
+      L.tall = tallest(L.tall, `${variantRef.current} ${stage.w}`, stage.h, typing); // on every refit, also while another device holds the size
       // the font follows the frame's USED width in terminal cells (herdr pads frames), never the padded one; it only grows until the frame size changes
       L.used = growUsed(L.used, { cols: t.cols, rows: t.rows, used: bufferCols(t.buffer.active, t.rows, t.cols) });
       const usedCols = Math.max(80, L.used.used);
@@ -204,7 +211,8 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       // the chosen terminal size (Settings > Text size) is read HERE, at call time: this closure is built once per terminal, so a captured value would never follow a change
       const chosen = termFont(termText.get());
       const fixed = terminalFont(variantRef.current, chosen, FILL_CONFIG.singleFontSet); // single and zoom only; undefined = Auto, a cell, or ?singlefont in the URL
-      const ff = fill ? fillFontFor(variantRef.current, FILL_CONFIG, chosen, { width: stage.w }, (f) => (cw / cur) * f) : undefined; // fill: the chosen font, but never under 80 real columns
+      const small = coarse || matchMedia(PHONE_QUERY).matches; // a phone, a tablet or a narrow window
+      const ff = fill ? fillFontFor(variantRef.current, FILL_CONFIG, chosen, { width: stage.w }, (f) => (cw / cur) * f, small) : undefined; // fill: the chosen font, but never under 80 (small: 32) real columns
       const font = ff ?? fixed ?? nextFont(variantRef.current, cur, want, contentDriven); // grid cells fit independently (each fills its own cell)
       if (font !== cur) {
         t.options.fontSize = font;
@@ -229,7 +237,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       const curHidden = cy !== undefined && cursorHidden(cy, cut);
       setView((v) => (v.rows === t.rows && v.vis === vis && v.cut === cut && v.cursorHidden === curHidden ? v : { rows: t.rows, vis, cut, cursorHidden: curHidden }));
       if (fill && font === cur && L.sid !== undefined) { // fill: size the real pane once per lease, again (debounced) when the stage changes
-        const { cols, rows } = dimsAtFont(ff!, { cols: Math.floor(stage.w / cw), rows: Math.floor(stage.h / ch) }, ff!);
+        const { cols, rows } = dimsAtFont(ff!, { cols: Math.floor(stage.w / cw), rows: fillRows({ now: Math.floor(stage.h / ch), small, typing, tall: Math.floor(L.tall.h / ch) }) }, ff!);
         const key = `${cols}x${rows}`;
         if (key === L.fillSent) { clearTimeout(L.fillTimer); L.fillWant = undefined; } // back to the size the pane has: nothing to send (A -> B -> A within the debounce)
         else if (key !== L.fillWant) {
@@ -243,18 +251,21 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
       }
       if (cut > 0) setTogglePending(false); // the cut is on screen: the chip no longer needs to be held as a button
       setShort(hintVisible(stage.h, frameH, ch));
-      // a fixed size on a phone or a narrow window does not fit the pane to the stage: the desk scrolls, and it keeps showing the end (the agent's input line) unless the owner scrolled up
-      if (!fill && fixed !== undefined && dk) {
-        // no scroll listener (the live window reacts to nothing): the owner scrolled when the desk is not where we left it; at the end again = follow again
-        if (L.stickTop !== undefined && Math.abs(dk.scrollTop - L.stickTop) > 1) L.stick = deskAtBottom(dk.scrollTop, dk.clientHeight, dk.scrollHeight);
-        if (L.stick !== false && !deskAtBottom(dk.scrollTop, dk.clientHeight, dk.scrollHeight)) { dk.scrollTop = dk.scrollHeight; L.stickTop = dk.scrollTop; }
+      // a filled pane can be taller than the stage (keyboard up, a sideways phone), and so can a fixed size without fill: the desk scrolls and keeps showing the cursor (without fill: the end) unless the owner scrolled away
+      if (dk && (fill || fixed !== undefined)) {
+        const row = fill ? cy : undefined;
+        const top = row === undefined ? undefined : screen.getBoundingClientRect().top - dk.getBoundingClientRect().top + dk.scrollTop + row * ch;
+        const target = followTop({ cursorTop: top, cursorBottom: top === undefined ? undefined : top + ch, view: dk.clientHeight, full: dk.scrollHeight });
+        const next = followDesk({ at: dk.scrollTop, left: L.stickTop, stick: L.stick, target, max: dk.scrollHeight - dk.clientHeight });
+        L.stick = next.stick;
+        if (next.move !== undefined) { dk.scrollTop = next.move; L.stickTop = dk.scrollTop; } else L.stickTop = next.left;
       }
     };
     let later: ReturnType<typeof setTimeout> | undefined;
     const settle = () => { refit(); requestAnimationFrame(() => refit()); };
     const settleLater = () => { later ??= setTimeout(() => { later = undefined; refit(true); }, 250); }; // content grows wider while a TUI draws
     refitNow.current = settle;
-    L.stick = true; // a view that just opened starts at the bottom
+    L.stick = true; // a view that just opened follows
     L.stickTop = undefined;
     const batch = batchInput((s) => {
       const { sid, lease } = L;
@@ -343,7 +354,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
     L.established = false;
     L.used = undefined; // a new stream starts its own used-width estimate
     L.fillAsk = false; holdFill(false); L.fillSent = undefined; L.fillWant = undefined; clearTimeout(L.fillTimer);
-    clearTimeout(L.fillRetry); L.fillBackoff = undefined; L.fillBlockedUntil = undefined;
+    clearTimeout(L.fillRetry); L.fillBackoff = undefined; L.fillBlockedUntil = undefined; setFit({});
     endControl(L, L.batch);
     setPendingState(false);
     extraCtrl.set(false);
@@ -358,12 +369,14 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           L.established = true;
           setPhase("live");
         } else if (m.t === "term.mode") {
-          if (m.mode === "control" && L.fillAsk) { // a lease taken for fill mode: held underneath, the UI stays observe (no focus, no input)
+          if (m.mode === "control" && (m.fill === true || L.fillAsk)) { // a lease taken for fill mode: held underneath, the UI stays observe (no focus, no input)
+            if (!L.fillAsk) return; // the owner pressed Take control meanwhile: that request stays pending (a size lease cannot type, its answer follows)
             setPending(false);
             if (!fillOn.current) { send({ t: "term.release", sid: L.sid ?? m.sid }); L.fillAsk = false; return; }
             L.lease = m.lease;
             setHeld(false); setNotice(undefined); // a retry that got the lease: the "controlled elsewhere" note is over
             holdFill(true);
+            setFit({ askedAt: L.fit?.askedAt });
             L.fillBlockedUntil = undefined; // the backoff itself restarts only after a lease that was held long enough (fillRetryDelay)
             L.fillSent = undefined;
             L.fillWant = undefined;
@@ -371,6 +384,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
             return;
           }
           const was = L.mode;
+          if (m.mode === "control") setFit({ askedAt: L.fit?.askedAt }); // the owner's own control: this view waits for nothing
           const refitNew = m.mode === "control" && refitOnNewLease({ prev: L.lease, next: m.lease, fillHeld: L.fillHeld === true && fillOn.current, fillSent: L.fillSent }); // read BEFORE the resets below: a new lease while the fill lease is held and NO fit was ever sent
           if (m.mode === "control") { // the user's own control in a fill cell: the lease keeps the cell size (fill goes on, nothing is resized on take)
             if (fillOn.current && !L.fillHeld) { holdFill(true); L.fillSent = undefined; L.fillWant = undefined; }
@@ -393,6 +407,10 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
           setMode(m.mode);
           if (m.mode === "control") { setHeld(false); setNotice(undefined); if (!offscreenRef.current && terminalMayFocus()) L.made?.term.focus(); } // never while the reply dialog is open: the keyboard belongs to its textarea
           else if (was === "control") setNotice(fillOn.current ? undefined : "Control ended. Take control again to type."); // a fill cell takes the lease again by itself
+        } else if (m.t === "term.fit") {
+          if (m.state === "elsewhere") { setHeld(false); setNotice(undefined); } // another device only sets the size: an older "controls this pane" note is over
+          if (m.state === "elsewhere" && L.fillAsk) { L.fillAsk = false; setPending(false); } // only our size ask is answered: a Take control stays pending
+          fitDo(m.state);
         } else if (m.t === "term.resync") {
           setPhase("connecting");
         } else if (m.t === "term.closed") {
@@ -408,7 +426,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
         const asked = L.fillAsk === true; // a fill request (not the user's click) is what failed
         const r = controlError(L, code, L.batch);
         setPendingState(exposedPending()); // controlError / endControl may have cleared it
-        if (r.kind === "busy") { setMode("observe"); setHeld(true); setNotice("Another browser controls this pane."); if (asked) L.fillAsk = false; if (fillOn.current) fillRetry(); } // also after a lost Take over: fill keeps trying
+        if (r.kind === "busy") { setMode("observe"); setHeld(true); setNotice("Another browser controls this pane."); if (asked) L.fillAsk = false; if (fillOn.current) fitDo("busy"); } // asked again when the pane is free or this device is used
         else if (r.kind === "control_failed") {
           const o = fillAskEnded(asked, fillOn.current); // a background fill ask fails silently and is retried while the view is fill-active
           if (o.clearAsk) L.fillAsk = false;
@@ -450,21 +468,24 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
     clearTimeout(L.fillRetry);
     L.fillRetry = setTimeout(() => setFillTick((n) => n + 1), d);
   };
+  // using this device brings the size back [lc120]
+  useEffect(() => onUse(() => { if (fillOn.current) fitDo("use"); }), []);
   // A live fill view on screen takes the lease by itself (never a takeover) and gives it back when it leaves the grid or goes off screen
   const fillActive = fillOk && !offscreen && phase === "live" && conn === "up";
   fillOn.current = fillActive;
   useEffect(() => {
     const L = live.current;
     if (!fillActive) {
+      L.fillBlockedUntil = undefined; setFit({});
       if (L.fillHeld && L.mode === "observe" && L.sid !== undefined) send({ t: "term.release", sid: L.sid }); // the user's own control goes with them to the zoom
       if (L.fillHeld) { holdFill(false); L.fillAsk = false; if (L.mode === "observe") L.lease = undefined; L.fillSent = undefined; L.fillWant = undefined; clearTimeout(L.fillTimer); }
       return; // an outstanding request is released by the term.mode handler when it arrives
     }
     if (mode === "control" && L.lease !== undefined && !L.fillHeld) { holdFill(true); L.fillSent = undefined; L.fillWant = undefined; refitNow.current(); return; } // back in the grid while controlling
-    if (mode === "observe" && !L.fillAsk && !L.pendingControl && L.sid !== undefined && Date.now() >= (L.fillBlockedUntil ?? 0)) {
+    if (mode === "observe" && !L.fillAsk && !L.pendingControl && L.sid !== undefined && L.fit?.away === undefined && Date.now() >= (L.fillBlockedUntil ?? 0)) {
       L.fillAsk = true;
       setPending(true); // so a `busy` answer takes the existing "controlled elsewhere" path
-      if (!send({ t: "term.control", sid: L.sid })) { L.fillAsk = false; setPending(false); }
+      if (!send({ t: "term.control", sid: L.sid, fill: inUse() ? "use" : "idle" })) { L.fillAsk = false; setPending(false); }
     }
   }, [fillActive, mode, held, reopen, fillTick]);
 
@@ -510,7 +531,8 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
 
   // the layout changed around the terminal (zoom, back, phone): only its font is refitted, the instance and the stream stay
   useEffect(() => {
-    live.current.stick = true; // a new layout starts at the bottom again
+    live.current.stick = true; // a new layout follows again
+    live.current.stickTop = undefined;
     refitNow.current();
     // the kept cell was moved in the DOM (zoom, back), which blurs the xterm: a controller keeps typing without clicking again
     if (canType(live.current.mode, offscreenRef.current) && terminalMayFocus()) live.current.made?.term.focus();
@@ -554,7 +576,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
               held={held} elsewhere={controlledElsewhere} hasSel={hasSel} hasInstance={instance !== undefined && instance !== ""}
               cwd={node?.cwd} rows={phase === "live" ? view.rows : undefined} vis={view.vis} cut={view.cut} whole={whole && !(fillOk && fillHeldUi)} togglePending={togglePending} cursorHidden={view.cursorHidden} onToggleWhole={onToggleWhole}
               onZoom={onZoom} onHistory={openHistory} historyOpen={scrollOpen} onReply={() => openComposer(session, pane)} onTakeControl={() => takeControl(false)} onTakeOver={() => takeControl(true)}
-              onRelease={release} onFit={fitPane} onPaste={pasteClip} onCopy={copySel}
+              onRelease={release} onFit={fillActive ? undefined : fitPane} onPaste={pasteClip} onCopy={copySel}
             />
             <div class="term-area">
               <div class="term-scroll"><div class="term-wrap" ref={host} aria-label={`Terminal ${label}`} /></div>
@@ -564,6 +586,11 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
             </div>
           </div>
         </div>
+        {away === "elsewhere" && fillActive && !controlling && (
+          <p class="frame-hint fit-elsewhere" role="status" data-testid="fit-elsewhere">
+            <span>Fitted to your other device. Tap or click to fit it here.</span>
+          </p>
+        )}
         {short && variant !== "cell" && !fillActive && phase === "live" && (
           <p class="frame-hint" data-testid="size-hint">
             <span>herdr sets the size ({view.rows} rows)</span>

@@ -115,7 +115,7 @@ A pane opens **read-only**: you watch, nothing you type reaches it. **Take contr
 
 ### Fill mode
 
-On a desktop the real pane is resized to exactly the size of its cell, so every browser sees the same size. It is the default.
+On every device the real pane is resized to the size of its cell or view, so the terminal fits the screen: desktop, phone, tablet, narrow window and zoom. The device in use sets the size; an idle device gives way, and a pane where you pressed Take control is left alone. It is the default; `?fill=off` turns it off.
 
 ### Journal
 

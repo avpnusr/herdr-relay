@@ -266,12 +266,6 @@ export function parseFill(search: string): { on: boolean; font: number; singleFo
   return { on: q.get("fill") !== "off", font: pick("fillfont", 14), singleFont: pick("singlefont", 14), singleFontSet: q.has("singlefont") };
 }
 
-/**
- * Which variants size the real pane: only with a FINE POINTER (touch devices never resize real panes). The single view also needs a viewport of at least 900 px;
- * the narrow phone layout (< 720 px) only ever shows the single variant, so it never fills. Zoom stays manual.
- */
-export const fillEligible = (variant: PaneVariant, env: { fine: boolean; width: number }): boolean =>
-  env.fine && (variant === "cell" || (variant === "single" && env.width >= 900));
 /** The wait before a fill view asks for its lease again: 2, 4, 8, 16, 30 s (cap); after a lease that was held for 10 s or more the next loss starts over at 1 s. */
 export const fillRetryDelay = (prev: number | undefined, heldMs: number | undefined): number =>
   heldMs !== undefined && heldMs >= 10_000 ? 1000 : Math.min(30_000, (prev ?? 1000) * 2);
@@ -284,7 +278,18 @@ export const fillAskEnded = (asked: boolean, active: boolean): { clearAsk: boole
  */
 export const leaseChanged = (prev: number | undefined, next: number | undefined): boolean => next !== undefined && next !== prev;
 export const refitOnNewLease = (o: { prev: number | undefined; next: number | undefined; fillHeld: boolean; fillSent: string | undefined }): boolean => leaseChanged(o.prev, o.next) && o.fillHeld && o.fillSent === undefined;
-export const fillFont = (variant: PaneVariant, f: { font: number; singleFont: number }): number => (variant === "single" ? f.singleFont : f.font);
+/**
+ * A view that lost the size of its pane to another device (`elsewhere`), or was refused it (`busy`: somebody pressed Take control there), waits WITHOUT a timer [lc120]:
+ * it asks again when the server says the pane is `free`, or when its owner uses this device (at most once per second, so two people cannot flap a pane).
+ */
+export interface FitAway { away?: "elsewhere" | "busy"; askedAt?: number }
+export function fitAway(s: FitAway, e: "elsewhere" | "busy" | "free" | "use", now: number): { next: FitAway; ask: boolean } {
+  if (e === "elsewhere" || e === "busy") return { next: { ...s, away: e }, ask: false };
+  if (e === "free") return { next: {}, ask: true };
+  if (s.away === undefined || (s.askedAt !== undefined && now - s.askedAt < 1000)) return { next: s, ask: false };
+  return { next: { askedAt: now }, ask: true };
+}
+export const fillFont = (variant: PaneVariant, f: { font: number; singleFont: number }): number => (variant === "cell" ? f.font : f.singleFont);
 
 /**
  * The fixed terminal font chosen in Settings > Text size for the single and zoom views; undefined = today's rule (Auto, grid cells, and ?singlefont in the URL, which wins).
@@ -292,26 +297,55 @@ export const fillFont = (variant: PaneVariant, f: { font: number; singleFont: nu
 export const terminalFont = (variant: PaneVariant, choice: number | undefined, urlSingleFontSet: boolean): number | undefined =>
   variant === "cell" || choice === undefined || urlSingleFontSet ? undefined : choice;
 
+/** The fewest real columns the chosen font may leave on a phone or tablet [lc120]: readable text, so no 80-column minimum there. */
+export const SMALL_MIN_COLS = 32;
 /**
- * The font of a FILL view (the real pane is sized to the stage at this font). The single view uses the chosen font unless the URL set one, but the real pane
- * never gets fewer than 80 columns: while the stage holds fewer, the font shrinks (never below MIN_FONT). Cells, zoom and "no choice" are exactly `fillFont`.
+ * The font of a FILL view (the real pane is sized to the stage at this font). Grid cells keep `fillfont`. Single and zoom use the chosen font unless the URL set one; the real pane then
+ * never gets fewer than 80 columns on a desktop and 32 on a phone or tablet (`small`, where Auto is the 14 px of `singleFont`): while the stage holds fewer, the font shrinks (never below MIN_FONT).
  * `cellWidthAt(font)` = px of one cell at that font (the same measurement the fit uses).
  */
 export function fillFontFor(
-  variant: PaneVariant, f: { font: number; singleFont: number; singleFontSet: boolean }, choice: number | undefined, stage: { width: number }, cellWidthAt: (font: number) => number,
+  variant: PaneVariant, f: { font: number; singleFont: number; singleFontSet: boolean }, choice: number | undefined, stage: { width: number }, cellWidthAt: (font: number) => number, small = false,
 ): number {
-  if (variant !== "single" || choice === undefined || f.singleFontSet) return fillFont(variant, f);
-  let font = choice;
-  while (font > MIN_FONT && Math.floor(stage.width / cellWidthAt(font)) < MIN_FRAME_COLS) font -= 1;
+  if (variant === "cell" || f.singleFontSet || (choice === undefined && !small)) return fillFont(variant, f);
+  const least = small ? SMALL_MIN_COLS : MIN_FRAME_COLS;
+  let font = choice ?? f.singleFont;
+  while (font > MIN_FONT && Math.floor(stage.width / cellWidthAt(font)) < least) font -= 1;
   return font;
+}
+
+/** The fewest rows of a phone or tablet fill: pi's input box and status line stay on the real screen (the server reads them). */
+export const SMALL_MIN_ROWS = 12;
+/** The tallest stage (px) seen at `at` (view and width) while `typing`, else the present one [lc120]: only the on-screen keyboard is ignored; a turn or a shorter layout starts over. */
+export interface Tallest { at: string; h: number }
+export const tallest = (prev: Tallest | undefined, at: string, h: number, typing: boolean): Tallest => ({ at, h: typing && prev?.at === at ? Math.max(prev.h, h) : h });
+/** The rows to ask for [lc120]: while the owner types on a touch device the keyboard takes rows away from the stage, so the pane gets the rows of the `tall` stage. */
+export const fillRows = (o: { now: number; small: boolean; typing: boolean; tall?: number }): number =>
+  o.small ? Math.max(SMALL_MIN_ROWS, o.now, o.typing ? o.tall ?? 0 : 0) : o.now;
+
+/** The rows under the cursor that stay visible with it: pi's box border and status lines. */
+const ROWS_UNDER_CURSOR = 3;
+/** Where the desk of a view taller than its stage is scrolled to [lc120]: the cursor row (px from the top of the content), else the end. */
+export function followTop(o: { cursorTop?: number; cursorBottom?: number; view: number; full: number }): number {
+  const end = Math.max(0, o.full - o.view);
+  if (o.cursorTop === undefined || o.cursorBottom === undefined) return end;
+  return Math.max(0, Math.min(end, o.cursorTop, o.cursorBottom + ROWS_UNDER_CURSOR * (o.cursorBottom - o.cursorTop) - o.view));
+}
+/**
+ * The desk follows `target` until the owner scrolls away (no scroll listener: the desk is then not where we `left` it) and again once they are back there.
+ * `max` = the furthest it can scroll (a browser that clamped the position is not the owner). `move` = scroll there now.
+ */
+export function followDesk(o: { at: number; left?: number; stick?: boolean; target: number; max: number }): { stick: boolean; left?: number; move?: number } {
+  if (o.max <= 1) return { stick: true };
+  const moved = o.left !== undefined && Math.abs(o.at - Math.min(o.left, o.max)) > 1;
+  const stick = moved ? Math.abs(o.at - o.target) <= 2 : o.stick !== false;
+  if (!stick) return { stick, left: o.left };
+  return Math.abs(o.at - o.target) > 1 ? { stick, left: o.target, move: o.target } : { stick, left: o.at };
 }
 
 /** The key of the reserved title-bar height (holdTitle): the stage, variant, fill/mode AND the interface scale (a smaller scale must be able to shrink the held height again). */
 export const termTitleKey = (o: { stageW: number; stageH: number; variant: PaneVariant; fill: boolean; cols: number; mode: "observe" | "control"; tail: boolean; scale: number }): string =>
   `${o.stageW}x${o.stageH}/${o.variant}/${o.fill ? `fill${o.cols}` : `${o.mode}/${o.tail ? "tail" : "whole"}`}/ui${o.scale}`;
-
-/** The desk is scrolled to its end (or has nothing to scroll): 2 px of slack for fractional layouts. */
-export const deskAtBottom = (scrollTop: number, clientHeight: number, scrollHeight: number): boolean => scrollTop + clientHeight >= scrollHeight - 2;
 
 /** Grid cells fit `tailRows(rows)` instead of all rows: the bigger font shows the bottom of the pane and the top rows are cut. */
 export const TAIL_FRACTION = 0.75;

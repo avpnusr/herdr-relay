@@ -17,8 +17,8 @@ test("every id has a distinct, non-empty label", () => {
 test("the three notes are non-empty, free of undefined and say what the spec says", () => {
   for (const t of Object.values(TEXT_NOTES)) { assert.ok(t.length > 20); assert.ok(!/undefined|null|\[object/.test(t), t); }
   assert.equal(TEXT_NOTES.device, "This device only. The home-screen app on an iPhone keeps its own choice.");
-  assert.equal(TEXT_NOTES.fill, "On a desktop in fill mode a bigger text size makes herdr resize the panes, like resizing the window.");
-  assert.equal(TEXT_NOTES.phone, "On a phone a wider pane scrolls sideways.");
+  assert.equal(TEXT_NOTES.fill, "A bigger text size makes herdr resize the panes, like resizing the window.");
+  assert.equal(TEXT_NOTES.phone, "On a phone or tablet a bigger text means fewer columns.");
 });
 
 test("SettingsPanel: the test ids exist, no style attribute, no raw HTML, and the text section never touches settingsStatus", () => {

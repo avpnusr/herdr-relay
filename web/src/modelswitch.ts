@@ -5,10 +5,10 @@ import { LINK_THINKING, type LinkRef, type LinkThinking } from "../../src/shared
 import type { ModelList } from "../../src/shared/models.ts";
 import { MODEL_SWITCH_CODES, type ModelSwitchCode, type ServerMsg } from "../../src/shared/protocol.ts";
 import { markerPending, type ThreadPending, type ThreadUsed } from "../../src/shared/teamfeed.ts";
-import { patchFeedModel } from "./feedstore.ts";
+import { feeds, patchFeedModel } from "./feedstore.ts";
 import { modelChip } from "./room/modelview.ts";
 import { modelHooks, send, signal, wireModelList } from "./store.ts";
-import { patchThreadModel } from "./threadstore.ts";
+import { patchThreadModel, threadKey, threads } from "./threadstore.ts";
 
 export interface Target { session: string; pane: string; instance: string; gen: string }
 export type When = "now" | "settled";
@@ -87,7 +87,7 @@ export function askModel(t: Target): void {
   put(key, e);
 }
 
-/** The drawer asks on open only when it has to [lc90-t18]: nothing confirmed, or a waiting change whose id (for Cancel) is not known here. */
+/** The drawer asks on open only when it has to [lc90-t18]: no model known (none reported or recorded), or a waiting change whose id (for Cancel) is not known here. */
 export const wantsModelOnOpen = (s: SwitchState | undefined, used: LinkRef | undefined, feedPending: ThreadPending | undefined): boolean =>
   used === undefined || (feedPending !== undefined && !same(used, feedPending) && s?.pending === undefined);
 
@@ -214,8 +214,11 @@ function onState(key: string, e: SwitchState, m: Extract<ServerMsg, { t: "model.
 
 /** The agent confirmed its model: every view of this pane follows at once (a fallback note of the quota guard is over). */
 function used(session: string, pane: string, model: LinkRef): void {
-  patchFeedModel(session, pane, { used: model, home: undefined, pending: undefined });
-  patchThreadModel(session, pane, model);
+  // [w8869b8f8] Set until a reply; a model a reply already proved stays as recorded (the answer to a check)
+  const old = threads.get().get(threadKey(session, pane))?.used ?? feeds.get().get(session)?.models?.find((m) => m.pane === pane)?.used;
+  const next: ThreadUsed = old !== undefined && same(old, model) ? old : { ...model, set: true };
+  patchFeedModel(session, pane, { used: next, home: undefined, pending: undefined });
+  patchThreadModel(session, pane, next);
 }
 
 modelHooks.answer = (m) => {

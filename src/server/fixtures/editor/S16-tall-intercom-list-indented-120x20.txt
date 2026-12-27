@@ -1,0 +1,20 @@
+                ╭──────────────────────────────────────────────────────────────────────────────────────╮
+                │ Current session                                                                      │
+                ├──────────────────────────────────────────────────────────────────────────────────────┤
+                │                                                                                      │
+                │  shop.backend (01a2b734) [self]                                                      │
+                │  /tmp/l120.BlAkQU/proj • m1                                                          │
+                │  Herdr unavailable (herdr_unavailable, pane w1:p1)                                   │
+                │                                                                                      │
+                ├──────────────────────────────────────────────────────────────────────────────────────┤
+                │ Other sessions                                                                       │
+                │                                                                                      │
+                │→ shop.peer1 (01a2b737) [same cwd]                                                    │
+                │  /tmp/l120.BlAkQU/proj • m1                                                          │
+                │  Herdr unavailable (herdr_unavailable, pane w1:p2)                                   │
+                │                                                                                      │
+                │  shop.peer2 (01a2b737) [same cwd]                                                    │
+                │  /tmp/l120.BlAkQU/proj • m1                                                          │
+                │  Herdr unavailable (herdr_unavailable, pane w1:p3)                                   │
+                │                                                                                      │
+                │  shop.peer3 (01a2b737) [same cwd]                                                    │

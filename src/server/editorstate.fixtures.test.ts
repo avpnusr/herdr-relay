@@ -75,6 +75,19 @@ const EXPECTED: Record<string, EditorState> = {
   "S14-right-after-enter-3.txt": "empty",
   "S14-right-after-enter-4.txt": "empty",
   "S14-right-after-enter-5.txt": "empty",
+  "S15-narrow-intercom-compose-36.txt": "draft",
+  "S15-narrow-intercom-list-36.txt": "draft",
+  "S15-narrow-select-cut-46x20.txt": "none",
+  "S15-narrow-settings-cut-36x20.txt": "none",
+  // [lc120] the next two are the capture below with a drawing added beside the box
+  "S16-compose-diagram-end-beside-body-100x30.txt": "draft",
+  "S16-compose-diagram-start-beside-bottom-100x30.txt": "draft",
+  "S16-compose-over-transcript-100x30.txt": "draft",
+  "S16-extension-editor-46x12.txt": "draft",
+  "S16-extension-editor-80x14.txt": "draft",
+  "S16-tall-handover-46x30.txt": "none",
+  "S16-tall-intercom-list-46x30.txt": "none",
+  "S16-tall-intercom-list-indented-120x20.txt": "none",
   "S2-one-line.txt": "draft",
   "S2-only-newlines.txt": "empty",
   "S2-only-spaces.txt": "empty",
@@ -140,12 +153,18 @@ const EXPECTED: Record<string, EditorState> = {
   "S9-trust.txt": "draft",
 };
 
+// [lc120] a dialog taller than a narrow pane: no editor is visible, so only the owner's reply needs to be refused here
+const CUT_DIALOG = new Set([
+  "S15-narrow-select-cut-46x20.txt", "S15-narrow-settings-cut-36x20.txt",
+  "S16-tall-handover-46x30.txt", "S16-tall-intercom-list-46x30.txt", "S16-tall-intercom-list-indented-120x20.txt",
+]);
+
 test("spike fixtures: every saved screen is present in the table and gets its expected verdict", () => {
   const files = readdirSync(DIR).filter((f) => f.endsWith(".txt")).sort();
   assert.deepEqual(files, Object.keys(EXPECTED).sort(), "fixture table is complete");
   for (const f of files) {
     const screen = readFileSync(new URL(f, DIR), "utf8");
     assert.equal(editorState(screen), EXPECTED[f], `${f}: verdict`);
-    assert.equal(replyBlocked(screen), EXPECTED[f] === "draft", `${f}: replyBlocked`);
+    assert.equal(replyBlocked(screen), EXPECTED[f] === "draft" || CUT_DIALOG.has(f), `${f}: replyBlocked`);
   }
 });

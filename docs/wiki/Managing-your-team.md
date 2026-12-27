@@ -73,7 +73,7 @@ When a member's pane is still there but pi is not running in it, its menu has **
 
 **When the model differs**
 
-The member's drawer shows **Model differs: running …, configured …**. Open it and choose **Switch to configured model**, **Keep current and save it** or **Choose another model**. The reason line comes only from a recorded switch: **You switched it here at …**, **Fell back after an error at …**, or **Changed outside Herdr Relay.** (a change made outside Relay, such as in the terminal; Relay does not know why it happened). With no recorded switch for the running model, there is no reason line.
+The member's drawer shows **Model differs: running …, configured …** (or **set to …** when the model was only reported and no reply has come from it yet). Open it and choose **Switch to configured model**, **Keep current and save it** or **Choose another model**. The reason line comes only from a recorded switch: **You switched it here at …**, **Fell back after an error at …**, or **Changed outside Herdr Relay.** (a change made outside Relay, such as in the terminal; Relay does not know why it happened). With no recorded switch for the running model, there is no reason line.
 
 ## Good to know
 

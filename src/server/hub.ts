@@ -26,6 +26,8 @@ import type {
 import { PROTOCOL } from "../shared/protocol.ts";
 import { promptAllowed } from "../shared/prompt.ts";
 import { foldLabel, RENAME_NEEDS_FROM } from "../shared/tablabel.ts";
+import { markerUsed } from "../shared/teamfeed.ts";
+import { REPORT_KEYS, REPORT_MODEL_MAX, REPORT_SESSION_RE } from "../shared/modellink.ts";
 
 export interface Hub {
   sessions(): SessionSummary[];
@@ -155,6 +157,37 @@ export function paneGen(terminalId: unknown): string | undefined {
   return createHash("sha256").update(terminalId).digest("hex").slice(0, 8);
 }
 
+/** [w8869] The model a pane's own pi reports through herdr pane tokens: display only, never proof of a reply.
+ *  Own keys only; a hostile or mismatched token set gives undefined, with nothing logged. */
+export function reportedModel(a: unknown): { provider: string; model: string } | undefined {
+  try {
+    if (typeof a !== "object" || a === null || Array.isArray(a)) return undefined;
+    const entry = a as Record<string, unknown>;
+    const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+    if (!own(entry, "agent") || !own(entry, "agent_session") || !own(entry, "tokens")) return undefined;
+    if (entry.agent !== "pi") return undefined;
+    const tokens = entry.tokens;
+    const session = entry.agent_session;
+    if (typeof tokens !== "object" || tokens === null || Array.isArray(tokens)) return undefined;
+    if (typeof session !== "object" || session === null || Array.isArray(session)) return undefined;
+    if (!own(tokens, REPORT_KEYS.provider) || !own(tokens, REPORT_KEYS.model) || !own(tokens, REPORT_KEYS.session)) return undefined;
+    if (!own(session, "value")) return undefined;
+    const path = (session as Record<string, unknown>).value;
+    if (typeof path !== "string" || path.length === 0) return undefined;
+    const hash = createHash("sha256").update(path).digest("hex").slice(0, 16);
+    const claimed = (tokens as Record<string, unknown>)[REPORT_KEYS.session];
+    if (typeof claimed !== "string" || !REPORT_SESSION_RE.test(claimed) || claimed !== hash) return undefined;
+    const provider = (tokens as Record<string, unknown>)[REPORT_KEYS.provider];
+    const model = (tokens as Record<string, unknown>)[REPORT_KEYS.model];
+    if (typeof provider !== "string" || typeof model !== "string" || model.length > REPORT_MODEL_MAX) return undefined;
+    const used = markerUsed({ provider, model });
+    if (used === undefined) return undefined;
+    return { provider: used.provider, model: used.model };
+  } catch {
+    return undefined;
+  }
+}
+
 function mapSnapshot(name: string, instance: string, snap: any): { tree: SessionTree; raw: Record<string, any> } {
   const arr = (x: unknown): any[] => (Array.isArray(x) ? x : []);
   const str = (x: unknown, fallback = ""): string => (typeof x === "string" ? sanitizeLabel(x) : fallback);
@@ -166,6 +199,7 @@ function mapSnapshot(name: string, instance: string, snap: any): { tree: Session
   for (const p of arr(snap?.panes)) {
     if (typeof p?.pane_id !== "string") continue;
     const agent = agentsByPane.get(p.pane_id);
+    const reported = reportedModel(agent);
     panes[p.pane_id] = {
       paneId: p.pane_id,
       tabId: str(p.tab_id),
@@ -173,6 +207,7 @@ function mapSnapshot(name: string, instance: string, snap: any): { tree: Session
       agent: agent?.agent !== undefined ? str(agent.agent) : undefined,
       agentName: agent?.name !== undefined ? str(agent.name) : undefined,
       status: agent !== undefined ? agentStatus(agent.agent_status) : undefined, // undefined = shell, not an unknown agent
+      ...(reported !== undefined ? { reported } : {}),
       gen: agent !== undefined ? paneGen(p?.terminal_id) : undefined, // only agent panes; from the pane's terminal id, never it
       cwd: typeof p.cwd === "string" ? sanitizeLabel(p.cwd, 1024) : "", // agent-controlled: capped at 1024, CSS ellipsis client-side
       title: str(p.terminal_title_stripped ?? p.terminal_title),

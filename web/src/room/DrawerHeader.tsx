@@ -4,10 +4,10 @@ import type { LinkRef } from "../../../src/shared/modellink.ts";
 import type { RefObject } from "preact";
 import { useRef, useState } from "preact/hooks";
 import type { QueueAnswer } from "../../../src/shared/queueview.ts";
-import type { PaneModel } from "../../../src/shared/teamfeed.ts";
 import { feeds } from "../feedstore.ts";
 import { openPanel } from "../panelstate.ts";
 import { tabHref } from "../route.ts";
+import { trees } from "../store.ts";
 import { threadOf, threads } from "../threadstore.ts";
 import { Menu, MenuItem, MenuSep } from "../ui/Menu.tsx";
 import { Popover } from "../ui/Popover.tsx";
@@ -16,7 +16,7 @@ import { useSignal } from "../useSignal.ts";
 import { Avatar } from "./Avatar.tsx";
 import { READ_MODE_LABELS, READ_MODES, readMode, setReadMode } from "./convprefs.ts";
 import { Icon } from "./Icon.tsx";
-import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+import { configuredModelOf, modelFacts, SET_NOTE, shownModel } from "./modelfacts.ts";
 import { roleLine } from "./rolelabel.ts";
 import { CompletedLine } from "./RosterTile.tsx";
 import { completedLine } from "./cardview.ts";
@@ -50,11 +50,12 @@ export function DrawerHeader({ card, now, session, tabId, narrow, closeRef, wide
   const feed = useSignal(feeds).get(session);
   // the open thread is the fresher record; where it knows no model (a container, still loading) the cards' feed does [lc90-t9]
   const rec = ts?.used !== undefined ? ts : feed?.models?.find((m) => m.pane === card.paneId);
-  const paneModel: PaneModel = { pane: card.paneId, ...(rec?.used !== undefined ? { used: rec.used } : said !== undefined ? { used: said } : {}), ...(rec?.home !== undefined ? { home: rec.home } : {}) };
-  // ONE rule for the model (room/modelfacts.ts): the logo from the confirmed provider only; configured and last used are text only
+  const used = rec?.used ?? (said !== undefined ? { ...said, set: true as const } : undefined); // the agent's answer is no reply
+  const paneModel = shownModel(card.paneId, { ...(used !== undefined ? { used } : {}), ...(rec?.home !== undefined ? { home: rec.home } : {}) }, useSignal(trees).get(session));
+  // ONE rule for the model (room/modelfacts.ts): the logo from the current provider only; configured and last used are text only
   const facts = modelFacts(paneModel, configuredModelOf(queue, card.role), card.model);
-  const { model, fallback, configured, lastUsed } = facts;
-  const summary = model === undefined ? "No model confirmed yet" : `${facts.provider} ${model.id}${fallback !== undefined ? `. ${fallback}` : ""}`;
+  const { model, set, lastReply, fallback, configured, lastUsed } = facts;
+  const summary = model === undefined ? "No model confirmed yet" : `${set === true ? "Set to " : ""}${facts.provider} ${model.id}${fallback !== undefined ? `. ${fallback}` : ""}`;
 
   const menuWrap = useRef<HTMLDivElement>(null);
   const menuBtn = useRef<HTMLButtonElement>(null);
@@ -114,6 +115,8 @@ export function DrawerHeader({ card, now, session, tabId, narrow, closeRef, wide
           <p class={`r-pm-head r-prov-${facts.mark}`}><ProviderMark provider={facts.provider} /><b dir="auto">{model === undefined ? "No model confirmed yet" : facts.provider}</b></p>
           {model !== undefined && <p class="r-pm-id" dir="auto">{model.id}</p>}
           {model !== undefined && model.short !== model.id && <p dir="auto">{model.short}</p>}
+          {set === true && <p>{SET_NOTE}</p>}
+          {lastReply !== undefined && <p class="r-pm-id" dir="auto">Last reply: {lastReply}</p>}
           {fallback !== undefined && <p>{fallback}</p>}
           {configured !== undefined && <p class="r-pm-id" dir="auto">Configured: {configured}</p>}
           {lastUsed !== undefined && <p class="r-pm-id" dir="auto">Last used: {lastUsed}</p>}

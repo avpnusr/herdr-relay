@@ -221,12 +221,21 @@ function markerEvent(line: string): MarkerEvent | undefined {
 
 /** What ONE session line says about the pane's model; null = an invalid or cleared marker (it clears the value),
  *  undefined = not a marker line. `changeAt`: the latest model_change so far; a reply whose request
- *  started before it is stale and says nothing (the same rule as parseMarkers). */
-export function markerDelta(line: string, changeAt?: number): { used: ThreadUsed | null; changeAt?: number } | { home: ThreadHome | null } | undefined {
+ *  started before it is stale and says nothing (the same rule as parseMarkers). `prevUsed`: the current
+ *  used value; a model_change for the same provider/model keeps it as it is. */
+export function markerDelta(line: string, changeAt?: number, prevUsed?: unknown): { used: ThreadUsed | null; changeAt?: number } | { home: ThreadHome | null } | undefined {
   const ev = markerEvent(line);
   if (ev === undefined) return undefined;
   if (ev.kind === "assistant") return ev.startedAt !== undefined && changeAt !== undefined && ev.startedAt < changeAt ? undefined : { used: ev.used };
-  if (ev.kind === "model") return { used: ev.target, ...(ev.at !== undefined ? { changeAt: ev.at } : {}) };
+  if (ev.kind === "model") {
+    if (ev.target === null) return { used: null };
+    const prev = markerUsed(prevUsed);
+    // [w8869-b3] re-applying the model already in used keeps its flag (or absence) and still moves changeAt
+    const used: ThreadUsed = prev !== undefined && prev.provider === ev.target.provider && prev.model === ev.target.model
+      ? prev
+      : { provider: ev.target.provider, model: ev.target.model, set: true };
+    return { used, ...(ev.at !== undefined ? { changeAt: ev.at } : {}) };
+  }
   if (ev.kind === "home") return { home: ev.home };
   return undefined;
 }
@@ -288,7 +297,10 @@ export function parseMarkers(lines: string[], cut = false): ThreadMarkers {
       continue;
     }
     if (ev.kind === "model") {
-      used = ev.target; // [lc90-t5a] newer by file position; an invalid last marker clears
+      if (ev.target === null) used = null; // an invalid last marker clears
+      else if (used === null || used === undefined || used.provider !== ev.target.provider || used.model !== ev.target.model) {
+        used = { provider: ev.target.provider, model: ev.target.model, set: true as const }; // [w8869] chosen, not confirmed until a reply
+      } // [w8869-b3] a change for the model already in used keeps its flag (or absence)
       if (ev.at !== undefined) lastChangeAt = ev.at;
       const before = switches[switches.length - 1];
       if (ev.change !== undefined) noteChange(ev.change, cut || lastModel !== undefined); // a later model_change is a switch; a cut tail keeps its first

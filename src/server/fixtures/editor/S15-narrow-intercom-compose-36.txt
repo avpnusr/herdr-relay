@@ -1,0 +1,30 @@
+
+[Extensions]
+  dist, herdr-agent-state.ts,
+pi-extension, pi-intercom,
+pi-subagents, pi-tps, plan, src,
+x.ts
+
+
+ Warning: fd not found. Offline
+ mode enabled, skipping download.
+╭──────────────────────────────────╮
+│ Send to: shop.tests              │
+│ /tmp/l120.0FlQvy/proj • m1       │
+├──────────────────────────────────┤
+│                                  │
+│ >                                │
+│                                  │
+├──────────────────────────────────┤
+│ enter: Send • escape/ctrl+c: Clos│
+╰──────────────────────────────────╯
+ ok
+
+ TPS — · TTFT 0.1s · 0.1s · in 100
+ · out 1 · done 11:39 AM
+
+────────────────────────────────────
+
+────────────────────────────────────
+░▒▓ 🤖 m1 🪟 ctx 0.1%/128k
+🔌 ○ 🐴 ponytail: ⚡ FULL

@@ -59,8 +59,8 @@ test("blocked inbox entry: Open live terminal opens the pane read-only, Take con
   const reply = blockedPane.getByTestId("pane-reply");
   await reply.waitFor({ state: "visible", timeout: 20_000 });
   assert.doesNotMatch((await reply.getAttribute("class")) ?? "", /(^|\s)primary(\s|$)/, "Reply is not the bright action of a blocked pane");
-  const control = log.sent.filter((m) => m.t === "term.control" || m.t === "term.takeover" || m.t === "term.input");
-  assert.deepEqual(control, [], "the inbox link never requested control");
+  const control = log.sent.filter((m) => (m.t === "term.control" && m.fill === undefined) || m.t === "term.takeover" || m.t === "term.input");
+  assert.deepEqual(control, [], "the inbox link never requested control (a size ask with fill is allowed; no plain term.control, takeover or input)");
   await blockedPane.locator(".term-wrap").click();
   await page.keyboard.type("echo SHOULD-NOT-RUN");
   await page.keyboard.press("Enter");

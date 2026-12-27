@@ -6,6 +6,6 @@ export const TERM_TEXT_LABELS: Record<TermTextId, string> = { auto: "Auto", "12"
 
 export const TEXT_NOTES = {
   device: "This device only. The home-screen app on an iPhone keeps its own choice.",
-  fill: "On a desktop in fill mode a bigger text size makes herdr resize the panes, like resizing the window.",
-  phone: "On a phone a wider pane scrolls sideways.",
+  fill: "A bigger text size makes herdr resize the panes, like resizing the window.",
+  phone: "On a phone or tablet a bigger text means fewer columns.",
 } as const;

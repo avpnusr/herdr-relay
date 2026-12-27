@@ -120,8 +120,8 @@ test("[lc74] guards: you/assistant up to THREAD_BUBBLE_MAX; msg-in/msg-out and f
   assert.equal(isFeedEntry({ ...fe, text: msg + "y" }), false);
 });
 
-test("[lc74] parser version is p4 (lc90-t5a)", () => {
-  assert.equal(THREAD_PARSER_VERSION, "p4");
+test("[lc74] parser version is p5 (w8869)", () => {
+  assert.equal(THREAD_PARSER_VERSION, "p5");
 });
 
 test("[lc74] a max-size bubble of 4-byte characters fits in one answer", async () => {
@@ -352,4 +352,30 @@ test("[lc89-s1] threadFrame carries switches and switchesPartial only when valid
   assert.equal("switchesPartial" in plain, false);
   const bad = threadFrame("s", "w1:p1", { entries, more: false, version: "v", switches: [{ nope: true }] as unknown as typeof switches });
   assert.equal("switches" in bad, false, "a malformed switch list is omitted");
+});
+
+test("[w8869] markerUsed keeps set only when it is exactly true; threadFrame and feedFrame carry it", async () => {
+  const { markerUsed, threadFrame, validPaneModels, feedFrame } = await import("./teamfeed.ts");
+  const base = { provider: "radius", model: "glm-5.3" };
+  const withSet = markerUsed({ ...base, set: true });
+  assert.deepEqual(withSet, { ...base, set: true });
+  for (const set of [false, "true", 1, null, undefined]) {
+    const got = markerUsed({ ...base, set });
+    assert.deepEqual(got, base, `set ${JSON.stringify(set)} is dropped`);
+    assert.equal("set" in got!, false);
+  }
+  const entries: import("./teamfeed.ts").ThreadEntry[] = [{ k: "you", at: 1, text: "hi" }];
+  const frame = threadFrame("s", "w1:p1", { entries, more: false, version: "ab", used: withSet });
+  if ("same" in frame) return assert.fail("expected a full thread frame");
+  assert.deepEqual(frame.used, { ...base, set: true }, "the thread frame carries set");
+  assert.notEqual(frame.used, withSet, "fresh literal");
+  const plainFrame = threadFrame("s", "w1:p1", { entries, more: false, version: "ab", used: { ...base, set: false } as unknown as import("./teamfeed.ts").ThreadUsed });
+  if ("same" in plainFrame) return assert.fail("expected a full thread frame");
+  assert.deepEqual(plainFrame.used, base, "only exactly true is copied");
+  assert.equal("set" in plainFrame.used!, false);
+  const models = validPaneModels([{ pane: "w1:p1", used: { ...base, set: true } }]);
+  assert.deepEqual(models, [{ pane: "w1:p1", used: { ...base, set: true } }]);
+  const feed = feedFrame("s", { entries: [], models, version: "v" });
+  if ("same" in feed) return assert.fail("expected a full feed frame");
+  assert.deepEqual(feed.models, [{ pane: "w1:p1", used: { ...base, set: true } }], "the feed frame carries used.set");
 });

@@ -92,6 +92,7 @@ const hintAt = (s: string, i: number): boolean => {
 const hintBetween = (raw: string): boolean => {
   if (raw.length < 3) return false;
   const s = raw.toLowerCase();
+  if (s.trimStart().startsWith("enter: ")) return true; // [lc120] a narrow overlay cuts "esc … close" off its footer, the start survives
   let pos = 0;
   while (pos <= s.length - 3) {
     const i = s.indexOf("esc", pos);
@@ -105,24 +106,17 @@ const hintBetween = (raw: string): boolean => {
 // [lc94-b29a] an extension overlay renders its own rounded/double box above the normal editor; the
 // editor itself can still look empty, so a complete bordered box with a dialog hint inside marks a
 // draft. A plain transcript diagram/table is not a dialog (lc94-d2spike: S1 answers must stay empty).
-// [lc94-r5fix P1-1] box-edge checks scan backwards from the last char (same language as
-// /[╭┌╔][─═-]*[╮┐╗]$/ and /[╰└╚][─═-]*[╯┘╝]$/), linear and without regex backtracking.
-const boxEdge = (line: string, starts: string, ends: string): boolean => {
-  if (line.length < 2) return false;
-  if (ends.indexOf(line[line.length - 1]!) < 0) return false;
-  let i = line.length - 2;
-  while (i >= 0 && "─═-".indexOf(line[i]!) >= 0) i--;
-  return i >= 0 && starts.indexOf(line[i]!) >= 0;
-};
-const boxTop = (line: string): boolean => boxEdge(line, "╭┌╔", "╮┐╗");
-const boxBottom = (line: string): boolean => boxEdge(line, "╰└╚", "╯┘╝");
+// [lc120] the edges may sit anywhere in the line: a box centred over the transcript has text beside them.
+// Linear: the middle class holds no start character, so no scan passes the next start.
+const boxTop = (line: string): boolean => /[╭┌╔][─═-]*[╮┐╗]/.test(line);
+const boxBottom = (line: string): boolean => /[╰└╚][─═-]*[╯┘╝]/.test(line);
 
 const boxDialog = (lines: string[]): boolean => {
   let open = false;
   let hint = false;
   for (const line of lines) {
-    if (boxTop(line)) { open = true; hint = false; continue; }
-    if (!open) continue;
+    // [lc120] once open, stay open: a drawing beside the box must neither close it nor forget its hint
+    if (!open) { open = boxTop(line); continue; }
     if (!hint) {
       const first = line.indexOf("│");
       if (first >= 0) {
@@ -130,7 +124,7 @@ const boxDialog = (lines: string[]): boolean => {
         if (last > first && hintBetween(line.slice(first + 1, last))) hint = true;
       }
     }
-    if (boxBottom(line)) { if (hint) return true; open = false; }
+    if (hint && boxBottom(line)) return true;
   }
   return false;
 };
@@ -162,7 +156,8 @@ export function editorState(screen: string): EditorState {
       if (lines[i]!.trim() !== "") return "draft";
     }
     for (let i = bottom + 1; i < lines.length; i++) {
-      if (menuLine(lines[i]!)) return "draft";
+      // [lc120] the footer of an extension editor: on a short pane only its empty inner box is left above it
+      if (menuLine(lines[i]!) || /^\s*enter submit(\s|$)/.test(lines[i]!)) return "draft";
     }
     return "empty";
   } catch {
@@ -174,7 +169,8 @@ export function editorState(screen: string): EditorState {
 export function replyBlocked(screen: string): boolean {
   try {
     const state = editorState(screen);
-    return state === "draft" || (state === "none" && typeof screen === "string" && dialogOpen(screen));
+    // [lc120] a rule or box line but no whole editor = a dialog taller than the pane, its hint below the screen
+    return state === "draft" || (state === "none" && typeof screen === "string" && (dialogOpen(screen) || /^─{10}|^ *[╭├│]/m.test(screen)));
   } catch {
     return false;
   }

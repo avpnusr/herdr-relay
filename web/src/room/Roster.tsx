@@ -16,7 +16,7 @@ import { RosterCard } from "./RosterCard.tsx";
 import { cardLines, leadNameOf } from "./cardlines.ts";
 import { pingAt, rosterCount } from "./cardview.ts";
 import { ModelCenter } from "./ModelCenter.tsx";
-import { configuredModelOf, modelFacts } from "./modelfacts.ts";
+import { configuredModelOf, modelFacts, shownModel } from "./modelfacts.ts";
 import { progressOf, progressView } from "./progressview.ts";
 import { columnsOf, fitOf, rowStartsOf } from "./rostergrid.ts";
 import { RosterList } from "./RosterList.tsx";
@@ -64,7 +64,8 @@ export function Roster({ session, tree, cards, handoffs, loaded, leadCard, queue
     return () => ro.disconnect();
   }, [rest.length > 0, prefs.view]);
   const rowStarts = rowStartsOf(rest.length, columnsOf(cards.length, fit));
-  const factsOf = (c: Card) => modelFacts(feed?.models?.find((m) => m.pane === c.paneId), configuredModelOf(queue, c.role), c.model);
+  const modelOf = (c: Card) => shownModel(c.paneId, feed?.models?.find((m) => m.pane === c.paneId), tree);
+  const factsOf = (c: Card) => modelFacts(modelOf(c), configuredModelOf(queue, c.role), c.model);
   const cardOf = (c: Card) => { const ping = pingAt(feed, c.paneId); const progress = progressView(progressOf(queue?.assignments, c.role, c.cs.task?.task), now, c.state === "working"); return <RosterCard key={c.paneId} card={c} now={now} running={running} leadName={leadName} showModels={prefs.models} facts={factsOf(c)} isLead={c.paneId === feed?.leadPane || c.role === "lead"} {...(ping !== undefined ? { ping } : {})} {...(progress !== undefined ? { progress } : {})} brief={taskFor(c)} activity={activityOf(session, c.paneId)} onOpen={onOpen} onMessage={onMessage} />; };
   const tileOf = (c: Card): TileProps => {
     const activity = activityOf(session, c.paneId);
@@ -106,7 +107,7 @@ export function Roster({ session, tree, cards, handoffs, loaded, leadCard, queue
                 </div>
               </div>
             </div>
-            {modelsOpen && <ModelCenter cards={cards} models={feed?.models} queue={queue} now={now} />}
+            {modelsOpen && <ModelCenter cards={cards} models={cards.map(modelOf)} queue={queue} now={now} />}
             {rest.length > 0 && (
               <div class={`r-roster is-${prefs.view}${prefs.view === "grid" ? ` is-c${columnsOf(cards.length, fit)}` : ""}${prefs.models ? " is-models" : ""}`} data-testid="room-roster" ref={tiles}>
                 {prefs.view === "grid" ? rest.flatMap((c, i) => [...(rowStarts.includes(i) ? [<i key={`break-${i}`} class="r-break" aria-hidden="true" />] : []), <RosterTile key={c.paneId} {...tileOf(c)} />]) : <RosterList rows={rest.map(tileOf)} {...(prefs.view === "compact" ? { kind: "r-mini" as const } : {})} />}

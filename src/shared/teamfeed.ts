@@ -11,7 +11,7 @@ export const THREAD_PAGE_TAIL_BYTES = 16 * 1024 * 1024;
 export const THREAD_ANSWER_MAX = 192 * 1024;
 export const THREAD_ENTRIES = 60;
 export const THREAD_SWITCHES_MAX = 10; // [lc89-s1] newest model switches kept per agent
-export const THREAD_PARSER_VERSION = "p4"; // [lc90-t5a] model_change used + owner direction
+export const THREAD_PARSER_VERSION = "p5"; // [w8869] model_change used carries set; p4 was lc90-t5a owner direction
 export const FEED_FIRST_READ_BYTES = 64 * 1024 * 1024;
 export const FEED_MAX_ENTRIES = 200;
 export const FEED_WINDOW_MS = 24 * 3600_000;
@@ -30,7 +30,8 @@ export type ThreadEntry =
 
 // lc74: display-only markers from the session file (used = newer of last assistant message and last model_change, home = quota guard).
 export const THREAD_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/; // [lc90-t5a] accepts LocalAI, still ASCII only
-export type ThreadUsed = { provider: string; model: string };
+/** `set`: chosen (a model change), no reply from it yet. */
+export type ThreadUsed = { provider: string; model: string; set?: true };
 export type ThreadHome = { provider: string; model: string; at: number };
 /** [lc89-s1] one recorded model switch; direction is present only when a marker recorded it ("owner" = changed through Relay). */
 export type ThreadSwitch = { at: number; provider: string; model: string; direction?: "fallback" | "home" | "owner" };
@@ -116,7 +117,7 @@ export function markerUsed(v: unknown): ThreadUsed | undefined {
     const model = v.model;
     if (typeof provider !== "string" || !THREAD_PROVIDER_RE.test(provider)) return undefined;
     if (typeof model !== "string" || !TEAM_MODEL_RE.test(model)) return undefined;
-    return { provider, model };
+    return own(v, "set") && v.set === true ? { provider, model, set: true } : { provider, model };
   } catch {
     return undefined;
   }
@@ -213,7 +214,7 @@ type ThreadBody = { entries: ThreadEntry[]; more: boolean; version: string; used
 function threadFrameWith(key: { pane: string } | { former: string }, session: string, a: ThreadBody): ThreadFrame {
   if ("same" in a) return { t: "pane.thread", session, ...key, same: true, version: a.version } as unknown as ThreadFrame;
   const frame: ThreadFrameOut = { t: "pane.thread", session, ...key, entries: a.entries, more: a.more, version: a.version };
-  if (a.used !== undefined) frame.used = { provider: a.used.provider, model: a.used.model };
+  if (a.used !== undefined) frame.used = { provider: a.used.provider, model: a.used.model, ...(a.used.set === true ? { set: true as const } : {}) };
   if (a.home !== undefined) frame.home = { provider: a.home.provider, model: a.home.model, at: a.home.at };
   const switches = a.switches !== undefined ? validThreadSwitches(a.switches) : undefined;
   if (switches !== undefined) frame.switches = switches;

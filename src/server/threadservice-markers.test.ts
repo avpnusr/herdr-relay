@@ -29,7 +29,7 @@ const entries: ThreadEntry[] = [
 ];
 
 test("[lc74] get returns used/home and hashes them into the version", async () => {
-  assert.equal(THREAD_PARSER_VERSION, "p4");
+  assert.equal(THREAD_PARSER_VERSION, "p5");
   const used = { provider: "claude-bridge", model: "claude-sonnet-5-5" };
   const home = { provider: "radius", model: "glm-5.3-flash", at: AT };
   const svc = createThreadService({ reader: readerOf([userLine, assistantLine(), homeLine({ provider: "radius", modelId: "glm-5.3-flash" })]), root: "/r", now: () => 1_000 });

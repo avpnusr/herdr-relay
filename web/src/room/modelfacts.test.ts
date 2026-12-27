@@ -1,7 +1,7 @@
 // [lc76 1b] MODEL RULES and secrules 16/19: the logo comes from the confirmed access provider only; nothing is guessed from a model name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configuredModelOf, mismatchOf, modelFacts, switchRows } from "./modelfacts.ts";
+import { configuredModelOf, mismatchOf, modelFacts, shownModel, switchRows } from "./modelfacts.ts";
 
 const used = (provider: string, model: string) => ({ pane: "p1", used: { provider, model } });
 
@@ -99,4 +99,44 @@ test("[lc94-p10b] mismatchOf: only a confirmed running model that is not the con
   assert.match(mismatchOf(used, "openai/gpt", sw("fallback"), 2000)!.reason!, /^Fell back after an error at \d\d:\d\d\.$/);
   assert.equal(mismatchOf(used, "openai/gpt", sw(), 2000)!.reason, "Changed outside Herdr Relay.");
   assert.equal(mismatchOf(used, "openai/gpt", [{ at: 1000, provider: "openai", model: "other", direction: "owner" }], 2000)!.reason, undefined, "a record about another model says nothing");
+});
+
+// [w8869b8f8] current = reported ?? used; Confirmed = a reply (used without `set`) equal to current, anything else is Set.
+const SONNET = { provider: "claude-bridge", model: "claude-sonnet-5-5" };
+const OPUS = { provider: "claude-bridge", model: "claude-opus-5-5" };
+
+test("[w8869] reported without a feed entry = Set, with logo; reported equal to a reply = Confirmed", () => {
+  const f = modelFacts({ pane: "p1", reported: SONNET }, undefined, "claude-haiku-4-5");
+  assert.deepEqual([f.mark, f.provider, f.model?.id, f.set, f.lastReply, f.lastUsed], ["claude", "claude-bridge", "claude-sonnet-5-5", true, undefined, undefined]);
+  assert.deepEqual(f.line, { text: "Set to Sonnet 5.5", confirmed: false });
+  const c = modelFacts({ pane: "p1", used: SONNET, reported: SONNET }, undefined);
+  assert.deepEqual([c.set, c.lastReply, c.line], [undefined, undefined, { text: "Sonnet 5.5", confirmed: true }]);
+});
+
+test("[w8869] reported wins over the reply, which is shown as the last one; another provider is named", () => {
+  const f = modelFacts({ pane: "p1", used: SONNET, reported: OPUS }, undefined);
+  assert.deepEqual([f.model?.id, f.set, f.lastReply, f.line.text], ["claude-opus-5-5", true, "Sonnet 5.5", "Set to Opus 5.5"]);
+  const p = modelFacts({ pane: "p1", used: SONNET, reported: { ...SONNET, provider: "radius" }, home: { ...SONNET, at: 1 } }, undefined);
+  assert.deepEqual([p.mark, p.set, p.lastReply, p.fallback], ["radius", true, "Sonnet 5.5 (claude-bridge)", "Fallback, normally Sonnet 5.5 (claude-bridge)"]);
+});
+
+test("[w8869] `used.set` alone = Set, and no reply is claimed for it", () => {
+  const f = modelFacts({ pane: "p1", used: { ...SONNET, set: true } }, undefined);
+  assert.deepEqual([f.set, f.lastReply, f.line], [true, undefined, { text: "Set to Sonnet 5.5", confirmed: false }]);
+});
+
+test("[w8869] configured and a waiting change are compared with the current model", () => {
+  const to = { ...OPUS, at: 1 };
+  const f = modelFacts({ pane: "p1", used: SONNET, reported: OPUS, pending: to }, "claude-bridge/claude-sonnet-5-5");
+  assert.equal(f.configured, "claude-bridge/claude-sonnet-5-5");
+  assert.equal(f.pending, undefined, "already set to it");
+  assert.equal(modelFacts({ pane: "p1", reported: OPUS }, "claude-bridge/claude-opus-5-5").configured, undefined);
+});
+
+test("[w8869] shownModel: the one join of the recorded model with the tree's reported one", () => {
+  const tree = { panes: { p1: { id: "p1", reported: OPUS } } } as never;
+  assert.deepEqual(shownModel("p1", { used: SONNET }, tree), { pane: "p1", used: SONNET, reported: OPUS });
+  assert.deepEqual(shownModel("p1", undefined, tree), { pane: "p1", reported: OPUS });
+  assert.deepEqual(shownModel("p2", { used: SONNET }, tree), { pane: "p2", used: SONNET });
+  assert.deepEqual(shownModel("p1", undefined, undefined), { pane: "p1" });
 });

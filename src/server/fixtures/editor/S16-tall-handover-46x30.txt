@@ -1,0 +1,30 @@
+╭────────────────────────────────────────────╮
+│ Hand over to                               │
+├────────────────────────────────────────────┤
+│ This machine                               │
+│→ shop.peer8 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer7 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer6 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer5 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer4 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer3 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer2 (01a2b737) · idle              │
+│  /tmp/l120.BlAkQU/proj • m1                │
+│  Herdr unavailable (herdr_unavailable, pane│
+│  shop.peer1 (01a2b737) · idle              │
+│ 1/10                                       │
+├────────────────────────────────────────────┤
+│ Next task (optional):                      │
+├────────────────────────────────────────────┤

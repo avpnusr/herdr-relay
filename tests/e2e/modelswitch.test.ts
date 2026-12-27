@@ -288,7 +288,7 @@ test("model switch (1): an idle agent changes model, confirms both exact refs, s
   await page.getByTestId("drawer-model-apply").click();
   await waitUntil("the confirmed line", async () => (await line(page).getAttribute("data-state")) === "confirmed" && /now uses Opus 5\.5/.test(await line(page).innerText()), 10_000);
   assert.equal(await lineText(page), "Milo now uses Opus 5.5.", "the confirmed line names the new model");
-  await waitHeader(page, "claude-bridge · Opus 5.5");
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5");
   assert.deepEqual(a.model(), OPUS, "the fake agent is on Opus");
   const saved = readFileSync(a.file, "utf8");
   assert.match(saved, /"type":"model_change"[^\n]*"provider":"claude-bridge","modelId":"claude-opus-5-5"/, "the agent wrote model_change");
@@ -296,15 +296,19 @@ test("model switch (1): an idle agent changes model, confirms both exact refs, s
   await page.getByTestId("room-drawer-close").click();
   await page.getByTestId("roster-models").click();
   const chip = card(page, a.pane).getByTestId("card-model");
-  await chip.filter({ hasText: "Opus 5.5" }).waitFor({ state: "visible", timeout: 20_000 });
+  await chip.filter({ hasText: "Set to Opus 5.5" }).waitFor({ state: "visible", timeout: 20_000 });
   assert.equal(await chip.getAttribute("title"), "claude-opus-5-5", "the card has the new full id");
 
   await page.reload();
   await page.getByTestId("room-page").waitFor({ state: "visible", timeout: 20_000 });
   await card(page, a.pane).waitFor({ state: "visible", timeout: 30_000 });
   await openDrawerOf(page, a.pane);
-  await waitHeader(page, "claude-bridge · Opus 5.5");
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5");
   assert.deepEqual(a.model(), OPUS, "the agent is still on Opus after the reload");
+  // [w8869b8f8-t2] a reply from the new model confirms it: the header drops "Set to".
+  appendFileSync(a.file, `${JSON.stringify({ type: "message", timestamp: new Date().toISOString(), message: { role: "assistant", stopReason: "stop", provider: OPUS.provider, model: OPUS.model, content: [{ type: "text", text: "Confirmed." }] } })}\n`, { mode: 0o600 });
+  await waitHeader(page, "claude-bridge · Opus 5.5", 40_000);
+  assert.equal((await header(page).textContent())?.includes("Set to"), false, "the header no longer says Set to after the reply");
   await clean(page, problems, log);
 });
 
@@ -376,7 +380,7 @@ test("model switch (3): a busy agent's 'Now' keeps the old model until the agent
   assert.deepEqual(a.model(), SONNET, "the old model stays until applied");
   release();
   await waitUntil("the confirmed line", async () => (await line(page).getAttribute("data-state")) === "confirmed" && /now uses Opus 5\.5/.test(await line(page).innerText()), 10_000);
-  await waitHeader(page, "claude-bridge · Opus 5.5");
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5");
   assert.deepEqual(a.model(), OPUS);
   await clean(page, problems, log);
 });
@@ -398,7 +402,7 @@ test("model switch (4): the lead changes alone while two agents keep different m
   await paceSet();
   await page.getByTestId("drawer-model-apply").click();
   await waitUntil("the lead's confirmed line", async () => (await line(page).getAttribute("data-state")) === "confirmed" && /Milo now uses Opus 5\.5/.test(await line(page).innerText()), 10_000);
-  await waitHeader(page, "claude-bridge · Opus 5.5");
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5");
   assert.deepEqual(lead.model(), OPUS);
   assert.deepEqual(backend.model(), GLM, "the backend is untouched");
   assert.equal(readFileSync(backend.file, "utf8").includes("claude-opus-5-5"), false, "no change was written to the backend's session");
@@ -409,7 +413,7 @@ test("model switch (4): the lead changes alone while two agents keep different m
   await page.getByTestId("roster-models").click();
   const cardChip = (pane: string) => page.locator(".r-cell, .r-tile").filter({ has: card(page, pane) }).getByTestId("card-model");
   await waitUntil("both cards to show their own model", async () =>
-    (await cardChip(lead.pane).innerText().catch(() => "")).trim() === "Opus 5.5"
+    (await cardChip(lead.pane).innerText().catch(() => "")).trim() === "Set to Opus 5.5"
     && (await cardChip(backend.pane).innerText().catch(() => "")).trim() === "glm-5.3", 20_000);
   assert.equal(await cardChip(lead.pane).getAttribute("title"), "claude-opus-5-5");
   assert.equal(await cardChip(backend.pane).getAttribute("title"), "glm-5.3");
@@ -621,7 +625,7 @@ test("model switch (10): a custom provider with 300 models offers Show all 300, 
   await paceSet();
   await page.getByTestId("drawer-model-apply").click();
   await waitUntil("the custom model confirmed", async () => (await line(page).getAttribute("data-state")) === "confirmed" && /now uses m-299/.test(await line(page).innerText()), 10_000);
-  await waitHeader(page, "mystery-lab · m-299");
+  await waitHeader(page, "mystery-lab · Set to m-299");
   assert.deepEqual(a.model(), { provider: "mystery-lab", model: "m-299" });
   await clean(page, problems, log);
 });
@@ -758,7 +762,7 @@ test("model switch (11): a reconnect while pending and after applied shows the s
   assert.deepEqual(a.model(), OPUS, "the fake agent applied the pending switch on settle");
   await waitUntil("the page to reconnect after the change", async () => (await page.getByText("Disconnected").count()) === 0, 30_000);
   await waitUntil("the read subscriptions to replay again", () => subs() > beforeDrop, 30_000);
-  await waitHeader(page, "claude-bridge · Opus 5.5", 30_000);
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5", 30_000);
   const emptyLine = async (): Promise<boolean> => ((await line(page).innerText().catch(() => "")) ?? "").trim() === "";
   await waitUntil("the pending line to clear", async () => ((await line(page).getAttribute("data-state")) ?? "") === "" && (await emptyLine()), 20_000);
   assert.equal(((await line(page).innerText().catch(() => "")) ?? "").trim(), "", "no stale Changes line after the applied switch");
@@ -768,20 +772,20 @@ test("model switch (11): a reconnect while pending and after applied shows the s
   await page.getByTestId("room-drawer-close").click();
   await page.getByTestId("roster-models").click();
   const chip = tile.getByTestId("card-model");
-  await waitUntil("the card chip to show Opus", async () => ((await chip.innerText().catch(() => "")) ?? "").includes("Opus 5.5"), 20_000);
+  await waitUntil("the card chip to show Opus", async () => ((await chip.innerText().catch(() => "")) ?? "").trim() === "Set to Opus 5.5", 20_000);
   assert.equal(await chip.getAttribute("title"), "claude-opus-5-5", "the card carries the new full id");
   await waitUntil("no pending mark after applied", async () => (await tile.getByTestId("tile-pending").count()) === 0, 20_000);
 
   // one more reconnect after the switch was applied: still the server's truth, never the old pending line
   await sleep(1200); // let the server's 1 s thread cooldown pass before the drawer asks again
   await openDrawerOf(page, a.pane);
-  await waitHeader(page, "claude-bridge · Opus 5.5");
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5");
   await reconnect("after applied");
-  await waitHeader(page, "claude-bridge · Opus 5.5", 30_000);
+  await waitHeader(page, "claude-bridge · Set to Opus 5.5", 30_000);
   await waitUntil("the line to stay empty after the reconnect", async () => ((await line(page).getAttribute("data-state")) ?? "") === "" && (await emptyLine()), 20_000);
   assert.equal(((await line(page).innerText().catch(() => "")) ?? "").trim(), "", "no stale Changes line after a reconnect");
   await page.getByTestId("room-drawer-close").click();
-  await waitUntil("the card chip to stay Opus after reconnect", async () => ((await chip.innerText().catch(() => "")) ?? "").includes("Opus 5.5"), 20_000);
+  await waitUntil("the card chip to stay Opus after reconnect", async () => ((await chip.innerText().catch(() => "")) ?? "").trim() === "Set to Opus 5.5", 20_000);
   assert.equal(await chip.getAttribute("title"), "claude-opus-5-5");
   assert.equal(await tile.getByTestId("tile-pending").count(), 0, "still no pending mark");
   assert.deepEqual(a.model(), OPUS);
@@ -936,14 +940,14 @@ test("model switch (14): an agent without a session file shows what it answers, 
   const gets = (): number => log.sent.filter((m) => m.t === "model.get").length;
   await paceGet();
   await openDrawerOf(page, a.pane);
-  await waitHeader(page, "claude-bridge · Sonnet 5.5");
+  await waitHeader(page, "claude-bridge · Set to Sonnet 5.5");
   await sleep(11_000); // two feed polls
-  await waitHeader(page, "claude-bridge · Sonnet 5.5", 500);
+  await waitHeader(page, "claude-bridge · Set to Sonnet 5.5", 500);
   assert.equal(gets(), 1, "one ask per drawer open");
   await page.getByTestId("room-drawer-close").click();
   await paceGet();
   await openDrawerOf(page, a.pane);
-  await waitHeader(page, "claude-bridge · Sonnet 5.5");
+  await waitHeader(page, "claude-bridge · Set to Sonnet 5.5");
   assert.equal(gets(), 2, "an answer is not a record: reopening asks again");
   assert.deepEqual([...problems.console, ...problems.pageErrors], [], "no console or page errors");
   // without a session file the drawer asks for the last message twice; the server's one-a-second refusal of it is silent

@@ -27,7 +27,7 @@ import { overviewScrollTop, trapIndex } from "./drawer.ts";
 import { DrawerFoot } from "./DrawerFoot.tsx";
 import { DrawerHeader, type DrawerPop, type DrawerTab } from "./DrawerHeader.tsx";
 import type { Handoff } from "./handoffmodel.ts";
-import { configuredModelOf, mismatchOf, modelFacts } from "./modelfacts.ts";
+import { configuredModelOf, mismatchOf, modelFacts, shownModel } from "./modelfacts.ts";
 import { ModelMismatch } from "./ModelMismatch.tsx";
 import { CODE_TEXT as TEAM_CODE_TEXT, leadPaneFor, usedFaces } from "../memberadd.ts";
 import { keepMember, openDuplicate, openEdit, saveModel, teamOp } from "../memberedit.ts";
@@ -99,9 +99,12 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
   const answer = answeredModel(modelState);
   if (answer !== undefined) said.current.used = answer;
   const recorded = thread?.used !== undefined ? thread : fed;
-  const used = recorded?.used ?? said.current.used;
-  const line = switchLine(modelState, fed?.pending, used, card.label);
-  const facts = modelFacts({ pane, ...recorded, ...(used !== undefined ? { used } : {}) }, configuredModelOf(queue, card.role), card.model);
+  const used = recorded?.used ?? (said.current.used !== undefined ? { ...said.current.used, set: true as const } : undefined);
+  // [w8869b8f8] what is shown; `used` stays for the edit form, which never takes a reported model
+  const shown = shownModel(pane, { ...recorded, ...(used !== undefined ? { used } : {}) }, tree);
+  const current = shown.reported ?? used;
+  const line = switchLine(modelState, fed?.pending, current, card.label);
+  const facts = modelFacts(shown, configuredModelOf(queue, card.role), card.model);
   // [lc94-p10b] this agent in the team record, if there is one
   const team = useSignal(members).get(session);
   const leadPane = leadPaneFor(tree, session, team);
@@ -110,7 +113,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
   const instructions = own?.key === "lead" ? team?.lead?.instructions : member?.instructions;
   const templatesOk = !useSignal(templatesUnsupported);
   const op = useSignal(teamOp);
-  const mismatch = line === undefined ? mismatchOf(used, member?.model ?? configuredModelOf(queue, card.role), thread?.switches, now) : undefined; // a running switch says it itself
+  const mismatch = line === undefined ? mismatchOf(current, member?.model ?? configuredModelOf(queue, card.role), thread?.switches, now) : undefined; // a running switch says it itself
   const dropModel = (): void => { setModelOpen(false); dropAsk(session, pane); };
   const openModel = (initial?: { p: string; id: string }): void => {
     if (target === undefined) return;
@@ -135,7 +138,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
     const key = `${session}/${pane}/${node?.gen}`;
     if (!ready || asked.current === key) return;
     asked.current = key;
-    if (wantsModelOnOpen(modelState, thread.used ?? fed?.used, fed?.pending)) askModel(target);
+    if (wantsModelOnOpen(modelState, node?.reported ?? thread.used ?? fed?.used, fed?.pending)) askModel(target);
   }, [ready, session, pane, node?.gen]);
   const run = (id: ActionId): void => {
     if (id === "message") { show("conversation"); setWrite(true); return; }
@@ -271,9 +274,9 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
         )}
         <ModelSwitchLine line={line} onCancel={() => { if (target !== undefined) cancelSwitch(target); }} onDismiss={() => dismissOutcome(session, pane)} />
         {!picking && mismatch !== undefined && (
-          <ModelMismatch key={pane} mismatch={mismatch} unsaved={member?.modelRecorded === true} op={op?.kind === "model" && op.session === session && op.key === member?.key ? op : undefined}
+          <ModelMismatch key={pane} mismatch={mismatch} set={facts.set} unsaved={member?.modelRecorded === true} op={op?.kind === "model" && op.session === session && op.key === member?.key ? op : undefined}
             {...(target !== undefined ? { onChoose: () => openModel(), ...(member?.modelRecorded !== true && splitRef(mismatch.ref) !== undefined ? { onSwitch: () => openModel(splitRef(mismatch.ref)) } : {}) } : {})}
-            {...(member !== undefined && member.foreign !== true && changeable(team) && tree.instance !== "" ? { onKeep: () => saveModel(session, tree.instance, member.key, team!.rev, `${mismatch.running.provider}/${mismatch.running.model}`) } : {})} />
+            {...(used?.provider === mismatch.running.provider && used.model === mismatch.running.model && member !== undefined && member.foreign !== true && changeable(team) && tree.instance !== "" ? { onKeep: () => saveModel(session, tree.instance, member.key, team!.rev, `${mismatch.running.provider}/${mismatch.running.model}`) } : {})} />
         )}
         {tab !== "overview" && <TaskStrip card={card} session={session} tabId={tabId} leadName={leadName} now={now} {...(asks[0] !== undefined && !askBelow ? { ask: asks[0].text } : {})} collapsed={stripCollapsed} onToggle={() => setStripCollapsed(!stripCollapsed)} onOpen={toOverview} />}
         {/* keyed by the tab: each view starts at its own beginning (the conversation then goes to its latest message) */}

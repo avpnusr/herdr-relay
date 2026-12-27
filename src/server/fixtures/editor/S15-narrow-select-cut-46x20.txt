@@ -1,0 +1,20 @@
+ done 11:17 AM
+──────────────────────────────────────────────
+
+ Pick one of many
+
+ → entry 1
+   entry 2
+   entry 3
+   entry 4
+   entry 5
+   entry 6
+   entry 7
+   entry 8
+   entry 9
+   entry 10
+  (1/40)
+
+ ↑↓ navigate  enter select  escape/ctrl+c
+ cancel
+░▒▓ 🤖 m1 🌿 no-git 🪟 ctx 0.1%/128k

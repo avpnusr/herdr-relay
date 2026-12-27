@@ -43,7 +43,8 @@ export interface PaneHeaderProps {
   onTakeControl(): void;
   onTakeOver(): void;
   onRelease(): void;
-  onFit(): void;
+  /** Absent while the view fills the pane by itself [lc120]. */
+  onFit?(): void;
   onPaste(): void;
   onCopy(): void;
 }
@@ -86,7 +87,7 @@ export function PaneHeader(p: PaneHeaderProps) {
         {!p.controlling && <button type="button" class={controlIsPrimary(p.status, p.controlling) ? "primary" : undefined} data-testid="take-control" disabled={!p.canControl} onPointerDown={keep} onClick={p.onTakeControl}>{p.elsewhere ? "Take control here" : "Take control"}</button>}
         {!p.controlling && p.held && <button type="button" data-testid="take-over" onClick={p.onTakeOver}>Take over</button>}
         {p.controlling && <button type="button" data-testid="release" onClick={p.onRelease}>Release</button>}
-        {p.controlling && <button type="button" onClick={p.onFit} title="Resize the real pty of this pane to this screen">Fit pane to this screen</button>}
+        {p.controlling && p.onFit && <button type="button" onClick={p.onFit} title="Resize the real pty of this pane to this screen">Fit pane to this screen</button>}
         {p.controlling && <button type="button" onClick={p.onPaste}>Paste</button>}
         {p.hasSel && <button type="button" onClick={p.onCopy}>Copy</button>}
         <button type="button" data-testid="pane-history" aria-pressed={p.historyOpen === true} disabled={!p.hasInstance} onClick={p.onHistory} aria-label={`History of ${p.label}`}>History</button>

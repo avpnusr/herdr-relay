@@ -423,7 +423,7 @@ import(pathToFileURL(process.argv[1]).href).then((m) => {
 }, () => process.exit(4));
 `, join(s.ext, "model-switch", "index.ts")], { encoding: "utf8", env: { PATH: BASE_PATH } });
     assert.equal(probe.status, 0, probe.stderr);
-    assert.deepEqual(JSON.parse(probe.stdout), ["agent_settled", "model_select", "session_compact", "session_compact_failed", "session_shutdown", "session_start"]);
+    assert.deepEqual(JSON.parse(probe.stdout), ["agent_settled", "agent_start", "model_select", "session_compact", "session_compact_failed", "session_shutdown", "session_start"]);
     const before = snapshot(s.home);
     const real = process.execPath;
     const stub = stubDir(s.root, "node", `#!/bin/sh

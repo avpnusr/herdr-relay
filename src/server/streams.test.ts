@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createStreamManager, type StreamManager } from "./streams.ts";
+import { createStreamManager, refuses, FILL_HOLD_MS, type StreamManager } from "./streams.ts";
 import { setReachDataDir } from "./herdr/cli.ts";
 import { createAudit, type Audit } from "./audit.ts";
 import type { Hub } from "./hub.ts";
@@ -541,6 +541,20 @@ test("an attach refusal is audited as take_control_refused, never as a confirmed
   assert.ok(!lines.some((l) => l.includes('"take_control"')), "an unconfirmed attempt must not be audited as take_control");
 });
 
+test("[lc120-s1fix] a double tap on Take control before the first frame still passes --takeover", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 300 });
+  const mgr = newManager(fakeHub());
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => spawnsOf("control").length >= 1, 3000, "control child booted");
+  assert.ok(!a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "not confirmed yet");
+  a.conn.control(1, false);
+  await until(() => spawnsOf("control").length >= 2, 3000, "respawn");
+  assert.ok(spawnsOf("control")[1]!.includes("--takeover"), "our own child may still be attached");
+});
+
 test("applied sizes are pruned when the session's instance changes", async () => {
   const hub = fakeHub();
   const mgr = newManager(hub);
@@ -907,4 +921,394 @@ test("onInput: a throwing hook does not stop input from reaching the terminal", 
   const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
   a.conn.input(1, lease, "still\r");
   await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("still\r")), 3000, "echo of holder input");
+});
+
+
+// --- [lc120-s1] size leases (P1 server) -------------------------------------------------------
+
+test("[lc120-s1] refuses: every Q1 table cell, the 2 s hold, own Take control and idle giving way to use", () => {
+  const h = (fill: "use" | "idle" | undefined, at = 1000) => ({ fill, at });
+  // nobody
+  assert.equal(refuses(undefined, false, false, "use", 1000), undefined);
+  assert.equal(refuses(undefined, false, false, "idle", 1000), undefined);
+  assert.equal(refuses(undefined, false, false, undefined, 1000), undefined);
+  assert.equal(refuses(undefined, false, true, undefined, 1000), undefined);
+  // another device holds a size lease in use
+  const use = h("use");
+  assert.equal(refuses(use, false, false, "idle", 1000), "fit");
+  assert.equal(refuses(use, false, false, "use", 1000), "fit");
+  assert.equal(refuses(use, false, false, "use", 1000 + FILL_HOLD_MS - 1), "fit");
+  assert.equal(refuses(use, false, false, "use", 1000 + FILL_HOLD_MS), undefined);
+  assert.equal(refuses(use, false, false, undefined, 1000), undefined, "Take control beats a size lease at once");
+  assert.equal(refuses(use, false, true, undefined, 1000), undefined);
+  // another device holds an idle size lease: use wins at once, idle waits
+  const idle = h("idle");
+  assert.equal(refuses(idle, false, false, "idle", 1000), "fit");
+  assert.equal(refuses(idle, false, false, "use", 1000), undefined);
+  assert.equal(refuses(idle, false, false, undefined, 1000), undefined);
+  assert.equal(refuses(idle, false, true, undefined, 1000), undefined);
+  // another device pressed Take control: left alone unless Take over
+  const control = h(undefined);
+  assert.equal(refuses(control, false, false, "idle", 1000), "control");
+  assert.equal(refuses(control, false, false, "use", 1000), "control");
+  assert.equal(refuses(control, false, false, undefined, 1000), "control");
+  assert.equal(refuses(control, false, true, undefined, 1000), undefined);
+  // same connection: never downgrade our own Take control; size re-asks and Take control upgrade are fine
+  assert.equal(refuses(control, true, false, "use", 1000), "control");
+  assert.equal(refuses(control, true, false, "idle", 1000), "control");
+  assert.equal(refuses(control, true, false, undefined, 1000), undefined);
+  assert.equal(refuses(use, true, false, "use", 1000), undefined);
+  assert.equal(refuses(use, true, false, "idle", 1000), undefined);
+  assert.equal(refuses(use, true, false, undefined, 1000), undefined);
+});
+
+test("[lc120-s1] input under a size lease never reaches the pane; Take control on the same stream types", async () => {
+  const calls: Array<[string, string]> = [];
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }), undefined, (s, p) => calls.push([s, p]));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "size lease confirmed");
+  const mode = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!;
+  assert.equal(mode.fill, true, "the control message says this is only for the size");
+  const lease = mode.lease!;
+  a.conn.input(1, lease, "NOPE\r");
+  await sleep(200);
+  assert.ok(!framesOf(a.msgs, 1).some((f) => f.bytes === b64("NOPE\r")), "input from a size lease never reached the pane");
+  assert.deepEqual(calls, [], "a size lease input never calls onInput");
+  a.conn.control(1, false); // explicit Take control upgrades the same stream
+  await until(() => a.msgs.filter((m) => m.t === "term.mode" && m.mode === "control").length >= 2, 3000, "real control confirmed");
+  const real = a.msgs.filter((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control").at(-1)!;
+  assert.equal(real.fill, undefined, "a real lease carries no fill flag");
+  a.conn.input(1, real.lease!, "typed\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("typed\r")), 3000, "echo after Take control");
+  assert.deepEqual(calls, [["webui-test-1", "w1:p1"]], "only the real lease input reached the pane");
+});
+
+test("[lc120-s1] a size ask in use displaces the idle holder: observe then one elsewhere, and --takeover", async () => {
+  const mgr = newManager(fakeHub());
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "idle");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a holds by size");
+  assert.equal(a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.fill, true);
+  await until(() => spawnsOf("control").length >= 1, 3000, "a's control child booted");
+  b.conn.control(1, false, "use");
+  await until(() => b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "b controls");
+  const bMode = b.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!;
+  assert.equal(bMode.fill, true, "b's lease is a size lease");
+  await until(() => a.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "a told elsewhere");
+  const observeIdx = a.msgs.findIndex((m) => m.t === "term.mode" && m.mode === "observe");
+  const fitIdx = a.msgs.findIndex((m) => m.t === "term.fit" && m.state === "elsewhere");
+  assert.ok(observeIdx >= 0 && fitIdx > observeIdx, "a got observe before elsewhere");
+  assert.equal(a.msgs.filter((m) => m.t === "term.fit").length, 1, "exactly one elsewhere to a");
+  assert.ok(!a.msgs.some((m) => m.t === "term.fit" && m.state === "free"), "no free while b holds");
+  await until(() => spawnsOf("control").length >= 2, 3000, "b's control child booted");
+  assert.ok(spawnsOf("control").at(-1)!.includes("--takeover"), "displacing a size lease spawns with --takeover");
+});
+
+test("[lc120-s1] a Take control holder refuses size asks busy; after its release the waiter gets one free after the child exits", async () => {
+  const mgr = newManager(fakeHub());
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a controls");
+  b.conn.control(1, false, "idle");
+  await until(() => b.msgs.some((m) => m.t === "error" && m.code === "busy" && m.ref === "1"), 3000, "b refused busy");
+  assert.ok(!b.msgs.some((m) => m.t === "term.fit"), "no free/elsewhere before a's child exits");
+  a.conn.release(1);
+  assert.ok(!b.msgs.some((m) => m.t === "term.fit"), "no free synchronously on release, before the child exits");
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "free"), 3000, "b told free");
+  await sleep(150);
+  assert.equal(b.msgs.filter((m) => m.t === "term.fit" && m.state === "free").length, 1, "exactly one free to b");
+  assert.ok(!b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), "no elsewhere for a busy size ask");
+});
+
+test("[lc120-s1] Take control beats another device's size lease without Take over", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a holds by size");
+  await until(() => spawnsOf("control").length >= 1, 3000, "a's control child booted");
+  b.conn.control(1, false); // plain Take control
+  await until(() => b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "b granted");
+  const bMode = b.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!;
+  assert.equal(bMode.fill, undefined, "b's lease is a real Take control, not a size lease");
+  assert.ok(!b.msgs.some((m) => m.t === "error" && m.code === "busy"), "no Take over was needed");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "observe"), 3000, "a demoted");
+  await until(() => a.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "a told elsewhere");
+  await until(() => lines.some((l) => l.includes('"take_control"')), 3000, "audited");
+  assert.ok(!lines.some((l) => l.includes('"takeover"')), "plain Take control beat the size lease without a takeover");
+  await until(() => spawnsOf("control").length >= 2, 3000, "b's control child booted");
+  assert.ok(spawnsOf("control").at(-1)!.includes("--takeover"), "the old holder's child forces --takeover on the spawn");
+  const bTake = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "take_control").at(-1);
+  assert.equal(bTake.fit, undefined, "a real Take control lease carries no fit audit field");
+});
+
+test("[lc120-s1] external attach refusal of a size ask: busy, no free, no second control spawn", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 5, controlRefuseAttach: true });
+  const mgr = newManager(fakeHub());
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use");
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "busy" && m.ref === "1"), 3000, "busy");
+  await sleep(250);
+  assert.ok(!a.msgs.some((m) => m.t === "term.fit"), "no fit free or elsewhere on an external attach refusal");
+  assert.equal(spawnsOf("control").length, 1, "no second control spawn (loop guard)");
+});
+
+test("[lc120-s1] a holder's child dying by itself sends no free to that same stream", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 5, controlIgnoreStdin: true });
+  const mgr = newManager(fakeHub());
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "size lease confirmed");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "observe"), 3000, "demoted after the child died");
+  await sleep(200);
+  assert.ok(!a.msgs.some((m) => m.t === "term.fit"), "no free/elsewhere to the stream whose child died");
+  assert.equal(spawnsOf("control").length, 1, "no control respawn for the dead child");
+});
+
+test("[lc120-s1] Take control during the lookup of a size ask ends as a real lease", async () => {
+  let calls = 0;
+  let release!: (v: { cols: number; rows: number } | undefined) => void;
+  const mgr = newManager(fakeHub(), undefined, undefined, () => {
+    calls++;
+    return new Promise((r) => (release = r));
+  });
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use"); // lookup hangs
+  a.conn.control(1, false); // explicit Take control while the lookup is in flight
+  release({ cols: 90, rows: 40 });
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control confirmed");
+  const mode = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!;
+  assert.equal(mode.fill, undefined, "the upgraded lease is a real Take control");
+  assert.equal(calls, 1, "the dedupe kept one lookup");
+  a.conn.input(1, mode.lease!, "ok\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("ok\r")), 3000, "input accepted");
+});
+
+test("[lc120-s1] audit: fit:1 on a size lease take, no line for a size-against-size refusal", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "use");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a controls by size");
+  await until(() => lines.some((l) => l.includes('"take_control"')), 3000, "take audited");
+  const take = lines.map((l) => JSON.parse(l)).find((r) => r.event === "take_control");
+  assert.equal(take.fit, 1, "a size lease's take is audited with fit:1");
+  b.conn.control(1, false, "idle"); // refused between two size leases: normal, no audit line
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "b told elsewhere");
+  await sleep(200);
+  assert.equal(lines.filter((l) => l.includes("take_control_refused")).length, 0, "a size-against-size refusal writes no audit line");
+});
+
+// --- [lc120-s1fix] four findings on the size leases -------------------------------------------
+
+test("[lc120-s1fix] P1-1 a displaced holder before its first frame gets no control and no audit", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), noInitialFrame: true });
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr, "fp-a");
+  const b = connect(mgr, "fp-b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  a.conn.control(1, false, "idle");
+  await until(() => spawnsOf("control").length >= 1, 3000, "a's unconfirmed size child spawned");
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 5 }); // the observe respawns will send frames
+  b.conn.control(1, false); // plain Take control displaces the pending size lease
+  await until(() => b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "b controls");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "a's observe respawn frame");
+  await sleep(200);
+  assert.ok(!a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "a was never told it has control");
+  const aTake = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "take_control" && r.browser === "fp-a");
+  assert.equal(aTake.length, 0, "a's never-confirmed lease wrote no take_control audit");
+});
+
+test("[lc120-s1fix] P1-2 an unconfirmed size lease answers another size ask fit, no --takeover", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 120, controlRefuseAttach: true });
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  a.conn.control(1, false, "idle");
+  b.conn.control(1, false, "use"); // both lookups settle before a's first answer
+  await until(() => b.msgs.some((m) => m.t === "term.mode" && m.mode === "control") || b.msgs.some((m) => m.t === "term.fit") || a.msgs.some((m) => m.t === "error" && m.code === "busy"), 3000, "the two asks settle");
+  await sleep(150);
+  assert.ok(b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), "b was told fit while a's lease is unconfirmed");
+  assert.ok(!b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "b never took control");
+  assert.ok(!argvLog().some((e: any) => Array.isArray(e) && e.includes("--takeover")), "no spawn ever passed --takeover");
+  assert.equal(spawnsOf("control").length, 1, "only a's child spawned");
+});
+
+test("[lc120-s1fix] P1-2 plain Take control against an unconfirmed size lease spawns without --takeover", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 120, controlRefuseAttach: true });
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  a.conn.control(1, false, "idle");
+  b.conn.control(1, false); // plain Take control while a's size lease is unconfirmed
+  await until(() => b.msgs.some((m) => m.t === "error" && m.code === "busy") || b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "b's plain Take control settles");
+  await sleep(150);
+  assert.ok(b.msgs.some((m) => m.t === "error" && m.code === "busy"), "b's plain control was refused by the external client, not forced in");
+  assert.ok(!b.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "b did not displace the external client");
+  assert.ok(!argvLog().some((e: any) => Array.isArray(e) && e.includes("--takeover")), "no spawn passed --takeover against the unconfirmed lease");
+});
+
+test("[lc120-s1fix] P2-3 a slow-reader size holder that drains still sends free to the waiter; a size ask is busy during drain and works after", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 200 });
+  const mgr = newManager(fakeHub({ panes: ["w1:p1", "w1:p2", "w1:p8"] }));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p8", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p8", "inst-1");
+  a.conn.control(1, false, "use");
+  a.setAmount(2 * 1024 * 1024); // slow reader before the control's first frame arrives
+  await until(() => a.msgs.some((m) => m.t === "term.resync" && m.sid === 1), 3000, "a resync");
+  assert.ok(a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "a confirmed control before the slow-reader kill");
+  b.conn.control(1, false, "idle");
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "b told elsewhere");
+  a.conn.control(1, false, "use"); // during waitingDrain: busy, not swallowed by the P2-4 shortcut
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "busy" && m.ref === "1"), 3000, "busy during drain");
+  a.setAmount(0);
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "free"), 3000, "b told free after the drain");
+  assert.equal(b.msgs.filter((m) => m.t === "term.fit" && m.state === "free").length, 1, "exactly one free to b");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "observe" && m.sid === 1), 3000, "a demoted at drain");
+  a.conn.control(1, false, "use"); // after the child died and the drain ended, a fresh size ask works
+  await until(() => a.msgs.filter((m) => m.t === "term.mode" && m.mode === "control").length >= 2, 3000, "a takes a new lease");
+});
+
+test("[lc120-s1fix] P2-3 closing a slow-reader holder with its child already dead still sends free", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 150 });
+  const mgr = newManager(fakeHub({ panes: ["w1:p1", "w1:p2", "w1:p9"] }));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p9", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p9", "inst-1");
+  a.conn.control(1, false, "use");
+  a.setAmount(2 * 1024 * 1024);
+  await until(() => a.msgs.some((m) => m.t === "term.resync" && m.sid === 1), 3000, "a resync");
+  b.conn.control(1, false, "idle");
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "b told elsewhere");
+  a.conn.close(1); // the child was killed by the slow-reader resync: no child left to close later
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "free"), 3000, "b told free after close");
+  await sleep(150);
+  assert.equal(b.msgs.filter((m) => m.t === "term.fit" && m.state === "free").length, 1, "exactly one free to b");
+});
+
+test("[lc120-s1fix] P2-4 a repeated size ask by the holder only updates fill/at: no respawn, no audit; Take control still upgrades it", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1 && framesOf(b.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false, "idle");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "a holds by size");
+  const controlModes = () => a.msgs.filter((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control");
+  assert.equal(spawnsOf("control").length, 1);
+  assert.equal(controlModes().length, 1);
+  assert.equal(lines.filter((l) => l.includes('"take_control"')).length, 1);
+  a.conn.control(1, false, "use"); // repeated size ask by the holder itself
+  await sleep(300);
+  assert.equal(spawnsOf("control").length, 1, "no control respawn for a repeated size ask");
+  assert.equal(controlModes().length, 2, "confirmed holder gets a term.mode control answer without respawn");
+  const answer = controlModes().at(-1)!;
+  assert.equal(answer.lease, controlModes()[0]!.lease, "the repeated ask answers with the holder's own lease");
+  assert.equal(answer.fill, true, "the repeated-ask answer is marked fill: true");
+  assert.equal(lines.filter((l) => l.includes('"take_control"')).length, 1, "no second audit line");
+  b.conn.control(1, false, "use"); // a's lease is now use with a fresh hold: b gets fit, not a grant
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "b told fit");
+  await sleep(150);
+  assert.equal(spawnsOf("control").length, 1, "b did not displace a's updated use lease");
+  a.conn.control(1, false); // Take control on the stream holding a size lease still upgrades it
+  await until(() => controlModes().length >= 3, 3000, "a's Take control confirmed");
+  const real = controlModes().at(-1)!;
+  assert.equal(real.fill, undefined, "upgraded to a real lease");
+  a.conn.input(1, real.lease!, "typed\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("typed\r")), 3000, "input accepted after the upgrade");
+});
+
+// --- [lc120-s1fix2] second fix round on the size leases ----------------------------------------
+
+test("[lc120-s1fix2] P1 plain Take control on the same stream reuses its unconfirmed size child and can type", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)), undefined, async () => ({ cols: 90, rows: 30 }));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frame");
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 180 });
+  a.conn.control(1, false, "use");
+  await until(() => spawnsOf("control").length >= 1, 3000, "size child booted");
+  assert.ok(!a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "size lease not confirmed yet");
+  a.conn.control(1, false); // the click after pointerdown's size ask
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control" && m.sid === 1), 3000, "real control confirmed");
+  await sleep(80);
+  assert.equal(spawnsOf("control").length, 1, "the unconfirmed size child was reused, not respawned");
+  const mode = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control" && m.sid === 1)!;
+  assert.equal(mode.fill, undefined, "confirmed as a real lease without fill");
+  const takes = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "take_control");
+  assert.equal(takes.length, 1, "one take_control audit line");
+  assert.equal(takes[0].fit, undefined, "no fit field on the upgraded real lease");
+  assert.ok(!lines.some((l) => l.includes('"takeover"')), "no takeover audit");
+  a.conn.input(1, mode.lease!, "typed\r");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("typed\r")), 3000, "typing works after the upgrade");
+});
+
+test("[lc120-s1fix2] sec P2-1 release before the first frame then a size ask on the same stream does not pass --takeover", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 300 });
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  a.conn.control(1, false, "use");
+  await until(() => spawnsOf("control").length >= 1, 3000, "size child booted");
+  assert.ok(!a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "not confirmed yet");
+  a.conn.release(1); // holder entry is gone, but the own child is still alive and unconfirmed
+  a.conn.control(1, false, "use");
+  await until(() => spawnsOf("control").length >= 2, 3000, "second control child booted");
+  assert.ok(!spawnsOf("control")[1]!.includes("--takeover"), "an unconfirmed own child is not forced with --takeover");
+});
+
+test("[lc120-s1fix2] sec P2-2 an external attach refusal sends free to the other waiting view, not to the refused one", async () => {
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 80, controlRefuseAttach: true });
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }));
+  const a = connect(mgr, "a");
+  const b = connect(mgr, "b");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  b.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  a.conn.control(1, false, "use");
+  await until(() => spawnsOf("control").length >= 1, 3000, "a's child booted");
+  b.conn.control(1, false, "idle");
+  await until(() => b.msgs.some((m) => m.t === "term.fit" && m.state === "elsewhere"), 3000, "b waits for a");
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "busy"), 3000, "a refused by the external client");
+  await sleep(150);
+  assert.ok(b.msgs.some((m) => m.t === "term.fit" && m.state === "free"), "the waiting view is told the pane is free");
+  assert.equal(b.msgs.filter((m) => m.t === "term.fit" && m.state === "free").length, 1, "exactly one free to b");
+  assert.ok(!a.msgs.some((m) => m.t === "term.fit"), "the refused view gets no fit");
+  assert.equal(spawnsOf("control").length, 1, "no control loop after the refusal");
 });

@@ -345,6 +345,7 @@ Feature page: [Team room](Team-room.md).
 
 - There is **no Error state**: herdr reports none, so an agent whose turn ended in an error shows as Idle or Finished. The drawer's Conversation tab marks such a reply **Reply failed** and shows any recorded text; the error message itself is never shown. An old open tab drops that row until it is reloaded.
 - **Model switches** in Overview come only from the part of the session file the drawer reads: at most the newest 10 are kept, older ones are dropped, and a cut tail says **Older history not read** (also when no switch is in that read part). The first confirmed model is the baseline, not a switch.
+- **Reported models** come from pane tokens that the pi extension writes: only pi agents of host sessions with the extension show **Set to <model>** before a reply. Claude Code panes, container teams and pi agents that have not loaded the extension keep the session-file model as before. Any process of your user that can reach the herdr socket can set a pane's **Set to** value; it is display only and never an input to switching, budgets or quota.
 - **Bookmark jump.** A bookmarked row older than the loaded messages opens at the latest messages instead; a jump remounts the drawer, so typed drafts stay and an open reply box closes.
 - **A verdict and a review request on a hand-in.** Approve and Request changes are fixed to the version and digest opened; a newer version switches the approve button off ("A newer version exists. Review that one."), and an approval of an older digest no longer counts. An independent reviewer's `changes` verdict starts nothing by itself; a manual review request needs an independent reviewer configured and a newest version with no review. See [Deliverables](Deliverables.md).
 - **Active missions and results in the banner** come from the mission records only: the **Active missions** block shows up to 3 missions (needs attention first), and the banner shows **Ready for your review** / **Changes requested** / **Review result** for results awaiting the owner. The old Focus Mode mission line shows only while there are no mission records. A mission is not a `--mission` label.
@@ -463,12 +464,16 @@ Feature pages: [Terminals: reading, control and history](Terminals-fill-and-cont
 **Not tried yet**
 
 - How the text size reads on a real phone, and finger panning in the terminal scroll area on iOS.
+- The screen fitting on a **real iPhone or Android phone**: the on-screen keyboard (no resize, cursor row visible), turning the phone while typing and the iOS visual viewport were checked in a headless browser with a shrunk viewport and a touch context, not on a real phone keyboard.
+- A **herdr terminal UI attached at the same time** as a phone holds the pane: a phone's pane is often taller than the TUI box, so its bottom rows with pi's input line may not be visible there; it was measured and reasoned about, not tried on a real phone.
 - The text scaling of the operating system on top of the setting.
 - The **Extra large** layout on a small phone.
 
 **Good to know**
 
-- The [journal](Home.md#journal) line of a take control carries `size_source`: `pty` (the real size), `applied` (the last size the server applied) or `estimate` (the layout).
+- The [journal](Home.md#journal) line of a take control carries `size_source`: `pty` (the real size), `applied` (the last size the server applied) or `estimate` (the layout). A size lease carries `fit: 1`; it can never type.
+- A waiting device does not retry on a timer: it asks again when the pane is free or when its owner uses it (at most once per second). A device that pressed Take control is left alone; another device's size ask gets "Another browser controls this pane." and Take over.
+- After an update, reload open desktop tabs: an older tab asks with a plain Take control, which an upgraded server treats as Take control and which blocks a phone's size until the tab is reloaded or hidden.
 - In the History view, keys typed in other fields never close it, and scrolling past the bottom does not close it either.
 
 ## Container sessions

@@ -41,7 +41,7 @@ test("(4) the menu opens the diagnostics over the drawer; its Tab trap stands ba
 test("(5) the model uses modelFacts and the shared Popover; a provider fallback is marked on the chip", () => {
   const head = read("DrawerHeader.tsx");
   assert.match(head, /import \{ Popover \} from "\.\.\/ui\/Popover\.tsx";/);
-  assert.match(head, /import \{ configuredModelOf, modelFacts \} from "\.\/modelfacts\.ts";/);
+  assert.match(head, /import \{ configuredModelOf, modelFacts, SET_NOTE, shownModel \} from "\.\/modelfacts\.ts";/);
   assert.match(head, /const facts = modelFacts\(/);
   assert.match(head, /configuredModelOf\(queue, card\.role\)/);
   assert.match(head, /\{fallback !== undefined && <span class="r-dh-fb" data-testid="room-drawer-fallback" title=\{fallback\}>fallback<\/span>\}/);

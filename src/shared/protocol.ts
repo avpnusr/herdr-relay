@@ -51,6 +51,8 @@ export interface PaneNode {
   agent?: string;
   agentName?: string;
   status?: AgentStatus;
+  /** The model the pane's own pi says it is set to (herdr pane tokens): display only, never proof of a reply, never a money or switching input. */
+  reported?: { provider: string; model: string };
   /** Opaque pane generation: 8 hex of the terminal id (reply box spec). Set only on agent panes; never the terminal id itself. */
   gen?: string;
   /** epoch ms on the server clock, set by the hub only, never read from herdr */
@@ -136,7 +138,8 @@ export type ClientMsg =
   | { t: "list.sub" }
   | { t: "tree.sub" | "tree.unsub"; session: string }
   | { t: "term.open"; sid: number; session: string; pane: string; instance: string }
-  | { t: "term.control" | "term.takeover"; sid: number }
+  | { t: "term.control"; sid: number; fill?: "use" | "idle" } // fill present = only for the size
+  | { t: "term.takeover"; sid: number }
   | { t: "term.input"; sid: number; lease: number; data: string }
   | { t: "term.resize"; sid: number; lease: number; cols: number; rows: number }
   | { t: "term.release" | "term.close"; sid: number }
@@ -218,7 +221,8 @@ export type ServerMsg =
   | { t: "list"; sessions: SessionSummary[] }
   | { t: "tree"; tree: SessionTree }
   | { t: "term.frame"; sid: number; seq: number; full: boolean; width: number; height: number; bytes: string }
-  | { t: "term.mode"; sid: number; mode: "observe" | "control"; lease?: number }
+  | { t: "term.mode"; sid: number; mode: "observe" | "control"; lease?: number; fill?: true }
+  | { t: "term.fit"; sid: number; state: "elsewhere" | "free" }
   | { t: "term.resync" | "term.closed"; sid: number; reason?: string }
   | { t: "pane.history"; session: string; pane: string; text: string; truncated: boolean; note?: "text" } // [lc44] note: the text fallback answered
   | { t: "pane.conversation"; session: string; pane: string; text: string; truncated: boolean; version: string } // deep history [lc44]
@@ -383,10 +387,15 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       if (!isPaneId(m.pane)) return undefined;
       if (!isStr(m.instance) || m.instance.length === 0 || m.instance.length > 128) return undefined;
       return { t: "term.open", sid: m.sid, session: m.session, pane: m.pane, instance: m.instance };
-    case "term.control":
-    case "term.takeover":
+    case "term.control": {
       if (!sidOk(m.sid)) return undefined;
-      return { t: m.t, sid: m.sid };
+      const fill = m.fill;
+      if (fill !== undefined && fill !== "use" && fill !== "idle") return undefined;
+      return fill !== undefined ? { t: "term.control", sid: m.sid, fill } : { t: "term.control", sid: m.sid };
+    }
+    case "term.takeover":
+      if (!sidOk(m.sid) || m.fill !== undefined) return undefined;
+      return { t: "term.takeover", sid: m.sid };
     case "term.input":
       if (!sidOk(m.sid) || !isInt(m.lease) || m.lease < 0) return undefined;
       if (!isStr(m.data) || m.data.length > MAX_INPUT_CHARS) return undefined;

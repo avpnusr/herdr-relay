@@ -17,7 +17,7 @@
 
 Safety: `guardSession()` runs before every herdr call and refuses anything not named `webui-test-<alnum>` (so never `default` or `myproject`). Each test process has its own herdr config dir (`configRoot`, under `/tmp`), so the app and every `herdr` call see only that run's sessions, never the user's or another test file's; files can run in parallel (`--test-concurrency`). Process checks (`pgrep`) are scoped to `--session <throwaway> terminal session`, so other apps' bridges do not matter.
 
-The **fill mode** (default ON) resizes the REAL pane of every grid cell (and of the single view on a desktop) to what the cell shows. The tests that
+The **fill mode** (default ON) resizes the REAL pane of every grid cell and of the single and zoom views on every device (desktop, phone, tablet, narrow window) to what the stage shows, and the device in use sets the size. The tests that
 assert the old, observe-only behaviour (tail view, size chip, clipping, "the font follows the stage", busy/takeover) open with the mode off:
 `noFill(url)` puts `?fill=off` before the hash, `openPane(h, page, { fill: "off" })` opens a pane that way. The tests of the new behaviour do not.
 The pane's pty size is measured with `ptySize(t, pane)` from the harness: `herdr pane process-info` -> the foreground pid -> `/proc/<pid>/fd` ->
@@ -158,21 +158,33 @@ The lifecycle's ownership proof (`/proc/net/unix` listener row, the unit's cgrou
 
 A full `npm run e2e` takes about 5-6 minutes (the stuck-pi test alone waits 75 s for herdr's agent timeout).
 
-## Fill mode (`tests/e2e/fill.test.ts`) and the pane size (`tests/e2e/keepsize.test.ts`)
+## Fill mode (`tests/e2e/fill.test.ts`) and the pane size (`tests/e2e/keepsize.test.ts`) [lc120]
 
-The fill mode is ON by default: a grid cell, and the single view on a desktop, hold the pane's control lease underneath (the UI stays observe)
-and resize the REAL pane to exactly what their stage shows at a fixed font (14 px). Fill is off on touch devices (coarse pointer) and on a
-narrow phone layout (below 720 px, one pane per screen); the single view also needs a viewport >= 900 px.
+The fill mode is ON by default (owner's decision of 2026-12-27): every grid cell and the single and zoom views hold the pane's control lease
+underneath (the UI stays observe) and resize the REAL pane to exactly what their stage shows at a fixed font (14 px in grid cells; the chosen
+Text size or 14 px in single and zoom). It works on every device: desktop, phone, tablet, narrow window and zoom. The device in use sets the
+size (a size ask carries `fill: "use" | "idle"`); an idle device gives way, a device where Take control was pressed is left alone, and a
+waiting device asks once and then waits for `term.fit free` or its owner's use without a timer. On a desktop panes never get fewer than
+80 columns; on a phone or tablet there is no 80-column minimum (32-column floor, Auto = 14 px). `?fill=off` turns fill off in every view and
+falls back to the tail view.
 `tests/e2e/fill.test.ts` drives it against a real herdr session; every pane's real pty size is read from `/proc` (`ptySize`), the sent
-`term.resize` messages and the app's `fit_resize` audit lines are the second witness.
+`term.resize` messages, the WebSocket frames (`term.control` with `fill`, `term.fit`, no plain Take control or takeover unless asked) and the
+app's `fit_resize` / `take_control` audit lines are the witnesses.
 
 | Test | Checks |
 |---|---|
 | grid 2x2: every cell fills its stage 1:1 | the four cells of a 2x2 grid at 1715x660: the font is 14 px, `data-cut="0"` (no row is cut), no scrollbar, the cell stays `observe` without a "Controlling" pill, the frame fills the stage to within one cell/row, the REAL pty of every pane is exactly the size the app sent, and the app's `fit_resize` audit says the same |
 | Take control in a filled cell | no `term.resize` is sent on take, the pty size does not change, typing works; after Release the cell takes the lease again and re-fits by itself (a new resize, the same size) |
-| a pane held by another browser | the second browser (with `?fill=off`) holds one pane: that cell stays observe with the note "Another browser controls this pane.", the other cells fill; the filling browser retries the held pane with a backoff (2..6 tries in 12 s, not a storm) and takes it when the holder lets go |
-| the single view fills on a desktop | one-pane tab at 1715x660: the pty is resized to the stage at 14 px, the frame fills the stage, no cut, no "Controlling" pill. A phone (390x844, touch) and a narrow window (800 px, fine pointer) never take a lease and never resize a pane |
-| a touch context (coarse pointer) at 1400 px | a `hasTouch` context (the page really is `(pointer: coarse)`): the grid cells do NOT fill - no `term.control`, no `term.resize`, every real pty stays at its size |
+| a pane held by another browser | the second browser (with `?fill=off`) holds one pane with Take control: that cell stays observe with the note "Another browser controls this pane.", the other cells fill; the waiting browser asks **once** for the held pane and stays silent for 12 s (no retry timer), then `term.fit free` after Release makes it ask once more and fit the pane |
+| the single view fills on a desktop, a touch phone and a narrow desktop window | one-pane tab at 1715x660 resizes the pty to the stage at 14 px, no cut, observe; a 390x844 touch phone fills to 40..50 columns at 14 px and stays observe without a Controlling pill; an 800x600 fine-pointer window also fills and changes the pty |
+| a touch context (coarse pointer) at 1400 px | a `hasTouch` context (the page really is `(pointer: coarse)`): the four grid cells fill and resize the real panes at 14 px, `data-cut="0"`, observe without a Controlling pill, every real pty matches the last resize |
+| phone 390x844 | the single view fills the real pane to 40..50 columns at 14 px, at least 12 rows, pty matches the last resize, the UI stays observe (no control mode, no Controlling pill, no `term.input` or `term.takeover`), Take control is enabled and no fitted-elsewhere hint shows |
+| two devices | the desktop fills first; the phone opens after the 2 s hold, takes the size and the desktop shows "Fitted to your other device. Tap or click to fit it here."; after a Shift key the desktop takes its size back; 10 s without any input sends no `term.control`, `term.resize` or `term.takeover` from either page; a tap on the phone gives it the phone size again; closing the phone page sends `term.fit free` and returns the desktop to its own size without a click and clears the hint |
+| desktop Take control | the desktop presses Take control; the phone's size ask gets "Another browser controls this pane." with **Take over**, one size ask and no retry for 3 s, no `term.resize`/`term.takeover`/`term.input`, the pty stays the desktop's size, the phone stays observe and the desktop stays control without a Take over offer |
+| phone keyboard | on a 390x844 touch phone the command-menu search field (`cmd-input`) is focused and the viewport height shrinks to 420: no `term.resize` is sent, the pty stays, the row with the cursor text (`CURSOR-MARK`) is inside the visible desk, and growing back to 844 sends nothing and keeps the size |
+| turning a phone; zoom and back | with Take control on the touch phone, turning 390x844 to 844x390 sends exactly one resize: more columns and fewer rows, following the new stage (not the portrait rows). On a desktop grid, zoom sends one resize with more columns than the cell, and back sends one resize restoring the cell's fill size |
+| tablet 1024x768 with touch | a `hasTouch` 1024x768 context: the 2x2 grid cells fill at 14 px, each 32..60 columns and at least 12 rows, pty matches, `data-cut="0"`, observe without a Controlling pill |
+| review P1: real mouse down/up Take control (0, 100, 200 ms) | a 2x2 desktop grid cell and the phone (showing the same pane) are used; after the 2 s hold the phone holds the size and the desktop cell shows the fitted-elsewhere hint. The desktop clicks **Take control** with a real `mouse.down` / `mouse.up` at one point 0, 100 and 200 ms apart (a press only counts as use when it ends, so the header stays put while the mouse is held): a `take_control` audit line without `fit` (a real lease, not a size lease), no `take_control_refused`, no "Another browser controls this pane." note and no Take over, typed output lands in the pane. On Release either the in-use desktop cell or the waiting phone gets the pane (the deferred P2-3 race; nobody is left without a size); the phone ends holding its own size (a tap after the 2 s hold if the desktop cell won), no hint, and the desktop cell is observe |
 | `?fill=off` | the grid takes no lease, sends no `term.resize` and leaves every real pty at its size (the tail view stays the fallback) |
 | a window resize is one debounced resize per cell | three viewport sizes in a row (a drag): every pane is resized at most twice and its real pty matches the last resize |
 | the state badge is visible in the grid cells | a pane that reports an agent status shows the pill ("working") in its cell header (and it is not the "Controlling" pill) |
@@ -309,7 +321,7 @@ after a real choice.
 | a: choose Large | `<html data-ui-text="large">`, a reload keeps it, a second browser context stays Default, `localStorage` holds `hw.uitext`, and the storage was empty before the first choice |
 | b: a fixed terminal size in the fill single view | 18 px changes the **real** pane size, never below 80 columns, Auto restores the old size |
 | c: a bigger interface text in fill mode | the pane is resized as well (the panel says so) |
-| d: a 390 px touch context | the terminal scrolls sideways, the bottom row stays visible, and no `term.resize` frame goes out from a touch context |
+| d: a 390 px touch context at 16 px | the phone fills the real pane at 16 px (32..50 columns, at least 12 rows), the pty matches the last `term.resize`, the terminal, desk and page do not scroll sideways, the frame fits the desk, the UI stays observe, and the extra keys still show 7 buttons at least 44 px wide after Take control |
 | e: Extra large | at 390 px and at 1100 px: no page overflow, every top-bar child fits inside the bar, the sidebar and the tab strip stay in their boxes, `--tap` stays at least 44 px |
 | f: a garbage stored value | `hw.uitext` = "nope" gives Default and no exception in the page console |
 
@@ -467,7 +479,7 @@ no session.
 
 | Test | Checks |
 |---|---|
-| blockedterminal | the blocked inbox entry's **Open live terminal** (`decision-terminal-0`) is an `<a>` with the pane route `#/s/<session>/t/<tab>/p/<pane>`; clicking it opens that pane in observe mode (`waitMode("observe")`); **Take control** (`take-control`) carries `primary` while **Reply** (`pane-reply`) does not; no `term.control`, `term.takeover` or `term.input` frame is sent; typed keys do not change the pane screen. The room header link stays on `#/s/<session>/room/decisions` (no `?scope=all`) because no other session has a blocked agent |
+| blockedterminal | the blocked inbox entry's **Open live terminal** (`decision-terminal-0`) is an `<a>` with the pane route `#/s/<session>/t/<tab>/p/<pane>`; clicking it opens that pane in observe mode (`waitMode("observe")`); **Take control** (`take-control`) carries `primary` while **Reply** (`pane-reply`) does not; no plain `term.control` (a size ask with `fill` is allowed), `term.takeover` or `term.input` frame is sent; typed keys do not change the pane screen. The room header link stays on `#/s/<session>/room/decisions` (no `?scope=all`) because no other session has a blocked agent |
 
 ## Decision inbox: this session and all sessions (`tests/e2e/decisioninbox.test.ts`, `tests/e2e/inboxall.test.ts`, `tests/e2e/inboxphone.test.ts`) [lc116]
 
@@ -476,7 +488,7 @@ no session.
 | Test | Checks |
 |---|---|
 | `decisioninbox.test.ts` | the header link counts this session's two questions plus a blocked agent and stays on `#/s/<session>/room/decisions` when no other session has a blocked agent; the switch starts on **This session**; the intro says "Open questions, results to review and blocked agents of ..."; two open questions show the per-question note, the oldest first, and a blocked agent is listed without options; tapping an option sends `Answer to p5-db (<id>): Use SQLite` to the lead once and closes only that question |
-| `inboxall.test.ts` | two teams A and B, a question in each and a blocked agent in B (two-pane tab, review P2-5); from A's room the header link reads "Decision inbox (2)" and opens `#/s/<A>/room/decisions?scope=all`; **All sessions** is on, coverage says "All N sessions were read." for the sessions herdr lists, groups show A first then B; answering B's option sends `Answer to pB (<id>): Two` to B's lead exactly once and nothing to A's lead, removes B's question while A's question and B's blocked agent stay; B's `decision-terminal` plain link goes to B's pane route and opens read-only (observe mode, Take control bright, no `term.control`/`term.takeover`/`term.input` frames, typed keys reach nothing) |
+| `inboxall.test.ts` | two teams A and B, a question in each and a blocked agent in B (two-pane tab, review P2-5); from A's room the header link reads "Decision inbox (2)" and opens `#/s/<A>/room/decisions?scope=all`; **All sessions** is on, coverage says "All N sessions were read." for the sessions herdr lists, groups show A first then B; answering B's option sends `Answer to pB (<id>): Two` to B's lead exactly once and nothing to A's lead, removes B's question while A's question and B's blocked agent stay; B's `decision-terminal` plain link goes to B's pane route and opens read-only (observe mode, Take control bright, no plain `term.control` (a size ask with `fill` is allowed), no `term.takeover`/`term.input` frames, typed keys reach nothing) |
 | `inboxphone.test.ts` | a 360x800 touch phone in light and dark (`emulateMedia`): the `?scope=all` inbox with a question and a blocked agent has no sideways scrolling and no sideways-scrolling control; every visible button/link/input/select/summary is at least 44 px; the scope switch halves are 44 px buttons; the dark scheme changes the palette; no console, CSP or server error frames |
 
 ## Draft to assignment (`tests/e2e/draftassign.test.ts`) [lc115]

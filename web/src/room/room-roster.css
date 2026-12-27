@@ -156,7 +156,7 @@
 .r-mc-none { color: var(--muted); }
 .r-mc-status { font-weight: 650; }
 .r-mc-quota { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
-.r-mc-status.is-unconfirmed { color: var(--muted); font-weight: 400; }
+.r-mc-status.is-unconfirmed, .r-mc-status.is-set { color: var(--muted); font-weight: 400; }
 @media (max-width: 719px) {
   .r-mc { padding: var(--space-2); }
   .r-mc-table { font-size: var(--fs-xs); }

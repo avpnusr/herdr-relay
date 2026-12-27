@@ -856,8 +856,8 @@ read -r -d '' HT_EDITOR_AWK <<'AWK' || true
     open = 0; hint = 0
     for (i = start; i <= NR; i++) {
       l = line[i]
-      if (l ~ /[╭┌╔][─═-]*[╮┐╗]$/) { open = 1; hint = 0; continue }
-      if (!open) continue
+      # alternations, not classes: mawk matches bytes
+      if (!open) { if (l ~ /(╭|┌|╔)(─|═|-)*(╮|┐|╗)/) open = 1; continue }
       if (!hint) {
         tmp = l; n = gsub(/│/, "", tmp)
         if (n >= 2) {
@@ -865,10 +865,11 @@ read -r -d '' HT_EDITOR_AWK <<'AWK' || true
           sub(/^[^│]*│/, "", inside)
           sub(/│[^│]*$/, "", inside)
           low = tolower(inside)
+          if (low ~ /^[ \t]*enter: /) hint = 1
           if (low ~ /(^|[^a-z0-9_])esc(ape)?(\/ctrl\+c)?:?[ \t]+(to[ \t]+)?(cancels?|closes?|go back)([^a-z0-9_]|$)/) hint = 1
         }
       }
-      if (l ~ /[╰└╚][─═-]*[╯┘╝]$/) { if (hint) { print "DRAFT"; exit }; open = 0; hint = 0 }
+      if (hint && l ~ /(╰|└|╚)(─|═|-)*(╯|┘|╝)/) { print "DRAFT"; exit }
     }
     bottom = 0
     for (i = NR; i >= start; i--) if (line[i] ~ /^─/) { bottom = i; break }
@@ -887,6 +888,7 @@ read -r -d '' HT_EDITOR_AWK <<'AWK' || true
     for (i = bottom + 1; i <= NR; i++) {
       if (line[i] ~ /(↑|↓)\/[^[:space:]]+[[:space:]]+select([^A-Za-z0-9_]|$)/) { print "DRAFT"; exit }
     }
+    for (i = bottom + 1; i <= NR; i++) if (line[i] ~ /^[ \t]*enter submit([ \t]|$)/) { print "DRAFT"; exit }
     print "EMPTY"
   }
 AWK

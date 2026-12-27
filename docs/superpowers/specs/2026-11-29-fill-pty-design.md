@@ -2,6 +2,8 @@
 
 Status: promoted (see Promotion tasks; e2e 60/60 with fill on by default). Built as a spike on 2026-11-29, tried by the user on the live service, approved for promotion into `main` ("Go ahead approved"). This is the design record of what is merged. Size: medium (client fit logic, one server change, e2e).
 
+**Changed by lc120 (owner's decision of 2026-12-27):** the "desktop only" rule in point 1 and the retry timer in point 2 no longer hold. Every device and view fills, a size lease can never type, the device in use sets the size, and a waiting view asks again on `term.fit free` or on use. See `docs/wiki/Terminals-fill-and-control.md`.
+
 ## Why
 The worker grid showed each terminal as a small framed window (the pane has herdr's size, the cell has the browser's shape), and the lead/single view looked different from tab to tab, because a pane keeps whatever size the last controller gave it. The user wants the terminals to fill their cell or stage, automatically, and the size to survive Take control and Release. (Earlier iterations: tail view in `2026-11-29-grid-fill-tail-view-design.md` stays as the fallback when fill is off or a pane is held by another browser.)
 
