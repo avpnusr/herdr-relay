@@ -193,7 +193,7 @@ test("decision inbox: the agent, then 'to' the owner with their picture and name
   const { DecisionInbox } = await import("./room/DecisionInbox.tsx");
   push({ name: "Sam", avatar: "" });
   fresh();
-  const v = render(DecisionInbox, { session: "s", now: 2000, known: true, trees: new Map(), cards: [], onOpen: () => {}, items: [{ key: "k", session: "s", pane: "p1", kind: "ask", since: 1000, ask: { id: "a", text: "Which?", since: 1000 } }] });
+  const v = render(DecisionInbox, { session: "s", all: false, coverage: { state: "complete", head: "", lines: [], sessions: 1 }, others: 0, narrow: false, now: 2000, trees: new Map(), cards: [], onOpen: () => {}, items: [{ key: "k", session: "s", pane: "p1", kind: "ask", since: 1000, ask: { id: "a", text: "Which?", since: 1000 } }] });
   assert.ok(v.els.some((e) => e.name === "OwnerAvatar" && e.props.size === 20));
   assert.match(v.text.join("|"), /→\|.*to.*\|Sam/);
   push(DEFAULT_OWNER);

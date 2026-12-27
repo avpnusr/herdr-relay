@@ -13,6 +13,7 @@ import { TERM_TEXT_LABELS, TEXT_NOTES, UI_TEXT_LABELS } from "./textview.ts";
 import { BackgroundControl } from "./BackgroundControl.tsx";
 import { ChipGroup } from "./ChipGroup.tsx";
 import { DiagnosticsTab } from "./DiagnosticsTab.tsx";
+import { AskAlertControl, ResultAlertControl } from "./DecisionAlertControl.tsx";
 import { OwnerControl } from "./OwnerControl.tsx";
 import { ANIM_LABELS, ANIM_LEVELS, animLevel, DRAWER_TAB_LABELS, DRAWER_TABS, drawerTabPref, LONG_MESSAGES, LONG_MESSAGES_LABELS, longMessages, READ_MODE_LABELS, READ_MODES, readMode, setAnimLevel, setDrawerTabPref, setLongMessages, setReadMode } from "./room/convprefs.ts";
 import { QuickRepliesEditor } from "./QuickRepliesEditor.tsx";
@@ -179,7 +180,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "you", title: "Your profile", rows: [{ id: "owner", title: "Name and picture", Control: OwnerControl }] },
   { id: "appearance", title: "Appearance", rows: [{ id: "palette", title: "Color palette", Control: PaletteControl }, { id: "anim", title: "Robot animation", Control: AnimControl }] },
   { id: "text", title: "Text size", rows: [{ id: "ui", title: "Interface text", Control: InterfaceTextControl }, { id: "term", title: "Terminal text (single and zoom view)", Control: TerminalTextControl }] },
-  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }, { id: "preview", title: "What happens next", Control: AlertPreview }] },
+  { id: "notifications", title: "Notifications", rows: [{ id: "push", title: "Alerts for the lead agent", Control: NotificationsControl }, { id: "snooze", title: "Snooze alerts", Control: SnoozeControl }, { id: "ask-alert", title: "Alert when the lead asks a question", Control: AskAlertControl }, { id: "result-alert", title: "Alert when a result needs approval", Control: ResultAlertControl }, { id: "delay", title: "Wait before alerting", Control: DelayControl }, { id: "usage-alert", title: "Alert when a usage limit is nearly used up", Control: UsageAlertControl }, { id: "quota-guard", title: "Pause agents near the quota limit", Control: QuotaGuardControl }, { id: "quiet", title: "Quiet hours", Control: QuietHoursControl }, { id: "preview", title: "What happens next", Control: AlertPreview }] },
   { id: "background", title: "Background", rows: [{ id: "bg", title: "Behind the terminals", Control: BackgroundControl }] },
   { id: "conversation", title: "Agent drawer", rows: [{ id: "drawer-tab", title: "Opens on", Control: DrawerTabControl }, { id: "read-mode", title: "Conversation detail", Control: ReadModeControl }, { id: "long", title: "Long messages", Control: LongMessagesControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },

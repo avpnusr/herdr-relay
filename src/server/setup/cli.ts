@@ -386,6 +386,15 @@ const installHandler: Handler = async (ctx: Ctx): Promise<number> => {
       return EXIT.refused;
     }
   }
+  // [lc109 wire r2 #5] an install over an already ACTIVE service without install.json:
+  // enable --now does not restart an active unit, so the old process keeps serving the
+  // old code and verify fails. Remember it here and restart after the host-team warning.
+  let activeCoreBefore = false;
+  if (installed === undefined && fresh.includes("core") && !ctx.flags.noStart && !ctx.dryRun) {
+    const sys = ctx.bins.systemctl ?? "systemctl";
+    const act = await ctx.runner.probe({ argv: [sys, "--user", "is-active", "herdr-webui"], timeoutMs: 10_000 }).catch(() => undefined);
+    activeCoreBefore = act !== undefined && act.code === 0 && /^active/.test(act.stdout.trim());
+  }
   const applied = await applyPlan(ctx, plan);
   report.done.push(...applied.done);
   report.warnings.push(...applied.warnings);
@@ -394,7 +403,7 @@ const installHandler: Handler = async (ctx: Ctx): Promise<number> => {
   report.secretsShown = applied.secretsShown === 1 || report.secretsShown === 1 ? 1 : 0;
   // [review 2 + 6] after the apply: the verification (spec 3/5.6/7.10) and, when the
   // config changed on a RUNNING install, the restart that activates it
-  const coreStarted = fresh.includes("core") && !ctx.flags.noStart;
+  const coreStarted = fresh.includes("core") && !ctx.flags.noStart && ctx.answers["core.enable"] !== false;
   const appliedIds = fresh.filter((id) => !report.failed.some((f) => f.feature === id));
   const configChanged = report.done.some((d) => d.startsWith("config key ") || d === "config.json written");
   const verifyReport = (cs: Array<{ id: string; ok: boolean; level: string; text: string }>, feature: FeatureId | "core"): void => {
@@ -404,11 +413,50 @@ const installHandler: Handler = async (ctx: Ctx): Promise<number> => {
       else report.warnings.push(`${FEATURES[feature]?.title ?? feature}: ${c.text}`);
     }
   };
+  // [lc109 wire r2 #5 + r3 B] restart an active service that enable --now left running
+  // the old code; with --no-restart or core.enable=false we do not restart, skip the
+  // core verify (it would check the old process) and print the manual line.
+  let activeServiceRestarted = false;
+  const enableAllowed = ctx.answers["core.enable"] !== false;
+  if (fresh.includes("core") && !ctx.flags.noStart && activeCoreBefore && !ctx.dryRun && !report.failed.some((f) => f.feature === "core")) {
+    if (enableAllowed && ctx.flags.noRestart !== true) {
+      const { hostTeamStarts } = await import("./update.ts");
+      const starts = await hostTeamStarts(ctx);
+      let skipForStarts = false;
+      if (starts !== undefined && starts.length > 0) {
+        ctx.io.err(`WARNING: ${starts.length} host team start(s) run in the app's own cgroup and will be cut off by the restart:\n  ${starts.join("\n  ")}`);
+        if (ctx.flags.yes === true) {
+          skipForStarts = true;
+          report.warnings.push("the restart was skipped: host team starts are running in the app's own cgroup");
+        }
+      } else if (starts === undefined) {
+        ctx.io.err("the running processes could not be read - the restart may cut off a running host team start");
+      }
+      let doRestart = !skipForStarts;
+      if (starts !== undefined && starts.length > 0 && !skipForStarts && !ctx.flags.yes) {
+        const go = await ctx.prompt.ask({ id: "install.active-restart", text: "the service is active: restart it now to run the new release?", kind: "confirm", default: true, validate: (v) => (typeof v === "boolean" ? undefined : "answer y or n") });
+        doRestart = go === true;
+      }
+      if (doRestart) {
+        const r = await ctx.runner.apply({ argv: [ctx.bins.systemctl ?? "systemctl", "--user", "restart", "herdr-webui"], timeoutMs: 60_000, network: false });
+        if (r.code !== 0) report.failed.push({ feature: "core", why: `the restart failed (exit ${r.code}) - the service may be down or still run the old release`, verify: true });
+        else {
+          activeServiceRestarted = true;
+          report.done.push("the active service restarted (the new release is active)");
+        }
+      }
+    }
+    if (!activeServiceRestarted) {
+      report.manual.push("restart the active service to run the new release: systemctl --user restart herdr-webui");
+    }
+  }
   if (coreStarted || appliedIds.length > 0) {
     try {
-      if (coreStarted) {
+      if (coreStarted && !(activeCoreBefore && !activeServiceRestarted)) {
         const { verifyService } = await import("./verify.ts");
-        verifyReport(await verifyService(ctx, { started: true }), "core"); // [debugger wording] an install STARTS
+        const { currentReleaseRepo } = await import("./release.ts");
+        // [lc109 wire] verify the release the current link points at (its own dist/web)
+        verifyReport(await verifyService({ ...ctx, repo: await currentReleaseRepo(ctx) }, { started: true }), "core"); // [debugger wording] an install STARTS
       }
       for (const id of appliedIds) {
         const f = FEATURES[id];

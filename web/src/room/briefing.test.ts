@@ -153,7 +153,10 @@ test("actions [lc85]: Message <lead> plus exactly one other: blocker, fresh repo
   const res = done("frontend", MIN, "ok");
   assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, stuck, kit], assignments: [report("backend", NOW), res] })), [msg, ["blocker", "View Pip", "p3"]]);
   assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], assignments: [report("backend", NOW), res] })), [msg, ["progress", "View progress", "p2"]]);
-  assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], assignments: [res] })), [msg, ["results", "Review results", undefined]]);
+  assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], assignments: [res] })), [msg, ["results", "See completed work", undefined]]);
+  assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], assignments: [res], results: 1 })), [msg, ["results", "Review results", undefined]], "a result waits for the owner [lc114-b1]");
+  assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], results: 1 })), [msg, ["results", "Review results", undefined]]);
+  assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit], assignments: [res], results: 1, resultsUnread: true })), [msg, ["results", "See completed work", undefined]]);
   assert.deepEqual(keys(briefingOf({ ...base, cards: [lead] })), [msg, ["ideas", "Browse ideas", undefined]]);
   assert.deepEqual(keys(briefingOf({ ...base, cards: [lead, kit] })), [msg, ["progress", "Recent activity", undefined]]);
   assert.deepEqual(keys(briefingOf({ ...base, cards: [idle("a", "A")], leadName: undefined })), [["ideas", "Browse ideas", undefined]]);

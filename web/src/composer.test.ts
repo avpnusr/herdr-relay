@@ -4,7 +4,7 @@ import type { AgentStatus, ClientMsg, ErrorCode, PaneNode, SessionTree } from ".
 import { PROMPT_MAX_CHARS } from "../../src/shared/prompt.ts";
 import {
   closeComposer, closeComposerFor, composerSlot, composerState, draftOf, openComposer, promptBlock, PROMPT_TIMEOUT_MS, resetComposer, sendLabel, sendPrompt,
-  setDraft, terminalMayFocus, UNCONFIRMED_TEXT, sendQuick, chipUnconfirmed,
+  setDraft, terminalMayFocus, UNCONFIRMED_TEXT, sendQuick, chipUnconfirmed, clearDraftIf, draftAssignBlock, noteDraft,
 } from "./composer.ts";
 import { openRename, cancelRename } from "./tabrename.ts";
 import "./settingsstore.ts"; // registers the settings hooks (logout clears settingsLoaded through them; the app imports it in Shell.tsx)
@@ -695,4 +695,78 @@ test("'Answer to <ask id>: ...' carries the ask, so the server can record the de
   type("Answer to 0123abcd: ");
   sendPrompt(S, P);
   assert.equal("ask" in prompts()[3]!, false, "nothing was answered");
+});
+
+// ---- [lc115] the draft becomes an assignment -------------------------------------------------------
+const ANSWERS = "This draft answers a question. Send it first, or take the answer line out.";
+
+test("[lc115] draftAssignBlock: a blank draft is off without a word, a written one is on; a chip in flight or in doubt does not count", () => {
+  for (const text of ["", "  \n "]) assert.deepEqual(draftAssignBlock(text, undefined, { status: "idle" }), { off: true });
+  assert.deepEqual(draftAssignBlock("do it", undefined, { status: "idle" }), { off: false });
+  assert.deepEqual(draftAssignBlock("x".repeat(PROMPT_MAX_CHARS + 1), undefined, { status: "idle" }), { off: false }, "too long for a message is a reason to assign it");
+  for (const status of ["sending", "unconfirmed"] as const) assert.deepEqual(draftAssignBlock("do it", undefined, { status, source: "chip", chip: "go" }), { off: false }, status);
+});
+
+test("[lc115] draftAssignBlock: an answer line in either form, indented or still empty, turns it off", () => {
+  for (const text of ["Answer to aaaaaaaa: yes", "Answer to db-choice (aaaaaaaa): yes", "do it\n  Answer to aaaaaaaa: yes", "\tAnswer to db-choice (aaaaaaaa): ", "Answer to aaaaaaaa:"]) {
+    assert.deepEqual(draftAssignBlock(text, undefined, { status: "idle" }), { off: true, why: ANSWERS }, JSON.stringify(text));
+  }
+  assert.deepEqual(draftAssignBlock("I will answer to nobody: really", undefined, { status: "idle" }), { off: false });
+});
+
+test("[lc115] draftAssignBlock: a picture on its way, a draft being sent or not confirmed", () => {
+  for (const kind of ["preparing", "uploading", "waiting"] as const) assert.deepEqual(draftAssignBlock("do it", { kind, text: "" }, { status: "idle" }), { off: true, why: "Wait until the picture is added." }, kind);
+  for (const kind of ["added", "error"] as const) assert.deepEqual(draftAssignBlock("do it", { kind, text: "" }, { status: "idle" }), { off: false }, kind);
+  assert.deepEqual(draftAssignBlock("do it", undefined, { status: "sending" }), { off: true });
+  assert.deepEqual(draftAssignBlock("do it", { kind: "waiting", text: "" }, { status: "unconfirmed" }), { off: true, why: "This text may already have been sent. Check the conversation first." });
+});
+
+test("[lc115] clearDraftIf removes only the very same text, and with it its note", () => {
+  type("task one");
+  noteDraft(S, P, "old note");
+  assert.equal(clearDraftIf(S, P, "task"), false);
+  assert.equal(draftOf(S, P).text, "task one");
+  assert.equal(draftOf(S, P).note, "old note");
+  assert.equal(clearDraftIf(S, P, "task one"), true);
+  assert.deepEqual(draftOf(S, P), { text: "", unbound: false });
+  assert.deepEqual(composerState.get(), { status: "idle" });
+});
+
+test("[lc115] the note belongs to the draft: set whatever else is in flight, kept over edits, gone with a blank text", () => {
+  type("task one");
+  sendPrompt(S, P);
+  noteDraft(S, P, "mind this");
+  assert.deepEqual([composerState.get().status, draftOf(S, P).note], ["sending", "mind this"]);
+  mock.timers.tick(PROMPT_TIMEOUT_MS);
+  assert.deepEqual([composerState.get().reason, draftOf(S, P).note], [UNCONFIRMED_TEXT, "mind this"], "neither replaces the other");
+  setDraft(S, P, "task one, please");
+  assert.equal(draftOf(S, P).note, "mind this");
+  setDraft(S, P, "  \n");
+  assert.equal(draftOf(S, P).note, undefined);
+  setDraft(S, P, "something new");
+  assert.equal(draftOf(S, P).note, undefined);
+  noteDraft(S, "w1:p9", "no draft there");
+  assert.equal(draftOf(S, "w1:p9").note, undefined);
+});
+
+test("[lc116] a draft in doubt keeps its warning when a prompt to another pane replaces the flight", () => {
+  const Q = "w1:p2";
+  const warning = "This text may already have been sent. Check the conversation first.";
+  setTree(treeOf("i1", [node(P, "idle", "aaaaaaaa"), node(Q, "idle", "bbbbbbbb")]));
+  const toDoubt = (): void => { type("task one"); sendPrompt(S, P); mock.timers.tick(PROMPT_TIMEOUT_MS); };
+  for (const [name, other] of [["chip", () => sendQuick(S, Q, "yes")], ["draft", () => { setDraft(S, Q, "two"); sendPrompt(S, Q); }]] as const) {
+    resetComposer();
+    toDoubt();
+    sendPrompt(S, P); // Send again on the same pane replaces nothing that needs keeping
+    assert.equal(draftOf(S, P).note, undefined, name);
+    mock.timers.tick(PROMPT_TIMEOUT_MS);
+    other();
+    assert.deepEqual([draftOf(S, P).text, draftOf(S, P).note, draftOf(S, Q).note], ["task one", warning, undefined], name);
+  }
+  resetComposer();
+  type("untouched");
+  sendQuick(S, P, "yes");
+  mock.timers.tick(PROMPT_TIMEOUT_MS);
+  sendQuick(S, Q, "no"); // a chip in doubt is not the draft's
+  assert.equal(draftOf(S, P).note, undefined);
 });

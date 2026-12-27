@@ -16,6 +16,8 @@ import { OLLAMA_RISK } from "./features/ollama.ts";
 import type { Ctx, FeatureId } from "./types.ts";
 import type { Report } from "./report.ts";
 import { emptyReport } from "./orchestrator.ts";
+import { readReleaseInfo } from "./release.ts";
+import { installedUnitRepo } from "./unitpath.ts";
 
 const RISKS: Partial<Record<FeatureId, string>> = { claude: CLAUDE_RISK, containers: CONTAINERS_RISK, ollama: OLLAMA_RISK };
 
@@ -127,11 +129,15 @@ export async function runAdopt(ctx: Ctx): Promise<Report> {
     features[id] = { installedAt: now, fingerprint: {} }; // every piece null-stored: diffFingerprint reports null-stored -> re-run once
   }
   const prev = existing.ok ? existing.state : undefined;
+  // [lc109 wire] follow the unit's real path: a release install records the commit of
+  // the release the unit runs (null for a tarball release).
+  const unitRepo = await installedUnitRepo(ctx);
+  const unitRelease = unitRepo !== undefined ? await readReleaseInfo(ctx.fs, unitRepo) : undefined;
   const state: InstallState = {
     v: 1,
     installedAt: prev?.installedAt ?? now,
     updatedAt: now,
-    repoCommit: prev?.repoCommit ?? null,
+    repoCommit: prev?.repoCommit !== undefined && prev?.repoCommit !== null ? prev.repoCommit : (unitRelease?.commit ?? null),
     prevCommit: prev?.prevCommit ?? null,
     remoteUrl: prev?.remoteUrl ?? null,
     features: { ...(prev?.features ?? {}), ...features },

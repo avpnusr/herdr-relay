@@ -1,6 +1,6 @@
 // lc59 Q4a: the shared queue-page view types and the PURE builder buildWorkers.
 // Browser-safe and pure: imports ONLY ./queue.ts (no fs, no process, no timers).
-import { ENTRY_ID_RE, QUEUE_WORKERS, QUEUE_WORKERS_MAX, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isClosed, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
+import { ASKS_MAX, ENTRY_ID_RE, QUEUE_WORKERS, QUEUE_WORKERS_MAX, TASK_RE, TIME_MAX, WAIT_TEXT_RE, isClosed, isHeld, lastSent, openEntries, type Ask, type QueueBy, type QueueEntry, type QueueState } from "./queue.ts";
 import { ROLE_RE, isAskOptions, isSummary } from "./queueassign.ts";
 import { parseAssignments, type AssignmentView } from "./assignview.ts";
 import { TEAM_MODEL_RE } from "./team.ts";
@@ -10,9 +10,8 @@ export const QUEUE_DONE_SHOWN = 3;
 export const WAITS_MAX = 16;
 export const WAIT_GRACE_MS = 30_000;
 export const WAIT_MAX_AGE_MS = 6 * 3_600_000; // [lc62 W1.R] the server-side 6 h bound
-export const ASKS_MAX = 4;
-export const ASK_GRACE_MS = 10_000;
-export const ASK_MAX_AGE_MS = 24 * 3_600_000;
+export { ASKS_MAX }; // [lc113-wholefix] queue.ts owns ASKS_MAX (8 shown) and ASKS_KEPT (32 kept)
+export const ASK_MAX_AGE_MS = 72 * 3_600_000; // [lc113-a1] covers a weekend
 
 export type PaneView = "ok" | "absent" | "duplicate" | "unknown";
 export type WorkerStatus = "idle" | "done" | "working" | "blocked" | "unknown";
@@ -107,20 +106,18 @@ export function liveWaits(
   return out.slice(0, WAITS_MAX);
 }
 
-/** [lc67 p5] Live asks (pure): cleared by the lead facts or age; newest first, capped 4.
- *  S2: workedAt is only the durable fallback for asks older than trackedSince (strict a.ts < trackedSince). */
+/** [lc67 p5] Live asks (pure): closed only by a recorded decision id or 72 h age; newest first, capped ASKS_MAX.
+ *  [lc113-a1] owner input and lead work clear nothing. An unknown lead still gives []. */
 export function liveAsks(
   asks: ReadonlyMap<string, Ask>,
-  lead: { workedAt?: number; inputAt?: number; trackedSince?: number } | undefined,
+  lead: { decided: ReadonlySet<string> } | undefined,
   now: number,
 ): AskView[] {
   if (lead === undefined) return [];
   const out: AskView[] = [];
   for (const [key, a] of asks) {
     if (a.ts > now + 60_000) continue; // future ask (same 60 s slack)
-    if (lead.inputAt !== undefined && lead.inputAt > a.ts) continue; // owner input after ts
-    if (lead.workedAt !== undefined && lead.workedAt > a.ts + ASK_GRACE_MS
-      && (lead.trackedSince === undefined || a.ts < lead.trackedSince)) continue; // pre-start ask only
+    if (lead.decided.has(a.id)) continue; // only its own confirmed answer closes it
     if (now - a.ts > ASK_MAX_AGE_MS) continue;
     const task = a.task !== undefined ? a.task : key !== "" ? key : undefined;
     out.push({
@@ -131,7 +128,9 @@ export function liveAsks(
     });
   }
   out.sort((a, b) => b.since - a.since);
-  return out.slice(0, ASKS_MAX);
+  const seen = new Set<string>();
+  const unique = out.filter((a) => { if (seen.has(a.id)) return false; seen.add(a.id); return true; }); // [lc116-sfix] a forged duplicate id shows once (newest)
+  return unique.slice(0, ASKS_MAX);
 }
 
 // ---- lc59 Q4b: the strict parser of the queue answer BODY ({ state, holdAll, skipped, workers }) ----

@@ -133,7 +133,7 @@ test("roomteam (6): the briefing reports the last result of the team - it never 
   const text = (await title.innerText()).trim();
   assert.match(text, /^Last result: Kit reported “\u2068The report is in the repo\u2069” · \d+ (min|h) ago$/, `the briefing reports the recorded result, the agent's words isolated [lc85]: ${JSON.stringify(text)}`);
   assert.ok(!text.includes("In progress"), `the briefing avoids the old words: ${JSON.stringify(text)}`);
-  assert.equal((await page.getByTestId("briefing-results").innerText()).trim(), "Review results", "a finished team is offered the results");
+  assert.equal((await page.getByTestId("briefing-results").innerText()).trim(), "See completed work", "a finished team is offered its completed work when nothing waits for the owner");
   await clean(page, problems, log);
 });
 

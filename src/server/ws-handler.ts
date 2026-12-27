@@ -35,6 +35,7 @@ import type { SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore, IdeaInput } from "./ideasstore.ts";
 import type { ActivityStore } from "./activitystore.ts";
 import { normalizePrompt, promptRef } from "../shared/prompt.ts";
+import { answersIn } from "../shared/askanswer.ts";
 import { labelChars, normalizeTabLabel, tabRef } from "../shared/tablabel.ts";
 import { capAnsiTail, sanitizeSgr } from "./ansisanitize.ts";
 import { feedFrame, threadFrame, formerThreadFrame, threadPageFrame } from "../shared/teamfeed.ts";
@@ -86,7 +87,7 @@ export const DEFAULT_LIMITS: Limits = {
   loginMax: 10,
   globalLoginMax: 50,
   loginWindowMs: 10 * 60_000,
-  sessionTtlMs: 30 * 24 * 3600_000, // owner choice [lc78]; sessions live in memory, so a server restart still ends them
+  sessionTtlMs: 30 * 24 * 3600_000, // owner choice [lc78]; logins are kept across a server restart [lc109]
   sessionMax: 50,
   maxUrlLength: 2048,
   inputPerSec: 100,
@@ -1397,9 +1398,15 @@ export function runConnection(ws: WebSocket, ctx: {
           () => {
             promptInFlight = false;
             audit.log("prompt_sent", { session: m.session, pane: m.pane, chars: text.length, result: "ok" }, ctx.browserFp);
-            // [lc98-w4e] an answer to an open ask becomes a decision event after the send succeeded; never the text in an audit line
-            if (m.ask !== undefined && ctx.works !== undefined) {
-              try { ctx.works.recordDecision(m.session, m.ask, text, { login: ctx.browserFp }); } catch { /* the answer was sent; the record is best effort */ }
+            // [lc98-w4e/lc113-a1] an answer to an open ask becomes a decision event after the send succeeded; never the text in an audit line.
+            // Parse the owner's raw draft: normalizePrompt collapses line breaks in raw mode, and each answer line must stay line-anchored.
+            if (ctx.works !== undefined) {
+              const answers = answersIn(m.text);
+              const answered = new Set(answers.map((a) => a.id));
+              if (m.ask !== undefined && !answered.has(m.ask)) answers.push({ id: m.ask, text });
+              for (const a of answers) {
+                try { ctx.works.recordDecision(m.session, a.id, a.text, { login: ctx.browserFp, pane: m.pane }); } catch { /* the answer was sent; the record is best effort */ }
+              }
             }
             send({ t: "prompt.result", session: m.session, pane: m.pane });
           },

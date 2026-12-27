@@ -18,12 +18,11 @@ as hostile. It does **not** defend against a program that already runs as your u
 - **Brute force.** At most 10 login attempts per source address and 50 in total per 10 minutes, then the answer is `429 Retry-After 600`. Behind a
   proxy every request seems to come from the proxy (the app ignores `X-Forwarded-For` on purpose), so the limit acts as a global one: someone who
   can reach the login page can lock you out for 10 minutes, but cannot guess a long random token.
-- **The cookie.** After a good login the browser gets `__Host-hw_session` with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`. It lives 30 days, and a restart of the server ends every login.
-  The sessions are kept **in memory**, at most 50 at once (the oldest goes first), so a restart of the service signs everyone out. With
+- **The cookie.** After a good login the browser gets `__Host-hw_session` with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`. It lives 30 days and survives a restart of the service: only sha256 hashes of the cookie ids and their expiry are saved, tied to the token hash, at most 50 at once (the least recently used goes first). **Log out** ends this browser's login, **Log out all browsers** ends all of them, and a new token (`rotate` + restart) ends all saved logins. With
   `cookieSecure: false` (plain `http://` development only) the cookie is called `hw_session` and has no `Secure` flag.
 - **Log out all browsers** (in the sidebar) clears every session at once, closes every open connection, deletes every stored push subscription,
-  clears a standing snooze and cancels a team start in progress. Use it when a device is lost.
-- **Changing the token.** `node src/server/main.ts rotate` makes a new token; it takes effect after `systemctl --user restart herdr-webui`.
+  clears a standing snooze and cancels a team start in progress. Use it when a device is lost. A logout is saved to disk; if that write fails the service deletes the sessions file, and if neither works it answers an error and keeps retrying until one of them works. The web app then warns: "Logged out here, but the server could not save it. A restart may bring the login back."
+- **Changing the token.** `node src/server/main.ts rotate` makes a new token; it takes effect after `systemctl --user restart herdr-webui`. A new token ends all saved logins, because the saved sessions are tied to the token hash.
 
 ### Where requests may come from
 
@@ -61,6 +60,7 @@ and you did not run `rotate`, the token was replaced behind your back.
 |---|---|---|
 | `~/.config/herdr-webui/config.json` | your settings for the service (paths, origins) | you create it; no secrets by default |
 | `~/.config/herdr-webui/token.hash` | scrypt hash of the login token | `0600`, directory `0700` |
+| `~/.config/herdr-webui/sessions.json` | saved browser logins: sha256 hashes of the cookie ids and their expiry, tied to the token hash (at most 50) | `0600`, directory `0700`, written by the service; never a cookie or token; not in a backup |
 | `~/.config/herdr-webui/settings.json` | the settings you change in the web UI ([the list](Settings-palettes-and-backgrounds.md)) | `0600`, written by the service |
 | `~/.config/herdr-webui/vapid.json`, `push.json` | the push signing key pair; the subscribed devices (at most 20) | `0600`; the store is tied to the token and emptied by `rotate` plus a restart |
 | the file named by `ollamaKeyFile` | your Ollama API key | you create it; the service only reads it and sends it to `https://ollama.com` |
@@ -74,7 +74,7 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.local/share/herdr-webui/backgrounds/` | terminal background pictures (at most 66 files) | `0600`, directory `0700` |
 | `~/.local/share/herdr-webui/session-backends.json` and `container-*` | container session records and per-session files | `0600` / `0700`, outside every container mount |
 
-All of it sits in your own home directory, so **anything that runs as your user can read it**. That is the model: see below.
+All of it sits in your own home directory, so **anything that runs as your user can read it** - and can edit the saved logins in `sessions.json` just as it could replace `token.hash`. That is the model: see below.
 
 **The Claude poll checks one TLS switch.** If `NODE_TLS_REJECT_UNAUTHORIZED` is `0` in the service's environment, the poll refuses to run: it reads no secret and sends nothing. `NODE_EXTRA_CA_CERTS` and a custom TLS dispatcher are out of scope; the poll uses Node's defaults and the system's trust store.
 
@@ -85,8 +85,8 @@ All of it sits in your own home directory, so **anything that runs as your user 
 ## What a stolen login can do
 
 An attacker with a valid cookie (or your token) can do what you can do in the app: open and read terminals, take control and type, start, stop and
-delete sessions, send replies, change settings. A copied cookie is not tied to a device or address: it works for up to 30 days, or until you use
-**Log out all browsers** or the server restarts. All of that a program in one of your panes could do already, because it runs as you. Specifically for
+delete sessions, send replies, change settings. A copied cookie is not tied to a device or address: it works for up to 30 days, survives a restart of the service, and ends when you log out in that browser, use
+**Log out all browsers** or change the token (`rotate` + restart). All of that a program in one of your panes could do already, because it runs as you. Specifically for
 the data the app stores:
 
 - **Pictures.** It can fill the upload store (64 files), learn your absolute home path from the answer, and look at the background pictures
@@ -170,7 +170,7 @@ Defended: network and browser attackers (cross-site WebSocket hijacking, DNS reb
 **Not defended:** any process running as your user, **including a prompt-injected agent in a pane** (outside a container). It can read and write
 `~/.config/herdr-webui` (token hash, config), the built client and the unit file, drive herdr directly, and mint a new token with `rotate` plus a
 restart of the service. A restart of the web UI does **not** stop your herdr sessions, so a replaced token would go unnoticed without the
-fingerprint check above. That check is your alarm: **look at `token_fingerprint` after every update**.
+fingerprint check above. That check is your alarm for a replaced token: **look at `token_fingerprint` after every update**. It does not catch a login planted in `sessions.json`, which does not change the token hash; for that, check the browser count next to **Log out all browsers** in the Account menu and press **Log out all browsers** if the number is higher than you expect.
 
 ## See also
 

@@ -24,7 +24,7 @@ One intercom broker serves every herdr session on this machine, so every member 
 The same shape for everyone, to `{S}.lead` by `intercom send` (facts only, no pasted files; `ask` only for a decision that blocks you), then end your turn (no polling):
 `DONE <task> | <commit sha or "not committed"> | <tests: n pass / n fail> | report: <path>`, or `BLOCKED <task> | <what you need> | <who could help>`, or `QUESTION <task> | <the decision, your recommendation>`.
 - Roles with a shell write the details to `.herdr-team/reports/<task>.md`: what you did, commands and their output, files changed, what you did not check.
-- **Read-only roles** (only `read, grep, find, ls, intercom`) cannot write files: they report only by `intercom send`, with the whole result in the message (file:line, evidence, smallest fix, verdict).
+- **Read-only roles** (only `read, grep, find, ls, intercom`, plus `hand_in` where offered) cannot write files: they report only by `intercom send`, with the whole result in the message (file:line, evidence, smallest fix, verdict). With `hand_in`: when the result is complete, call it once first (it closes your task), then send `DONE`; never when blocked or with a question.
 - **Never use `noWake` for a message to `{S}.lead`**: an idle lead would not read it until its next turn.
 
 ## Progress and queue (roles with a shell, where the `herdr-queue` command exists)

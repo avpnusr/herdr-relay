@@ -7,8 +7,15 @@ import type { Plugin } from "vite";
 
 const realExec = (cmd: string, args: string[]): string => execFileSync(cmd, args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
 
-/** HEAD cut to 7 hex, or undefined when git fails or does not answer exactly one 40-hex id. The FULL hash is sliced here: `--short=7` can give 8+ characters and would never compare equal. */
-export function buildCommit(exec: (cmd: string, args: string[]) => string = realExec): string | undefined {
+/** [lc109] The release build env: the copy has no .git, so deploy passes the resolved 40-hex commit here. */
+export const BUILD_COMMIT_ENV = "HERDR_BUILD_COMMIT";
+
+/** The commit cut to 7 hex: the env value (checked as exactly 40 hex) when set, else HEAD from git (undefined when git fails or does not answer exactly one 40-hex id). The FULL hash is sliced here: `--short=7` can give 8+ characters and would never compare equal. */
+export function buildCommit(exec: (cmd: string, args: string[]) => string = realExec, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const fromEnv = env[BUILD_COMMIT_ENV];
+  if (fromEnv !== undefined && fromEnv !== "") {
+    return /^[0-9a-f]{40}$/.test(fromEnv) ? fromEnv.slice(0, 7) : undefined;
+  }
   try {
     const out = exec("git", ["rev-parse", "HEAD"]).trim();
     return /^[0-9a-f]{40}$/.test(out) ? out.slice(0, 7) : undefined;

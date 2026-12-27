@@ -39,9 +39,13 @@ export interface PutDef<T> {
   audit(v: T): Record<string, string | number>;
 }
 
+export interface DecisionAlerts { readonly ask: boolean; readonly result: boolean }
+export const DEFAULT_DECISION_ALERTS: DecisionAlerts = Object.freeze({ ask: false, result: false });
+
 /** Every key that travels over `settings.put` (later tasks add their lines here). */
 export interface PutValues {
   usageAlert: { readonly on: boolean };
+  decisionAlerts: DecisionAlerts; // [lc113-a2] opt-in push alerts for open questions and ready results
   quickReplies: readonly string[];
   snooze: Snooze;
   quietHours: QuietHours;
@@ -66,6 +70,17 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     },
     equal: (a, b) => a.on === b.on,
     audit: (v) => ({ on: v.on ? 1 : 0 }),
+  },
+  decisionAlerts: {
+    default: DEFAULT_DECISION_ALERTS,
+    valid: (v): PutValues["decisionAlerts"] | undefined => {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+      const r = v as Record<string, unknown>;
+      if (Object.keys(r).length !== 2 || typeof r.ask !== "boolean" || typeof r.result !== "boolean") return undefined;
+      return Object.freeze({ ask: r.ask, result: r.result });
+    },
+    equal: (a, b) => a.ask === b.ask && a.result === b.result,
+    audit: (v) => ({ ask: v.ask ? 1 : 0, result: v.result ? 1 : 0 }),
   },
   quickReplies: {
     default: STARTER_QUICK_REPLIES,

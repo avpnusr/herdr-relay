@@ -107,6 +107,13 @@
 .w-wide .w-actions { bottom: -1.25rem; }
 .w-wide .w-doc { width: 100%; margin-inline: auto; }
 @media (max-height: 31rem) { .w-actions { position: static; } } /* short screens: stuck actions would cover the document */
+.w-ev { margin-top: 1rem; }
+.w-ev dl { margin: 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.w-ev dt { margin-top: 0.625rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.w-ev dd { margin: 0.125rem 0 0; }
+.w-ev-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.w-ev-text.is-clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
+@media (hover: none), (max-width: 700px) { .w-ev .ui-btn { min-height: 2.75rem; } }
 /* the tint of each person (no style attributes): parts.test.ts keeps this table in step with personas.ts */
 .w-face[data-av="milo"] { --tint: var(--tint-milo); }
 .w-face[data-av="ada"] { --tint: var(--tint-ada); }
@@ -310,3 +317,10 @@
   .w-act-data summary, .w-act-mission > summary, .w-act-open, .w-act-link, .w-act-agent select { min-height: 2.75rem; }
   .w-act-actions .ui-btn { min-height: 2.75rem; }
 }
+/* The receipt after an assignment [lc114-b2]: over the page, above the phone's bottom bar, below drawers and dialogs. The empty live region has no size. */
+.w-receipt-live { position: fixed; z-index: 18; left: 0; right: 0; bottom: 1.5rem; display: flex; justify-content: center; padding: 0 1rem; pointer-events: none; }
+.w-receipt { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; max-width: 32rem; padding: 0.75rem 1rem; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--surface); box-shadow: var(--shadow-2); overflow-wrap: anywhere; pointer-events: auto; }
+.w-receipt p { margin: 0; }
+.w-receipt-acts { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 0.375rem; }
+@media (max-width: 719px) { .w-receipt-live { bottom: calc(76px + env(safe-area-inset-bottom)); } }
+@media (hover: none), (max-width: 700px) { .w-receipt .ui-btn, .w-ask .ui-btn { min-height: 2.75rem; } }

@@ -33,7 +33,7 @@ test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
   assert.equal(sections.length, 9);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 19); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came; [lc85 D7] the drawer tab and the conversation detail; [lc89] robot animation, long messages, the alert preview; [lc90] name and picture
+  assert.equal(all.length, 21); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came; [lc85 D7] the drawer tab and the conversation detail; [lc89] robot animation, long messages, the alert preview; [lc90] name and picture; [lc113-a4] the two decision alerts
   assert.equal(layoutTab("look", sections)[0]!.id, "you", "the first section of Appearance");
   assert.deepEqual(layoutTab("look", sections).find((s) => s.id === "conversation")!.rows.map((r) => r.id), ["drawer-tab", "read-mode", "long"]);
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
@@ -52,7 +52,7 @@ test("the quota tab holds the link to the Usage page and the two quota rows; the
   assert.deepEqual(q[0]!.rows.map((r) => r.id), ["page", "usage-alert", "quota-guard"]);
   const a = layoutTab("alerts", sections);
   assert.deepEqual(a.map((s) => s.id), ["notifications"]);
-  assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "delay", "quiet", "preview"], "Alerts, Snooze, Wait before alerting, Quiet hours, the preview");
+  assert.deepEqual(a[0]!.rows.map((r) => r.id), ["push", "snooze", "ask-alert", "result-alert", "delay", "quiet", "preview"], "Alerts, Snooze, the two decision alerts, Wait before alerting, Quiet hours, the preview");
   assert.deepEqual(layoutTab("look", sections).map((s) => s.id), ["you", "appearance", "text", "background", "conversation"]);
   assert.deepEqual(layoutTab("replies", sections).map((s) => s.id), ["quickreplies"]);
 });

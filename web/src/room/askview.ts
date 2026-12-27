@@ -1,5 +1,6 @@
 // The owner's asks as hero data [lc67 p5 T5] (pure, text only): which live asks of the queue answer belong to this session, and the ONE place that pairs them with the lead pane.
 // The target pane is `feed.leadPane` (the server's team), never a field of the ask: a forged ask cannot redirect an option tap. No lead pane known = no ask.
+import { askRef } from "../../../src/shared/askanswer.ts";
 import type { SessionTree } from "../../../src/shared/protocol.ts";
 import { leadPaneOf } from "../../../src/shared/teamnames.ts";
 import type { AskView, QueueAnswer } from "../../../src/shared/queueview.ts";
@@ -31,10 +32,14 @@ export const asksPending = (qa: { session: string; askedAt?: number } | undefine
 };
 
 /**
- * The text an option tap sends [lc67 p5 fx12]: several asks share the lead pane, so the answer names its ask (the task, else the id). ONE helper for every tap site; the button label stays the plain option.
- * Worst case 10 + 60 (task) + 2 + 40 (option) chars: far under the prompt limit; it never starts with "!" so no option can become a shell line.
+ * The text an option tap sends [lc67 p5 fx12, lc113-a3]: it names its question by id (with the task when there is one), so it closes that one only. ONE helper for every tap site; the button label stays the plain option.
+ * Worst case 10 + 60 (task) + 11 (id) + 2 + 40 (option) chars: far under the prompt limit; it never starts with "!" so no option can become a shell line.
  */
-export const askAnswerText = (ask: AskView, option: string): string => `Answer to ${ask.task ?? ask.id}: ${option}`;
+export const askAnswerText = (ask: AskView, option: string): string => `Answer to ${askRef(ask)}: ${option}`;
+
+/** The line after a send, under the lead's composer and in the page's toast: `open` = the pane's open questions, said only when the message named none (`named`, see ComposerState). */
+export const sentLine = (open: number, named?: boolean, sent = "Message sent"): string =>
+  (named === true || open === 0 ? sent : `${sent}. ${open === 1 ? "1 question is" : `${open} questions are`} still open.`);
 
 /** The asks of this session paired with the lead pane; no known lead pane = none. `leadPane` (feed.leadPane) must also be the lead of the CURRENT tree [fx12 N2]: a stale pane id after a relaunch drops the ask instead of mis-targeting it. */
 export function asksFor(qa: { a: QueueAnswer; session: string } | undefined, session: string, tree: SessionTree | undefined, leadPane: string | undefined, hidden?: ReadonlySet<string>): PaneAsk[] {

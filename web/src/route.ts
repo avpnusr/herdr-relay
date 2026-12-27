@@ -11,9 +11,9 @@ export type Route =
   | { name: "missions"; session: string; id?: string } // #/s/<s>/missions[/<m-8 hex>] [lc98]
   | { name: "deliverables"; session: string; id?: string; query?: string } // #/s/<s>/deliverables[/<8 hex>][?<the library's filters>] [lc98]; work/library.ts reads the query
   | { name: "queue"; session: string; id?: string } // #/s/<s>/queue: an old bookmark, nav.ts redirects it to the room queue; /queue/<8 hex> [lc98] names one entry and stays
-  | { name: "room"; session: string; view?: "queue" | "messages" | "decisions" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
+  | { name: "room"; session: string; view?: "queue" | "messages" | "decisions"; scope?: "all" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
   | { name: "terminals"; session: string } // #/s/<s>/terminals [lc63 T0c]: the session's terminals: the lead's tab, or the empty state; `#/s/<s>` itself opens the room [lc63 T6]
-  | { name: "usage" } // #/usage [lc67 C2]: Usage & budget, a global page like the timeline (no session)
+  | { name: "usage"; limit?: string; meter?: "claude" | "ollama" } // #/usage [lc67 C2]: Usage & budget, a global page like the timeline (no session); ?limit=<session> / ?meter=<m> = where an alert tap lands
   | { name: "timeline"; activity?: true; query?: string }; // the Activity page, global (not a session route, not redirected): #/activity opens Highlights, #/timeline its Timeline view
 
 // The server stays the authority and re-validates every id; this only keeps garbage out of the UI and the wire.
@@ -29,8 +29,8 @@ const MISSIONS_RE = new RegExp(`^#/s/${SEG}/missions(?:/(m-[0-9a-f]{8}))?$`);
 const DELIVERABLES_RE = new RegExp(`^#/s/${SEG}/deliverables(?:/([0-9a-f]{8}))?(?:\\?([^#]*))?$`);
 const QUEUE_RE = new RegExp(`^#/s/${SEG}/queue(?:/([0-9a-f]{8}))?$`);
 const TERMINALS_RE = new RegExp(`^#/s/${SEG}/terminals$`);
-const ROOM_RE = new RegExp(`^#/s/${SEG}/room(?:/(queue|messages|decisions))?$`);
-const USAGE_RE = /^#\/usage$/; // exactly, like the timeline: "#/usage/", "#/usage?x" and "#/Usage" are home
+const ROOM_RE = new RegExp(`^#/s/${SEG}/room(?:/(queue|messages|decisions(\\?scope=all)?))?$`); // [lc116] only the inbox takes a query, and only this one
+const USAGE_RE = /^#\/usage(?:\?(?:limit=([^&=?#]+)|meter=(claude|ollama)))?$/; // exactly: "#/usage/", "#/Usage" and any other query are home
 const TIMELINE_RE = /^#\/(?:timeline|(activity)(?:\?([^#]*))?)$/; // "#/timeline" exactly; "#/activity" with its view and filters in the query
 
 const dec = (s: string | undefined): string | undefined => {
@@ -41,8 +41,13 @@ const dec = (s: string | undefined): string | undefined => {
 export function parseRoute(hash: string): Route {
   const activity = TIMELINE_RE.exec(hash);
   if (activity !== null) return { name: "timeline", ...(activity[1] !== undefined ? { activity: true as const } : {}), ...(activity[2] ? { query: activity[2] } : {}) };
-  if (USAGE_RE.test(hash)) return { name: "usage" };
-  let m = SESSION_RE.exec(hash);
+  let m = USAGE_RE.exec(hash);
+  if (m) {
+    if (m[1] === undefined) return m[2] === "claude" || m[2] === "ollama" ? { name: "usage", meter: m[2] } : { name: "usage" };
+    const limit = dec(m[1]);
+    return isSessionName(limit) ? { name: "usage", limit } : HOME;
+  }
+  m = SESSION_RE.exec(hash);
   if (m) {
     const session = dec(m[1]);
     return isSessionName(session) ? { name: "session", session } : HOME;
@@ -85,7 +90,8 @@ export function parseRoute(hash: string): Route {
   m = ROOM_RE.exec(hash);
   if (m) {
     const session = dec(m[1]);
-    return isSessionName(session) ? { name: "room", session, ...(m[2] === "queue" || m[2] === "messages" || m[2] === "decisions" ? { view: m[2] } : {}) } : HOME;
+    const view = m[3] !== undefined ? "decisions" : m[2];
+    return isSessionName(session) ? { name: "room", session, ...(view === "queue" || view === "messages" || view === "decisions" ? { view } : {}), ...(m[3] !== undefined ? { scope: "all" as const } : {}) } : HOME;
   }
   return HOME; // "#/", "", "#/attention" (the page is gone) and everything else
 }
@@ -104,7 +110,7 @@ export const queueItemHref = (session: string, id: string): string => `${session
 export const roomHref = (session: string): string => `${sessionHref(session)}/room`;
 export const roomQueueHref = (session: string): string => `${roomHref(session)}/queue`;
 export const roomMessagesHref = (session: string): string => `${roomHref(session)}/messages`;
-export const roomDecisionsHref = (session: string): string => `${roomHref(session)}/decisions`;
+export const roomDecisionsHref = (session: string, all = false): string => `${roomHref(session)}/decisions${all ? "?scope=all" : ""}`;
 export const terminalsHref = (session: string): string => `${sessionHref(session)}/terminals`;
 // The push tap: a tab address with the marker; the shell moves the marker out of the hash (one shot) and replaces the address by the room before anything else reads the route.
 export const replyHref = (session: string, tab: string, pane: string): string => tabHref(session, tab) + "?reply=" + encodeURIComponent(pane);

@@ -116,7 +116,11 @@ function makeEnv(o: { names?: string[]; budget?: Budget; start?: boolean; finish
     return notifier;
   };
   if (o.start !== false) start();
-  return { clock, h, alerts, audits, fresh, start, close: () => notifier?.close() };
+  return {
+    clock, h, alerts, audits, fresh, start,
+    questionPushed: (session: string, askedAt: number) => notifier?.questionPushed(session, askedAt),
+    close: () => notifier?.close(),
+  };
 }
 
 const w = (paneId: string, o: { status?: AgentStatus; agentName?: string; tabId?: string } = {}): TestPane =>
@@ -797,4 +801,58 @@ test("GUARD: without a watch dep every session is watched (today's behaviour)", 
   clock.advance(3000);
   assert.equal(alerts.length, 1, "no watch dep: everything alerts");
   notifier.close();
+});
+
+
+// --- lc113-a2: redundant Finished alert after a pushed question --------------------------------
+
+test("[lc113-a2] finished is dropped with why asked when a question alert was pushed for a question asked within 60 s before the stop; a later finish alerts", () => {
+  const e = makeEnv();
+  e.h.fire("s1", tree("i1", [w("p1", { status: "working" })]));
+  e.clock.advance(1000);
+  const stopAt = e.clock.now();
+  e.h.fire("s1", tree("i1", [w("p1", { status: "done" })]));
+  e.questionPushed("s1", stopAt - 60_000); // exactly 60 s before the stop: still drops
+  e.clock.advance(3000);
+  assert.equal(e.alerts.length, 0);
+  assert.deepEqual(e.audits, [{ event: "push_dropped", fields: { why: "asked" } }]);
+  // a later finish (more than 60 s after the old question was asked) still alerts
+  e.clock.advance(120_000);
+  e.h.fire("s1", tree("i1", [w("p1", { status: "working" })]));
+  e.clock.advance(1000);
+  e.h.fire("s1", tree("i1", [w("p1", { status: "done" })]));
+  e.clock.advance(3000);
+  assert.equal(e.alerts.length, 1);
+  assert.equal(e.alerts[0]!.kind, "finished");
+});
+
+test("[lc113-a2] finished still alerts when the pushed question was asked more than 60 s before the stop, or for another session", () => {
+  const e = makeEnv({ names: ["s1", "s2"] });
+  e.h.fire("s1", tree("i1", [w("p1", { status: "working" })]));
+  e.clock.advance(1000);
+  const stopAt = e.clock.now();
+  e.h.fire("s1", tree("i1", [w("p1", { status: "done" })]));
+  e.questionPushed("s1", stopAt - 60_001);
+  e.questionPushed("s2", stopAt);
+  e.clock.advance(3000);
+  assert.equal(e.alerts.length, 1);
+  assert.equal(e.alerts[0]!.kind, "finished");
+  assert.equal(e.audits.length, 0);
+});
+
+
+test("[lc113-a2fix] a finish after the lead worked again alerts even within 60 s of the old pushed question", () => {
+  const e = makeEnv();
+  e.h.fire("s1", tree("i1", [w("p1", { status: "working" })]));
+  e.clock.advance(1000);
+  e.questionPushed("s1", e.clock.now());
+  e.clock.advance(10_000);
+  e.h.fire("s1", tree("i1", [w("p1", { status: "done" })])); // first stop, finished timer pending
+  e.clock.advance(1000);
+  e.h.fire("s1", tree("i1", [w("p1", { status: "working" })])); // owner answered; lead works again
+  e.clock.advance(30_000);
+  e.h.fire("s1", tree("i1", [w("p1", { status: "done" })])); // new stop, 42 s after the old question
+  e.clock.advance(3000);
+  assert.equal(e.alerts.length, 1);
+  assert.equal(e.alerts[0]!.kind, "finished");
 });

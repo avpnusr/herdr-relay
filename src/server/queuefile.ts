@@ -48,6 +48,34 @@ export const readQueue = (dir: string, session: string): QueueRead => {
   return { state: "ok", q: foldQueue(r.text) };
 };
 
+/** [lc113-wholefix] The team dir from the queue log (same rule as the queue view): newest of the
+ *  latest add, the wait with the highest ts, the last assign and the newest ask up to 60 s ahead;
+ *  ties keep add, then wait, then assign, then ask. */
+export const teamDirOf = (q: QueueState, now: number): string | undefined => {
+  let teamDir: string | undefined;
+  let teamTs: number | undefined;
+  const last = q.entries[q.entries.length - 1];
+  if (last !== undefined) { teamDir = last.dir; teamTs = last.ts; }
+  let waitTs: number | undefined;
+  let waitDir: string | undefined;
+  for (const w of q.waits.values()) {
+    if (waitTs === undefined || w.ts > waitTs) { waitTs = w.ts; waitDir = w.dir; }
+  }
+  if (waitDir !== undefined && (teamTs === undefined || waitTs! > teamTs)) { teamDir = waitDir; teamTs = waitTs; }
+  const lastAssign = q.assigns[q.assigns.length - 1];
+  if (lastAssign !== undefined && (teamTs === undefined || lastAssign.ts > teamTs)) {
+    teamDir = lastAssign.dir; teamTs = lastAssign.ts;
+  }
+  let askTs: number | undefined;
+  let askDir: string | undefined;
+  for (const a of q.asks.values()) {
+    if (a.ts > now + 60_000) continue; // N3: a future-dated ask must not pick the team dir
+    if (askTs === undefined || a.ts > askTs) { askTs = a.ts; askDir = a.dir; }
+  }
+  if (askDir !== undefined && (teamTs === undefined || askTs! > teamTs)) { teamDir = askDir; teamTs = askTs; }
+  return teamDir;
+};
+
 const encoder = new TextEncoder();
 
 /** One event per append: kind "add" hits the 1 MiB cap, everything else the 2 MiB cap. An

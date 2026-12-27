@@ -1,7 +1,9 @@
-// Login token (only a scrypt hash is stored), login rate limits and the in-memory cookie sessions.
+// Login token (only a scrypt hash is stored), login rate limits and the cookie sessions (in memory; their hashes are
+// also kept in sessions.json, so a restart does not log browsers out).
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readPrivateFile, writePrivateFile } from "./privatefile.ts";
 
 const HASH_FILE = "token.hash";
 const MAX_CANDIDATE = 512;
@@ -74,6 +76,11 @@ export function loadTokenHash(dir: string): StoredHash {
   return ok ? (s as StoredHash) : bad(`${file} is not a valid hash: run "rotate" to create a new token`);
 }
 
+/** sha256 of the LOADED hash, so persisted logins belong to the token this process accepts; a rotated token drops them. */
+export function tokenHashFingerprint(stored: StoredHash): string {
+  return createHash("sha256").update(JSON.stringify(stored)).digest("hex");
+}
+
 /** Constant-time check against the hash loaded at startup; false for anything unexpected. */
 export function verifyToken(stored: StoredHash, candidate: string): boolean {
   if (typeof candidate !== "string" || candidate.length === 0 || candidate.length > MAX_CANDIDATE) return false;
@@ -121,16 +128,109 @@ export class LoginLimiter {
 
 const sha = (id: string) => createHash("sha256").update(id).digest("hex");
 
-/** Cookie sessions in memory: absolute expiry, a cap on live ones (oldest goes first). Keys are hashes of the ids. */
+const SESSIONS_FILE = "sessions.json";
+const SESSIONS_MAX_BYTES = 16 * 1024;
+const HEX64 = /^[0-9a-f]{64}$/;
+const RETRY_MS = 5_000;
+
+export interface SessionStoreOpts {
+  ttlMs: number;
+  max?: number;
+  now?: () => number;
+  /** When dir and fp are both set, logins are persisted to <dir>/sessions.json (0600, atomic). */
+  dir?: string;
+  fp?: string;
+  log?: (event: string, fields: Record<string, string>) => void;
+  writer?: (text: string) => void;
+  remover?: () => void;
+}
+
+/** Cookie sessions: absolute expiry, a cap on live ones (oldest goes first). Keys are hashes of the ids. */
 export class SessionStore {
   private readonly expiry = new Map<string, number>();
   private readonly ttlMs: number;
   private readonly max: number;
   private readonly now: () => number;
-  constructor(opts: { ttlMs: number; max?: number; now?: () => number }) {
+  private readonly dir?: string;
+  private readonly fp?: string;
+  private readonly log?: (event: string, fields: Record<string, string>) => void;
+  private readonly writer?: (text: string) => void;
+  private readonly remover?: () => void;
+  private unsaved = false; // the last save failed: the file may still hold a removed login
+  private retry?: ReturnType<typeof setTimeout>;
+  constructor(opts: SessionStoreOpts) {
     this.ttlMs = opts.ttlMs;
     this.max = opts.max ?? 50;
     this.now = opts.now ?? Date.now;
+    this.dir = opts.dir;
+    this.fp = opts.fp;
+    this.log = opts.log;
+    this.writer = opts.writer;
+    this.remover = opts.remover;
+    if (this.dir !== undefined && this.fp !== undefined) this.load();
+  }
+
+  private load(): void {
+    const file = join(this.dir!, SESSIONS_FILE);
+    const r = readPrivateFile(file, SESSIONS_MAX_BYTES, { requireUid: process.getuid?.(), requireMode: 0o600 });
+    if (!r.ok) {
+      if (r.reason !== "missing") this.log?.("sessions_read_failed", { reason: r.reason });
+      return;
+    }
+    let raw: unknown;
+    try { raw = JSON.parse(r.text); } catch { return this.log?.("sessions_read_failed", { reason: "corrupt" }); }
+    const o = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+    if (o === undefined || Object.keys(o).some((k) => k !== "v" && k !== "fp" && k !== "sessions") || o.v !== 1
+      || typeof o.fp !== "string" || !HEX64.test(o.fp) || !Array.isArray(o.sessions)) {
+      return this.log?.("sessions_read_failed", { reason: "corrupt" });
+    }
+    const now = this.now();
+    const maxExp = now + this.ttlMs;
+    const kept: [string, number][] = [];
+    for (const it of o.sessions) {
+      if (!Array.isArray(it) || it.length !== 2 || typeof it[0] !== "string" || !HEX64.test(it[0])
+        || typeof it[1] !== "number" || !Number.isSafeInteger(it[1]) || it[1] <= 0) {
+        return this.log?.("sessions_read_failed", { reason: "corrupt" });
+      }
+      if (it[1] <= now || it[1] > maxExp) continue; // expired, or planted beyond our TTL
+      kept.push([it[0], it[1]]);
+    }
+    if (o.fp !== this.fp) return; // a rotated token drops every persisted login, silently like before
+    for (const [k, exp] of kept.slice(-this.max)) this.expiry.set(k, exp); // the file is oldest first: the newest stay
+  }
+
+  private saved(): true {
+    this.unsaved = false;
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    return true;
+  }
+
+  private writeSnapshot(allowDelete: boolean, quiet = false): boolean {
+    if (this.dir === undefined || this.fp === undefined) return true;
+    const file = join(this.dir, SESSIONS_FILE);
+    const text = JSON.stringify({ v: 1, fp: this.fp, sessions: [...this.expiry] }) + "\n";
+    try {
+      if (this.writer) this.writer(text);
+      else writePrivateFile(this.dir, SESSIONS_FILE, text);
+      return this.saved();
+    } catch {
+      if (allowDelete) this.unsaved = true; // only a failed logout is owed
+      if (!quiet) this.log?.("sessions_write_failed", { reason: "write" });
+      if (!allowDelete) return false;
+      try {
+        if (this.remover) this.remover();
+        else unlinkSync(file);
+        return this.saved();
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return this.saved(); // no file: nothing can come back
+        if (!quiet) this.log?.("sessions_write_failed", { reason: "delete" });
+        // the file still holds a removed login: try again until it does not (retries are not logged)
+        this.retry ??= setTimeout(() => { this.retry = undefined; this.writeSnapshot(true, true); }, RETRY_MS);
+        this.retry.unref?.();
+        return false;
+      }
+    }
   }
 
   create(): string {
@@ -139,6 +239,7 @@ export class SessionStore {
     while (this.expiry.size >= this.max) this.expiry.delete(this.expiry.keys().next().value!);
     const id = randomBytes(32).toString("base64url");
     this.expiry.set(sha(id), t + this.ttlMs);
+    this.writeSnapshot(false); // a login that cannot be saved still works until the restart
     return id;
   }
 
@@ -152,8 +253,10 @@ export class SessionStore {
     return true;
   }
 
-  destroy(id: string): void {
-    this.expiry.delete(sha(id));
+  destroy(id: string): boolean {
+    // /api/logout needs no login, so an unknown cookie writes nothing, unless an earlier save is still owed
+    if (!this.expiry.delete(sha(id)) && !this.unsaved) return true;
+    return this.writeSnapshot(true); // a logout that cannot be written must hold: delete the file instead
   }
 
   /** Number of live sessions (expired ones are not counted). */
@@ -164,8 +267,9 @@ export class SessionStore {
     return n;
   }
 
-  /** Invalidates every session at once ("log out all browsers"). */
-  destroyAll(): void {
+  /** Invalidates every session at once ("log out all browsers"); false when even deleting the file failed. */
+  destroyAll(): boolean {
     this.expiry.clear();
+    return this.writeSnapshot(true);
   }
 }

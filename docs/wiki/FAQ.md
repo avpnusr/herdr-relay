@@ -19,10 +19,10 @@ Only once, on the host, to build the app and create the login token. After that 
 Installing the app on the Home Screen and push alerts do not work over plain `http://`. Put a reverse proxy with HTTPS in front of the service. See [First login and the phone app](First-login-and-phone.md).
 
 **I lost the login token. What now?**
-The token is shown once and cannot be shown again. Run `node src/server/main.ts rotate` on the host to create a new one, then restart the service; the old token works until then. See [Security model](Security-model.md).
+The token is shown once and cannot be shown again. Run `node src/server/main.ts rotate` on the host to create a new one, then restart the service; the old token works until then, and the new token ends all saved browser logins on the restart. See [Security model](Security-model.md).
 
 **How long do I stay signed in?**
-A browser login lives 30 days, or until the server restarts. **Log out all browsers** in the **Account** menu at the foot of the sidebar ends all logins at once. See [First login and the phone app](First-login-and-phone.md).
+A browser login lives 30 days and survives a restart of the service. **Log out all browsers** in the **Account** menu at the foot of the sidebar ends all logins at once; **Log out** ends this browser, and a new token (`rotate` + restart) ends all of them. See [First login and the phone app](First-login-and-phone.md).
 
 **I lost my phone.**
 Open the app on another device and use **Log out all browsers** in the **Account** menu at the foot of the sidebar: every login ends and the stored push subscriptions are deleted. Then run `node src/server/main.ts rotate` on the host and restart the service so the old token stops working. See [Security model](Security-model.md) and [First login and the phone app](First-login-and-phone.md).
@@ -36,7 +36,7 @@ Panes open [read-only](Home.md#read-only-and-control) on purpose. Press **Take c
 Yes. In the [Team room](Team-room.md) the request card has a reply field and quick-reply chips; on the terminals page **Reply** (or the key `r`) does the same. Neither takes control. See [Replying to agents](Replying-to-agents.md).
 
 **What is "Needs your answer"?**
-The lead of a team asked you a question on purpose (`herdr-queue ask`). The request card shows it with one button per answer the lead offered; a tap sends that answer. See [Worker queue](Worker-queue.md#ask-the-owner).
+The lead of a team asked you a question on purpose (`herdr-queue ask`). The request card shows it with one button per answer the lead offered, plus **Answer in your own words** and **Already answered**. A tap on an option sends an answer that names that question by its 8-character id, so only that question closes; the others stay. A plain message closes nothing, and the question otherwise lasts 72 hours. See [Worker queue](Worker-queue.md#ask-the-owner).
 
 **Why is Reply disabled for an agent?**
 An agent that is `idle` or `done` accepts a reply, and so does a working pi agent (pi reads the message after its current step). A blocked agent, a working agent of another kind and a plain shell are refused, and the dialog says why. See [Replying to agents](Replying-to-agents.md).
@@ -70,7 +70,10 @@ You need iOS 16.4 or newer, HTTPS, and the app opened from the Home Screen icon 
 The "Finished" alert waits until the whole team is quiet, by default 2 minutes. Change **Wait before alerting** in Settings, down to **Right away**. See [Notifications and activity](Notifications-and-activity.md).
 
 **How do I stop alerts at night?**
-Use **Snooze alerts** (1 h or until 07:00) or **Quiet hours** in Settings > Alerts. A muted alert is dropped, not saved for later, but the activity log still records it and the [Work timeline](Work-timeline.md) shows it as a marker. See [Notifications and activity](Notifications-and-activity.md).
+Use **Snooze alerts** (1 h or until 07:00) or **Quiet hours** in Settings > Alerts. A muted **Needs your input**, **Finished** or usage alert is dropped, not saved for later, but the activity log still records it and the [Work timeline](Work-timeline.md) shows it as a marker. The opt-in question and result alerts and the monthly limit alerts are held instead and sent once when snooze or quiet hours end, if they still apply. See [Notifications and activity](Notifications-and-activity.md).
+
+**Why do I get no alert when the lead asks a question or a result is ready?**
+Those two alerts are opt-in and off by default. Switch on **Alert when the lead asks a question** or **Alert when a result needs approval** in **Settings > Alerts**; push alerts must also be on for the device. See [Notifications and activity](Notifications-and-activity.md).
 
 **Why does the Claude meter show an old value or `0% · reset`?**
 Without the optional usage poll the meter updates only when some pi [session](Home.md#session) gets a Claude reply; with the poll it asks Anthropic's usage endpoint itself. After the reset time of a window it shows `0% · reset` until the next reading arrives. See [Usage and quota](Usage-and-quota.md).

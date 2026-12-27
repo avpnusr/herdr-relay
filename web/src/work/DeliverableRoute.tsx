@@ -5,6 +5,7 @@ import { sanitizeLabel } from "../../../src/shared/text.ts";
 import { nowMs } from "../clock.ts";
 import { appendDraft, draftOf, setDraft } from "../composer.ts";
 import { goToAgent } from "../room/openagent.ts";
+import { nextResult } from "../room/roomwork.ts";
 import { deliverablesHref, missionsHref, queueItemHref } from "../route.ts";
 import { trees } from "../store.ts";
 import { Button } from "../ui/Button.tsx";
@@ -17,7 +18,7 @@ import { ReviewRequest } from "./ReviewRequest.tsx";
 import type { FileContent } from "./types.ts";
 import { useRead } from "./useRead.ts";
 import { retryReads, submitWork, workWrites, type WriteMsg } from "./workclient.ts";
-import { deliverableOf, noticeOf, readText, recipientsOf, writeText } from "./workmap.ts";
+import { deliverableOf, evidenceOf, noticeOf, readText, recipientsOf, writeText } from "./workmap.ts";
 
 const TEXT_TYPES = ["markdown", "text", "code", "diff"];
 
@@ -38,6 +39,9 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
     now: nowMs(), ...(members.data !== undefined ? { members: members.data } : {}), ...(mission.data !== undefined ? { missionTitle: mission.data.mission.title } : {}),
   });
   const view = shown?.view;
+  // an approve or change request made here, for the shown version (the intent ends in it): only then is the next one looked up
+  const decided = write?.phase === "ok" && last?.endsWith(`:${view?.rev}`) === true;
+  const others = useRead(decided ? { t: "work.missions", session } : undefined);
   useEffect(() => { if (rev === undefined && view !== undefined) setRev(view.rev); }, [view?.rev]);
 
   const file = view === undefined ? 0 : picked.rev === view.rev ? picked.file : firstFile(view.files);
@@ -91,12 +95,13 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
     goToAgent(session, pane, false, undefined, true);
   };
   const error = writeText(write) ?? (read.error !== undefined ? readText(read.error) : undefined);
+  const next = decided ? nextResult(session, others.data, new Set([id, data.root, ...data.chain.map((c) => c.id)]), query) : undefined;
   const lines = [noticeOf(data), note].filter(Boolean).join(" ");
   return (
     <WorkPage testid="deliverables-page">
       {head(view.title)}
       {lines !== "" && <p class="w-note w-said" role="status" data-testid="deliverable-note-line" dir="auto">{lines}</p>}
-      <DeliverableViewer deliverable={view} file={file} onFile={(i) => setPicked({ rev: view.rev, file: i })}
+      <DeliverableViewer evidence={evidenceOf(data, view.rev, members.data)} {...(next !== undefined ? { next } : {})} deliverable={view} file={file} onFile={(i) => setPicked({ rev: view.rev, file: i })}
         {...(meta === undefined ? {} : gone ? { content: { state: "missing" } as const } : !needsText ? { content: { state: "ready" } as const } : content?.url === url ? { content: content.is } : {})}
         fileUrl={(i, download) => artifactUrl(session, root, view.rev, i, download)}
         {...(mission.data?.mission.state === "completed" ? { reopens: true } : {})}

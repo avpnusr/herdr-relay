@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { buildPlan, applyPlan, renderPlan, selectFeatures, swapDist } from "./orchestrator.ts";
+import { buildPlan, applyPlan, renderPlan, selectFeatures } from "./orchestrator.ts";
 import { FEATURES, orderFor } from "./features.ts";
 import { mkCtx, memFs, type CtxLog } from "./testkit.ts";
 import { DryRunWrite } from "./runner.ts";
@@ -142,69 +142,6 @@ test("selectFeatures: --no-features is core only; --features order kept; questio
   const c = await selectFeatures(ctx);
   assert.deepEqual(c, ["core"], "origin's default is no");
   assert.ok(log.asked.some((q) => q.id === "select.origin"), "the selection was asked");
-});
-
-test("[secrev N3] swapDist: the staged build goes live; a planted SYMLINK refuses; missing staging fails (a result, never a throw); the rollback restores the live tree; keepPrev keeps web.prev", async () => {
-  const { ctx, fs } = mkCtx({ entries: {
-    "/home/u/dev/herdr-webui/dist/web.next": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/home/u/dev/herdr-webui/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "<html/>" },
-    "/home/u/dev/herdr-webui/dist": { kind: "dir", mode: 0o755, uid: 1000 },
-  } });
-  const r = await swapDist(ctx.fs, ctx.repo);
-  assert.deepEqual(r, { ok: true }, "no prior live tree: no aside kept");
-  assert.ok(fs.dump()["/home/u/dev/herdr-webui/dist/web/index.html"] !== undefined, "the staged build is live");
-  assert.equal(fs.dump()["/home/u/dev/herdr-webui/dist/web.next"], undefined, "the staging dir is gone");
-  // a planted SYMLINK at dist/web.next refuses (never followed)
-  const linkFs = memFs({ "/r/dist": { kind: "dir", mode: 0o755, uid: 1000 }, "/r/decoy": { kind: "dir", mode: 0o755, uid: 1000 }, "/r/dist/web.next": { kind: "symlink", mode: 0o777, uid: 1000, target: "/r/decoy" } }, 1000);
-  const r2 = await swapDist(linkFs, "/r");
-  assert.ok(!r2.ok && /not a real directory/.test(r2.why), "a symlinked staging dir refuses");
-  assert.ok(linkFs.dump()["/r/decoy"] !== undefined, "the decoy is untouched");
-  // nothing staged: a failing RESULT, never a throw; the live tree untouched
-  const fs2 = memFs({ "/r": { kind: "dir", mode: 0o755, uid: 1000 }, "/r/dist": { kind: "dir", mode: 0o755, uid: 1000 }, "/r/dist/web": { kind: "dir", mode: 0o755, uid: 1000 } }, 1000);
-  const r3 = await swapDist(fs2, "/r");
-  assert.ok(!r3.ok && /missing/.test(r3.why), "no staging: a result");
-  assert.ok(fs2.dump()["/r/dist/web"] !== undefined, "the live tree survived");
-  // a re-run over an EXISTING live tree: live -> aside -> next -> live, the aside removed
-  const fs3 = memFs({
-    "/r/dist": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web/old.html": { kind: "file", mode: 0o644, uid: 1000, content: "OLD" },
-    "/r/dist/web.next": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "NEW" },
-  }, 1000);
-  const r4 = await swapDist(fs3, "/r");
-  assert.ok(r4.ok, "the re-run swaps over the live tree");
-  assert.equal(fs3.dump()["/r/dist/web/index.html"]?.content, "NEW", "the new build is live");
-  assert.equal(fs3.dump()["/r/dist/web/old.html"], undefined, "the OLD live tree is gone (the aside removed)");
-  // the ROLLBACK: a failing second rename restores the live tree
-  const fs4 = memFs({
-    "/r/dist": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web/old.html": { kind: "file", mode: 0o644, uid: 1000, content: "OLD" },
-    "/r/dist/web.next": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "NEW" },
-  }, 1000);
-  const origRename = fs4.rename.bind(fs4);
-  let failedOnce = false;
-  (fs4 as unknown as { rename: unknown }).rename = async (a: string, b: string): Promise<void> => {
-    if (b === "/r/dist/web" && !failedOnce) { failedOnce = true; throw new Error("second rename failed"); } // fail ONCE: the rollback rename must pass
-    await origRename(a, b);
-  };
-  const r5 = await swapDist(fs4, "/r");
-  assert.ok(!r5.ok, "the failing second rename surfaces");
-  assert.equal(fs4.dump()["/r/dist/web/old.html"]?.content, "OLD", "the ROLLBACK restored the live tree");
-  assert.ok(fs4.dump()["/r/dist/web.next"] !== undefined, "the staging dir is still there (retryable)");
-  // keepPrev (T7's update semantics): the aside is KEPT as dist/web.prev
-  const fs5 = memFs({
-    "/r/dist": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web.next": { kind: "dir", mode: 0o755, uid: 1000 },
-    "/r/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "NEW" },
-  }, 1000);
-  const r6 = await swapDist(fs5, "/r", { keepPrev: true });
-  assert.ok(r6.ok && r6.keptPrev === "/r/dist/web.prev", "the prev dir is reported");
-  assert.ok(fs5.dump()["/r/dist/web.prev"] !== undefined, "web.prev is KEPT");
-  void ({} as CtxLog | Ctx);
 });
 
 test("[secrev M3] a feature's plan error drops THAT feature only (core still plans)", async () => {

@@ -6,7 +6,7 @@ import type { ClientMsg } from "../../src/shared/protocol.ts";
 import { SESSIONS_MAX, type BudgetAnswer, type BudgetRow, type Budgets } from "../../src/shared/budgets.ts";
 import { colorLiterals, stripComments } from "./colortest.ts";
 import { diagEnv } from "./diag.ts";
-import { BUDGET_ANSWER_MS, BUDGET_POLL_MS, budgetAnswer, budgetPending, budgetState, continueThisMonth, putLimit, rowView, startBudgets } from "./budgets.ts";
+import { BAD_LIMIT, BUDGET_ANSWER_MS, BUDGET_POLL_MS, budgetAnswer, budgetPending, budgetState, continueThisMonth, enableLimit, formView, pokeBudgets, putLimit, raiseLimit, rowView, saveOutcome, startBudgets, trackOutcome } from "./budgets.ts";
 import { applyServerMsg, lastError, progress, resetOnLogout, setConnection, setTransport } from "./store.ts";
 import { isReplayable } from "./ws.ts";
 import { cssSource } from "./csssource.ts";
@@ -23,7 +23,7 @@ test("rowView: ok / warn / paused / continued / no limit / container words and t
   assert.deepEqual(rowView(r(), MONTH), { spent: "87.40", limit: "150", text: "ok", tone: "ok" });
   assert.deepEqual(rowView(r({ state: "warn", spent: 120 }), MONTH), { spent: "120.00", limit: "150", text: "80 % used", tone: "warn" });
   assert.deepEqual(rowView(r({ state: "paused", spent: 150 }), MONTH), { spent: "150.00", limit: "150", text: "PAUSED", tone: "paused" });
-  assert.deepEqual(rowView(r({ state: "continued" }), MONTH), { spent: "87.40", limit: "150", text: "continued until the 1st of next month", tone: "continued" });
+  assert.deepEqual(rowView(r({ state: "continued" }), MONTH), { spent: "87.40", limit: "150", text: "limit off until the 1st of next month", tone: "continued" });
   assert.deepEqual(rowView({ session: "b", spent: 12.1, state: "ok" }, MONTH), { spent: "12.10", limit: "", text: "no limit", tone: "none" });
   assert.deepEqual(rowView({ session: "c", spent: 0, state: "ok", container: true }, MONTH), { spent: "0.00", limit: "", text: "not supported for container sessions", tone: "none" });
 });
@@ -87,6 +87,93 @@ test("continueThisMonth never grows the list: the same session count in, the sam
   const full = many(SESSIONS_MAX);
   assert.equal(continueThisMonth(full, "extra", MONTH), full);
   assert.equal(Object.keys(continueThisMonth(full, "s1", MONTH).sessions).length, SESSIONS_MAX);
+});
+
+// ---- [lc115] raise the limit / re-enable it ----
+const off: Budgets = { sessions: { a: { limit: 10, until: MONTH }, b: { limit: 9, until: "2026-11" } } };
+
+test("[lc115] raiseLimit: the new amount without `until`, every other session kept, input not mutated", () => {
+  assert.deepEqual(raiseLimit(off, "a", "20", 12.4), { sessions: { a: { limit: 20 }, b: { limit: 9, until: "2026-11" } } });
+  assert.deepEqual(raiseLimit(off, "a", " 12,41 ", 12.4)?.sessions.a, { limit: 12.41 });
+  assert.deepEqual(off.sessions.a, { limit: 10, until: MONTH });
+});
+
+test("[lc115] raiseLimit refuses an amount at or below the spend or the current limit, a bad amount, a bad spend and a session without a limit", () => {
+  for (const [v, spent] of [["12.4", 12.4], ["12", 12.4], ["11", 12.4], ["10", 3], ["5", 3], ["", 3], ["abc", 3], ["100001", 3]] as const) assert.equal(raiseLimit(off, "a", v, spent), undefined, `${v} at ${spent}`);
+  assert.equal(raiseLimit(off, "a", "20", Number.NaN), undefined);
+  for (const n of ["zzz", "constructor", "../x"]) assert.equal(raiseLimit(off, n, "20", 1), undefined, n);
+});
+
+test("[lc115] enableLimit: any valid amount without `until`, also below the spend; nothing for a bad amount or a session without a limit", () => {
+  assert.deepEqual(enableLimit(off, "a", "10"), { sessions: { a: { limit: 10 }, b: { limit: 9, until: "2026-11" } } });
+  assert.deepEqual(enableLimit(off, "a", "2")?.sessions.a, { limit: 2 });
+  for (const v of ["", "0", "x"]) assert.equal(enableLimit(off, "a", v), undefined, v);
+  for (const n of ["zzz", "constructor"]) assert.equal(enableLimit(off, n, "5"), undefined, n);
+});
+
+const ROW: BudgetRow = { session: "a", spent: 12.4, limit: 10, state: "paused" };
+const ans = (o: Partial<BudgetAnswer> = {}): BudgetAnswer => ({ month: MONTH, reading: false, partial: false, rows: [ROW], ...o });
+const PARTIAL = "Some spend could not be read, so the real total may be higher. The session pauses again if it reaches the limit.";
+const NO_TOTAL = "No current total from the server. Try again in a moment.";
+
+test("[lc115] formView raise: the higher of spend and limit is the bar; the button is off until the amount is above it", () => {
+  assert.deepEqual(formView(ROW, ans(), "idle", "raise", "10"), { note: "Spent this month: $12.40. Enter more than $12.40.", button: "Raise limit and resume", off: true });
+  assert.equal(formView(ROW, ans(), "waiting", "raise", "20").off, false);
+  assert.equal(formView({ ...ROW, limit: 20 }, ans(), "idle", "raise", "20").note, "Spent this month: $12.40. Enter more than $20.");
+  assert.deepEqual(formView(ROW, ans(), "idle", "raise", "x"), { note: BAD_LIMIT, button: "Raise limit and resume", off: true });
+});
+
+test("[lc115] formView unknown spend: reading blocks a raise only; partial warns; no answer blocks both", () => {
+  assert.deepEqual(formView(ROW, ans({ reading: true }), "idle", "raise", "20"), { note: "Still reading the session files. You can raise the limit when the total is known.", button: "Raise limit and resume", off: true });
+  assert.equal(formView(ROW, ans({ reading: true }), "idle", "enable", "20").off, false);
+  for (const mode of ["raise", "enable"] as const) {
+    const v = formView(ROW, ans({ partial: true }), "idle", mode, "20");
+    assert.equal(v.warn, PARTIAL);
+    assert.equal(v.off, false);
+    for (const [row, a, state] of [[ROW, ans(), "noanswer"], [ROW, undefined, "idle"], [undefined, ans(), "idle"]] as const) {
+      const n = formView(row, a, state, mode, "20");
+      assert.equal(n.note, NO_TOTAL);
+      assert.equal(n.off, true);
+    }
+  }
+});
+
+test("[lc115] formView re-enable: below the limit it keeps running; a reached amount says it pauses, on the button too", () => {
+  assert.deepEqual(formView(ROW, ans(), "idle", "enable", "20"), { note: "Spent this month: $12.40 of $20. The session keeps running until it reaches the limit.", button: "Re-enable limit", off: false });
+  assert.deepEqual(formView(ROW, ans(), "idle", "enable", "10"), { note: "Already spent: $12.40 of $10. The session pauses at each agent's next turn. Enter more than $12.40 to keep it running.", button: "Re-enable and pause", off: false });
+  assert.equal(formView(ROW, ans(), "idle", "enable", "12.4").button, "Re-enable and pause", "reaching it pauses");
+  assert.deepEqual(formView(ROW, ans(), "idle", "enable", ""), { note: BAD_LIMIT, button: "Re-enable limit", off: true });
+});
+
+test("[lc115] saveOutcome: nothing is claimed from an answer asked for before the save was confirmed, or without the row", () => {
+  const snap = (row: BudgetRow, askedAt?: number) => ({ a: ans({ rows: [row] }), ...(askedAt === undefined ? {} : { askedAt }) });
+  const run: BudgetRow = { ...ROW, limit: 20, state: "ok" };
+  assert.equal(saveOutcome("raise", "a", snap(run, 99), 100), undefined);
+  assert.equal(saveOutcome("raise", "a", snap(run), 100), undefined);
+  assert.equal(saveOutcome("raise", "a", undefined, 100), undefined);
+  assert.equal(saveOutcome("raise", "other", snap(run, 100), 100), undefined);
+  assert.equal(saveOutcome("raise", "a", snap({ session: "a", spent: 1, state: "ok" }, 100), 100), undefined, "the limit is gone");
+  assert.equal(saveOutcome("enable", "a", snap({ ...ROW, state: "continued" }, 100), 100), undefined, "still off");
+  assert.deepEqual(saveOutcome("raise", "a", snap(run, 100), 100), { text: "Resumed. Waiting turns go on within 30 seconds.", kind: "saved" });
+  assert.deepEqual(saveOutcome("raise", "a", snap({ ...ROW, limit: 12 }, 100), 100), { text: "Saved, but still paused: $12.40 is spent and the limit is $12.", kind: "error" });
+  assert.deepEqual(saveOutcome("enable", "a", snap(run, 100), 100), { text: "Limit is on again.", kind: "saved" });
+  assert.deepEqual(saveOutcome("enable", "a", snap(ROW, 100), 100), { text: "Limit is on again. The session is paused.", kind: "saved" });
+});
+
+test("[lc115] trackOutcome: taken from the first answer that shows it, dropped once a later one says otherwise", () => {
+  const snap = (row: BudgetRow, askedAt = 100) => ({ a: ans({ rows: [row] }), askedAt });
+  const run: BudgetRow = { ...ROW, limit: 20, state: "ok" };
+  const sent = { session: "a", mode: "raise" as const };
+  assert.equal(trackOutcome(sent, snap(run)), sent, "not confirmed yet");
+  const since = { ...sent, since: 100 };
+  assert.equal(trackOutcome(since, snap(run, 99)), since, "nothing to claim yet");
+  const resumed = trackOutcome(since, snap(run))!;
+  assert.match(resumed.done!.text, /^Resumed\./);
+  assert.equal(trackOutcome(resumed, snap({ ...run, spent: 13 }, 130)), resumed, "still resumed: the same line stays");
+  assert.equal(trackOutcome(resumed, snap({ ...run, spent: 20, state: "paused" }, 130)), undefined, "paused again: no more Resumed");
+  assert.equal(trackOutcome(resumed, snap({ session: "a", spent: 13, state: "ok" }, 130)), undefined, "the limit is gone");
+  const still = trackOutcome(since, snap({ ...ROW, limit: 12 }))!;
+  assert.equal(trackOutcome(still, snap(run, 130)), undefined, "resumed from another device: no more still paused");
 });
 
 // ---- the loop ----
@@ -265,6 +352,24 @@ test("budgetPending saves the whole value as one settings.put and equals by cano
   assert.deepEqual(sent.at(-1), { t: "settings.put", key: "budgets", value: { sessions: { b: { limit: 2 }, a: { limit: 1 } } } });
 });
 
+test("[lc115] pokeBudgets asks now; with an ask on the way one more follows its answer; the answer says when it was asked for", () => {
+  pokeBudgets();
+  assert.equal(asks(), 0, "no loop: nothing is sent");
+  const dispose = startBudgets();
+  pokeBudgets(); // the first ask is still on the way: it was sent before the poke
+  assert.equal(asks(), 1);
+  reply();
+  assert.equal(asks(), 2, "the follow-up");
+  reply();
+  assert.equal(asks(), 2, "one follow-up only");
+  const before = Date.now();
+  pokeBudgets();
+  assert.equal(asks(), 3, "idle: at once");
+  reply();
+  assert.ok(budgetAnswer.get()!.askedAt! >= before);
+  dispose();
+});
+
 // ---- source pins (the repo has no preact render helper) ----
 const comp = readFileSync(new URL("BudgetLimits.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("SettingsPanel.tsx", import.meta.url), "utf8");
@@ -273,11 +378,11 @@ const rawCss = cssSource();
 test("BudgetLimits.tsx: no style attribute, no raw HTML, session names are text nodes, the loop starts on mount, the test ids and sentences exist", () => {
   assert.doesNotMatch(comp, /\sstyle=|innerHTML|dangerouslySetInnerHTML|confirm\(/);
   assert.match(comp, /useEffect\(\(\) => startBudgets\(\), \[\]\)/);
-  for (const id of ["budget-limits", "budget-row", "budget-input", "budget-continue", "budget-status"]) assert.match(comp, new RegExp(`data-testid="${id}"`), id);
+  for (const id of ["budget-limits", "budget-row", "budget-input", "budget-continue", "budget-status", "budget-raise", "budget-enable", "budget-form", "budget-form-amount", "budget-form-note", "budget-form-save", "budget-form-cancel"]) assert.match(comp, new RegExp(`data-testid="${id}"`), id);
   assert.match(comp, /<span class="budget-name">\{row\.session\}<\/span>/);
   assert.match(comp, /inputMode="decimal"/);
   assert.match(comp, /aria-label=\{`Monthly limit in USD for \$\{row\.session\}`\}/);
-  for (const s of ["List-price estimate, not a bill.", "Counting starts when the budget guard is installed. A long model call can overshoot the limit.", "Continue this month", "Still reading the session files, totals may be low.", "Incomplete: some files could not be read, totals may be low.", "No answer: the server is busy, or older than this app (restart it)", "Loading"]) {
+  for (const s of ["List-price estimate, not a bill.", "Counting starts when the budget guard is installed. A long model call can overshoot the limit.", "Continue without limit this month", "Raise limit and resume", "Re-enable limit", "New monthly limit in USD for ", "Saving…", "Saved. Checking the session…", "Saved. The session's state is not confirmed yet.", "Still reading the session files, totals may be low.", "Incomplete: some files could not be read, totals may be low.", "No answer: the server is busy, or older than this app (restart it)", "Loading"]) {
     assert.ok(comp.includes(s), s);
   }
   assert.match(comp, /role="status"/);
@@ -291,6 +396,22 @@ test("BudgetLimits.tsx: save on blur and on Enter through putLimit and budgetPen
   assert.match(comp, /continueThisMonth\(/);
   assert.match(comp, /row\.container !== true/);
   assert.match(comp, /row\.state === "paused"/);
+});
+
+test("[lc115] BudgetLimits.tsx: the form writes from the newest setting at the tap, asks again once confirmed, closes on Escape and saves nothing on blur", () => {
+  assert.match(comp, /raiseLimit\(budgetsValue\.get\(\)/);
+  assert.match(comp, /enableLimit\(budgetsValue\.get\(\)/);
+  assert.match(comp, /pokeBudgets\(\)/);
+  assert.match(comp, /trackOutcome\(/);
+  assert.match(comp, /e\.key === "Escape"/);
+  const form = comp.slice(comp.indexOf("<form"), comp.indexOf("</form>"));
+  assert.ok(form.length > 100);
+  assert.doesNotMatch(form, /onBlur/);
+});
+
+test("[lc115] the two buttons of a paused row wrap as one group, at the right end like on one line", () => {
+  assert.match(comp, /<span class="budget-acts">\s*<button [^\n]*data-testid="budget-raise"[^\n]*\n\s*<button [^\n]*data-testid="budget-continue"[^\n]*\n\s*<\/span>/);
+  assert.match(rawCss, /\.budget-acts\s*{[^}]*flex-wrap:\s*wrap[^}]*justify-content:\s*flex-end[^}]*margin-left:\s*auto/);
 });
 
 test("the Monthly limits control lives on the Usage page [lc67 C2-T1c], no longer in the Settings panel", () => {
@@ -308,6 +429,9 @@ test("budget CSS: its own block of .budget-* rules after the today block, tokens
     assert.deepEqual(colorLiterals(m[2]!), [], m[1]);
   }
   assert.match(block, /\.budget-row\s*{[^}]*flex-wrap:\s*wrap/);
+  assert.match(block, /\.budget-form\s*{[^}]*flex:\s*1 1 100%/);
+  assert.match(block, /\.budget-act\s*{[^}]*min-height:\s*var\(--tap\)/);
+  assert.match(rawCss, /\.usage-sec \.budget-act[^{]*{[^}]*min-height:\s*2\.75rem/);
   assert.match(block, /\.budget-name\s*{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere|\.budget-name\s*{[^}]*overflow-wrap:\s*anywhere[^}]*min-width:\s*0/);
   assert.match(block, /\.budget-input\s*{[^}]*font-size:\s*max\(16px, var\(--fs-md\)\)/);
   assert.match(block, /\.budget-input\s*{[^}]*min-height:\s*var\(--tap\)/);

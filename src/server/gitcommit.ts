@@ -4,10 +4,12 @@
 // file, a hard size cap) and only a validated 7-hex prefix ever leaves the function.
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants as fsConst } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseReleaseJson } from "./setup/release.ts";
 
 const SMALL_CAP = 4096; // HEAD, .git, commondir, a loose ref file: one short line
 const PACKED_CAP = 1024 * 1024; // packed-refs can genuinely be big
 const BUILD_CAP = 1024; // build.json is {"commit":"<7>"}, tiny
+const RELEASE_CAP = 64 * 1024; // release.json is tiny but the parser caps at 64 KiB
 const REF_RE = /^refs\/[A-Za-z0-9._/-]{1,200}$/; // no newlines, no whitespace, no escapes
 const HEX40 = /^[0-9a-f]{40}$/;
 
@@ -92,4 +94,22 @@ export function readBuildCommit(buildFile: string): string | undefined {
     return undefined; // bad JSON
   }
   return undefined;
+}
+
+/** [lc109 wire] The release.json of a running release: its 40-hex commit cut to 7 hex,
+ *  or undefined (a tarball release has commit:null, so Diagnostics says unreadable). */
+export function readReleaseCommit(releaseFile: string): string | undefined {
+  const txt = readSmall(releaseFile, RELEASE_CAP);
+  if (txt === undefined) return undefined;
+  const parsed = parseReleaseJson(txt);
+  if (!parsed.ok || parsed.info.commit === null) return undefined;
+  return parsed.info.commit.slice(0, 7);
+}
+
+/** [lc109 wire] The release.json's source (the checkout folder it was built from). */
+export function readReleaseSource(releaseFile: string): string | undefined {
+  const txt = readSmall(releaseFile, RELEASE_CAP);
+  if (txt === undefined) return undefined;
+  const parsed = parseReleaseJson(txt);
+  return parsed.ok ? parsed.info.source : undefined;
 }

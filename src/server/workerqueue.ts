@@ -11,7 +11,7 @@ import { isSessionName } from "./ids.ts";
 import { paneGen } from "./hub.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
 import {
-  dialogOpen, fitNotice, noticeKinds, NOTICE_GAP_MS, NOTICE_LEAD_IDLE_MS, type NoticeFacts, type NoticeItem,
+  dialogOpen, fitNotice, noticeKinds, NOTICE_GAP_MS, NOTICE_LEAD_IDLE_MS, NOTICE_REMIND_WAIT_MS, type NoticeFacts, type NoticeItem,
 } from "./workernotice.ts";
 import { createNoticeState, type NoticeState } from "./noticestate.ts";
 import { lstatSync } from "node:fs";
@@ -162,14 +162,64 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
   // undefined when the team state is unreadable (the tick was not evaluated: no forget, no seed) or nothing is queued.
   const noticeFacts = (
     name: string, tree: SessionTree, q: QueueState, blockedNow: Set<string>, seenKeys: Set<string>, names: readonly string[],
+    stateNames: boolean,
   ): { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] } | undefined => {
-    const used = names.filter((w) => openEntries(q, w).length > 0 || lastSent(q, w) !== undefined);
+    if (q.entries.length === 0 && q.assigns.length === 0) {
+      ns.seed(name, []);
+      return undefined;
+    }
+    // [lc109 r2 e] an unusable or other-project record queues nothing and adds no state.json role names, as before
+    if (!stateNames && names.length === 0) {
+      ns.seed(name, []);
+      return undefined;
+    }
+    // [lc109] the newest dir of entries AND assigns (assign-only logs have no entries)
+    let dir: string | undefined;
+    let latestTs = -1;
+    for (const e of q.entries) if (e.ts >= latestTs) { latestTs = e.ts; dir = e.dir; }
+    for (const a of q.assigns) if (a.ts >= latestTs) { latestTs = a.ts; dir = a.dir; }
+    if (dir === undefined) {
+      ns.seed(name, []);
+      return undefined;
+    }
+    const team = readTeam(dir, name, { uid: d.uid });
+    if (!team.ok) return undefined;
+    // [lc109] names = deliveryNames + the keys of team.roles (hand-added roles, a session without a record)
+    const allNames = [...names];
+    if (stateNames) for (const k of Object.keys(team.roles)) if (!allNames.includes(k)) allNames.push(k);
+    // [lc109] open work: open assigns of the team dir (assign-only or sent) + a lastSent entry with no assign
+    const openWorkOf = (w: string): { id: string; task: string; ts: number; dependsOn: string[] }[] => {
+      const out: { id: string; task: string; ts: number; dependsOn: string[] }[] = [];
+      for (const a of q.assigns) {
+        if (a.worker !== w || a.dir !== dir || a.dropped || isClosed(a)) continue;
+        if (a.entryId !== undefined && a.sentAt === undefined) continue; // queued, not open work yet
+        out.push({ id: a.id, task: a.task, ts: Math.max(a.ts, a.sentAt ?? a.ts), dependsOn: a.dependsOn });
+      }
+      const ls0 = lastSent(q, w);
+      if (ls0 !== undefined && !isClosed(ls0) && !ls0.dropped && ls0.dir === dir) {
+        if (!q.assigns.some((a) => a.entryId === ls0.id || a.id === ls0.id)) {
+          out.push({ id: ls0.id, task: ls0.task, ts: Math.max(ls0.ts, ls0.sentAt ?? ls0.ts), dependsOn: [] });
+        }
+      }
+      return out;
+    };
+    // [lc109] a task whose dependency is still open (any non-closed assign of the team dir, queued included)
+    const allOpenTasks = new Set<string>();
+    for (const a of q.assigns) if (a.dir === dir && !a.dropped && !isClosed(a)) allOpenTasks.add(a.task);
+    for (const e of q.entries) {
+      if (e.dir !== dir || e.dropped || isClosed(e)) continue;
+      if (!q.assigns.some((a) => a.entryId === e.id || a.id === e.id)) allOpenTasks.add(e.task);
+    }
+    const workBy = new Map<string, { id: string; task: string; ts: number; dependsOn: string[] }[]>();
+    for (const w of allNames) workBy.set(w, openWorkOf(w));
+    const used = allNames.filter((w) =>
+      openEntries(q, w).length > 0 || lastSent(q, w) !== undefined
+      || (workBy.get(w)?.length ?? 0) > 0
+      || q.assigns.some((a) => a.worker === w && a.dir === dir && !a.dropped && !isClosed(a) && a.entryId === undefined));
     if (used.length === 0) {
       ns.seed(name, []);
       return undefined;
     }
-    const team = readTeam(q.entries[q.entries.length - 1]!.dir, name, { uid: d.uid }); // dir of the latest add
-    if (!team.ok) return undefined;
     // every pane clock goes into the SHARED firstSeen (and seenKeys, or the end-of-tick prune restarts it)
     const clock = (pane: string): { p: PaneNode | undefined; key: string | undefined } => {
       const p: PaneNode | undefined = Object.hasOwn(tree.panes, pane) ? tree.panes[pane] : undefined;
@@ -191,9 +241,20 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       reviewIds.add(a.id);
       if (a.entryId !== undefined) reviewIds.add(a.entryId);
     }
-    for (const w of names) {
+    for (const w of allNames) {
       const ls = lastSent(q, w);
       if (ls !== undefined) relevant.add(`${w}|sent:${ls.id}`); // kept even for a role missing from state.json
+      const openWorkAll = workBy.get(w) ?? [];
+      const reminderKey = (() => {
+        if (w === "lead" || openWorkAll.length === 0) return undefined;
+        const work = openWorkAll.filter((it) => !it.dependsOn.some((t) => t !== it.task && allOpenTasks.has(t)));
+        if (work.length === 0) return undefined;
+        let newest = work[0]!;
+        for (const it of work) if (it.ts >= newest.ts) newest = it;
+        return { key: `${w}|open:${newest.id}`, work, newest };
+      })();
+      // [lc109 r2 a] every open row's key stays relevant: closing a newer task must not restart an old row
+      if (w !== "lead") for (const it of openWorkAll) relevant.add(`${w}|open:${it.id}`);
       if (!Object.hasOwn(team.roles, w)) continue;
       const rec = team.roles[w]!;
       const { p, key } = clock(rec.pane);
@@ -202,9 +263,10 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       const status = matches && p !== undefined ? p.status : undefined;
       const idleMs = d.now() - (p?.since ?? (key !== undefined ? firstSeen.get(key) : undefined) ?? d.now());
       const open = openEntries(q, w);
+      const openCount = open.length + openWorkAll.length;
       const unacked = ls !== undefined && !isClosed(ls);
       const headId = open[0]?.id;
-      const absentNow = (open.length > 0 || unacked) && panes !== 1;
+      const absentNow = (openCount > 0 || unacked) && panes !== 1;
       // [lc98-x4 r7-6] automatic reviews carry owner:true but are not an owner assignment notice
       const ownerAll = q.entries.filter((e) => e.worker === w && e.owner === true && !reviewIds.has(e.id));
       const ownerOpen = ownerAll.filter((e) => !e.dropped && !isClosed(e));
@@ -212,13 +274,24 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       // entry must not fall back to an older still-open one and notify the lead again
       const ownerNewest = ownerAll[ownerAll.length - 1];
       const ownerKey = ownerNewest?.id;
+      const wait = q.waits.get(w);
+      const waitFresh = wait !== undefined && wait.dir === dir && d.now() - wait.ts < NOTICE_REMIND_WAIT_MS;
       const facts: NoticeFacts = {
-        worker: w, panes, status, idleMs, open: open.length, held: isHeld(q, w),
+        // [lc109 r2 b] free/seed use the open entries only; openTotal is the wider count used only by down
+        worker: w, panes, status, idleMs, open: open.length, openTotal: openCount, held: isHeld(q, w),
         absentMs: ns.absent(name, w, absentNow, d.now()),
         blockedMs: ns.blocked(name, w, headId, blockedNow.has(w), d.now()),
         ...(ls !== undefined ? { lastSent: { id: ls.id, task: ls.task, done: isClosed(ls) } } : {}),
         ...(headId !== undefined ? { headId } : {}),
         ...(ownerOpen.length > 0 && ownerKey !== undefined ? { owner: ownerOpen.length, ownerKey } : {}),
+        ...(w !== "lead" && !waitFresh && reminderKey !== undefined ? {
+          remind: {
+            count: reminderKey.work.length,
+            tasks: reminderKey.work.slice(0, 2).map((it) => it.task),
+            newestId: reminderKey.newest.id,
+            newestAgeMs: d.now() - reminderKey.newest.ts,
+          },
+        } : {}),
       };
       const found = noticeKinds(facts);
       items.push(...found);
@@ -231,15 +304,18 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
     }
     ns.seed(name, seedKeys); // before forget: the first successful tick only
     ns.forget(name, relevant);
-    return { leadPane: team.leadPane, leadTerminal: team.leadTerminal, items, names };
+    return { leadPane: team.leadPane, leadTerminal: team.leadTerminal, items, names: allNames };
   };
 
   // Lead notice part B: one line to the lead pane, only when every gate is open (see the spec, D3). Never throws.
   const sendNotice = async (name: string, ctx: { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] }): Promise<void> => {
     const il = d.inputLog;
     if (il === undefined) return; // fail-safe: without the input signal an abandoned draft could be submitted
-    const reasons = ctx.items.filter((i) => !ns.isListed(name, i.key));
-    if (reasons.length === 0) return;
+    const due = ctx.items.filter((i) => i.kind === "remind" ? ns.remindDue(name, i.key, d.now()) : !ns.isListed(name, i.key));
+    if (due.length === 0) return;
+    // [lc109] a role that never got its first reminder goes before a due repeat
+    const freshRemind = due.some((i) => i.kind === "remind" && ns.remindCount(name, i.key) === 0);
+    const reasons = freshRemind ? due.filter((i) => i.kind !== "remind" || ns.remindCount(name, i.key) === 0) : due;
     // all gates, read FRESH from synchronous data; undefined = closed
     const gates = (): { t2: SessionTree; lp: PaneNode } | undefined => {
       const t2 = d.hub.tree(name);
@@ -288,6 +364,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       return;
     }
     const keys = used.map((i) => i.key);
+    const remindKeys = used.filter((i) => i.kind === "remind").map((i) => i.key);
     ns.setAttempt(name, d.now()); // every attempt sets the gap, BEFORE the prompt
     ns.list(name, keys);
     let outcome: "ok" | "unconfirmed" | "failed" | "refused" = "ok";
@@ -305,6 +382,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         outcome = code === "unconfirmed" ? "unconfirmed" : "failed"; // may have been typed: stays listed
       }
     }
+    if (outcome !== "refused") for (const k of remindKeys) ns.remindSent(name, k, d.now());
     try {
       d.audit("queue_notice", { session: name, kinds: kindsOf(used), result: outcome });
     } catch {
@@ -473,7 +551,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         // delivery. Part B (`sendNotice`) sends after the delivery loop.
         let noticeCtx: { leadPane: string; leadTerminal: string; items: NoticeItem[]; names: readonly string[] } | undefined;
         try {
-          noticeCtx = noticeFacts(name, tree, r.q, blockedNow, seenKeys, names);
+          noticeCtx = noticeFacts(name, tree, r.q, blockedNow, seenKeys, names, record !== UNUSABLE_RECORD && record !== OTHER_PROJECT_RECORD);
         } catch {
           /* a notice failure never touches deliveries */
         }

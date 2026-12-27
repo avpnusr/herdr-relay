@@ -30,6 +30,7 @@ import { childEnv } from "./herdr/env.ts";
 import { realExistsX, realFsSeam, realProcFs, realReadable, mkRunner, mkUnitActive } from "./containerseams.ts";
 import { realFsAssets } from "./containerassets.ts";
 import { herdrConfigRoot } from "./herdr/socket.ts";
+import { readReleaseSource } from "./gitcommit.ts";
 import { setReachDataDir, trustedReachDataDir, type CliSession } from "./herdr/cli.ts";
 import { netDirHex } from "./containerunits.ts";
 
@@ -85,6 +86,8 @@ export function containersFor(o: {
   audit: Audit;
   env: NodeJS.ProcessEnv;
   now?: () => number;
+  /** [lc109 wire] the running release.json (tests point at a temp copy; default: this module's release) */
+  releaseJson?: string;
   deps?: Partial<RuntimeDeps & NetUnitDeps & PreflightDeps> & { systemctl?: (args: string[]) => Promise<{ code: number; stdout: string }> };
 }): Containers | undefined {
   const cfgc = o.cfg.containers;
@@ -216,12 +219,16 @@ export function containersFor(o: {
     process.execPath,
     "/usr/bin/git", // [lc37] the absolute git of the tamper scan (the env knob is gone)
   ].filter((d): d is string => typeof d === "string" && d !== "");
+  // [lc109 wire] the checkout a release was built from: while the server runs the app/current
+  // copy, process.cwd() no longer names the checkout and the next deploy still builds from it.
+  const releaseSource = readReleaseSource(o.releaseJson ?? fileURLToPath(new URL("../../release.json", import.meta.url)));
   const dirCtx = (name: string): RuntimeDeps["dirCtx"] extends (n: string) => infer R ? R : never => {
     const forbidden = [
       configDir,
       dataDir,
       join(home, ".config", "herdr-webui"), // the auth dir (the login token): derived, the Config carries it to createServer
       process.cwd(),
+      ...(releaseSource !== undefined ? [releaseSource] : []),
       ...(o.env.XDG_RUNTIME_DIR !== undefined && o.env.XDG_RUNTIME_DIR !== "" ? [o.env.XDG_RUNTIME_DIR] : []),
       ...(o.cfg.teamSetupDir !== undefined ? [o.cfg.teamSetupDir] : []),
       ...o.cfg.sessionPath.split(":").filter((d) => d !== ""),

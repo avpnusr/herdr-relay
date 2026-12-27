@@ -14,9 +14,10 @@ import { putBytes } from "./blobstore.ts";
 import { briefText } from "./workbrief.ts";
 import type { Member, TeamRecord } from "../shared/members.ts";
 import type { SessionTree } from "../shared/protocol.ts";
-import { revisionDigestInput, type WorkRevision } from "../shared/work.ts";
+import { parseWorkLine, revisionDigestInput, type WorkRevision } from "../shared/work.ts";
 import type { WorkFoldResult } from "../shared/work.ts";
 import type { WorkResultMsg, WorkClientMsg } from "../shared/workproto.ts";
+import { ASK_CLOSED_TEXT } from "../shared/askanswer.ts";
 
 const NOW = 1_766_000_000_000;
 const roots: string[] = [];
@@ -531,24 +532,141 @@ test("[lc98-w4d] assign.create steerLead prompts a working lead with requireEmpt
   assert.equal(f2.q().entries[0]!.sentAt, undefined);
 });
 
-test("[lc98-w4d] recordDecision writes a decision only for an open ask and never puts text in the audit", () => {
+test("[lc114-hash] the same op with and without steerLead is ONE assignment and no second steer", async () => {
+  const msg = (op: string, steer: boolean) => {
+    const base = create({ op, to: "lead", pri: "normal", start: "now", approval: false, review: undefined });
+    return steer ? { ...base, steerLead: true as const } : base;
+  };
+  // lost answer of "Send into the running turn": the first try steered once; retrying as "Queue instead" is idempotent
+  const f = mkFx();
+  setStatus(f, "lead", "working");
+  const w = f.mk();
+  const first = await w.handle(msg("00000000000000a0", true));
+  assert.equal(first!.ok, true, JSON.stringify(first));
+  assert.equal(first!.ids!.length, 1);
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.q().entries.length, 1);
+  const retry = await w.handle(msg("00000000000000a0", false));
+  assert.equal(retry!.ok, true, `retry without steerLead must not be changed: ${JSON.stringify(retry)}`);
+  assert.deepEqual(retry!.ids, first!.ids);
+  assert.equal(f.q().entries.length, 1, "one assignment");
+  assert.equal(f.wf().requests.length, 1, "one request event");
+  assert.equal(f.prompts.length, 1, "no second steer");
+  const again = await w.handle(msg("00000000000000a0", true));
+  assert.equal(again!.ok, true);
+  assert.deepEqual(again!.ids, first!.ids);
+  assert.equal(f.q().entries.length, 1);
+  assert.equal(f.prompts.length, 1, "steerLead skips the entry that was already sent");
+  // the reverse order: queued first, then the same op with steerLead steers once and still creates one assignment
+  const g = mkFx();
+  setStatus(g, "lead", "working");
+  const gw = g.mk();
+  const queued = await gw.handle(msg("00000000000000a1", false));
+  assert.equal(queued!.ok, true);
+  assert.equal(g.prompts.length, 0);
+  const steered = await gw.handle(msg("00000000000000a1", true));
+  assert.equal(steered!.ok, true, JSON.stringify(steered));
+  assert.deepEqual(steered!.ids, queued!.ids);
+  assert.equal(g.q().entries.length, 1, "one assignment");
+  assert.equal(g.prompts.length, 1, "steered once, never twice");
+  assert.equal(assignCreateHash(msg("00000000000000a0", true)), assignCreateHash(msg("00000000000000a0", false)), "steerLead is not part of the hash");
+});
+
+test("[lc113-a1fix] without record.json, a lead-pane answer and ask.close each close a question; a worker-pane answer does not", async () => {
+  const f = mkFx();
+  rmSync(join(f.root, "teams", "s1", "record.json"));
+  assert.equal(readRecord(f.qdir, "s1", f.proj), null, "no record.json");
+  // production workservice teamState returns no_team when record.json is absent
+  const w = f.mk({ team: () => ({ ok: false, why: "no team record" }) });
+  const open = (id: string, task: string, ts: number, text: string) =>
+    assert.ok(appendQueue(f.qdir, "s1", { t: "ask", id, task, text, dir: f.proj, ts }));
+  open("aaaaaaaa", "w11111111", NOW, "First?");
+  open("bbbbbbbb", "w22222222", NOW + 1, "Second?");
+  assert.equal(w.recordDecision("s1", "aaaaaaaa", "Yes", { login: "fp1", pane: PANES.backend }), false, "worker pane closes nothing");
+  assert.equal(f.wf().decisions.length, 0);
+  assert.equal(w.recordDecision("s1", "aaaaaaaa", "Yes", { login: "fp1", pane: PANES.lead }), true, "lead answer closes without record.json");
+  let decisions = f.wf().decisions;
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0]!.ask, "aaaaaaaa");
+  assert.equal(decisions[0]!.text, "Yes");
+  const closed = await w.handle({ t: "ask.close", session: "s1", op: "00000000000000c1", ask: "bbbbbbbb" });
+  assert.equal(closed!.ok, true, JSON.stringify(closed));
+  decisions = f.wf().decisions;
+  assert.equal(decisions.length, 2);
+  const second = decisions.find((d) => d.ask === "bbbbbbbb")!;
+  assert.equal(second.text, ASK_CLOSED_TEXT);
+});
+
+test("[lc98-w4d/lc113-a1] recordDecision: only the lead pane closes, clips to 200, is idempotent and never puts text in the audit", () => {
   const f = mkFx();
   const w = f.mk();
   // no ask yet
-  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1" }), false);
+  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1", pane: PANES.lead }), false);
   assert.ok(appendQueue(f.qdir, "s1", { t: "ask", id: "abcdef12", text: "Proceed?", options: ["Yes", "No"], task: "w12345678", dir: f.proj, ts: NOW }));
-  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1" }), true);
+  // only a prompt to the team's lead pane closes a question
+  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1", pane: PANES.backend }), false, "worker pane closes nothing");
+  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1" }), false, "no pane closes nothing");
+  assert.equal(f.wf().decisions.length, 0);
+  assert.equal(w.recordDecision("s1", "abcdef12", "Yes", { login: "fp1", pane: PANES.lead }), true);
   const dec = f.wf().decisions[0]!;
   assert.equal(dec.ask, "abcdef12");
+  assert.equal(dec.task, "w12345678");
   assert.equal(dec.text, "Yes");
   assert.deepEqual(f.audits.at(-1)!.fields.login, "fp1");
   assert.ok(!JSON.stringify(f.audits).includes("Yes"), "decision text not in audit");
+  // an already decided id returns true without a second event
+  assert.equal(w.recordDecision("s1", "abcdef12", "Again", { login: "fp1", pane: PANES.lead }), true);
+  assert.equal(f.wf().decisions.length, 1, "idempotent by ask id");
+  // a 201+ character answer still closes (clipped to the 200 limit)
+  assert.ok(appendQueue(f.qdir, "s1", { t: "ask", id: "bbbbbb12", text: "Long one", task: "w87654321", dir: f.proj, ts: NOW + 1 }));
+  assert.equal(w.recordDecision("s1", "bbbbbb12", "x".repeat(201), { login: "fp1", pane: PANES.lead }), true);
+  const long = f.wf().decisions.find((d) => d.ask === "bbbbbb12")!;
+  assert.ok(long.text.length > 0 && long.text.length <= 200, "201+ answer clipped to <= 200");
   // control chars refused, closed ask refused
-  assert.equal(w.recordDecision("s1", "abcdef12", "bad\ud800text"), false);
-  assert.ok(appendQueue(f.qdir, "s1", { t: "askclear", task: "w12345678", ts: NOW + 1, by: "lead" }));
-  assert.equal(w.recordDecision("s1", "abcdef12", "Yes"), false);
+  assert.ok(appendQueue(f.qdir, "s1", { t: "ask", id: "cccccc12", text: "Bad text", task: "w11112222", dir: f.proj, ts: NOW + 1 }));
+  assert.equal(w.recordDecision("s1", "cccccc12", "bad\ud800text", { pane: PANES.lead }), false);
+  assert.ok(appendQueue(f.qdir, "s1", { t: "askclear", task: "w87654321", ts: NOW + 2, by: "lead" }));
+  assert.equal(w.recordDecision("s1", "bbbbbb12", "Yes", { pane: PANES.lead }), false);
   // non-write messages are ignored
   return w.handle({ t: "work.missions", session: "s1" }).then((x) => assert.equal(x, undefined));
+});
+
+test("[lc113-a1] ask.close: unknown id, other session, repeated op, fixed decision text, no question text in the audit", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  const open = (id: string, task: string, text: string) =>
+    assert.ok(appendQueue(f.qdir, "s1", { t: "ask", id, text, task, dir: f.proj, ts: NOW }));
+  open("abcdef12", "w12345678", "Proceed with the deploy?");
+  // unknown id
+  const unknown = await w.handle({ t: "ask.close", session: "s1", op: "aaaa000000000001", ask: "ffffff12" });
+  assert.deepEqual(unknown, { t: "work.result", op: "aaaa000000000001", ok: false, code: "not_found" });
+  // an ask of another session is not closed from this one
+  assert.ok(appendQueue(f.qdir, "s2", { t: "ask", id: "dddddd12", text: "Other session?", task: "w22223333", dir: f.proj, ts: NOW }));
+  const other = await w.handle({ t: "ask.close", session: "s1", op: "aaaa000000000002", ask: "dddddd12" });
+  assert.equal(other!.ok, false);
+  assert.equal(other!.code, "not_found");
+  assert.equal(f.wf().decisions.length, 0);
+  // close the real question
+  const ok = await w.handle({ t: "ask.close", session: "s1", op: "aaaa000000000003", ask: "abcdef12" });
+  assert.deepEqual(ok, { t: "work.result", op: "aaaa000000000003", ok: true, ids: ["abcdef12"] });
+  let decisions = f.wf().decisions;
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0]!.ask, "abcdef12");
+  assert.equal(decisions[0]!.task, "w12345678");
+  assert.equal(decisions[0]!.text, "Closed by the owner without a recorded answer");
+  const audit = f.audits.at(-1)!;
+  assert.equal(audit.fields.event, "ask.close");
+  assert.ok(!JSON.stringify(f.audits).includes("Proceed"), "question text never reaches the audit");
+  assert.ok(!JSON.stringify(f.audits).includes("Closed by the owner"), "decision text never reaches the audit");
+  // repeated op is idempotent: no second decision event
+  const again = await w.handle({ t: "ask.close", session: "s1", op: "aaaa000000000003", ask: "abcdef12" });
+  assert.equal(again!.ok, true);
+  decisions = f.wf().decisions;
+  assert.equal(decisions.length, 1, "repeated op adds no event");
+  // a different op for an already decided question also adds no event
+  const otherOp = await w.handle({ t: "ask.close", session: "s1", op: "aaaa000000000004", ask: "abcdef12" });
+  assert.equal(otherOp!.ok, true);
+  assert.equal(f.wf().decisions.length, 1);
 });
 
 test("[lc98-w4d] assignCreateHash ignores op and session and is stable over key order", () => {
@@ -1167,4 +1285,132 @@ test("[lc98-x13 6] assign.create reopens a completed mission", async () => {
   const r = await w.handle(create({ op: "e100000000000003", to: [{ key: "backend" }], mission: mid, review: undefined, approval: false, pri: "normal", start: "free" }));
   assert.equal(r!.ok, true, JSON.stringify(r));
   assert.equal(f.wf().missions.find((m) => m.id === mid)!.state, "active");
+});
+
+
+// ---------------------------------------------------------------- [lc109] assign.done
+
+const evAssign = (f: Fx, id: string, task: string, worker = "backend", more: Record<string, unknown> = {}): void => {
+  assert.equal(appendQueue(f.qdir, "s1", {
+    t: "assign", id, task, worker, from: "lead", by: "lead", kind: "task", title: `Task ${task}`, dir: f.proj, ts: f.now, ...more,
+  } as never), "ok");
+};
+const parsedWorkLog = (f: Fx): { t: string; a?: string; op?: string; ts?: number }[] => {
+  try {
+    return readFileSync(join(f.workDir, "s1", "log.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { t: string; a?: string; op?: string; ts?: number });
+  } catch { return []; }
+};
+const doneRes = (f: Fx, id: string, op: string) => f.mk().handle({ t: "assign.done", session: "s1", op, id });
+
+test("[lc109] assign.done closes open, delivered, working and no_result states with by:lead and a closed work event", async () => {
+  const f = mkFx();
+  evAssign(f, "aa000001", "open1");
+  // delivered: an entry with a title, sent
+  assert.equal(appendQueue(f.qdir, "s1", { t: "add", id: "aa000002", worker: "backend", brief: join(f.proj, ".herdr-team", "briefs", "del1.md"), task: "del1", dir: f.proj, by: "lead", ts: f.now, title: "Delivered" }), "ok");
+  writeFileSync(join(f.proj, ".herdr-team", "briefs", "del1.md"), "# Delivered\n", { mode: 0o600 });
+  assert.equal(appendQueue(f.qdir, "s1", { t: "sent", id: "aa000002", ts: f.now + 1 }), "ok");
+  // working: sent + progress
+  evAssign(f, "aa000003", "work1");
+  assert.equal(appendQueue(f.qdir, "s1", { t: "progress", task: "work1", worker: "backend", label: "step", ts: f.now + 2 }), "ok");
+  // no_result: sent old, idle, no progress
+  evAssign(f, "aa000004", "nores1", "backend", { ts: f.now - 700_000 });
+  for (const [id, task, op] of [
+    ["aa000001", "open1", "e200000000000001"],
+    ["aa000002", "del1", "e200000000000002"],
+    ["aa000003", "work1", "e200000000000003"],
+    ["aa000004", "nores1", "e200000000000004"],
+  ] as const) {
+    const r = await doneRes(f, id, op);
+    assert.equal(r!.ok, true, `${task}: ${JSON.stringify(r)}`);
+    assert.deepEqual(r!.ids, [id]);
+    assert.ok(f.q().assigns.find((a) => a.id === id)!.doneAt !== undefined, task);
+    const ev = f.events().find((e) => e.t === "done" && e.worker === "backend" && (e as { task: string }).task === task);
+    assert.ok(ev !== undefined && ev.t === "done" && ev.by === "lead", `${task}: done by lead`);
+    const closed = parsedWorkLog(f).filter((x) => x.t === "closed" && x.a === id && x.op === op);
+    assert.equal(closed.length, 1, `${task}: one closed event`);
+    const line = readFileSync(join(f.workDir, "s1", "log.jsonl"), "utf8").trim().split("\n").at(-1)!;
+    assert.ok(parseWorkLine(line) !== undefined, "the work line parses");
+  }
+  // the old queue parser still accepts the by:lead done line
+  assert.deepEqual(parseQueueLine(JSON.stringify({ t: "done", task: "x", worker: "backend", by: "lead", ts: NOW })), { t: "done", task: "x", worker: "backend", by: "lead", ts: NOW });
+});
+
+test("[lc109] assign.done refuses queued, stopping, closed, cancelled, dropped and reopened ids; lead open parts", async () => {
+  const f = mkFx();
+  // queued
+  assert.equal(appendQueue(f.qdir, "s1", { t: "add", id: "bb000001", worker: "backend", brief: join(f.proj, ".herdr-team", "briefs", "q1.md"), task: "queued1", dir: f.proj, by: "lead", ts: f.now, title: "Queued" }), "ok");
+  writeFileSync(join(f.proj, ".herdr-team", "briefs", "q1.md"), "# Q\n", { mode: 0o600 });
+  let r = await doneRes(f, "bb000001", "e300000000000001");
+  assert.equal(r!.ok, false);
+  assert.equal(r!.code, "changed");
+  // stopping
+  evAssign(f, "bb000002", "stop1");
+  assert.equal(appendQueue(f.qdir, "s1", { t: "cancel", id: "bb000002", ts: f.now }), "ok");
+  r = await doneRes(f, "bb000002", "e300000000000002");
+  assert.equal(r!.ok, false);
+  assert.equal(r!.code, "changed");
+  // closed by done, then reopened under the same task name: old id refused, new id works
+  evAssign(f, "bb000003", "same");
+  assert.equal((await doneRes(f, "bb000003", "e300000000000003"))!.ok, true);
+  r = await doneRes(f, "bb000003", "e300000000000004");
+  assert.equal(r!.code, "changed");
+  evAssign(f, "bb000004", "same", "backend", { ts: f.now + 10 });
+  r = await doneRes(f, "bb000003", "e300000000000005");
+  assert.equal(r!.code, "changed", "the old closed id stays refused");
+  assert.equal(f.q().assigns.find((a) => a.id === "bb000004")!.doneAt, undefined, "the reopened id was not closed");
+  assert.equal((await doneRes(f, "bb000004", "e300000000000006"))!.ok, true);
+  // final-cancelled and dropped
+  evAssign(f, "bb000005", "canc1");
+  assert.equal(appendQueue(f.qdir, "s1", { t: "cancel", id: "bb000005", ts: f.now, final: true }), "ok");
+  assert.equal((await doneRes(f, "bb000005", "e300000000000007"))!.code, "changed");
+  assert.equal(appendQueue(f.qdir, "s1", { t: "drop", id: "bb000004", ts: f.now + 20, by: "lead" }), "ok");
+  // lead objective with an open part
+  evAssign(f, "bb000006", "obj", "lead");
+  evAssign(f, "bb000007", "part1", "backend", { parent: "obj" });
+  r = await doneRes(f, "bb000006", "e300000000000008");
+  assert.equal(r!.ok, false);
+  assert.equal(r!.code, "open_work");
+  assert.ok(f.q().assigns.find((a) => a.id === "bb000006")!.doneAt === undefined);
+  assert.equal((await doneRes(f, "bb000007", "e300000000000009"))!.ok, true);
+  r = await doneRes(f, "bb000006", "e30000000000000a");
+  assert.equal(r!.ok, true, JSON.stringify(r));
+});
+
+test("[lc109] assign.done is idempotent for the same op and writes one queue line and one closed event; a review closes without a verdict", async () => {
+  const f = mkFx();
+  evAssign(f, "cc000001", "idem");
+  const first = await doneRes(f, "cc000001", "e400000000000001");
+  assert.equal(first!.ok, true);
+  const doneBefore = f.events().filter((e) => e.t === "done").length;
+  const workBefore = parsedWorkLog(f).filter((x) => x.t === "closed").length;
+  const again = await doneRes(f, "cc000001", "e400000000000001");
+  assert.deepEqual(again, first, "the same op answers the same ok");
+  assert.equal(f.events().filter((e) => e.t === "done").length, doneBefore, "one queue done line");
+  assert.equal(parsedWorkLog(f).filter((x) => x.t === "closed").length, workBefore, "one work closed line");
+  evAssign(f, "cc000002", "other");
+  assert.equal((await doneRes(f, "cc000002", "e400000000000001"))!.code, "changed", "an op cannot close a different id");
+  // a review row closes without a verdict
+  evAssign(f, "cc000003", "rev1-rev1", "frontend", { kind: "review" });
+  const rev = await doneRes(f, "cc000003", "e400000000000002");
+  assert.equal(rev!.ok, true);
+  const ra = f.q().assigns.find((a) => a.id === "cc000003")!;
+  assert.ok(ra.doneAt !== undefined);
+  assert.equal(ra.verdict, undefined);
+  const doneEv = f.events().find((e) => e.t === "done" && (e as { worker: string }).worker === "frontend");
+  assert.ok(doneEv !== undefined && doneEv.t === "done" && doneEv.verdict === undefined && doneEv.by === "lead");
+});
+
+test("[lc109] assign.done answers ok and audits when only the work event write fails; Activity then names the role", async () => {
+  const f = mkFx();
+  evAssign(f, "dd000001", "wfail");
+  const w = f.mk({ work: { ...f.work, append: (session: string, ev: { t: string }) => ev.t === "closed" ? "failed" : f.work.append(session, ev as never) } });
+  const r = await w.handle({ t: "assign.done", session: "s1", op: "e500000000000001", id: "dd000001" }, { login: "fp" });
+  assert.equal(r!.ok, true);
+  assert.deepEqual(r!.ids, ["dd000001"]);
+  assert.ok(f.q().assigns.find((a) => a.id === "dd000001")!.doneAt !== undefined, "queue done was written");
+  assert.equal(parsedWorkLog(f).filter((x) => x.t === "closed").length, 0, "closed event failed");
+  const audit = f.audits.filter((a) => a.event === "work_write" && a.fields.event === "assign.done").at(-1);
+  assert.ok(audit !== undefined, "an audit line");
+  assert.equal(audit!.fields.code, "failed");
+  assert.equal(audit!.fields.login, "fp");
 });

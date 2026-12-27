@@ -12,7 +12,8 @@ import { useMedia } from "../usemedia.ts";
 import { diffLines, highlight, langOf } from "./codehl.ts";
 import { Choices, FaceImg, StatusTag } from "./parts.tsx";
 import type { DeliverableView, FileContent, FileView } from "./types.ts";
-import { approveBlock, reviewTag, tabsOf } from "./viewlogic.ts";
+import { approveBlock, approveWarnings, reviewTag, tabsOf } from "./viewlogic.ts";
+import type { Evidence } from "./workmap.ts";
 
 export interface DeliverableViewerProps {
   deliverable: DeliverableView;
@@ -36,6 +37,10 @@ export interface DeliverableViewerProps {
   onAsk(): void;
   onMission?(): void;
   onAssignment?(): void;
+  /** Of the shown version. */
+  evidence?: Evidence | undefined;
+  /** After a confirmed decision: the next result that waits, or "none". */
+  next?: { href: string; waiting: number } | "none";
 }
 
 const NOTE_MAX = 4000;
@@ -86,6 +91,57 @@ function Body({ file, content, url, download }: { file: FileView; content: FileC
   );
 }
 
+/** Recorded text of an agent or the owner: a text node, three lines until "Show all". */
+function Words({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false); // measured: three lines are more words on a wide screen
+  const p = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const el = p.current;
+    if (el === null || open) return;
+    const seen = new ResizeObserver(() => setLong(el.scrollHeight > el.clientHeight + 1)); // also fires once at once
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [text, open]);
+  return (
+    <>
+      <p ref={p} class={open ? "w-ev-text" : "w-ev-text is-clamped"} dir="auto">{text}</p>
+      {long && <button type="button" class={buttonClass("secondary", "sm")} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button>}
+    </>
+  );
+}
+
+const INCOMPLETE = "Not shown: the records are incomplete.";
+
+function EvidenceList({ evidence: e }: { evidence: Evidence }) {
+  return (
+    <section class="w-ev" data-testid="deliverable-evidence" aria-label="Evidence">
+      <dl>
+        <dt>Requested</dt>
+        <dd>{e.request === undefined ? (e.incomplete === true ? INCOMPLETE : "No request text is recorded.") : <Words text={e.request} />}</dd>
+        {e.asked !== undefined && (<><dt>You asked for</dt><dd><Words text={e.asked} /></dd></>)}
+        <dt>Delivered</dt>
+        <dd>
+          {e.summary === undefined ? <p class="w-ev-text">No summary was recorded.</p> : e.files > 0 && <Words text={e.summary} />} {/* without files the summary is the document above */}
+          <p class="w-note">{e.files === 0 ? "No files" : e.files === 1 ? "1 file" : `${e.files} files`}</p>
+          {e.late === true && <p class="w-note">Files added after it was finished</p>}
+        </dd>
+        <dt>Independent review</dt>
+        <dd>
+          {e.reviews.length === 0 && (e.incomplete === true ? INCOMPLETE : "No independent review of this version.")}
+          {e.reviews.map((r, i) => (r.open === true
+            ? <p key={i} class="w-ev-text" dir="auto">Asked {r.name}, no answer yet</p>
+            : <div key={i}>
+                {r.verdict === undefined ? <p class="w-ev-text" dir="auto">{r.name}: the review ended without a verdict</p> // done, or closed by the owner or the lead
+                  : <p class="w-ev-text" dir="auto">{r.name} {r.verdict === "approved" ? "approved" : "asked for changes"}{r.summary !== undefined && ":"}</p>}
+                {r.summary !== undefined && <Words text={r.summary} />}
+              </div>))}
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
 export function DeliverableViewer(p: DeliverableViewerProps) {
   const d = p.deliverable;
   const [reply, setReply] = useState<string | undefined>(); // undefined = the feedback box is closed
@@ -103,10 +159,15 @@ export function DeliverableViewer(p: DeliverableViewerProps) {
   const recipient = p.recipients === undefined ? undefined : p.recipients.find((r) => r.key === to)?.key ?? p.recipients[0]?.key;
   const nobody = p.recipients !== undefined && recipient === undefined;
   const text = p.content?.state === "ready" ? p.content.text : undefined;
+  const warnings = block === undefined && reply === undefined ? approveWarnings(d.state, p.evidence?.reviews ?? []) : [];
+  const next = typeof p.next === "object" ? p.next : undefined;
+  const nextLink = useRef<HTMLAnchorElement>(null);
+  const recipientName = p.recipients === undefined ? d.creator.name : p.recipients.find((r) => r.key === recipient)?.name;
 
   useEffect(() => setReply(undefined), [d.id, sent]); // our feedback arrived; a refused one keeps the note
   useEffect(() => setCopied(""), [d.id, d.rev, index]);
   useLayoutEffect(() => { if (reply !== undefined) note.current?.focus(); }, [reply === undefined]); // in the tap: iOS opens the keyboard only then
+  useLayoutEffect(() => { nextLink.current?.focus(); }, [next === undefined || reply !== undefined]); // the decision button is off now: the focus does not fall to the page
   useLayoutEffect(() => (wide && root.current !== null ? lockBehind(root.current) : undefined), [wide]);
 
   const copy = () => void navigator.clipboard.writeText(text ?? "").then(() => setCopied("Copied"), () => setCopied("Copy failed"));
@@ -160,6 +221,7 @@ export function DeliverableViewer(p: DeliverableViewerProps) {
       {d.files.length > 0 && <Choices variant="files" label="Files" testid="deliverable-file" value={String(index)} onChange={(id) => p.onFile(Number(id))} options={tabsOf(d.files).map((t) => ({ id: String(t.index), label: t.label, icon: t.icon }))} />}
 
       <section class="w-doc">
+        {file === undefined && p.evidence?.summary !== undefined && <p class="w-ev-text" dir="auto">{p.evidence.summary}</p>}
         {file === undefined ? <p class="w-state">No files were handed in with this version.</p> : (
           <>
             <div class="w-doc-head">
@@ -191,6 +253,7 @@ export function DeliverableViewer(p: DeliverableViewerProps) {
 
       {p.review}
       {phone && <div class="w-foot">{elsewhere}</div>}
+      {p.evidence !== undefined && <EvidenceList key={`${d.id}/${d.rev}`} evidence={p.evidence} />}
 
       <footer class="w-actions">
         {reply !== undefined && (
@@ -208,17 +271,21 @@ export function DeliverableViewer(p: DeliverableViewerProps) {
               <textarea ref={note} rows={3} data-testid="deliverable-note" maxLength={NOTE_MAX} value={reply} onInput={(e) => setReply((e.currentTarget as HTMLTextAreaElement).value)} />
             </label>
             {p.reopens && <p class="w-note" id="w-reopens" data-testid="deliverable-reopens">This reopens the mission.</p>}
+            {!nobody && <p class="w-note" id="w-sends" dir="auto">This queues a new task for {recipientName} and uses model time. Only a question? Use Ask a question.</p>}
             {(nobody || reply.trim() === "") && <p class="w-note">{nobody ? "Nobody in the team can take this on right now." : "Add your feedback first."}</p>}
           </>
         )}
         {p.error !== undefined && <p class="w-bad" role="alert" data-testid="deliverable-error" dir="auto">{p.error}</p>}
         {block !== undefined && reply === undefined && <p class="w-note" id="w-approve-why">{block}</p>}
+        {warnings.length > 0 && <div id="w-approve-warn" data-testid="deliverable-warning">{warnings.map((w) => <p key={w} class="w-note" dir="auto">{w}</p>)}</div>}
+        {p.next === "none" && <p class="w-note" role="status">No other result is waiting.</p>}
         <div class="w-foot">
           {!phone && elsewhere}
           <button type="button" class={buttonClass("secondary")} data-testid="deliverable-changes" disabled={d.state === "working"} onClick={() => setReply(reply === undefined ? "" : undefined)}>{reply === undefined ? "Request changes" : "Cancel"}</button>
           {reply === undefined
-            ? <button type="button" class={buttonClass("primary")} data-testid="deliverable-approve" disabled={p.busy === true || block !== undefined} aria-describedby={block === undefined ? undefined : "w-approve-why"} onClick={p.onApprove}>Approve</button>
-            : <button type="button" class={buttonClass("primary")} data-testid="deliverable-send" aria-describedby={p.reopens ? "w-reopens" : undefined} disabled={p.busy === true || nobody || reply.trim() === ""} onClick={send}>Send feedback</button>}
+            ? <button type="button" class={buttonClass(next === undefined ? "primary" : "secondary")} data-testid="deliverable-approve" disabled={p.busy === true || block !== undefined} aria-describedby={block !== undefined ? "w-approve-why" : warnings.length > 0 ? "w-approve-warn" : undefined} onClick={p.onApprove}>Approve</button>
+            : <button type="button" class={buttonClass("primary")} data-testid="deliverable-send" aria-describedby={p.reopens ? "w-sends w-reopens" : "w-sends"} disabled={p.busy === true || nobody || reply.trim() === ""} onClick={send}>Send and queue rework</button>}
+          {next !== undefined && reply === undefined && <a ref={nextLink} class={buttonClass("primary")} data-testid="deliverable-next" href={next.href}>Next result ({next.waiting} waiting)</a>}
         </div>
       </footer>
     </article>

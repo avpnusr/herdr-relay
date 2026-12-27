@@ -14,15 +14,14 @@ and **container tests** (a real Podman and a real systemd user manager). This pa
 
 ```bash
 npm ci --ignore-scripts      # install the packages
-npm run build                # build the client into dist/web
+npm run build                # build the checkout's client into dist/web (a release is built by deploy/setup.sh deploy)
 npm test                     # unit tests (src, deploy, web, scripts); takes about 5 minutes
 npm run e2e                  # browser tests against a throwaway herdr session
 npm run dev                  # the Vite dev server for the client
 npx tsc --noEmit             # type check
 ```
 
-**`npm run build` replaces `dist/web`, which a running service serves.** Never run it in the checkout your live service runs from while you
-are testing: do the build in a copy (below).
+**`npm run build` replaces `dist/web` in the checkout.** Before the first `deploy`, a service that runs from the checkout serves that folder, so never build in the checkout your live service runs from while you are testing. Once the service runs a release (`~/.local/share/herdr-webui/app/current`, after `deploy/setup.sh deploy`, or `deploy --no-restart` with `deploy/install.sh` and a restart), a checkout build is harmless to it; a real deployment is `deploy/setup.sh deploy` (or `update`), which builds its own copy under `~/.local/share/herdr-webui/app/releases/`. Use a copy for tests either way.
 
 ### Unit tests
 
@@ -130,7 +129,7 @@ called at the end of `shoot-docs.mts`: it seeds the demo home with a mission, as
 | `src/server/` | the service: HTTP and WebSocket, login, the herdr client, the session lifecycle, push, usage, the container runtime and proxy |
 | `src/shared/` | code used by both server and browser (the container reasons, the activity vocabulary, settings rules) |
 | `web/src/` | the Preact client; `web/` also holds the Vite config and the static files |
-| `deploy/` | the systemd unit, `install.sh`, the Caddy example, the quota guard, `herdr-ideas` and `herdr-queue` installers, and `deploy/containers/` (image, signing agent, bridge) |
+| `deploy/` | the systemd unit, `install.sh`, `setup.sh` (wizard plus `deploy` and `back`), the release helpers under `src/server/setup/`, the Caddy example, the quota guard, `herdr-ideas` and `herdr-queue` installers, and `deploy/containers/` (image, signing agent, bridge) |
 | `tests/e2e/`, `tests/integration/` | the browser and container tests |
 | `docs/` | the guides and design notes; `docs/wiki/` is the source of this wiki, `docs/screenshots/` its pictures |
 | `scripts/` | helper scripts (screenshots, probes, the wiki tool) |

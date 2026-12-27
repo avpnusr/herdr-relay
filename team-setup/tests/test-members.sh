@@ -210,7 +210,7 @@ has "managed role shows the record model" "rec/designer"
 fxrun "$SMALL" relaunch designer --session T --dir "$PROJ" --dry-run
 rc0 "managed role: relaunch --dry-run exits 0"
 has "managed role starts with record model/thinking" "--model rec/designer --thinking medium --name T.designer"
-has "managed role gets read-only tools from access" "--tools read,grep,find,ls,intercom"
+has "managed role gets read-only tools from access" "--tools read,grep,find,ls,intercom,hand_in"
 has "managed role uses prompts/<key>.md rebuilt from the key" "--append-system-prompt $TEAMS/prompts/designer.md"
 fxrun "$SMALL" down --session T --dir "$PROJ" --yes
 rc0 "down closes managed members too"
@@ -224,7 +224,7 @@ fxrun "$SMALL" relaunch builder --session T --dir "$PROJ" --dry-run
 rc0 "table key with record: relaunch --dry-run exits 0"
 has "record wins model/thinking" "--model rec/table-model --thinking low --name T.builder"
 has "record persona wins over the table" "--append-system-prompt $TMP/agents/explorer.md"
-has "record access read wins: no write tools" "--tools read,grep,find,ls,intercom"
+has "record access read wins: no write tools" "--tools read,grep,find,ls,intercom,hand_in"
 hasnt "no table model for the recorded key" "ollama-cloud/deepseek-v4.1-flash:1214"
 
 echo "# record trust: symlink, loose mode, foreign owner, bad schema, oversize"
@@ -417,7 +417,7 @@ put_record '.members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",
 fxrun "$SMALL" plan --session T --dir "$PROJ" --roles builder
 rc0 "B27: foreign table key does not override the table"
 has "B27: table model used for a foreign key" "--model ollama-cloud/deepseek-v4.1-flash:1214"
-hasnt "B27: foreign record tools not applied to a table key" "--tools read,grep,find,ls,intercom"
+hasnt "B27: foreign record tools not applied to a table key" "--tools read,grep,find,ls,intercom,hand_in"
 
 echo "# P1-3: a record from another dir/prefix is ignored"
 mk_fixture
@@ -426,13 +426,13 @@ put_record '.dir="/other/project" | .members=[{key:"builder",name:"Builder",avat
 fxrun "$SMALL" plan --session T --dir "$PROJ" --roles builder
 rc0 "P1-3: record with another dir is ignored (plan exits 0)"
 has "P1-3: table model planned" "--model ollama-cloud/deepseek-v4.1-flash:1214"
-hasnt "P1-3: record tools not applied" "--tools read,grep,find,ls,intercom"
+hasnt "P1-3: record tools not applied" "--tools read,grep,find,ls,intercom,hand_in"
 mk_fixture
 rm -f "$PROJ/.herdr-team/state.json"
 put_record '.prefix="OTHER" | .members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"read",model:"rec/builder",thinking:"low",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1}] | .order=["builder"]'
 fxrun "$SMALL" plan --session T --dir "$PROJ" --roles builder
 rc0 "P1-3: record with another prefix is ignored"
-hasnt "P1-3: prefix mismatch record tools not applied" "--tools read,grep,find,ls,intercom"
+hasnt "P1-3: prefix mismatch record tools not applied" "--tools read,grep,find,ls,intercom,hand_in"
 
 echo "# P2-5: record regexes are whole-string (no trailing newline)"
 mk_fixture

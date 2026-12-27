@@ -10,6 +10,8 @@ import { createWorkStore } from "./workstore.ts";
 import { putBytes, readBlob } from "./blobstore.ts";
 import { rotateQueue } from "./queuerotate.ts";
 import { createWorkService, workFileType, type WorkServiceDeps } from "./workservice.ts";
+import { createDecisionAlerts, type DecisionAlert } from "./decisionalerts.ts";
+import { workDecisionCandidates } from "./workviews.ts";
 import { parseRecord, type Member, type TeamRecord } from "../shared/members.ts";
 import { paneGen } from "./hub.ts";
 import { parseWorkServerMsg } from "../shared/workproto.ts";
@@ -341,14 +343,26 @@ test("[lc98-w4e] a work write answers work.result, audits without text and bumps
   assert.equal(JSON.stringify(audit.fields).includes("secret objective"), false, "no text reaches the audit");
   assert.equal(JSON.stringify(audit.fields).includes("Ship it"), false, "no title reaches the audit");
   assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", dir: fx.proj, ts: fx.now }), "ok");
-  assert.equal(svc.recordDecision("shop", "1111aaaa", "Option A", { login: "fp123456" }), true);
+  assert.equal(svc.recordDecision("shop", "1111aaaa", "Option A", { login: "fp123456", pane: "w1:p1" }), true);
   const work = fx.work.read("shop");
   assert.equal(work.ok && work.fold.decisions[0]!.text, "Option A");
   assert.equal(svc.recordDecision("shop", "2222bbbb", "No such ask"), false);
-  assert.equal(svc.recordDecision("shop", "1111aaaa", "bad\ud800text"), false);
+  assert.equal(svc.recordDecision("shop", "1111aaaa", "bad\ud800text", { pane: "w1:p1" }), false);
   const decisionAudit = fx.audits.find((a) => a.fields.event === "pane.decision")!;
   assert.equal(JSON.stringify(decisionAudit.fields).includes("Option A"), false);
   assert.equal(decisionAudit.fields.ids, "1111aaaa");
+});
+
+test("[lc113-a1] decided collects the logged decision ids; a failed work read gives an empty set", () => {
+  const fx = mkFx();
+  const svc = createWorkService(fx.deps);
+  assert.deepEqual([...svc.decided("shop")], [], "no decisions yet");
+  assert.deepEqual([...svc.decided("ghost")], [], "unknown session gives an empty set");
+  fx.work.append("shop", { t: "decision", ts: NOW, op: "00000000000000a1", ask: "1111aaaa", text: "Option A" });
+  fx.work.append("shop", { t: "decision", ts: NOW + 1, op: "00000000000000a2", ask: "2222bbbb", task: "lc113-a1", text: "Closed" });
+  assert.deepEqual([...svc.decided("shop")].sort(), ["1111aaaa", "2222bbbb"]);
+  const broken = createWorkService({ ...fx.deps, work: { ...fx.work, read: () => ({ ok: false, code: "corrupt" }) } });
+  assert.deepEqual([...broken.decided("shop")], [], "an unreadable work log leaves questions visible (empty set)");
 });
 
 // ---------------------------------------------------------------- step 6: late copies + auto review
@@ -1179,4 +1193,388 @@ test("[lc98-x13 2] work.members says offline only for a stopped session or a run
   assert.equal(await avail("running", false), "Availability not known");
   assert.equal(await avail("stopped", false), "Offline: waits until N backend is back");
   assert.equal(await avail("running", true), "Free");
+});
+
+
+test("[lc109] assign.done still starts the chosen reviewer on the next tick", async () => {
+  const fx = mkFx();
+  const svc = createWorkService(fx.deps);
+  addAssign(fx, { id: "aaaa9001", task: "wdone001", worker: "backend", owner: true, review: "frontend", sent: true });
+  const res = await svc.write({ t: "assign.done", session: "shop", op: "e100000000000001", id: "aaaa9001" }, { login: "fp" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  svc.tick(["shop"]);
+  const r = readQueue(fx.qdir, "shop");
+  assert.ok(r !== undefined && r.state === "ok");
+  const review = r.q.assigns.find((a) => a.kind === "review");
+  assert.ok(review !== undefined, "chosen reviewer still starts");
+  assert.equal(review.worker, "frontend");
+  assert.equal(review.task, "wdone001-rev1");
+  assert.equal(review.parent, "wdone001");
+});
+
+
+test("[lc109 r2 1] an owner close is not shown as the worker completing the task in the mission briefing", async () => {
+  const fx = mkFx();
+  const svc = createWorkService(fx.deps);
+  fx.work.append("shop", { t: "mission.create", ts: NOW - 10_000, op: "1111222233334444", id: "m-1111aaaa", title: "Checkout", objective: "Make checkout work" });
+  addAssign(fx, { id: "a2000001", task: "wclose01", owner: true, mission: "m-1111aaaa", ts: NOW - 3_000, sent: true });
+  const res = await svc.write({ t: "assign.done", session: "shop", op: "e200000000000001", id: "a2000001" }, { login: "fp" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const m = wire(await svc.read({ t: "work.mission", session: "shop", id: "m-1111aaaa" }));
+  if (m.t !== "work.mission") throw new Error("type");
+  const records = m.mission.briefing?.records ?? "";
+  assert.doesNotMatch(records, /completed/i, "the owner closed it, the worker did not complete it");
+  assert.equal(records.includes("Checkout works"), false, "no worker summary invented from a close");
+});
+
+test("[lc109 r2 3] reviewNext is set on an open owner task with a chosen reviewer, not on another project dir", async () => {
+  const fx = mkFx();
+  const svc = createWorkService(fx.deps);
+  addAssign(fx, { id: "a2000011", task: "wrevnext1", owner: true, review: "frontend", sent: true });
+  addAssign(fx, { id: "a2000012", task: "wrevnext2", owner: true, sent: true });
+  addAssign(fx, { id: "a2000013", task: "wrevnext3", owner: true, review: "frontend", sent: true, dir: "/other/proj" });
+  const ms = wire(await svc.read({ t: "work.missions", session: "shop" }));
+  if (ms.t !== "work.missions") throw new Error("type");
+  const part = (id: string) => ms.assignments.flatMap((r) => r.parts).find((p) => p.id === id)!;
+  assert.equal(part("a2000011").reviewNext, true);
+  assert.equal(part("a2000012").reviewNext, undefined);
+  assert.equal(part("a2000013").reviewNext, undefined, "another project dir: no automatic review will start");
+});
+
+
+// ---------------------------------------------------------------- lc113-a2 decision alerts
+
+test("[lc113-a2] worker still working: an open question still alerts on the work tick", () => {
+  const fx = mkFx();
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: true, result: false } }) },
+    quietReason: () => undefined,
+    budget: { take: () => true },
+    views: { fresh: () => false },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({ ...fx.deps, decisionAlerts: alerts });
+  fx.tree.panes["w1:p5"]!.status = "working";
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]);
+  assert.deepEqual(delivered, [{ kind: "asked", session: "shop" }]);
+});
+
+test("[lc113-a2] a ready_for_review result alerts; in_review does not", () => {
+  const fx = mkFx();
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: false, result: true } }) },
+    quietReason: () => undefined,
+    budget: { take: () => true },
+    views: { fresh: () => false },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({ ...fx.deps, decisionAlerts: alerts });
+  const b = seedBrief(fx, "wready01", "# Ready\n");
+  assert.equal(appendQueue(fx.qdir, "shop", {
+    t: "add", id: "aaaa0001", worker: "backend", brief: b.path, task: "wready01", dir: fx.proj, by: "lead", ts: fx.now, title: "Ready", approval: true,
+  }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "done", task: "wready01", worker: "backend", by: "worker", ts: fx.now + 10 }), "ok");
+  const b2 = seedBrief(fx, "winrev01", "# In review\n");
+  assert.equal(appendQueue(fx.qdir, "shop", {
+    t: "add", id: "bbbb0002", worker: "backend", brief: b2.path, task: "winrev01", dir: fx.proj, by: "lead", ts: fx.now, title: "Review", review: "frontend",
+  }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "done", task: "winrev01", worker: "backend", by: "worker", ts: fx.now + 10 }), "ok");
+  svc.tick(["shop"]);
+  assert.deepEqual(delivered, [{ kind: "result", session: "shop", a: "aaaa0001" }]);
+});
+
+test("[lc113-a2] digest unchanged: the candidate builder (workviews stateOf) is not called again", () => {
+  const fx = mkFx();
+  let builds = 0;
+  const svc = createWorkService({
+    ...fx.deps,
+    decisionAlerts: { check: () => {} },
+    decisionCandidates: (input) => { builds += 1; return workDecisionCandidates(input); },
+  });
+  addAssign(fx, { id: "bbbb0002", task: "wopen001", sent: true });
+  svc.tick(["shop"]);
+  assert.equal(builds, 1, "first sight builds the list once");
+  svc.tick(["shop"]);
+  assert.equal(builds, 1, "unchanged digest reuses the cached list");
+  fx.tree.panes["w1:p5"]!.status = "working";
+  svc.tick(["shop"]);
+  assert.equal(builds, 1, "an observed reason change does not rebuild the list (stateOf not called)");
+  addAssign(fx, { id: "cccc0003", task: "wopen002", sent: true });
+  svc.tick(["shop"]);
+  assert.equal(builds, 2, "a record digest change rebuilds it");
+});
+
+test("[lc113-a2] failed log read: the alert tick is skipped (nothing cleared or sent)", () => {
+  const fx = mkFx();
+  const calls: Array<{ session: string; candidates: unknown }> = [];
+  const failingHistory = Object.assign((session: string) => fx.history(session), {
+    readSync: (): never => { throw new Error("read failed"); },
+  });
+  const svc = createWorkService({
+    ...fx.deps,
+    history: failingHistory,
+    decisionAlerts: { check: (session, candidates) => { calls.push({ session, candidates }); } },
+  });
+  svc.tick(["shop"]);
+  assert.deepEqual(calls, [{ session: "shop", candidates: null }]);
+});
+
+
+test("[lc113-a2fix] first tick without a tree then a tree with the same digest: a young question alerts once, an old one stays silent", () => {
+  const fx = mkFx();
+  let hasTree = false;
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: true, result: false } }) },
+    quietReason: () => undefined,
+    budget: { take: () => true },
+    views: { fresh: () => false },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({
+    ...fx.deps,
+    hub: { ...fx.deps.hub, tree: (s) => s === "shop" && hasTree ? fx.tree : undefined },
+    decisionAlerts: alerts,
+  });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", task: "w11111111", text: "Young?", dir: fx.proj, ts: fx.now }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", task: "w22222222", text: "Old?", dir: fx.proj, ts: fx.now - 180_000 }), "ok");
+  svc.tick(["shop"]); // first tick: no tree yet
+  assert.equal(delivered.length, 0);
+  hasTree = true;
+  svc.tick(["shop"]); // same digest, but the lead is known now and the candidates rebuild
+  assert.deepEqual(delivered, [{ kind: "asked", session: "shop" }]);
+  // a later record change rebuilds again: the old one stays silent, the young one was already handled, the new one alerts
+  fx.now += 31_000;
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "3333cccc", task: "w33333333", text: "New?", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]);
+  assert.equal(delivered.length, 2);
+  assert.ok(delivered.every((a) => a.kind === "asked"));
+  // after the cooldown, an unrelated record change with no new question pushes nothing: the old question stayed silent
+  fx.now += 31_000;
+  addAssign(fx, { id: "dddd0004", task: "wopen004", sent: true });
+  svc.tick(["shop"]);
+  assert.equal(delivered.length, 2, "no replay of the old question after an unrelated record change");
+});
+
+test("[lc113-a2fix] a lead tab change rebuilds the candidates so views.fresh uses the new tab", () => {
+  const fx = mkFx();
+  let quiet: "quiet" | undefined = "quiet";
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: true, result: false } }) },
+    quietReason: () => quiet,
+    budget: { take: () => true },
+    views: { fresh: (_s, tab) => tab === "t2" },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({ ...fx.deps, decisionAlerts: alerts });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", task: "w11111111", text: "Held?", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]); // first sight with lead tab "t", held by quiet
+  assert.equal(delivered.length, 0);
+  quiet = undefined;
+  fx.tree.panes["w1:p1"]!.tabId = "t2"; // the lead moved to another tab; digest is unchanged
+  svc.tick(["shop"]);
+  assert.equal(delivered.length, 0, "views.fresh is checked on the new tab and marks it handled");
+});
+
+test("[lc113-wholefix] no record.json: the team dir comes from the queue log, so a young question on a matched lead alerts", () => {
+  const fx = mkFx();
+  rmSync(join(fx.root, "teams", "shop", "record.json"), { force: true });
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: true, result: false } }) },
+    quietReason: () => undefined,
+    budget: { take: () => true },
+    views: { fresh: () => false },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({ ...fx.deps, record: () => null, decisionAlerts: alerts });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]);
+  assert.deepEqual(delivered, [{ kind: "asked", session: "shop" }]);
+});
+
+// ---------------------------------------------------------------- [lc116-s2] work.decisions read
+
+test("[lc116-s2] work.decisions: no record.json still gives the questions and the matched lead pane; 72 h old ask is gone", async () => {
+  const fx = mkFx();
+  rmSync(join(fx.root, "teams", "shop", "record.json"), { force: true });
+  const svc = createWorkService({ ...fx.deps, record: () => null });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", text: "Old?", task: "w22222222", dir: fx.proj, ts: fx.now - 72 * 3_600_000 - 1 }), "ok");
+  const d = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (d.t !== "work.decisions" || d.state !== "ok") throw new Error("type");
+  assert.deepEqual(d.asks?.map((a) => [a.id, a.text]), [["1111aaaa", "Which one?"]]);
+  assert.equal(d.leadPane, "w1:p1");
+  assert.deepEqual(d.lead, { name: "Milo", avatar: "milo" });
+  assert.deepEqual(d.results, []);
+  assert.equal(d.unpaired, undefined);
+});
+
+test("[lc116-s2] work.decisions: results without a present lead, unpaired count, container, unreadable, incomplete notice", async () => {
+  const fx = mkFx();
+  const b = seedBrief(fx, "wready001", "# Ready\n");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "add", id: "aaaa0001", worker: "backend", brief: b.path, task: "wready001", dir: fx.proj, by: "lead", ts: fx.now, title: "Ready", approval: true }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "sent", id: "aaaa0001", ts: fx.now + 1 }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "done", task: "wready001", worker: "backend", by: "worker", ts: fx.now + 10 }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Q1?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", text: "Q2?", task: "w22222222", dir: fx.proj, ts: fx.now - 10 }), "ok");
+  const svc = createWorkService(fx.deps);
+  const ok = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (ok.t !== "work.decisions" || ok.state !== "ok") throw new Error("type");
+  assert.deepEqual(ok.results, [{ id: "aaaa0001", title: "Ready", member: { name: "N backend", avatar: "kit" }, at: fx.now + 10 }]);
+  assert.equal(ok.asks?.length, 2);
+  assert.equal(ok.leadPane, "w1:p1");
+
+  // recorded lead no longer matches the tree: questions counted, not listed; results stay
+  fx.tree.panes["w1:p1"]!.gen = paneGen("term_other");
+  const gone = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (gone.t !== "work.decisions" || gone.state !== "ok") throw new Error("type");
+  assert.deepEqual(gone.asks, []);
+  assert.equal(gone.unpaired, 2);
+  assert.equal(gone.leadPane, undefined);
+  assert.deepEqual(gone.results, ok.results);
+
+  // container carries no items
+  const cont = await createWorkService({ ...fx.deps, isContainer: () => true }).read({ t: "work.decisions", session: "shop" });
+  assert.deepEqual(cont, { t: "work.decisions", session: "shop", state: "container" });
+
+  // failed history read -> unreadable, no items
+  const failing = Object.assign((s: string) => fx.history(s), { readSync: () => ({ assigns: [], incomplete: true, skipped: 0, readFailed: true, texts: [] }) });
+  const bad = await createWorkService({ ...fx.deps, history: failing as unknown as typeof fx.history }).read({ t: "work.decisions", session: "shop" });
+  assert.deepEqual(bad, { t: "work.decisions", session: "shop", state: "unreadable" });
+
+  // incomplete gives the notice
+  writeFileSync(join(fx.qdir, "shop.jsonl"), "not json\n", { flag: "a" });
+  const inc = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (inc.t !== "work.decisions" || inc.state !== "ok") throw new Error("type");
+  assert.equal(inc.notice, "Some older records could not be read.");
+});
+
+test("[lc116-sfix] work.decisions lists the lead pane and questions only while the session is running", async () => {
+  const fx = mkFx();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  const svc = createWorkService(fx.deps);
+  const ok = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (ok.t !== "work.decisions" || ok.state !== "ok") throw new Error("type");
+  assert.equal(ok.leadPane, "w1:p1");
+  assert.equal(ok.asks?.length, 1);
+  fx.sessions = [{ name: "shop", state: "disconnected" }];
+  const gone = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (gone.t !== "work.decisions" || gone.state !== "ok") throw new Error("type");
+  assert.equal(gone.leadPane, undefined, "no lead pane while the session is not running");
+  assert.deepEqual(gone.asks, [], "questions counted, not listed");
+  assert.equal(gone.unpaired, 1);
+  fx.sessions = [{ name: "shop", state: "running" }];
+  const back = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (back.t !== "work.decisions" || back.state !== "ok") throw new Error("type");
+  assert.equal(back.leadPane, "w1:p1");
+  assert.equal(back.asks?.length, 1);
+});
+
+test("[lc116-headfix] a lead change moves work.head once, with no extra alert and no loop when the tree is unchanged", async () => {
+  const fx = mkFx();
+  const stPath = join(fx.proj, ".herdr-team", "state.json");
+  const moveLead = (pane: string, terminal: string): void => {
+    const st = JSON.parse(readFileSync(stPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(stPath, JSON.stringify({ ...st, lead_pane: pane, lead_terminal: terminal }), { mode: 0o600 });
+  };
+  const delivered: DecisionAlert[] = [];
+  const alerts = createDecisionAlerts({
+    settings: { get: () => ({ decisionAlerts: { ask: true, result: false } }) },
+    quietReason: () => undefined,
+    budget: { take: () => true },
+    views: { fresh: () => false },
+    deliver: (a) => { delivered.push(a); },
+    now: () => fx.now,
+  });
+  const svc = createWorkService({ ...fx.deps, decisionAlerts: alerts });
+  const heads: number[] = [];
+  svc.subscribe("shop", (m) => heads.push(m.rev));
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111bbbb", text: "Which one?", task: "w11112222", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]); // baseline: alert delivered once
+  assert.deepEqual(delivered, [{ kind: "asked", session: "shop" }]);
+  const base = heads.length;
+
+  // the confirmed lead moves to another pane: the head moves so the client drops answer buttons for the old pane
+  moveLead("w1:p5", "term_b");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "lead pane change bumps work.head");
+  assert.equal(delivered.length, 1, "no repeated alert after the lead moved");
+  const d = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (d.t !== "work.decisions" || d.state !== "ok") throw new Error("type");
+  assert.equal(d.leadPane, "w1:p5", "the inbox read names the new lead pane");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "unchanged tree does not bump again");
+  assert.equal(delivered.length, 1, "no repeated alert on the next tick");
+
+  // a gone lead and its return also move the head once each, without replaying the held alert
+  fx.tree.panes["w1:p5"]!.gen = paneGen("term_other");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 2, "a gone lead bumps work.head");
+  fx.tree.panes["w1:p5"]!.gen = paneGen("term_b");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 3, "the lead coming back bumps work.head");
+  assert.equal(delivered.length, 1, "no repeated alert when the lead comes back");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 3, "stable again after the lead is back");
+});
+
+test("[lc116-wfix1] a read before the hub tree arrives is corrected by the first tick with one head, then stays stable", async () => {
+  const fx = mkFx();
+  let treeReady = false;
+  const svc = createWorkService({
+    ...fx.deps,
+    hub: { ...fx.deps.hub, tree: (s) => s === "shop" && treeReady ? fx.tree : undefined },
+  });
+  const heads: number[] = [];
+  svc.subscribe("shop", (m) => heads.push(m.rev));
+  const base = heads.length;
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111cccc", text: "Which one?", task: "w11113333", dir: fx.proj, ts: fx.now }), "ok");
+  const early = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (early.t !== "work.decisions" || early.state !== "ok") throw new Error("type");
+  assert.equal(early.leadPane, undefined, "no tree yet: no lead pane");
+  assert.equal(early.unpaired, 1, "the question is counted as unpaired");
+  treeReady = true;
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "the first tick with the lead present bumps work.head once");
+  const after = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (after.t !== "work.decisions" || after.state !== "ok") throw new Error("type");
+  assert.equal(after.leadPane, "w1:p1", "the inbox read names the lead");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "the next tick does not bump again");
+});
+
+test("[lc116-wfix1] a read while disconnected is corrected when the session runs again, with one head and no loop", async () => {
+  const fx = mkFx();
+  const svc = createWorkService(fx.deps);
+  const heads: number[] = [];
+  svc.subscribe("shop", (m) => heads.push(m.rev));
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111dddd", text: "Which one?", task: "w11114444", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]); // baseline
+  const base = heads.length;
+  const running = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (running.t !== "work.decisions" || running.state !== "ok") throw new Error("type");
+  assert.equal(running.leadPane, "w1:p1");
+  fx.sessions = [{ name: "shop", state: "disconnected" }];
+  const gone = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (gone.t !== "work.decisions" || gone.state !== "ok") throw new Error("type");
+  assert.equal(gone.leadPane, undefined, "disconnected read has no lead pane");
+  assert.equal(gone.unpaired, 1);
+  fx.sessions = [{ name: "shop", state: "running" }];
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "the first tick after running again bumps work.head once");
+  const back = wire(await svc.read({ t: "work.decisions", session: "shop" }));
+  if (back.t !== "work.decisions" || back.state !== "ok") throw new Error("type");
+  assert.equal(back.leadPane, "w1:p1", "the inbox read names the lead again");
+  svc.tick(["shop"]);
+  assert.equal(heads.length, base + 1, "the next tick does not bump again");
 });

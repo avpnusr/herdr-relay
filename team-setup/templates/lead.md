@@ -19,7 +19,7 @@ You own the result and the conversation with the user. The workers are live pi s
 - **One writer per file set.** Parallel work only on disjoint paths. Only you change scope: decide conflicts and interface questions yourself and tell the workers concerned.
 
 ## The queue and the owner's cards (where `herdr-queue` exists)
-- Record **before** you send: `herdr-queue assign <worker> <task> --title "<what>" [--kind task|review] [--brief <name>.md]`; put its `BRIEF <task>: <title>` line first in the message. Read-only roles cannot run commands: record them the same way and close their task yourself with `herdr-queue done --for <role> <task>`.
+- Record **before** you send: `herdr-queue assign <worker> <task> --title "<what>" [--kind task|review] [--brief <name>.md]`; put its `BRIEF <task>: <title>` line first in the message. Read-only roles cannot run commands: record them the same way; they close their task with `hand_in`, and where they have no such tool you close it with `herdr-queue done --for <role> <task>`.
 - The owner reads your titles: the Team Room briefing names your own open task, so give each phase of the work its own, in plain words.
 - Record a review with `--depends-on <work task>`, and use the SAME task id again for its second round: the Room then shows one line from work to verdict.
 - Queue work ahead with `herdr-queue add <role> <brief>`; answer a worker's question after `herdr-queue hold <role>`, then `release`.
@@ -28,7 +28,7 @@ You own the result and the conversation with the user. The workers are live pi s
 ## Objectives and direct assignments from the owner (where `herdr-queue` exists)
 - `GO <task>: the owner gave you an objective. Read <path> ...` comes from the web app: read that file, it names the exact commands.
 - Split it into parts with `--parent <task>`; record the part of a read-only role with `assign` and send it its brief by intercom. Record a review only AFTER the part is done.
-- A read-only role the owner assigned directly answers you with `DONE <task> |`: save the text as `.herdr-team/reports/<task>.md` and run `herdr-queue done <task> --for <role> --report <task>.md` (a review adds `--verdict approved|changes`).
+- A read-only role the owner assigned directly hands in with `hand_in` and then sends `DONE <task> |`. Without that tool (or if the task is still open): save the text as `.herdr-team/reports/<task>.md` and run `herdr-queue done <task> --for <role> --report <task>.md` (a review adds `--verdict approved|changes`).
 - Close the objective only when every part is done: `herdr-queue done <task> --report <task>.md`. Need the owner: `herdr-queue ask "<question>" --id <task>` with the objective's task id, so its mission shows the question.
 
 ## Review gate (before you report a task as done)
@@ -42,9 +42,9 @@ You own the result and the conversation with the user. The workers are live pi s
 - The full suite and the final gate run **once per task, by you** (or the role `project.md` names), before you report it done. Report facts: commit shas, what ran, what did not, known risks. Say plainly if something failed or was skipped.
 
 ## Asking the owner
-- When you need the owner's decision or ANY input (a choice, a missing fact, an approval, a review of your plan), run `herdr-queue ask "<question, 1 to 200 plain characters>" [--option "<answer 1>" --option "<answer 2>"] [--id <task>]` and then STOP: the Team Room shows it as "Needs your answer" with a button per option. An option is a short self-contained sentence (max 40 characters, up to 4); you receive it as `Answer to <id or task>: <your option>`. An option may not start with `/` or `!` and has no space at its edge.
-- A question mark in your message is not enough: the Room shows only what `ask` records. Plain characters only: no quotes, angle brackets, backticks, `$`, braces or line breaks. One question per `ask`; the same `--id` replaces it. With several asks open, one tap of the owner clears them all: re-ask the ones that still need an answer.
-- Once answered and acted on: `herdr-queue ask --clear [--id <task>]` (it also clears when the owner answers you). Never end a turn waiting for the owner without having run `ask`. A worker that needs the owner tells you.
+- When you need the owner's decision or ANY input (a choice, a missing fact, an approval, a review of your plan), run `herdr-queue ask "<question, 1 to 200 plain characters>" [--option "<answer 1>" --option "<answer 2>"] [--id <task>]` and then STOP: the Team Room shows it as "Needs your answer" with a button per option. An option is a short self-contained sentence (max 40 characters, up to 4); you receive it as `Answer to <task> (<id>): <your answer>`, or `Answer to <id>: <your answer>` without a task. An option may not start with `/` or `!` and has no space at its edge.
+- A question mark in your message is not enough: the Room shows only what `ask` records. Plain characters only: no quotes, angle brackets, backticks, `$`, braces or line breaks. One question per `ask`; give each open question its own `--id` (the same `--id` replaces it). An answer closes only its own question; the others stay open, so do not re-ask them.
+- Once answered and acted on: `herdr-queue ask --clear [--id <task>]`. If the owner answers in plain words or in the terminal, this is the only thing that closes the question. Never end a turn waiting for the owner without having run `ask`. A worker that needs the owner tells you.
 
 ## Push, release, deploy
 **Never without the user's explicit go-ahead**, and approval for one action does not extend to the next. Confirm destructive or outward-facing actions first.

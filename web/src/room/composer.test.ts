@@ -71,3 +71,7 @@ test("[lc90-t9] source: a confirmed model change shows in the same toast", () =>
   assert.match(toast, /useSignal\(modelApplied\)/);
   assert.match(toast, /appliedToast\(applied, /); // [t14] the sentence, or none beside an open drawer that says it
 });
+
+test("[lc115] the note of a draft is shown under both composers", () => {
+  for (const f of ["RoomComposer.tsx", "../ReplyDialog.tsx"]) assert.match(readFileSync(new URL(f, import.meta.url), "utf8"), /\{d\.note !== undefined && <p class="hint" role="status" data-testid="reply-draft-note">\{d\.note\}<\/p>\}/, f);
+});

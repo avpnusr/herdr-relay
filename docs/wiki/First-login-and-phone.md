@@ -4,7 +4,7 @@
 
 ## What it is
 
-herdr-webui asks for one login token. You create it once on the host with `init`; the app shows it to you **once**. After you sign in, the browser keeps a cookie for 30 days, or until the server restarts (details: [Security model](Security-model.md)).
+herdr-webui asks for one login token. You create it once on the host with `init`; the app shows it to you **once**. After you sign in, the browser keeps a cookie for 30 days, also when the service restarts (details: [Security model](Security-model.md)).
 
 On a phone you can install the app: it then opens full screen, without the browser bars, and it is the only way to receive push alerts on an iPhone.
 
@@ -48,9 +48,9 @@ On a phone the terminals page keeps its own slim rows: the top bar with the sess
 - **Touch devices never resize a real pane.** [Fill mode](Home.md#fill-mode) (panes sized to the screen) is off on touch devices and on narrow screens. See [Terminals: reading, control and history](Terminals-fill-and-control.md).
 - **The connection can drop.** iOS closes the connection whenever the app goes to the background. The chip at the foot of the sidebar then says "Reconnecting…", terminals reopen [read-only](Home.md#read-only-and-control) when the connection is back, and a request you made while disconnected is not sent ("Not connected: the request was not sent.").
 - **Offline is only a fallback.** A service worker keeps a copy of the app page so it can open without a network. Sessions, terminals and alerts need the server; nothing from `/api` or the live connection is cached.
-- **"Log out"** ends this browser's login. **"Log out all browsers"** ends every login at once, also the ones on other devices, and removes the stored push subscriptions. Use it if a phone is lost. After that, change the token with `rotate` and restart the service.
+- **"Log out"** ends this browser's login. **"Log out all browsers"** ends every login at once, also the ones on other devices, and removes the stored push subscriptions. Use it if a phone is lost. After that, change the token with `rotate` and restart the service; a new token ends all saved logins too.
 - **Text size.** If the text is small on your phone, make the interface text **Large** or **Extra large**, per device, in Settings.
-- **A restart of the service signs every browser out.** Logins live in memory, so sign in again. Running sessions keep running.
+- **A restart of the service keeps your browser signed in** for the rest of the 30 days, because logins are saved (only hashes of the cookies, not the cookies) and tied to the current token. **Log out** ends this browser, **Log out all browsers** ends all logins, and a new token ends all of them. Running sessions keep running.
 - **After an update**, pull, build and restart as described in [Install](Install.md), then swipe the app away and open it once. An iOS app restored from memory keeps the old page.
 - **Where is the journal (the service log)?** `journalctl --user -u herdr-webui`. See [Troubleshooting](Troubleshooting.md).
 

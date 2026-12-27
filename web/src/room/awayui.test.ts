@@ -28,8 +28,8 @@ test("lc85: a line opens its agent's Overview, the lead's question the conversat
   assert.match(css, /\.r-away-btn\s*{[^}]*border-radius:\s*var\(--radius-ctl\)/, "the sentence wraps: no pill");
 });
 
-test("lc85 F4: the open panel offers the finished results (when there are some) and the decision inbox (while something waits)", () => {
-  assert.match(src, /\{u\.results > 0 && <a class="r-link" data-testid="away-results" href=\{roomQueueHref\(session\)\}>Review results<\/a>\}/);
+test("lc85 F4: the open panel offers the waiting or finished results (when there are some) and the decision inbox (while something waits)", () => {
+  assert.match(src, /\{\(u\.results > 0 \|\| resultHref !== undefined\) && <a class="r-link" data-testid="away-results" href=\{resultHref \?\? roomQueueHref\(session\)\}>\{resultHref === undefined \? "See completed work" : "Review results"\}<\/a>\}/);
   assert.match(src, /\{decisions > 0 && <a class="r-link" data-testid="away-decision" href=\{roomDecisionsHref\(session\)\}>Open decision<\/a>\}/);
   assert.match(css, /\.r-away-foot \.r-link\s*{[^}]*min-height:\s*2\.75rem/);
 });
@@ -43,7 +43,7 @@ test("AwayPanel: browserStore, the server clock; left = hidden, pagehide or unmo
 });
 
 test("the panel lives inside the briefing: the page hands it over as its child, per session", () => {
-  assert.match(read("RoomPage.tsx"), /<AwayPanel key=\{session\} session=\{session\} cards=\{cards\} decisions=\{decisionList\.length\} onOpen=\{openCard\} \{\.\.\.\(leadCard !== undefined \? \{ leadCard \} : \{\}\)\} \{\.\.\.\(awayQueue !== undefined \? \{ queue: awayQueue, queueAt: qa!\.at \} : \{\}\)\} \/>\s*<\/Briefing>/);
+  assert.match(read("RoomPage.tsx"), /<AwayPanel key=\{session\} session=\{session\} cards=\{cards\} decisions=\{decisionList\.filter\(\(d\) => d\.kind !== "result"\)\.length\} onOpen=\{openCard\} resultHref=\{firstResult\} \{\.\.\.\(leadCard !== undefined \? \{ leadCard \} : \{\}\)\} \{\.\.\.\(awayQueue !== undefined \? \{ queue: awayQueue, queueAt: qa!\.at \} : \{\}\)\} \/>\s*<\/Briefing>/);
   assert.match(read("Briefing.tsx"), /\{children\}/);
 });
 

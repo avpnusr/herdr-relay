@@ -8,7 +8,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isSessionName } from "./ids.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
-import { readTeam, appendQueue, addEntry, checkDoc, readQueue, type RecordRead, type Team } from "./queuefile.ts";
+import { readTeam, appendQueue, addEntry, checkDoc, readQueue, teamDirOf, type RecordRead, type Team } from "./queuefile.ts";
 import { readPrivateFile } from "./privatefile.ts";
 import { BRIEF_MAX_BYTES } from "../shared/queue.ts";
 import { writeBrief, briefText, reviewName, safeTitle, type BriefTo } from "./workbrief.ts";
@@ -18,9 +18,11 @@ import type { QueueHistoryReader } from "./queuehistory.ts";
 import type { WorkStore } from "./workstore.ts";
 import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
 import {
-  workMissions, workMission, workAssignment, workDeliverables, workMembers, workMissionCounts,
-  buildProgressMap, parseBriefFields, type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput,
+  workMissions, workMission, workAssignment, workDeliverables, workMembers, workMissionCounts, workDecisions,
+  workDecisionCandidates, buildProgressMap, parseBriefFields,
+  type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput, type WorkDecisionCandidates,
 } from "./workviews.ts";
+import type { DecisionAlerts, DecisionCandidates } from "./decisionalerts.ts";
 import { tryFeedSlot } from "./feedlimit.ts";
 import {
   chainsOf, revisionsOf, parseWorkLine, encodeWorkEvent, revisionDigestInput,
@@ -82,6 +84,10 @@ export interface WorkServiceDeps {
   lateMax?: number;
   /** Test seam: blob reader (counts/denies file classification reads). */
   blobRead?: (workDir: string, session: string, sha: string) => ReturnType<typeof readBlob>;
+  /** [lc113-a2] opt-in decision alerts on the existing tick; absent = no decision alerts. */
+  decisionAlerts?: Pick<DecisionAlerts, "check">;
+  /** [lc113-a2] test seam: candidate builder; default workDecisionCandidates (calls workviews stateOf). */
+  decisionCandidates?: (input: WorkViewsInput) => WorkDecisionCandidates;
 }
 
 export interface WorkService {
@@ -92,7 +98,8 @@ export interface WorkService {
   subscribe(session: string, cb: (m: WorkHeadMsg) => void): () => void;
   rev(session: string): number;
   bump(session: string): void;
-  recordDecision(session: string, askId: string, rawText: string, ctx?: { login?: string; op?: string }): boolean;
+  recordDecision(session: string, askId: string, rawText: string, ctx?: { login?: string; op?: string; pane?: string }): boolean;
+  decided(session: string): ReadonlySet<string>; // [lc113-a1] recorded decision ask ids
   tick(sessions: readonly string[]): void;
   assigns(session: string): AssignHistory | undefined;
   briefCheck: (session: string, entry: QueueEntry) => string | undefined;
@@ -196,11 +203,11 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
 
   interface Base {
     q: QueueState; assigns: Assign[]; incomplete: boolean; fold: WorkFoldResult; workText: string; workEvents: WorkEvent[]; workOk: boolean; texts: string[];
-    progressBy: ReturnType<typeof buildProgressMap>; digest: string;
+    progressBy: ReturnType<typeof buildProgressMap>; digest: string; readFailed: boolean;
   }
   // [lc98-x5] Head change detection uses the folded state, not the file stats: rotation rewrites the live log
   // (and adds a segment) without changing any work fact, so work.head must stay put.
-  const digestOf = (b: Omit<Base, "digest">): string => {
+  const digestOf = (b: Omit<Base, "digest" | "readFailed">): string => {
     const q = b.q;
     return createHash("sha256").update(JSON.stringify([
       b.assigns,
@@ -256,7 +263,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     const texts = h.texts ?? [];
     const progressBy = buildProgressMap(texts); // [lc98-x8 r12-7] parsed once per cached state
     const body = { q, assigns: assignOrder(h.assigns, q.assigns), incomplete, fold, workText, workEvents, workOk, texts, progressBy };
-    const value: Base = { ...body, digest: digestOf(body) };
+    const value: Base = { ...body, digest: digestOf(body), readFailed };
     if (!readFailed) {
       failedBase.delete(session);
       if (baseCache.size >= BASE_CACHE_MAX) baseCache.delete(baseCache.keys().next().value as string);
@@ -273,6 +280,16 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     if (!isSessionName(session) || !known(session)) return undefined;
     const b = baseOf(session);
     return { assigns: b.assigns, incomplete: b.incomplete };
+  };
+
+  /** [lc113-a1] the ask ids with a recorded decision; an unreadable work log gives an empty set. */
+  const decided = (session: string): ReadonlySet<string> => {
+    try {
+      if (!isSessionName(session) || !known(session)) return new Set();
+      return new Set(baseOf(session).fold.decisions.map((d) => d.ask));
+    } catch {
+      return new Set();
+    }
   };
 
   // ---- observed facts -----------------------------------------------------------------------
@@ -399,7 +416,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       };
     });
     return {
-      lead, members,
+      lead, members, dir: record.dir,
       former: record.former.map((f) => ({ key: f.key, name: f.name, role: f.role, avatar: f.avatar })),
       container: d.isContainer(session),
     };
@@ -506,7 +523,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       session, ...(prefix !== undefined ? { prefix } : {}), fold: { assigns: b.assigns, asks: b.q.asks }, work: b.fold,
       ...(team !== undefined ? { team } : {}), observed, incomplete: b.incomplete,
       now, hash, workEvents: b.workEvents, fileMeta: fileMetaOf(session),
-      briefOf, briefFieldsOf, progressBy: b.progressBy, paneKey, conversationHref, hasQueueCli: hasCli(),
+      briefOf, briefFieldsOf, progressBy: b.progressBy, paneKey, conversationHref, hasQueueCli: hasCli(), leadKnown: paneFor("lead") !== undefined,
       ...(feed !== undefined ? { feed } : {}),
     };
   };
@@ -605,7 +622,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     return r;
   };
 
-  const recordDecision = (session: string, askId: string, rawText: string, ctx: { login?: string; op?: string } = {}): boolean => {
+  const recordDecision = (session: string, askId: string, rawText: string, ctx: { login?: string; op?: string; pane?: string } = {}): boolean => {
     let ok = false;
     try { ok = writes.recordDecision(session, askId, rawText, ctx); } catch { ok = false; }
     if (ok) bump(session);
@@ -635,6 +652,13 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     const tasks = assignsList.filter((a) => a.kind !== "review" && a.mission === mission.id);
     const taskIds = new Set(tasks.map((a) => a.id));
     const related = chains.filter((c) => c.assignments.some((a) => taskIds.has(a.id)));
+    const closedAt = new Map<string, number[]>();
+    for (const e of baseOf(session).workEvents) {
+      if (e.t !== "closed") continue;
+      const list = closedAt.get(e.a) ?? [];
+      list.push(e.ts);
+      closedAt.set(e.a, list);
+    }
     const resultRows: { id: string; who: string; title: string; summary?: string; ts: number; worker: string }[] = [];
     for (const ch of related) {
       const curTasks = ch.assignments.filter((a) => a.kind !== "review").sort((a, b) => a.ts - b.ts);
@@ -645,6 +669,8 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       if (rev === undefined) continue;
       const newestDone = curTasks.find((a) => a.id === rev.assignmentId) ?? newest;
       if (newestDone.doneAt === undefined) continue;
+      // [lc109 r2] an owner close (closed at the assignment's own done time) is not "N completed"
+      if (closedAt.get(newestDone.id)?.includes(newestDone.doneAt)) continue;
       const state = workState({ assignment: newest, chain: [...curTasks, ...ch.assignments.filter((a) => a.kind === "review")], reviews: input.work.reviews, requests: input.work.requests, now: input.now, newestDigest: hash(revisionDigestInput(rev)) });
       if (state.state === "cancelled") continue;
       const who = nameOfPerson(record)(newestDone.worker) ?? newestDone.worker;
@@ -747,6 +773,15 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         return { t: "work.journal", session, ...page };
       }
       if (msg.t === "work.members") return workMembers(viewInput(session));
+      if (msg.t === "work.decisions") {
+        if (d.isContainer(session)) return { t: "work.decisions", session, state: "container" };
+        const b = baseOf(session);
+        if (b.readFailed) return { t: "work.decisions", session, state: "unreadable" };
+        // [lc116-sfix] a disconnected session keeps its old tree in the hub: only a running session confirms the lead
+        const live = leadRunning(session) ? leadLive(session, b.q) : undefined;
+        told.set(session, live?.pane ?? ""); // [lc116-wfix1] remember the lead pane this read showed the client
+        return workDecisions({ ...viewInput(session, d.now()), leadKnown: live !== undefined }, live?.pane);
+      }
       return { error: "not_found", ref: (msg as { t: string }).t };
     } catch {
       return { error: "failed", ref: msg.t };
@@ -774,10 +809,11 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   // ---- tick work ----------------------------------------------------------------------------
 
   interface ObsSig { digest: string; reasons: string }
+  interface ObsTurn { changed: boolean; digestChanged: boolean; first: boolean }
   const obs = new Map<string, ObsSig>();
   const lateSeen = new Set<string>(); // session|assignment|report: missing/refused once, never retried every tick
 
-  const tickObserve = (session: string): boolean => {
+  const tickObserve = (session: string): ObsTurn => {
     let digest = "err";
     let reasons = "";
     try {
@@ -802,8 +838,9 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     const prev = obs.get(session);
     const next: ObsSig = { digest, reasons };
     obs.set(session, next);
-    if (prev === undefined) return false;
-    return prev.digest !== next.digest || prev.reasons !== next.reasons;
+    if (prev === undefined) return { changed: false, digestChanged: false, first: true };
+    const digestChanged = prev.digest !== next.digest;
+    return { changed: digestChanged || prev.reasons !== next.reasons, digestChanged, first: false };
   };
 
   const lateCopies = (session: string, limit: { left: number }): boolean => {
@@ -979,6 +1016,56 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     return changed;
   };
 
+  // [lc116-wfix1] the lead pane the client was last told by a read or the baseline tick; a tick that sees a different
+  // confirmed lead bumps once so a stale "its lead is not there" line (or stale answer buttons) goes away.
+  const told = new Map<string, string>();
+  const leadRunning = (session: string): boolean => {
+    try {
+      return d.hub.sessions().some((s) => s !== null && typeof s === "object" && s.name === session && s.state === "running");
+    } catch { return false; } // no live session list
+  };
+
+  // [lc113-wholefix] the alerts and the inbox find the team like the Room does (queue log), no record.json needed
+  const leadLive = (session: string, q: QueueState): { pane: string; tab?: string } | undefined => {
+    try {
+      const dir = teamDirOf(q, d.now());
+      if (dir === undefined) return undefined;
+      const state = readTeam(dir, session, { uid });
+      if (!state.ok) return undefined;
+      const tree = d.hub.tree(session);
+      if (tree === undefined) return undefined;
+      if (!matchLead(tree, { pane: state.leadPane, terminal: state.leadTerminal }).matches) return undefined;
+      const pane = Object.hasOwn(tree.panes, state.leadPane) ? tree.panes[state.leadPane] : undefined;
+      if (pane === undefined) return undefined;
+      return { pane: state.leadPane, ...(typeof pane.tabId === "string" ? { tab: pane.tabId } : {}) };
+    } catch { return undefined; }
+  };
+
+  // [lc113-a2] decision alerts: recompute candidates only when the record digest changed (first sight included),
+  // then check every tick against the cached list so held/cooldown/budget items retry without stateOf.
+  const decisionTab = new Map<string, string>(); // [lc113-a2fix] last lead tab used to build the session's candidates
+  const tickDecisionAlerts = (session: string, turn: ObsTurn): void => {
+    if (d.decisionAlerts === undefined) return;
+    const b = baseOf(session);
+    if (b.readFailed) { d.decisionAlerts.check(session, null); return; } // failed log read: skip this tick
+    const leadTab = leadLive(session, b.q)?.tab;
+    if (leadTab === undefined) {
+      // [lc113-a2fix] unmatched/absent lead: forget the tab and skip, so the next matched tick rebuilds (never baseline an empty list)
+      decisionTab.delete(session);
+      d.decisionAlerts.check(session, null);
+      return;
+    }
+    if (turn.first || turn.digestChanged || decisionTab.get(session) !== leadTab) {
+      const input = { ...viewInput(session, d.now()), leadKnown: true };
+      const base = (d.decisionCandidates ?? workDecisionCandidates)(input);
+      const candidates: DecisionCandidates = { ...base, leadTab };
+      decisionTab.set(session, leadTab);
+      d.decisionAlerts.check(session, candidates);
+    } else {
+      d.decisionAlerts.check(session);
+    }
+  };
+
   const tick = (sessions: readonly string[]): void => {
     const limit = { left: d.lateMax ?? 5 };
     for (const session of sessions) {
@@ -986,12 +1073,22 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       if (d.isContainer(session)) continue; // [T5] containers have no host queue work
       let changed = false;
       let observedChange = false;
+      let leadChanged = false;
+      let turn: ObsTurn = { changed: false, digestChanged: false, first: false };
       failedBase.delete(session); // [lc98-x8 r12-7] retry a failed read once per tick; this tick reuses it
-      try { observedChange = tickObserve(session); } catch { /* tick work fails open */ }
+      try { turn = tickObserve(session); observedChange = turn.changed; } catch { /* tick work fails open */ }
+      try {
+        const cur = leadRunning(session) ? leadLive(session, baseOf(session).q)?.pane ?? "" : "";
+        const prev = told.get(session);
+        if (prev !== undefined && prev !== cur) leadChanged = true;
+        told.set(session, cur);
+      } catch { /* lead check fails open */ }
+      try { tickDecisionAlerts(session, turn); } catch { /* alerts never break the tick */ }
       try { if (lateCopies(session, limit)) changed = true; } catch { /* never blocks delivery */ }
       try { if (autoReviews(session)) changed = true; } catch { /* never blocks delivery */ }
       if (changed) bump(session);
       else if (observedChange) bump(session);
+      else if (leadChanged) bump(session);
     }
   };
 
@@ -1002,7 +1099,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   };
 
   return {
-    known, read, write, handle, subscribe, rev: revOf, bump, recordDecision, tick,
+    known, read, write, handle, subscribe, rev: revOf, bump, recordDecision, decided, tick,
     assigns, briefCheck, artifactLookup,
   };
 }

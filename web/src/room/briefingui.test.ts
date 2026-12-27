@@ -39,6 +39,7 @@ test("Briefing.tsx: actions come from briefing.ts; Message goes through the exis
   assert.match(src, /if \(a\.pane !== undefined\) \{[\s\S]*?onOpen\?\.\(card, a\.key === "progress" \? "overview" : "conversation"\)/, "an action with a pane opens that agent");
   assert.match(src, /a\.key === "ideas" \? ideasHref\(session\) : a\.key === "results" \? roomMessagesHref\(session\) : timelineHref/);
   assert.match(src, /data-testid=\{`briefing-\$\{a\.key\}`\}/);
+  assert.match(src, /a\.key === "results" && resultHref !== undefined \? resultHref : /, "a waiting result is opened itself [lc114-b1]");
 });
 test("Briefing.tsx: the phone chevron folds the second line and the quote; decisions and blockers never fold", () => {
   assert.match(src, /const folds = !b\.urgent && \(b\.lines\.length > 1 \|\| b\.quote !== undefined\);/);

@@ -17,8 +17,9 @@ export function spansOf(events: readonly WorkJournalEvent[], queued: ReadonlySet
   for (const e of sorted) {
     if (e.assignment !== undefined && ["started", "handed_in", "completed", "verdict"].includes(e.kind)) worked.add(e.assignment);
     // the worker's own events of an assignment without its "assigned" line
-    if (e.assignment !== undefined && !headed.has(e.assignment) && !spans.has(e.assignment) && ["started", "handed_in", "completed", "verdict", "cancelled"].includes(e.kind)) {
-      spans.set(e.assignment, { id: e.assignment, worker: e.actor, from: 0, headless: true });
+    if (e.assignment !== undefined && !headed.has(e.assignment) && !spans.has(e.assignment) && ["started", "handed_in", "completed", "verdict", "cancelled", "closed"].includes(e.kind)) {
+      const worker = e.kind === "closed" ? e.to : e.actor; // the owner's close: the actor is "You", `to` the role
+      if (worker !== undefined) spans.set(e.assignment, { id: e.assignment, worker, from: 0, headless: true });
     }
     if (e.assignment === undefined) continue;
     if (e.kind === "assigned") {
@@ -28,7 +29,7 @@ export function spansOf(events: readonly WorkJournalEvent[], queued: ReadonlySet
         else old.to ??= e.ts;
       }
       if (!spans.has(e.assignment) && !queued.has(e.assignment)) spans.set(e.assignment, { id: e.assignment, worker: e.to ?? e.actor, from: e.sentAt ?? e.ts });
-    } else if (e.kind === "completed" || e.kind === "verdict" || e.kind === "cancelled") {
+    } else if (e.kind === "completed" || e.kind === "verdict" || e.kind === "cancelled" || e.kind === "closed") {
       const s = spans.get(e.assignment);
       if (s !== undefined && s.to === undefined) s.to = e.ts;
     }

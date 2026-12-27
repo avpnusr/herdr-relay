@@ -355,3 +355,85 @@ test("[lc98-x4 r8] journal events carry missionLabel for a legacy label with no 
   assert.equal(ev(D).replaces, A);
   assert.equal(ev(D).sentAt, 14);
 });
+
+
+test("[lc109] an owner close names You, never the lead/role completed line", () => {
+  const log = q(
+    assign(A, "t1", "backend", 10),
+    { t: "sent", id: A, ts: 20 },
+    { t: "done", task: "t1", worker: "backend", by: "lead", ts: 30 },
+  );
+  const work = w({ t: "closed", ts: 30, op: OP, a: A });
+  const e = events([log], work);
+  assert.deepEqual(e.filter((x) => x.kind === "completed"), []);
+  const closed = e.filter((x) => x.kind === "closed");
+  assert.equal(closed.length, 1);
+  assert.deepEqual(closed[0], { ts: 30, kind: "closed", actor: "You", to: "Kit", assignment: A });
+  // the results filter includes a close; member filter by the role and by owner works
+  const r = read([log], work);
+  const row = r.entries.find((x) => x.event.kind === "closed")!;
+  assert.equal(row.title, "Title t1");
+  assert.equal(row.by, "owner");
+  assert.equal(row.to, "backend");
+  assert.equal(filterJournal(r.entries, { category: "results" }).filter((x) => x.event.kind === "closed").length, 1);
+  assert.equal(filterJournal(r.entries, { member: "backend" }).some((x) => x.event.kind === "closed"), true);
+});
+
+
+test("[lc109] a lead done line without the closed event still names the role (write failed fallback)", () => {
+  const log = q(
+    assign(A, "t1", "backend", 10),
+    { t: "sent", id: A, ts: 20 },
+    { t: "done", task: "t1", worker: "backend", by: "lead", ts: 30 },
+  );
+  assert.deepEqual(events([log]), [
+    { ts: 10, kind: "assigned", actor: "Milo", to: "Kit", assignment: A, text: "Title t1" },
+    { ts: 30, kind: "completed", actor: "Kit", assignment: A },
+  ]);
+});
+
+
+test("[lc109 r2 2] a closed event only counts at the assignment's own done time, not for a later lead done", () => {
+  // worker done at 29 with its summary; a later done by lead and closed event at 30 for the same assignment
+  const log = q(
+    assign(A, "t1", "backend", 10),
+    { t: "sent", id: A, ts: 20 },
+    { t: "done", task: "t1", worker: "backend", by: "worker", ts: 29, summary: "Worker result" },
+    { t: "done", task: "t1", worker: "backend", by: "lead", ts: 30 }, // [lc109 fix 7] the owner's close line, too late
+  );
+  const work = w({ t: "closed", ts: 30, op: OP, a: A });
+  const e = events([log], work);
+  const comp = e.filter((x) => x.kind === "completed");
+  assert.deepEqual(comp, [{ ts: 29, kind: "completed", actor: "Kit", assignment: A, text: "Worker result" }]);
+  assert.equal(e.filter((x) => x.kind === "closed").length, 0, "mismatched close time is ignored");
+});
+
+test("[lc109 r2 2] same task name with two workers: the close matches only its own assignment and time", () => {
+  const log = q(
+    assign(A, "t1", "backend", 10),
+    { t: "sent", id: A, ts: 20 },
+    assign(B, "t1", "frontend", 11),
+    { t: "sent", id: B, ts: 21 },
+    { t: "done", task: "t1", worker: "backend", by: "lead", ts: 30 },
+    { t: "done", task: "t1", worker: "frontend", by: "lead", ts: 30 },
+  );
+  const work = w({ t: "closed", ts: 30, op: OP, a: A });
+  const e = events([log], work);
+  const closed = e.filter((x) => x.kind === "closed");
+  assert.deepEqual(closed, [{ ts: 30, kind: "closed", actor: "You", to: "Kit", assignment: A }]);
+  const comp = e.filter((x) => x.kind === "completed");
+  assert.deepEqual(comp, [{ ts: 30, kind: "completed", actor: "Ada", assignment: B }], "the other worker's done line stays a completed line");
+});
+
+test("[lc109 fix 7] an unmatched lead done line stays when no close of that worker and task has its time", () => {
+  const log = q(
+    assign(A, "t1", "backend", 10),
+    { t: "done", task: "t1", worker: "backend", by: "worker", ts: 29 },
+    { t: "done", task: "t1", worker: "backend", by: "lead", ts: 31 }, // another time
+    { t: "done", task: "t2", worker: "backend", by: "lead", ts: 30 }, // another task
+    { t: "done", task: "t1", worker: "frontend", by: "lead", ts: 30 }, // another worker
+    { t: "done", task: "t1", worker: "backend", by: "worker", ts: 30 }, // not the lead's line
+  );
+  const work = w({ t: "closed", ts: 30, op: OP, a: A });
+  assert.deepEqual(events([log], work).filter((x) => x.kind === "completed").map((x) => x.ts).sort(), [29, 30, 30, 30, 31]);
+});

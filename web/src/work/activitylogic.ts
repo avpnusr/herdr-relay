@@ -3,6 +3,7 @@
 import { isSessionName } from "../../../src/server/ids.ts";
 import { briefing, NOTHING_RECORDED } from "../../../src/shared/briefing.ts";
 import { VERDICT_TEXT } from "../../../src/shared/journal.ts";
+import { ASK_CLOSED_TEXT } from "../../../src/shared/askanswer.ts";
 import { blockerOf } from "../../../src/shared/workstate.ts";
 import type { TimelineLane } from "../../../src/shared/timeline.ts";
 import { JOURNAL_CATEGORIES, parseWorkClientMsg, type JournalCategory, type JournalKind, type WorkAssignmentView, type WorkClientMsg, type WorkJournalEvent } from "../../../src/shared/workproto.ts";
@@ -132,6 +133,8 @@ export interface Entry {
 const isOwner = (name: string): boolean => name === "owner" || name === "You";
 const who = (name: string): string => (isOwner(name) ? "You" : name);
 const titleOf = (e: WorkJournalEvent): string => e.title ?? (e.kind.startsWith("mission_") ? e.text : undefined) ?? "an assignment";
+/** "Already answered" records a fixed text the owner never wrote [lc113-a3fix]: it is not told as an answer. */
+const closedAsk = (e: WorkJournalEvent): boolean => e.kind === "decided" && e.text === ASK_CLOSED_TEXT;
 const changes = (e: WorkJournalEvent): boolean => e.text?.startsWith(VERDICT_TEXT.changes) === true;
 const note = (e: WorkJournalEvent): string | undefined => /^[^:]*: (.+)$/s.exec(e.text ?? "")?.[1];
 const handoff = (e: WorkJournalEvent, ctx: EntryCtx): boolean =>
@@ -139,7 +142,7 @@ const handoff = (e: WorkJournalEvent, ctx: EntryCtx): boolean =>
 
 /** Design 5.2: the first match of the day wins. */
 const RANK: Record<JournalKind, number> = {
-  verdict: 0, owner_review: 1, completed: 2, handed_in: 3, cancelled: 4, decided: 6, asked: 7, started: 8, assigned: 9, mission_completed: 10, mission_created: 11,
+  verdict: 0, owner_review: 1, completed: 2, closed: 2, handed_in: 3, cancelled: 4, decided: 6, asked: 7, started: 8, assigned: 9, mission_completed: 10, mission_created: 11,
 };
 const rank = (e: WorkJournalEvent, ctx: EntryCtx): number => (handoff(e, ctx) ? 5 : RANK[e.kind]);
 
@@ -156,9 +159,10 @@ function headline(e: WorkJournalEvent, ctx: EntryCtx, all: readonly string[] = e
     case "verdict": return changes(e) ? `${by} requested changes to ${title}` : `${by} approved ${title}`;
     case "owner_review": return !changes(e) ? `You approved ${title}` : to === undefined ? `You asked for changes to ${title}` : `You asked ${to} for changes to ${title}`;
     case "completed": return `${by} completed ${title}`;
+    case "closed": return `${by} marked ${title} as done`; // the owner's close: no completed line beside it
     case "handed_in": return `${by} handed in files for ${title}`;
     case "cancelled": return `${title} was cancelled`;
-    case "decided": return `You answered ${to ?? "a question"}${e.title === undefined ? "" : ` about ${e.title}`}`;
+    case "decided": return `${closedAsk(e) ? "You closed a question" : `You answered ${to ?? "a question"}`}${e.title === undefined ? "" : ` about ${e.title}`}`;
     case "asked": return e.title === undefined ? `${by} asked you a question` : `${by} asked you about ${e.title}`;
     case "started": return `${by} started ${title}`;
     case "assigned": return handoff(e, ctx) ? `${by} handed ${title} to ${to}` : to === undefined ? `${by} took on ${title}` : `${by} gave ${title} to ${to}`;
@@ -174,9 +178,10 @@ function shortHead(e: WorkJournalEvent, ctx: EntryCtx): string {
     case "verdict": return changes(e) ? `${by} requested changes` : `${by} approved`;
     case "owner_review": return !changes(e) ? "You approved" : to === undefined ? "You asked for changes" : `You asked ${to} for changes`;
     case "completed": return `${by} completed it`;
+    case "closed": return `${by} marked it as done`;
     case "handed_in": return `${by} handed in ${e.text ?? "files"}`;
     case "cancelled": return "Cancelled";
-    case "decided": return `You answered ${to ?? "a question"}`;
+    case "decided": return closedAsk(e) ? "You closed a question" : `You answered ${to ?? "a question"}`;
     case "asked": return `${by} asked you`;
     case "started": return `${by} started`;
     case "assigned": return handoff(e, ctx) ? `${by} handed it to ${to}` : to === undefined ? `${by} took it on` : `${by} gave it to ${to}`;
@@ -189,7 +194,7 @@ export function eventText(e: WorkJournalEvent, ctx: EntryCtx, inEntry?: { second
   const head = inEntry === undefined ? headline(e, ctx) : shortHead(e, ctx);
   const tail = e.kind === "verdict" || e.kind === "owner_review" ? note(e)
     : e.kind === "asked" || e.kind === "decided" || e.kind === "completed" || e.kind === "handed_in" ? e.text : undefined;
-  if (tail === undefined || (inEntry !== undefined && (tail === inEntry.second || e.kind === "handed_in"))) return head;
+  if (tail === undefined || closedAsk(e) || (inEntry !== undefined && (tail === inEntry.second || e.kind === "handed_in"))) return head;
   if (e.kind === "asked") return `${who(e.actor)} asked you: ${tail}`;
   return `${head}: ${tail}`;
 }
@@ -206,7 +211,7 @@ export function dayLabel(ts: number, now: number): string {
 }
 
 function second(events: readonly WorkJournalEvent[]): string | undefined {
-  const newest = (kind: JournalKind): WorkJournalEvent | undefined => [...events].reverse().find((e) => e.kind === kind && e.text !== undefined);
+  const newest = (kind: JournalKind): WorkJournalEvent | undefined => [...events].reverse().find((e) => e.kind === kind && e.text !== undefined && !closedAsk(e));
   return newest("completed")?.text
     ?? [newest("verdict"), newest("owner_review")].map((e) => e && note(e)).find((t) => t !== undefined)
     ?? newest("handed_in")?.text ?? newest("decided")?.text ?? newest("asked")?.text;
@@ -229,7 +234,9 @@ export function buildEntries(events: readonly WorkJournalEvent[], ctx: EntryCtx)
     const r = rank(best, ctx);
     // an assignment is about who got it, a handoff about who handed it on [lc98-f11]
     const to = receivers(best, g.events);
-    const about = best.kind === "assigned" && !handoff(best, ctx) && to[0] !== undefined && !isOwner(to[0]) ? to[0] : isOwner(best.actor) ? ctx.lead ?? best.to : best.actor;
+    // an owner's close is about the role whose row it was, never the lead
+    const about = best.kind === "closed" ? best.to
+      : best.kind === "assigned" && !handoff(best, ctx) && to[0] !== undefined && !isOwner(to[0]) ? to[0] : isOwner(best.actor) ? ctx.lead ?? best.to : best.actor;
     const line = second(g.events);
     const mission = g.events.find((e) => e.mission !== undefined)?.mission;
     const oldMission = g.events.find((e) => e.missionLabel !== undefined)?.missionLabel;

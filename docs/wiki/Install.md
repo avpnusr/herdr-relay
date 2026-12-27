@@ -34,7 +34,9 @@ git clone <your clone URL> herdr-webui && cd herdr-webui
 deploy/setup.sh                  # install: questions, the plan, apply, check
 deploy/setup.sh install --dry-run   # only print the plan (needs --yes --features ... without a terminal)
 deploy/setup.sh status           # read-only report of what is installed
-deploy/setup.sh update           # later: pull, rebuild, re-run what changed, restart, verify
+deploy/setup.sh update           # later: pull, build a new release, re-run what changed, restart, verify
+deploy/setup.sh deploy [commit]  # build a commit into its own release folder, switch and restart (or --no-restart)
+deploy/setup.sh back             # switch back to the previous release and restart (does not reinstall the unit)
 deploy/setup.sh adopt            # take over an install you made by hand
 ```
 
@@ -48,7 +50,7 @@ A run without questions, for scripts:
 deploy/setup.sh install --yes --features core,quota --no-start --token-file ~/webui-token/login.token
 ```
 
-Exit codes: 0 done, 1 refused or a core step failed (a failed `npm ci`, build, unit, swap or restart included), 2 usage error, a refusal for lack of a consent token or of a login token (non-interactive), a misplaced option or config directory, 3 applied but a non-core feature failed (also a risky feature selected without its consent token) or the final verification failed, 130 interrupted. Every option, every question with a risk, the update flow and its rollback are in [Setup wizard](Setup-wizard.md).
+Exit codes: 0 done, 1 refused or a core step failed (a failed `npm ci`, release build or switch, unit step or restart included), 2 usage error, a refusal for lack of a consent token or of a login token (non-interactive), a misplaced option or config directory, 3 applied but a non-core feature failed (also a risky feature selected without its consent token) or the final verification failed, 130 interrupted. Every option, every question with a risk, the update flow and its rollback are in [Setup wizard](Setup-wizard.md).
 
 **With an AI agent instead of a terminal:** a running Claude Code or pi can do these steps for you from [INSTALL-WITH-AN-AGENT.md](../../INSTALL-WITH-AN-AGENT.md). It uses the same wizard, asks you for every choice and for a yes to every risk, and never reads your login token.
 
@@ -60,9 +62,12 @@ Steps 3 to 5 are what the wizard does for `core`.
 
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
-npm ci --ignore-scripts && npm run build   # installs the packages, builds the client into dist/web
-node src/server/main.ts init               # prints your login token ONCE
+npm ci --ignore-scripts                  # installs the packages for the release build
+deploy/setup.sh deploy --no-restart      # builds HEAD into a release folder, switches app/current
+node src/server/main.ts init             # prints your login token ONCE
 ```
+
+`deploy --no-restart` builds a fixed copy of the commit under `~/.local/share/herdr-webui/app/releases/` and points the link `~/.local/share/herdr-webui/app/current` at it; it does not install the unit or start anything yet. (For a development checkout without a release you can still run `npm ci --ignore-scripts && npm run build` and `deploy/install.sh` will use the checkout.)
 
 `init` prints the token **exactly once**. Put it into a password manager. Only a hash is stored (`~/.config/herdr-webui/token.hash`, mode 0600).
 A second `init` prints no token, only a note that one exists. `node src/server/main.ts rotate` makes a new token; it takes effect when the service restarts (until then the old
@@ -76,7 +81,7 @@ your own machine only:
 ```bash
 mkdir -p ~/.config/herdr-webui
 echo '{ "cookieSecure": false }' > ~/.config/herdr-webui/config.json
-node src/server/main.ts      # then open http://127.0.0.1:8787 and sign in with the token. Stop it with Ctrl-C.
+node ~/.local/share/herdr-webui/app/current/src/server/main.ts      # then open http://127.0.0.1:8787 and sign in with the token. Stop it with Ctrl-C.
 ```
 
 Every key has a default (port 8787, loopback only, `herdr` in `~/.local/bin`). Unknown keys are an error, so a typo is caught at start. All keys:
@@ -91,12 +96,11 @@ loginctl enable-linger $USER                # otherwise the service stops when y
 journalctl --user -u herdr-webui -f         # the log and the audit trail
 ```
 
-`deploy/install.sh` stops with a message when `dist/web` or `token.hash` is missing, when Node is older than 22.18, when `node` does not resolve to
-an absolute path, or when the checkout or the node path contains anything but letters, digits and `._/+-`. A missing `config.json` is only a note.
+`deploy/install.sh` writes the unit to run `~/.local/share/herdr-webui/app/current` when that link exists (else the checkout) and keeps the old unit as `herdr-webui.service.prev`. A `current` that is not a symlink or lacks `src/server/main.ts` or `dist/web/index.html` stops it (`not a usable release`); it never falls back to the checkout. It also stops with a message when the build (`dist/web`) or `token.hash` is missing, when Node is older than 22.18, when `node` does not resolve to an absolute path, or when the checkout or the node path contains anything but letters, digits and `._/+-`. A missing `config.json` is only a note.
 
 What the unit does:
 
-- It runs `node src/server/main.ts` from your checkout, reads the config from `~/.config/herdr-webui/config.json` and restarts on failure after 3 s.
+- It runs `node src/server/main.ts` from `~/.local/share/herdr-webui/app/current` when a release is installed, otherwise from your checkout, reads the config from `~/.config/herdr-webui/config.json` and restarts on failure after 3 s.
   After 5 failed starts within 60 s it gives up (a broken config must not loop). Then fix the cause and run
   `systemctl --user reset-failed herdr-webui` before you start it again.
 - It is limited to 200 tasks and 1 GB of memory, and it sets `NoNewPrivileges` **on the app itself**. There is deliberately no file system sandbox: a
@@ -188,15 +192,16 @@ A `"code":"exists"`, `"failed"` or `"timeout"` instead means the lifecycle does 
 
 Your herdr sessions keep running while the web UI restarts.
 
-**With the wizard:** `deploy/setup.sh update`. It pulls only after you confirm (`--pull` confirms, `--no-pull` skips; a pull refuses a dirty checkout unless `--force`), rebuilds into a staging directory, re-runs only the extras whose inputs changed, asks before it restarts the service, and checks that it serves the new build and that your login token is unchanged. [Setup wizard](Setup-wizard.md#update) has the details and the rollback.
+**With the wizard:** `deploy/setup.sh update`. It pulls only after you confirm (`--pull` confirms, `--no-pull` skips; a pull refuses a dirty checkout unless `--force`), builds the new commit into its own release folder and switches `app/current`, re-runs only the extras whose inputs changed, asks before it restarts the service, and checks that it serves the new build and that your login token is unchanged. [Setup wizard](Setup-wizard.md#update) has the details and the rollback.
+
+**First upgrade to fixed releases.** Until the first `deploy` (or `update` with this version), the service keeps running from the checkout, and pulling the code alone changes nothing in the running service. Before that first deploy, note the running commit (`git rev-parse HEAD` in the checkout, or the version in `status`/Diagnostics): the first deploy has no `previous` release, so a failed first start returns to the checkout, which is already at the new code you pulled. The normal update is `deploy/setup.sh deploy` (builds `HEAD`, switches `app/current`, reinstalls the unit, restarts and verifies). `deploy/setup.sh deploy --no-restart` switches `app/current` only and needs a restart; on a first deploy it also tells you to run `deploy/install.sh` first, because the unit still points at the checkout.
 
 **By hand:**
 
-1. In the checkout: `git pull`, then `npm ci --ignore-scripts && npm run build`.
-2. `deploy/install.sh`. The unit file is **generated** from the template `deploy/herdr-webui.service` and the script reloads systemd; it is harmless
-   when nothing changed.
-3. If you use [teams](New-sessions-and-teams.md), run `scripts/deploy-team-setup.sh` **before** the restart, so the new server does not work with the old team script.
-   If you use the [worker queue](Worker-queue.md), run `bash deploy/ideas/install.sh` (it installs the new `herdr-queue` CLI) **before** the team script and **before** the restart: an older installed CLI can lose a line while the server rotates the queue log. The order is: new CLI, then team script, then `systemctl --user restart herdr-webui`. A team that is already running reads the new lead rules only after the team script rewrote `.herdr-team/lead.md` (every `up` and `relaunch` does, also of a single worker) and the lead ran `/reload`.
+1. In the checkout: `git pull`, then `npm ci --ignore-scripts`, also when the lock file did not change: a release copies `node_modules` as they are.
+2. If you use [teams](New-sessions-and-teams.md), run `scripts/deploy-team-setup.sh` **before** the restart, so the new server does not work with the old team script.
+   If you use the [worker queue](Worker-queue.md), run `bash deploy/ideas/install.sh` (it installs the new `herdr-queue` CLI) **before** the team script and **before** the restart: an older installed CLI can lose a line while the server rotates the queue log. The order is: new CLI, then team script, then deploy.
+3. `deploy/setup.sh deploy` builds `HEAD` into a release folder, runs `deploy/install.sh`, restarts and verifies. To control the switch and restart yourself: `deploy/setup.sh deploy --no-restart`, then `deploy/install.sh` if the output says the unit still points at the checkout, then `systemctl --user restart herdr-webui`; the new release runs only after that restart. A failed `deploy` switches back by itself; `deploy/setup.sh back` returns to the previous release. A running team reads the new lead rules only after the team script rewrote `.herdr-team/lead.md` (every `up` and `relaunch` does, also of a single worker) and the lead ran `/reload`.
 4. Look at the `token_fingerprint` line of the journal (`journalctl --user -u herdr-webui | grep token_fingerprint`). It is the first 8 characters of a
    hash of your token hash. If it changed and you did not run `rotate`, someone replaced the token: see [Security model](Security-model.md).
 5. If you installed the extras, run their installers again, because they install **copies**: `bash deploy/quota-guard/install.sh` and

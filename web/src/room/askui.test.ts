@@ -30,7 +30,7 @@ beforeEach(() => {
   wantTree(S);
   applyServerMsg({ t: "tree", tree: treeOf(lead(), worker()) });
   orderOnPush(undefined);
-  hiddenAsks.set({ session: "", keys: new Set() });
+  hiddenAsks.set(new Map());
   mock.timers.enable({ apis: ["setTimeout"] });
 });
 afterEach(() => { mock.timers.reset(); resetComposer(); resetOnLogout(); });
@@ -105,13 +105,37 @@ test("a refused option tap leaves no memory: the SAME text sent later as an ordi
   assert.equal(hidden().size, 0);
 });
 
-test("the hidden set belongs to ONE session: hiding in another session starts fresh; reading it for another session is empty", () => {
+test("[lc116] the hidden set is kept per session: an answered question stays hidden after an answer in another session", () => {
   hideAsk("a", ask("aaaaaaaa")); hideAsk("a", ask("bbbbbbbb"));
   assert.equal(hiddenFor(hiddenAsks.get(), "a").size, 2);
   assert.equal(hiddenFor(hiddenAsks.get(), "b").size, 0);
   hideAsk("b", ask("cccccccc"));
-  assert.equal(hiddenFor(hiddenAsks.get(), "a").size, 0, "cleared on session change");
-  assert.equal(hiddenFor(hiddenAsks.get(), "b").size, 1);
+  assert.equal(hiddenFor(hiddenAsks.get(), "a").size, 2);
+  assert.deepEqual([...hiddenFor(hiddenAsks.get(), "b")], [askKeyOf(ask("cccccccc"))]);
+});
+
+test("[lc116] F2: a tap while an answer is on the way sends nothing and is not remembered: the first one is still hidden", () => {
+  for (const other of ["Take B", "Take A"]) { // the same option text of another question is no different
+    resetComposer(); hiddenAsks.set(new Map()); sent = [];
+    const a = ask("aaaaaaaa"), b = ask("bbbbbbbb");
+    tapAsk(S, "w1:p1", a, "Take A");
+    tapAsk(S, "w1:p1", b, other);
+    tapAsk("other", "w1:p1", b, other);
+    assert.equal(prompts().length, 1);
+    applyServerMsg({ t: "prompt.result", session: S, pane: "w1:p1" });
+    assert.deepEqual([...hidden()], [askKeyOf(a)]);
+    assert.equal(hiddenFor(hiddenAsks.get(), "other").size, 0);
+  }
+});
+
+test("[lc116] F2: a refused tap on a pane whose answer is unconfirmed keeps that answer remembered", () => {
+  const a = ask("aaaaaaaa");
+  tapAsk(S, "w1:p1", a, "Take A");
+  mock.timers.tick(PROMPT_TIMEOUT_MS + 1);
+  tapAsk(S, "w1:p1", ask("bbbbbbbb"), "Take B");
+  assert.equal(prompts().length, 1);
+  applyServerMsg({ t: "prompt.result", session: S, pane: "w1:p1" });
+  assert.deepEqual([...hidden()], [askKeyOf(a)]);
 });
 
 test("settleAsk: hide only on the sent state of THIS chip text on this pane; keep while sending / unconfirmed; drop for anything else", () => {

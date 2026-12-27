@@ -1,9 +1,11 @@
 // lc98-f1a: the rules of the New assignment form (pure).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { isTitle } from "../../../src/shared/queueassign.ts";
 import { safeTitle, type LeadChoice, type MemberChoice } from "./types.ts";
-import { TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, titleOf } from "./assignlogic.ts";
+import { TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receiptLine, receiptOf, receivesLine, recordedText, steerDraft, reviewerOf, reviewersOf, shortAvailability, titleOf } from "./assignlogic.ts";
+import { REASON_TEXT } from "./missionlogic.ts";
 
 const lead: LeadChoice = { name: "Milo", avatar: "milo", working: false };
 const m = (key: string, name: string, extra: Partial<MemberChoice> = {}): MemberChoice => ({ key, name, role: key, avatar: "kit", availability: "Free", ...extra });
@@ -119,4 +121,60 @@ test("a teammate pill says one short word, and nothing for a free one [lc98-f11]
   assert.equal(shortAvailability(m("Offline: waits until Kit is back")), "Offline");
   assert.equal(shortAvailability(m("Availability not known")), "Availability not known");
   assert.equal(shortAvailability(m("Free", "Leaving the team")), "Leaving the team");
+});
+
+// ---- the receipt after an assignment, and "Queue instead" [lc114-b2] ----
+
+test("Queue instead keeps every field and sends no steerLead; only Send into the running turn adds it", () => {
+  const f = { ...filled(), expect: "A green run", extra: "no rush", pri: "high" as const, mission: "new", missionName: "Checkout", review: true };
+  const queued = steerDraft(f, members, lead, false);
+  assert.deepEqual(queued, draftOf(f, members, lead));
+  assert.ok(!("steerLead" in queued));
+  assert.deepEqual(steerDraft(f, members, lead, true), { ...draftOf(f, members, lead), steerLead: true });
+});
+
+test("receipt: who it is recorded for comes from the result's ids; one recipient is named, several are counted", () => {
+  assert.deepEqual(receiptOf("shop", [{ key: "lead", ok: true, id: "aaaaaaaa" }], members, lead), { session: "shop", id: "aaaaaaaa", name: "Milo", count: 1 });
+  assert.deepEqual(receiptOf("shop", [{ key: "backend", ok: true, id: "bbbbbbbb" }], members, lead), { session: "shop", id: "bbbbbbbb", name: "Kit", count: 1 });
+  const three = receiptOf("shop", ["frontend", "backend", "tests"].map((key, i) => ({ key, ok: true, id: `aaaaaaa${i}` })), members, lead)!;
+  assert.equal(three.count, 3);
+  assert.equal(three.id, "aaaaaaa0");
+  assert.equal(recordedText(three), "Recorded for 3 teammates");
+  assert.equal(recordedText({ session: "shop", id: "aaaaaaaa", name: "Milo", count: 1 }), "Recorded for Milo");
+});
+
+test("receipt: a partial failure or a result without ids makes none", () => {
+  assert.equal(receiptOf("shop", [{ key: "frontend", ok: true, id: "aaaaaaaa" }, { key: "backend", ok: false, code: "failed" }], members, lead), undefined);
+  assert.equal(receiptOf("shop", undefined, members, lead), undefined);
+  assert.equal(receiptOf("shop", [], members, lead), undefined);
+  assert.equal(receiptOf("shop", [{ key: "lead", ok: true }], members, lead), undefined);
+});
+
+test("receipt: the line says only what the record says, never Delivered while it is queued", () => {
+  assert.equal(receiptLine({ state: "queued" }, "Milo"), "In the queue");
+  for (const reason of Object.keys(REASON_TEXT) as (keyof typeof REASON_TEXT)[]) {
+    assert.equal(receiptLine({ state: "queued", reason }, "Milo"), `Waiting: ${REASON_TEXT[reason]}`);
+  }
+  assert.equal(receiptLine({ state: "delivered" }, "Milo"), "Delivered to Milo");
+  assert.equal(receiptLine({ state: "working" }, "Milo"), "Milo is working on it");
+  assert.equal(receiptLine({ state: "working" }, "the lead"), "The lead is working on it");
+  assert.equal(receiptLine({ state: "done" }, "Milo"), "Done");
+  assert.equal(receiptLine({ state: "cancelled" }, "Milo"), "Cancelled");
+  assert.equal(receiptLine(undefined, "Milo"), undefined);
+});
+
+test("receipt: mounted by the host after an ok write only; a held read, no polling; closed by the button or a page change", () => {
+  const src = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
+  const host = src("./AssignHost.tsx"), box = src("./AssignReceipt.tsx"), dialog = src("./AssignmentDialog.tsx");
+  assert.match(host, /if \(write\?\.phase !== "ok"\) return;/);
+  assert.match(host, /receiptOf\(session, write\.perMember,/);
+  assert.match(host, /<div class="w-receipt-live" role="status">/, "the live region is there before its text");
+  assert.match(box, /useRead\(receipt\.count === 1 \? \{ t: "work\.assignment", session: receipt\.session, id: receipt\.id \} : undefined\)/);
+  assert.doesNotMatch(box, /setInterval|setTimeout|innerHTML|dangerouslySetInnerHTML|style=/);
+  assert.match(box, /addEventListener\("hashchange", onClose\)/);
+  assert.match(box, /queueItemHref\(receipt\.session, receipt\.id\)/);
+  assert.match(box, /data-testid="assign-receipt"/);
+  assert.match(dialog, /data-testid="assign-queue" aria-describedby="w-assign-queue-help" onClick=\{\(\) => answer\(false\)\}/);
+  assert.match(dialog, /Queue instead: \{lead\.name\} gets it when this turn ends\./);
+  assert.match(dialog, /data-testid="assign-confirm" onClick=\{ask === "steer" \? \(\) => answer\(true\) : onClose\}/);
 });

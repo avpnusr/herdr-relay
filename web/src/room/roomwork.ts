@@ -1,7 +1,7 @@
 // What the Team Room takes from the work records [lc98-f8, R113 R114 R224]: the results that wait for the owner (items of the one attention banner) and a line per active mission. Pure.
 import type { WorkServerMsg } from "../../../src/shared/workproto.ts";
 import type { AvatarId } from "../../../src/shared/members.ts";
-import { missionsHref } from "../route.ts";
+import { deliverablesHref, missionsHref } from "../route.ts";
 import { progressText } from "../work/missionlogic.ts";
 import { reviewHref, waitingPart } from "../work/workmap.ts";
 import { faceOf } from "./personas.ts";
@@ -17,6 +17,17 @@ export function reviewItems(session: string, data: Missions | undefined): HeroIt
     const part = waitingPart(a.parts) ?? a.parts[0]!;
     return [{ session, paneId: "", kind: "review", review: { id: a.id, title: a.title, href, member: { name: part.member.name, avatar: part.member.avatar }, ...(part.state === "changes_requested" ? { changes: true as const } : {}) } }];
   });
+}
+
+/** Where to go after a decision [lc114-b1]: the next result that waits, without the parts of `chain`; "none" only from a complete answer. */
+export function nextResult(session: string, data: Missions | undefined, chain: ReadonlySet<string>, query?: string): { href: string; waiting: number } | "none" | undefined {
+  if (data === undefined || data.more === true || data.notice !== undefined) return undefined;
+  const hrefs = data.assignments.flatMap((a) => {
+    if (!chain.has(a.id) && !a.parts.some((p) => chain.has(p.id))) return reviewHref(session, a) ?? [];
+    const part = waitingPart(a.parts.filter((p) => !chain.has(p.id))); // another teammate's part of the same work
+    return part === undefined ? [] : [deliverablesHref(session, part.id)];
+  });
+  return hrefs.length === 0 ? "none" : { href: query ? `${hrefs[0]}?${query}` : hrefs[0]!, waiting: hrefs.length };
 }
 
 /** Results that wait cannot be counted before the records were read; a server without them has none [lc98-f10 r12-6]. */

@@ -1,4 +1,4 @@
-// lc67 p5 fx12 (secrev S1): several asks share the lead pane, so a tapped option is sent as "Answer to <task or id>: <option>" from ONE helper used by both tap sites.
+// lc67 p5 fx12 (secrev S1): several asks share the lead pane, so a tapped option is sent as "Answer to <task> (<id>): <option>" from ONE helper used by both tap sites.
 import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -27,14 +27,14 @@ beforeEach(() => {
   const tree: SessionTree = { name: S, instance: "i1", workspaces: [], panes: { [lead.paneId]: lead } };
   applyServerMsg({ t: "tree", tree });
   orderOnPush(undefined);
-  hiddenAsks.set({ session: "", keys: new Set() });
+  hiddenAsks.set(new Map());
   mock.timers.enable({ apis: ["setTimeout"] });
 });
 afterEach(() => { mock.timers.reset(); resetComposer(); resetOnLogout(); });
 const prompts = () => sent.filter((m) => m.t === "pane.prompt") as Array<{ text: string; pane: string }>;
 
 test("askAnswerText: the task names the ask; without a task the id does", () => {
-  assert.equal(askAnswerText(ask("aaaaaaaa", { task: "t23" }), "Ship it"), "Answer to t23: Ship it");
+  assert.equal(askAnswerText(ask("aaaaaaaa", { task: "t23" }), "Ship it"), "Answer to t23 (aaaaaaaa): Ship it");
   assert.equal(askAnswerText(ask("aaaaaaaa"), "Ship it"), "Answer to aaaaaaaa: Ship it");
 });
 
@@ -50,9 +50,9 @@ test("two asks share the lead pane: a tap on the FIRST sends ITS task, and only 
   const b = ask("bbbbbbbb", { task: "t2" });
   tapAsk(S, "w1:p1", a, askAnswerText(a, "Take A"));
   assert.equal(prompts().length, 1);
-  assert.equal(prompts()[0]!.text, "Answer to t1: Take A");
+  assert.equal(prompts()[0]!.text, "Answer to t1 (aaaaaaaa): Take A");
   assert.equal(prompts()[0]!.pane, "w1:p1");
-  assert.equal(composerState.get().chip, "Answer to t1: Take A", "the chip is the prefixed text, so the confirmed-send compare matches");
+  assert.equal(composerState.get().chip, "Answer to t1 (aaaaaaaa): Take A", "the chip is the prefixed text, so the confirmed-send compare matches");
   assert.equal(hiddenFor(hiddenAsks.get(), S).size, 0, "not hidden while the send is unconfirmed");
   applyServerMsg({ t: "prompt.result", session: S, pane: "w1:p1" });
   assert.equal(composerState.get().status, "sent");

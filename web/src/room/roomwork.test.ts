@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseWorkServerMsg, type WorkServerMsg } from "../../../src/shared/workproto.ts";
-import { activeMissions, cardOfMember, resultsKnown, reviewItems, withReviews } from "./roomwork.ts";
+import { activeMissions, cardOfMember, nextResult, resultsKnown, reviewItems, withReviews } from "./roomwork.ts";
 
 const NOW = Date.UTC(2026, 11, 24, 12);
 const part = (over: Record<string, unknown> = {}) => ({ id: "aaaaaaaa", task: "t1", member: { name: "Kit", avatar: "kit" }, state: "ready_for_review", ...over });
@@ -61,4 +61,19 @@ test("\"nothing needs you\" can only be said of records that were read, or of a 
   assert.equal(resultsKnown({ error: "unavailable" }), true);
   assert.equal(resultsKnown({ data: {} }), true);
   assert.equal(resultsKnown({ data: {}, error: "noanswer" }), true, "what was read stays read");
+});
+
+test("next result [lc114-b1]: not its own chain, the other waiting part of a group, the list's filter kept", () => {
+  const other = row({ id: "bbbbbbbb", root: "bbbbbbbb", title: "Cart", parts: [part({ id: "bbbbbbbb" })] });
+  const mine = new Set(["aaaaaaaa", "cccccccc"]);
+  assert.deepEqual(nextResult("shop", answer([], [row(), other]), mine, "state=ready"), { href: "#/s/shop/deliverables/bbbbbbbb?state=ready", waiting: 1 });
+  assert.equal(nextResult("shop", answer([], [row()]), mine), "none");
+  const group = row({ state: "working", parts: [part(), part({ id: "dddddddd", state: "changes_requested" }), part({ id: "eeeeeeee" })] });
+  assert.deepEqual(nextResult("shop", answer([], [group]), mine), { href: "#/s/shop/deliverables/eeeeeeee", waiting: 1 });
+  assert.equal(nextResult("shop", answer([], [row({ parts: [part(), part({ id: "dddddddd", state: "working" })] })]), mine), "none");
+});
+
+test("next result [lc114-b1]: a cut or missing answer claims nothing", () => {
+  const data = answer([], [row()]);
+  for (const d of [undefined, { ...data, more: true as const }, { ...data, notice: "cut" }]) assert.equal(nextResult("shop", d, new Set(["aaaaaaaa"])), undefined);
 });

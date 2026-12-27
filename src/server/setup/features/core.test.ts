@@ -15,20 +15,18 @@ test("plan snapshot for answers: the exact argv list in phase order", async () =
   const steps = await feature.plan(ctx.answers, ctx);
   assert.deepEqual(steps.map((s) => [s.phase, s.kind]), [
     ["dirs", "dir"], ["dirs", "dir"],
-    ["build", "run"], ["build", "dir"], ["build", "run"], ["build", "dir"],
+    ["build", "run"], ["build", "release"],
     ["config", "config"],
     ["unit", "run"],
     ["start", "run"],
-  ], "the phase order: dirs -> build (ci, clear, build, swap) -> config -> unit -> start");
+  ], "the phase order: dirs -> build (ci, release build+switch) -> config -> unit -> start");
   const run = (i: number): Extract<import("../types.ts").Step, { kind: "run" }> => steps[i] as Extract<import("../types.ts").Step, { kind: "run" }>;
   assert.deepEqual(run(2).argv, ["/usr/bin/npm", "ci", "--ignore-scripts"], "npm ci --ignore-scripts before the build");
-  assert.deepEqual((steps[3] as Extract<import("../types.ts").Step, { kind: "dir" }>).path, "core.clear-staging", "[secrev N3] the staging dir is cleared before the build");
-  assert.deepEqual(run(4).argv, ["/usr/bin/npm", "run", "build", "--", "--outDir", "../dist/web.next", "--emptyOutDir"], "the staged build flag + --emptyOutDir [secrev N3]");
-  assert.deepEqual((steps[5] as Extract<import("../types.ts").Step, { kind: "dir" }>).path, "core.swap-dist", "the swap step");
-  assert.deepEqual((steps[6] as Extract<import("../types.ts").Step, { kind: "config" }>).patch.set, { herdrBin: "/home/u/.local/bin/herdr", cookieSecure: false }, "the config patch (no https origin selected; herdrBin defaults to the app's own)");
-  assert.deepEqual(run(7).argv, ["/bin/bash", "/home/u/dev/herdr-webui/deploy/install.sh"], "bash <repo>/deploy/install.sh");
-  assert.deepEqual(run(8).argv, ["/usr/bin/systemctl", "--user", "enable", "--now", "herdr-webui"], "enable --now");
-  assert.equal(run(8).phase, "start");
+  assert.equal(steps[3]!.kind, "release", "[lc109] the build is the release build + switch");
+  assert.deepEqual((steps[4] as Extract<import("../types.ts").Step, { kind: "config" }>).patch.set, { herdrBin: "/home/u/.local/bin/herdr", cookieSecure: false }, "the config patch (no https origin selected; herdrBin defaults to the app's own)");
+  assert.deepEqual(run(5).argv, ["/bin/bash", "/home/u/dev/herdr-webui/deploy/install.sh"], "bash <repo>/deploy/install.sh");
+  assert.deepEqual(run(6).argv, ["/usr/bin/systemctl", "--user", "enable", "--now", "herdr-webui"], "enable --now");
+  assert.equal(run(6).phase, "start");
 });
 
 test("cookieSecure stays true with an https origin", async () => {

@@ -9,7 +9,7 @@ export const ANSWER_MS = 15_000;
 export const READS_PER_SEC = 8;
 
 export type ReadAsk =
-  | { t: "work.missions" | "work.members"; session: string }
+  | { t: "work.missions" | "work.members" | "work.decisions"; session: string }
   | { t: "work.mission" | "work.assignment"; session: string; id: string }
   | Extract<WorkClientMsg, { t: "work.deliverables" | "work.journal" }>;
 type Kind = ReadAsk["t"];
@@ -36,10 +36,13 @@ export interface WriteState {
 }
 export const workWrites = signal<ReadonlyMap<string, WriteState>>(new Map());
 
+/** [lc115] The composer draft a dialog was opened from: whose it is, the text that was taken, and how to bring the composer back. Never part of the message. */
+export interface DraftSource { pane: string; text: string; back?: () => void }
+
 /** The one open "New assignment" dialog: every entry point opens it here, AssignHost shows it. */
-export const assigning = signal<{ session: string; initial: AssignmentInitial; n: number } | undefined>(undefined);
+export const assigning = signal<{ session: string; initial: AssignmentInitial; n: number; from?: DraftSource } | undefined>(undefined);
 let opened = 0;
-export const openAssign = (session: string, initial: AssignmentInitial = {}): void => assigning.set({ session, initial, n: ++opened });
+export const openAssign = (session: string, initial: AssignmentInitial = {}, from?: DraftSource): void => assigning.set({ session, initial, n: ++opened, ...(from !== undefined ? { from } : {}) });
 
 interface Held { ask: ReadAsk; refs: number; dirty: boolean }
 const held = new Map<string, Held>();
@@ -204,7 +207,7 @@ workHooks.msg = (raw) => {
     const key = take(m.t);
     if (key !== undefined && held.get(key)?.ask.session === m.session) put(key, { phase: "ok", data: m });
   } else {
-    if (m.t !== "work.missions" && m.t !== "work.mission" && m.t !== "work.assignment" && m.t !== "work.members") return;
+    if (m.t !== "work.missions" && m.t !== "work.mission" && m.t !== "work.assignment" && m.t !== "work.members" && m.t !== "work.decisions") return;
     const key = `${m.session}|${m.t}|${m.t === "work.mission" ? m.mission.id : m.t === "work.assignment" ? m.id : ""}`;
     if (inflight.get(m.t)?.key === key) take(m.t);
     if (held.has(key)) put(key, { phase: "ok", data: m });
@@ -260,7 +263,12 @@ workHooks.reset = () => {
 };
 connection.subscribe(() => {
   if (connection.get() !== "up") return;
-  for (const h of held.values()) h.dirty = true;
+  for (const [key, h] of held) {
+    h.dirty = true;
+    // [lc116] the inbox claims "all read" from these: what was read before the outage does not count until it is read again
+    const data = workReads.get().get(key)?.data;
+    if (h.ask.t === "work.decisions" && data !== undefined) put(key, { phase: "loading", data });
+  }
   queueMicrotask(pump);
 });
 replayHooks.push(() => sessionsHeld().map((session) => {

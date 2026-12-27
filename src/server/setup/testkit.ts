@@ -320,6 +320,36 @@ export function memFs(entries: Record<string, FakeEntry>, uid: number): SetupFs 
     },
     chmod: async (p: string, mode: number) => { const e = table.get(p); if (e === undefined) throw noentErr2(p); e.mode = mode; },
     realpath: async (p: string): Promise<string> => resolvePath(table, p),
+    readlink: async (p: string) => {
+      const e = table.get(p);
+      if (e === undefined || e.kind !== "symlink") throw noentErr2(p);
+      return e.target ?? "";
+    },
+    symlink: async (target: string, p: string) => {
+      if (table.has(p)) throw eexistErr(p);
+      const i = p.lastIndexOf("/");
+      if (i > 0) { const par = table.get(p.slice(0, i)); if (par === undefined || par.kind !== "dir") throw noentErr2(p); }
+      table.set(p, { kind: "symlink", mode: 0o777, uid, target });
+      refresh();
+    },
+    copyTree: async (src: string, dst: string, o?: { skip?: readonly string[] }) => {
+      const skip = new Set(o?.skip ?? []);
+      const srcE = table.get(src);
+      if (srcE === undefined || srcE.kind !== "dir") throw noentErr2(src);
+      const prefix = `${src}/`;
+      const items = [...table.entries()].filter(([k]) => k.startsWith(prefix));
+      table.set(dst, { kind: "dir", mode: srcE.mode, uid });
+      for (const [k, v] of items) {
+        const rel = k.slice(prefix.length);
+        const top = rel.split("/")[0] ?? "";
+        if (skip.has(top)) continue;
+        const nk = `${dst}/${rel}`;
+        if (v.kind === "dir") table.set(nk, { kind: "dir", mode: v.mode, uid });
+        else if (v.kind === "symlink") table.set(nk, { kind: "symlink", mode: v.mode, uid, target: v.target });
+        else table.set(nk, { kind: "file", mode: v.mode, uid, content: v.content ?? "" });
+      }
+      refresh();
+    },
     readdir: async (p: string) => {
       const e = lookup(p);
       if (e === undefined || e.kind !== "dir") throw noentErr2(p);
@@ -368,27 +398,29 @@ export function mkCtx(o: {
   const io: import("./types.ts").Out = { out: (s) => void out.push(s), err: (s) => void err.push(s), isTty: o.io?.isTty ?? false };
   // the fs is built below; the (faked) build step re-plants the staging tree through it
   // exactly like the real `npm run build` would - WRAPPED AROUND the caller's script so
-  // a custom runner still models the build (the clear-staging step of [secrev N3]
+  // a custom runner still models the build (the release build step of [lc109]
   // removes the staging first; a runner that creates nothing would break every swap)
   let fsRef: ReturnType<typeof memFs> | undefined;
   const userScript = o.runner ?? (() => ({ code: 0 }));
-  const { runner, runs } = fakeRunner((r) => {
+  const { runner, runs } = fakeRunner(async (r) => {
     const argv = r.opts.argv;
     if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
     if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
     if (argv.includes("is-system-running")) return { code: 0, stdout: "running\n" };
-    const out = userScript(r);
-    const resolved = typeof out === "object" && out !== null && Promise.resolve(out) === out ? undefined : out;
+    const out = await userScript(r);
+    const resolved = out;
     if (argv.includes("build")) {
       // re-plant ONLY when the (faked) build succeeded - a failing build leaves the
       // staging dir cleared (the row: the live tree untouched, nothing swapped)
       const code = resolved !== undefined ? (resolved as { code?: number }).code : undefined;
       if (code === undefined || code === 0) {
-        void fsRef?.rm("/home/u/dev/herdr-webui/dist/web.next", { recursive: true, force: true }).catch(() => {});
-        void fsRef?.mkdir("/home/u/dev/herdr-webui/dist/web.next", 0o755).catch(() => {});
-        void fsRef?.mkdir("/home/u/dev/herdr-webui/dist/web.next/assets", 0o755).catch(() => {});
-        void fsRef?.writeNew("/home/u/dev/herdr-webui/dist/web.next/assets/index-hwrun.js", "JS-BYTES", 0o644).catch(() => {});
-        void fsRef?.writeNew("/home/u/dev/herdr-webui/dist/web.next/index.html", "<html>built<script type=\"module\" src=\"/assets/index-hwrun.js\"></script></html>", 0o644).catch(() => {});
+        const cwd = r.opts.cwd;
+        const target = cwd !== undefined && cwd !== "/home/u/dev/herdr-webui" ? `${cwd}/dist/web` : "/home/u/dev/herdr-webui/dist/web.next";
+        await fsRef?.rm(target, { recursive: true, force: true }).catch(() => {});
+        await fsRef?.mkdir(target, 0o755).catch(() => {});
+        await fsRef?.mkdir(`${target}/assets`, 0o755).catch(() => {});
+        await fsRef?.writeNew(`${target}/assets/index-hwrun.js`, "JS-BYTES", 0o644).catch(() => {});
+        await fsRef?.writeNew(`${target}/index.html`, "<html>built<script type=\"module\" src=\"/assets/index-hwrun.js\"></script></html>", 0o644).catch(() => {});
       }
     }
     return resolved !== undefined ? (resolved as Record<string, unknown>) : out;
@@ -414,14 +446,19 @@ export function mkCtx(o: {
   const fs = memFs({
     "/home/u": { kind: "dir", mode: 0o755, uid: 1000 },
     "/home/u/.config/herdr-webui": { kind: "dir", mode: 0o700, uid: 1000 },
+    "/home/u/.local": { kind: "dir", mode: 0o755, uid: 1000 },
+    "/home/u/.local/share": { kind: "dir", mode: 0o755, uid: 1000 },
     "/home/u/.local/share/herdr-webui": { kind: "dir", mode: 0o700, uid: 1000 },
     "/home/u/dev/herdr-webui": { kind: "dir", mode: 0o755, uid: 1000 },
     "/home/u/dev/herdr-webui/deploy": { kind: "dir", mode: 0o755, uid: 1000 },
-    // the staged build the (fake) build step produced - swapDist consumes it
+    // the legacy staged build the (fake) build produced earlier - clearStaging removes it
     "/home/u/dev/herdr-webui/dist": { kind: "dir", mode: 0o755, uid: 1000 },
     "/home/u/dev/herdr-webui/dist/web.next": { kind: "dir", mode: 0o755, uid: 1000 },
     "/home/u/dev/herdr-webui/dist/web.next/assets/index-hwrun.js": { kind: "file", mode: 0o644, uid: 1000, content: "JS-BYTES" },
     "/home/u/dev/herdr-webui/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "<html>built<script type=\"module\" src=\"/assets/index-hwrun.js\"></script></html>" },
+    "/home/u/dev/herdr-webui/package-lock.json": { kind: "file", mode: 0o644, uid: 1000, content: "{\"name\":\"x\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"x\",\"version\":\"1.0.0\"},\"node_modules/dep\":{\"version\":\"1.0.0\"}}}\n" },
+    "/home/u/dev/herdr-webui/node_modules": { kind: "dir", mode: 0o755, uid: 1000 },
+    "/home/u/dev/herdr-webui/node_modules/.package-lock.json": { kind: "file", mode: 0o644, uid: 1000, content: "{\"name\":\"x\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"x\",\"version\":\"1.0.0\"},\"node_modules/dep\":{\"version\":\"1.0.0\"}}}\n" },
     // the resolved binaries exist on the default sessionPath so the probes find them
     "/usr/bin": { kind: "dir", mode: 0o755, uid: 0 },
     "/bin": { kind: "dir", mode: 0o755, uid: 0 },

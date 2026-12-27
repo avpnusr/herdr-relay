@@ -1,12 +1,13 @@
 // [lc41] T8: the setup door (deploy/setup.sh) and its pull block (deploy/setup-pull.sh) against a throwaway checkout fixture. HOME is a temp dir in
 // every run, node is a stub that records what the door hands it, nothing real (units, ports, the owner's config) is touched. The wizard's own
 // handlers (install/update/adopt) are NOT exercised here: the door only has to exec cli.ts with the right arguments, the lock and a clean env.
+import { initToken, rotateToken } from "../src/server/auth.ts";
 import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +38,7 @@ fi
   echo "NODE_OPTIONS=\${NODE_OPTIONS-<unset>}"
   echo "NODE_PATH=\${NODE_PATH-<unset>}"
   echo "LOCK_FD=\${HERDR_SETUP_LOCK_FD-<unset>}"
+  echo "CONFIG=\${HERDR_WEBUI_CONFIG-<unset>}"
   echo "fd9=$(readlink /proc/$$/fd/9 2>/dev/null || echo none)"
   echo "pid $$"
 } > "${co.root}/node.rec"
@@ -253,6 +255,46 @@ test("NODE_OPTIONS and NODE_PATH are unset for the child; the exec target and th
     assert.equal(recArgv(co), `${co.repo}/src/server/setup/cli.ts status --no-start`);
     assert.match(rec(co), new RegExp(`^argv0 ${co.bin}/node$`, "m"));
     assert.match(rec(co), /^LOCK_FD=<unset>$/m, "status takes no lock");
+  });
+});
+
+test("[lc109] deploy and back take the lock and exec release.ts with the user's arguments, the config path and fd 9", async () => {
+  await withCo({ git: false }, (co) => {
+    stubNode(co);
+    for (const args of [["deploy"], ["deploy", "a1b2c3d", "--no-restart"], ["--no-restart", "deploy"], ["back"], ["deploy", "--dry-run"]]) {
+      rmSync(join(co.root, "node.rec"), { force: true });
+      const r = run(co, args);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(recArgv(co), `${co.repo}/src/server/setup/release.ts ${args.join(" ")}`);
+      assert.match(rec(co), /^LOCK_FD=9$/m, args.join(" "));
+      assert.match(rec(co), /^fd9=.*\/\.setup\.lock$/m, args.join(" "));
+      assert.match(rec(co), new RegExp(`^CONFIG=${co.home}/\\.config/herdr-webui/config\\.json$`, "m"));
+    }
+    assert.equal(run(co, ["back"], { NODE_STUB_EXIT: "3" }).status, 3, "release.ts's exit code is the door's");
+  });
+});
+
+test("[lc109] deploy and back are refused while another setup holds the lock, and by a config dir the service does not read", async () => {
+  await withCo({ git: false }, (co) => {
+    stubNode(co);
+    assert.equal(run(co, ["deploy"]).status, 0);
+    rmSync(join(co.root, "node.rec"), { force: true });
+    for (const cmd of ["deploy", "back"]) {
+      const held = spawnSync(FLOCK, ["-n", lockFile(co), BASH, door(co), cmd], { env: doorEnv(co), cwd: co.root, encoding: "utf8", timeout: 60_000 });
+      assert.equal(held.status, 1, held.stderr);
+      assert.match(held.stderr, /another setup is running/);
+      const other = run(co, [cmd], { HERDR_WEBUI_CONFIG: join(co.root, "elsewhere", "config.json") });
+      assert.equal(other.status, 2, other.stderr);
+      assert.match(other.stderr, /only ever reads/);
+    }
+    assert.equal(rec(co), "", "release.ts never ran");
+  });
+});
+
+test("[lc109] --help names deploy and back", async () => {
+  await withCo({ git: false }, (co) => {
+    const r = run(co, ["--help"]);
+    assert.match(r.stdout, /setup\.sh deploy \[<commit>\] \[--no-restart\] \| back/);
   });
 });
 
@@ -949,6 +991,7 @@ const wiz = (co: Checkout, args: string[], extra: Record<string, string> = {}): 
   spawnSync(BASH, [door(co), ...args], { env: wenv(co, extra), cwd: co.root, encoding: "utf8", input: "", timeout: 180_000 });
 const wizOut = (r: SpawnSyncReturns<string>): string => `${r.stdout}${r.stderr}`;
 const CFG = (co: Checkout): string => join(co.home, ".config", "herdr-webui");
+const APP = (co: Checkout): string => join(co.home, ".local", "share", "herdr-webui", "app");
 const read = (p: string): string => readFileSync(p, "utf8");
 
 /** the host the wizard expects: ~/.pi/agent, the 0700 config dir with the door's lock file; token.hash when `token` (install.sh refuses to write the unit without it) */
@@ -956,7 +999,7 @@ function prep(co: Checkout, o: { token?: boolean } = {}): void {
   mkdirSync(join(co.home, ".pi", "agent"), { recursive: true, mode: 0o700 });
   mkdirSync(CFG(co), { recursive: true, mode: 0o700 }); chmodSync(CFG(co), 0o700);
   writeFileSync(join(CFG(co), ".setup.lock"), "", { mode: 0o600 });
-  if (o.token === true) writeFileSync(join(CFG(co), "token.hash"), "fake-token-hash\n", { mode: 0o600 });
+  if (o.token === true) initToken(CFG(co)); // a real hash: the release's `main.ts check` reads it
 }
 const stubLines = (co: Checkout): string[] => read(co.stubLog).split("\n").filter((l) => l !== "");
 /** every regular file under `dir` (relative paths), for "the canary is in no file of the run" */
@@ -1018,7 +1061,7 @@ test("install --yes --features core,quota --no-start --token-file F: unit, exten
     const r = wiz(co, ["install", "--yes", "--features", "core,quota", "--no-start", "--token-file", tokFile]);
     assert.equal(r.status, 0, wizOut(r));
     const unit = read(join(co.home, ".config", "systemd", "user", "herdr-webui.service"));
-    assert.ok(unit.includes(`${co.repo}/src/server/main.ts`), "the unit points at this checkout");
+    assert.ok(unit.includes(`${APP(co)}/current/src/server/main.ts`), "[lc109] the unit runs the deployed release");
     assert.ok(unit.includes("HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json"));
     assert.ok(!unit.includes("@@"), "no unsubstituted placeholder");
     for (const ext of ["quota-guard", "usage-export"]) assert.ok(existsSync(join(co.home, ".pi", "agent", "extensions", ext, ".herdr-webui-installed")), `${ext} has its marker`);
@@ -1031,11 +1074,12 @@ test("install --yes --features core,quota --no-start --token-file F: unit, exten
     assert.ok(Object.keys(state.features.quota!.fingerprint).length > 0, "the quota fingerprint is recorded");
     const lines = stubLines(co);
     const ci = lines.findIndex((l) => l === "npm ci --ignore-scripts");
-    const build = lines.findIndex((l) => l === "npm run build -- --outDir ../dist/web.next --emptyOutDir");
-    assert.ok(ci >= 0 && build > ci, `npm ci then the staged build: ${lines.join(" | ")}`);
+    const build = lines.findIndex((l) => l === "npm run build");
+    assert.ok(ci >= 0 && build > ci, `npm ci then the release build: ${lines.join(" | ")}`);
     assert.ok(lines.includes("systemctl --user daemon-reload"));
     assert.ok(!lines.some((l) => /systemctl --user (enable|start)/.test(l)), "--no-start: the service is not enabled or started");
-    assert.ok(existsSync(join(co.repo, "dist", "web", "index.html")), "the staged build was swapped into dist/web");
+    assert.ok(existsSync(join(APP(co), "current", "dist", "web", "index.html")), "the build is in the current release");
+    assert.equal(existsSync(join(co.repo, "dist")), false, "the checkout is never built into");
     // the token: a 0600 file with the plaintext, token.hash beside the config, the plaintext nowhere else
     assert.equal((statSync(tokFile).mode & 0o777).toString(8), "600");
     const plain = read(tokFile).trim();
@@ -1239,48 +1283,57 @@ const setConfig = (co: Checkout, patch: Record<string, unknown>): void => {
   const cfg = JSON.parse(read(f)) as Record<string, unknown>;
   writeFileSync(f, JSON.stringify({ ...cfg, ...patch }, null, 2), { mode: 0o600 });
 };
+/** a real process in `cwd` that the systemctl stub reports as the service's MainPID */
+function withMainPid(co: Checkout, cwd: string, fn: () => void): void {
+  const child = spawn("/bin/sleep", ["120"], { cwd, stdio: "ignore" });
+  const flag = join(co.root, "flags", "mainpid");
+  try { writeFileSync(flag, String(child.pid)); fn(); } finally { rmSync(flag, { force: true }); child.kill("SIGKILL"); }
+}
 const stateOf = (co: Checkout): { repoCommit: string | null; prevCommit: string | null; remoteUrl: string | null; remoteUrlSha256?: string | null; features: Record<string, { fingerprint: Record<string, unknown> }> } => JSON.parse(read(join(CFG(co), "install.json")));
-const live = (co: Checkout): string => read(join(co.repo, "dist", "web", "index.html"));
+const live = (co: Checkout): string => read(join(APP(co), "current", "dist", "web", "index.html"));
 
-test("a non-git checkout updates without a pull: rebuilt, unchanged pieces say so, the previous build is kept as dist/web.prev, the service is restarted and verified; a second update works too", async () => {
+test("a non-git checkout updates without a pull: a new release, unchanged pieces say so, the previous release is kept, the service is restarted and verified; a second update works too", async () => {
   await withInstalled({ git: false }, (co) => {
     const before = live(co);
     const r = wiz(co, ["update", "--yes"]);
     assert.equal(r.status, 0, wizOut(r));
-    assert.match(r.stdout, /dependencies installed, the web client built into dist\/web\.next/);
+    assert.match(r.stdout, /dependencies installed, the web client built and switched as a release/);
     assert.match(r.stdout, /quota guard.*unchanged, nothing re-run/);
     assert.match(r.stdout, /herdr-ideas.*unchanged, nothing re-run/);
     assert.match(r.stdout, /the service restarted/);
     assert.match(r.stdout, /the service is active/);
     assert.match(r.stdout, /the served page's asset references match the fresh build/);
     assert.notEqual(live(co), before, "the new build is live");
-    assert.equal(read(join(co.repo, "dist", "web.prev", "index.html")), before, "the previous build is kept");
-    assert.equal(existsSync(join(co.repo, "dist", "web.next")), false, "nothing is left staged");
+    assert.equal(read(join(APP(co), "previous", "dist", "web", "index.html")), before, "the previous release is kept");
+    assert.equal(existsSync(join(co.repo, "dist")), false, "the checkout is never built into");
     assert.ok(stubLines(co).includes("systemctl --user restart herdr-webui"));
     const second = wiz(co, ["update", "--yes"]);
     assert.equal(second.status, 0, wizOut(second));
-    assert.equal(existsSync(join(co.repo, "dist", "web.prev")), true, "dist/web.prev exists again after the second update");
+    assert.ok(existsSync(join(APP(co), "previous", "dist", "web", "index.html")), "a previous release after the second update too");
   });
 });
 
-test("update --no-restart leaves the new build staged (dist/web untouched, no restart); status says staged; the next update finishes it", async () => {
+test("update --no-restart switches the release and does not restart; the next update restarts into it", async () => {
   await withInstalled({ git: false }, (co) => {
     const before = live(co);
     const r = wiz(co, ["update", "--yes", "--no-restart"]);
     assert.equal(r.status, 0, wizOut(r));
-    assert.match(r.stdout, /staged/);
-    assert.equal(live(co), before, "dist/web is untouched");
-    assert.ok(existsSync(join(co.repo, "dist", "web.next", "index.html")), "the build waits in dist/web.next");
+    assert.match(r.stdout, /restart pending/);
+    assert.notEqual(live(co), before, "the new release is current");
+    assert.equal(read(join(APP(co), "previous", "dist", "web", "index.html")), before);
     assert.ok(!stubLines(co).some((l) => l === "systemctl --user restart herdr-webui"), "no restart");
-    const st = wiz(co, ["status"]);
-    assert.equal(st.status, 0, wizOut(st));
-    assert.match(st.stdout, /staged/);
+    // status sees it too, by where the running process (MainPID's cwd) still is: the old release, or the checkout on a first upgrade
+    for (const [label, cwd] of [["the old release", realpathSync(join(APP(co), "previous"))], ["the checkout", co.repo]] as const) {
+      withMainPid(co, cwd, () => assert.match(wiz(co, ["status"]).stdout, /restart pending/, `the process still runs from ${label}`));
+    }
     const again = wiz(co, ["update", "--yes"]);
     assert.equal(again.status, 0, wizOut(again));
-    assert.notEqual(live(co), before);
-    const st2 = wiz(co, ["status"]);
-    assert.doesNotMatch(st2.stdout, /staged/);
-    assert.match(st2.stdout, /installed and up to date/);
+    assert.ok(stubLines(co).includes("systemctl --user restart herdr-webui"));
+    withMainPid(co, realpathSync(join(APP(co), "current")), () => {
+      const st = wiz(co, ["status"]).stdout;
+      assert.match(st, /installed and up to date/);
+      assert.doesNotMatch(st, /restart pending/, "the process runs the current release");
+    });
   });
 });
 
@@ -1318,7 +1371,7 @@ test("update.restart, a changed source: only the changed piece re-runs (quota), 
   });
 });
 
-test("a failing build leaves dist/web untouched, nothing is swapped or restarted, the rollback commands are printed", async () => {
+test("a failing build leaves the current release untouched, nothing is switched or restarted, the rollback commands are printed", async () => {
   await withInstalled({ git: false }, (co) => {
     const before = live(co);
     co.flag("build-fails");
@@ -1326,8 +1379,8 @@ test("a failing build leaves dist/web untouched, nothing is swapped or restarted
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /the build failed/);
     assert.match(r.stdout, /rollback: /);
-    assert.equal(live(co), before, "the live build is untouched");
-    assert.equal(existsSync(join(co.repo, "dist", "web.prev")), false, "no swap happened");
+    assert.equal(live(co), before, "the live release is untouched");
+    assert.equal(existsSync(join(APP(co), "previous")), false, "no switch happened");
     assert.ok(!stubLines(co).some((l) => l === "systemctl --user restart herdr-webui"), "no restart");
     co.flag("build-fails", false);
     co.flag("ci-fails");
@@ -1367,7 +1420,7 @@ test("the served-asset check: a server that serves the fresh page matches; one t
     assert.equal(bad.status, 3, wizOut(bad));
     assert.match(bad.stdout, /the served web page did not match the fresh build/);
     assert.match(bad.stdout, /rollback: /);
-    assert.match(bad.stdout, /dist\/web\.prev/, "the rollback text names dist/web.prev");
+    assert.match(bad.stdout, /setup\.sh back/, "the rollback text names setup.sh back");
   });
 });
 
@@ -1422,7 +1475,7 @@ test("hand-edited install.json never acts: a corrupt one is refused with the ado
 
 test("a changed login token: the update is blocked without --accept-token-change (the finding says what to do); with the flag it goes on, says ACCEPTED and refreshes the stored fingerprint", async () => {
   await withInstalled({ git: false }, (co) => {
-    writeFileSync(join(CFG(co), "token.hash"), "a-different-token-hash\n", { mode: 0o600 });
+    rotateToken(CFG(co)); // a changed token, without the wizard
     const fpBefore = JSON.stringify(stateOf(co).features.core?.fingerprint);
     const blocked = wiz(co, ["update", "--yes"]);
     assert.notEqual(blocked.status, 0, wizOut(blocked));

@@ -11,7 +11,7 @@
 #   ~/.pi/agent/extensions/model-switch/  index.ts + a COPY of the model switch's tree with its socket directory
 #                                         baked (agent-links/ next to the claude usage file)
 #   ~/.pi/agent/extensions/team-member/   index.ts + a COPY of the role-text extension's tree with the teams directory
-#                                         baked (~/.local/share/herdr-webui/teams)
+#                                         (~/.local/share/herdr-webui/teams) and the herdr-queue command (~/.local/bin/herdr-queue) baked
 # Everything is COPIED (no symlinks into the working copy): an agent editing the repo cannot change what every pi
 # loads or disable the guard's input. The old usage-export.ts symlink into THIS repo is removed (the new directory
 # replaces it); any other usage-export.ts is refused. Running pis must be restarted (or /reload) to load it.
@@ -81,7 +81,8 @@ budget_state="$(dirname "$claude")/budget-state.json"
 links="$(dirname "$claude")/agent-links"
 settings="$(dirname "$cfg")/settings.json"
 teams="$home/.local/share/herdr-webui/teams"
-for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings" "$budget_state" "$links" "$teams"; do check_path "a path" "$p"; done
+queue_cmd="$home/.local/bin/herdr-queue" # installed by deploy/queue/install.sh; the hand_in tool says so when it is missing
+for p in "$repo" "$home" "$node_bin" "$ext" "$claude" "$ollama" "$radius" "$settings" "$budget_state" "$links" "$teams" "$queue_cmd"; do check_path "a path" "$p"; done
 
 sources=(src/shared/quotaguard.ts src/shared/usage.ts src/shared/budgets.ts deploy/lib/readbounded.ts deploy/quota-guard/quota-guard.ts deploy/pi-extension/usage-export.ts deploy/budget-guard/budget-guard.ts src/shared/modellink.ts deploy/model-switch/model-switch.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/queue.ts src/shared/queueassign.ts deploy/team-member/member.ts deploy/team-member/paths.ts)
 for f in "${sources[@]}"; do [ -f "$repo/$f" ] && [ ! -L "$repo/$f" ] || die "missing source file $repo/$f"; done
@@ -192,7 +193,7 @@ printf 'herdr-webui model switch (installed by deploy/quota-guard/install.sh)\n'
 t="$stage/t"
 for f in deploy/lib/readbounded.ts src/shared/members.ts src/shared/team.ts src/shared/teampresets.ts src/shared/queue.ts src/shared/queueassign.ts src/shared/modellink.ts deploy/team-member/member.ts; do copy "$f" "$t"; done
 bake "$t/deploy/team-member/paths.ts" "// written by deploy/quota-guard/install.sh: the absolute team records directory this installation reads
-export const PATHS = { teams: \"$teams\" } as const;
+export const PATHS = { teams: \"$teams\", queue: \"$queue_cmd\" } as const;
 "
 bake "$t/index.ts" "// herdr-webui team member extension (installed by deploy/quota-guard/install.sh)
 export { default } from \"./deploy/team-member/member.ts\";

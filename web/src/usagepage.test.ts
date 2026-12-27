@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Meter, MeterState } from "./meters.ts";
-import { NO_DATA, stateWord, summaryStats, usageCards, usedView } from "./usagepage.ts";
+import { NO_DATA, landOn, requestDone, stateWord, summaryStats, usageCards, usedView } from "./usagepage.ts";
 import { levelOf } from "./usageformat.ts";
 import { cssFile } from "./csssource.ts";
 
@@ -132,7 +132,7 @@ test("UsagePage.tsx: the summary and the three blocks in order, existing control
   assert.match(src, /<details class="usage-details">/);
   assert.match(src, /not a bill/);
   assert.doesNotMatch(src, /startDay|startBudgets/, "the summary reads the loops the two controls below already run: no poll of its own");
-  assert.ok(i("<TodayUsageControl />") < i("<BudgetLimitsControl />"));
+  assert.ok(i("<TodayUsageControl />") < i("<BudgetLimitsControl "));
   assert.match(src, /<ProviderMark provider=\{c\.id\} \/>/);
   assert.match(src, /<h4 class="usage-card-title" dir="auto">\{c\.title\}<\/h4>/);
   assert.match(src, /data-testid=\{`usage-panel-\$\{c\.id\}`\}/);
@@ -148,7 +148,7 @@ test("UsagePage.tsx: the summary and the three blocks in order, existing control
 test("Shell mounts the page for #/usage, before the empty page; the phone bottom bar (the one drawer toggle) shows because the route is not a tab route", () => {
   const shell = code("Shell.tsx");
   assert.match(shell, /import \{ UsagePage \} from "\.\/UsagePage\.tsx"/);
-  assert.match(shell, /resolved\.kind === "usage" \? <UsagePage \/>/);
+  assert.match(shell, /resolved\.kind === "usage" \? <UsagePage limit=\{resolved\.limit\} meter=\{resolved\.meter\} \/>/);
   assert.ok(shell.indexOf('resolved.kind === "usage"') < shell.indexOf('resolved.kind === "empty"'));
   assert.match(shell, /const phoneNav = resolved\.kind !== "view"/);
 });
@@ -198,4 +198,42 @@ test("Settings: the usage section request still opens the Quota tab (the guard a
 
 test("Settings link row: a 44px (--tap) link target", () => {
   assert.match(cssFile("settings.css"), /(?:^|\n)\.usage-page-link\s*{[^}]*min-height:\s*var\(--tap\)/);
+});
+
+test("alert landing [lc113-a9]: landOn makes the target focusable, focuses it and scrolls it into view; nothing to land on is a no-op", () => {
+  const log: unknown[] = [];
+  const el = { tabIndex: 0, focus: (o: unknown) => { log.push(["focus", o]); }, scrollIntoView: (o: unknown) => { log.push(["scroll", o]); } };
+  landOn(el);
+  assert.equal(el.tabIndex, -1);
+  assert.deepEqual(log, [["focus", { preventScroll: true }], ["scroll", { block: "center" }]]);
+  landOn(null);
+  landOn(undefined);
+  assert.equal(log.length, 2);
+});
+
+test("alert landing [lc113-a9]: the meter card once a reading is there, the limit row once the answer is there (else the heading), then the query leaves the address", () => {
+  const page = code("UsagePage.tsx");
+  assert.match(page, /meter === undefined \|\| u === UNKNOWN_USAGE/);
+  assert.match(page, /querySelector<HTMLElement>\(`\[data-testid="usage-panel-\$\{meter\}"\]`\)/);
+  assert.match(page, /<BudgetLimitsControl land=\{settled \? limit : undefined\} onLanded=\{landed\} \/>/);
+  assert.match(page, /location\.replace\(usageHref\(\)\)/);
+  const comp = code("BudgetLimits.tsx");
+  assert.match(comp, /land === undefined \|\| a === undefined/);
+  assert.match(comp, /e\.dataset\.session === land/, "matched as text, never built into a selector");
+  assert.match(comp, /landOn\(row \?\? document\.getElementById\("usage-h-limits"\)\)/);
+  assert.match(comp, /data-session=\{row\.session\}/);
+});
+
+test("alert landing [lc113-a9fix]: a limit is landed on only once the sections above it have an answer or a no-answer, or it is pushed out of view", () => {
+  assert.equal(requestDone(false, "idle"), false, "not asked yet");
+  assert.equal(requestDone(false, "waiting"), false);
+  assert.equal(requestDone(false, "noanswer"), true);
+  assert.equal(requestDone(true, "waiting"), true, "a shown answer being refreshed is already in place");
+  const page = code("UsagePage.tsx");
+  assert.match(page, /const settled = requestDone\(day !== undefined, dayAsk\) && requestDone\(timeline\?\.range === range, timelineAsk\);/);
+  assert.match(page, /<BudgetLimitsControl land=\{settled \? limit : undefined\} onLanded=\{landed\} \/>/);
+});
+
+test("alert landing [lc113-a9fix2]: no focus move while a limit is being typed (the blur would save half of it); the query still leaves", () => {
+  assert.match(code("BudgetLimits.tsx"), /if \(draft === undefined\) landOn\(row \?\? document\.getElementById\("usage-h-limits"\)\);\n\s*onLanded\?\.\(\);/);
 });

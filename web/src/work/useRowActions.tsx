@@ -85,6 +85,7 @@ export function useRowActions(session: string, o: {
     if (partOf(part) === undefined) return;
     if (action === "edit" || action === "reassign") { setLast(undefined); setDialog({ kind: action, part, intent: `assign-${action}:${++dialogs}` }); return; }
     if (action === "again") { setAgain(part); return; }
+    if (action === "done") { submit(`done:${part}`, { t: "assign.done", session, id: part }); return; }
     submit(`cancel:${part}:${action}`, { t: "assign.cancel", session, id: part, mode: CANCEL_MODE[action] });
   };
   const notRunning = `${lead.name} is not running in this session.`;

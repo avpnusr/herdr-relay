@@ -56,7 +56,7 @@ test("T17 GUARD: containersFor returns undefined for an absent or disabled confi
 });
 
 // the smoke fixture: the REAL containersFor over a temp HOME up to the passed pre-flight (shared by the smoke row and the [lc38] forbidden-list rows)
-async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string; radiusKeyFile?: (proj: string, home: string) => string; openaiAuthFile?: (proj: string, home: string) => string; usageFile?: (proj: string, home: string) => string } = {}) {
+async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) => string; radiusKeyFile?: (proj: string, home: string) => string; openaiAuthFile?: (proj: string, home: string) => string; usageFile?: (proj: string, home: string) => string; releaseSource?: (proj: string, home: string) => string } = {}) {
   // [the 5-times-bitten class: cgroup path, inspect .Id, host.rootless, newuidmap, the
   // usage-cache tree] ONE row that uses the REAL containersFor-derived DEFAULTS for
   // every path (the config's own credential defaults, the dataDir-derived usage cache,
@@ -116,6 +116,11 @@ async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) =>
   const projRoot = join(root, "smoke-proj-root");
   const proj = mkD(join(projRoot, "p"));
   const rt = mkD(join(root, "smoke-rt"));
+  let releaseJson: string | undefined;
+  if (o.releaseSource !== undefined) {
+    releaseJson = join(home, "release.json");
+    writeFileSync(releaseJson, JSON.stringify({ v: 1, commit: "a".repeat(40), source: o.releaseSource(proj, home), builtAt: "2026-12-26T10:00:00.000Z" }) + "\n");
+  }
   // [BUG #5] the TOCTOU map: dst -> the REAL mount source, DERIVED from the spec's own
   // --mount rows after the begin (the post-spawn lstats /proc/<pid>/root/<dst> and the
   // dev:ino must equal the recorded source's)
@@ -129,6 +134,7 @@ async function smokeSetup(o: { credentialsFile?: (proj: string, home: string) =>
   const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
   const c = containersFor({
     cfg, home, hub, audit, env,
+    ...(releaseJson !== undefined ? { releaseJson } : {}),
     deps: {
       // ONLY the host-dependent seams: the cgroup reads, the net-unit listing, the unit state
       readFile: async (p: string): Promise<string> => {
@@ -443,4 +449,26 @@ test("[lc40] T3: the team RAM warning is audited ONCE at assembly when maxSessio
   const cq = containersFor({ cfg: baseCfg(quiet), home: mkdtempSync(join(root, "hw-ram2-")), hub, audit: { log: (e: string): void => { events2.push(e); } }, env: {}, deps: fakeDeps() });
   assert.ok(cq !== undefined);
   assert.equal(events2.includes("container_team_ram_warning"), false, "fits: silent");
+});
+
+test("[lc109 wire] containersFor forbids the checkout named by release.json source as a project", { timeout: 20000 }, async () => {
+  const begin = (c: Awaited<ReturnType<typeof smokeSetup>>["c"], cwd: string) => c.runtime.begin({ kind: "new", name: "smoke-1", unit: "herdr-webui-smoke-1-0123abcd.service", cwd, fp: "fp-1" });
+  const isRoot = (e: unknown): boolean => (e as { why?: string }).why === "root";
+  const fs: Array<Awaited<ReturnType<typeof smokeSetup>>> = [];
+  try {
+    const on = await smokeSetup({ releaseSource: (proj) => proj });
+    fs.push(on);
+    await assert.rejects(begin(on.c, on.proj), isRoot, "a project equal to release.json source is refused");
+    // the parent containing the source is refused too (containment both directions)
+    const on2 = await smokeSetup({ releaseSource: (proj) => join(proj, "sub") });
+    fs.push(on2);
+    mkdirSync(join(on2.proj, "sub"), { recursive: true });
+    await assert.rejects(begin(on2.c, on2.proj), isRoot, "a project containing the release source is refused");
+    const off = await smokeSetup({});
+    fs.push(off);
+    const b = await begin(off.c, off.proj);
+    assert.ok(b.spec.argv.length > 0, "the control without a release.json begins");
+  } finally {
+    for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 });
+  }
 });

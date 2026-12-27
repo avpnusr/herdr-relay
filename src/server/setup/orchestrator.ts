@@ -6,10 +6,11 @@
 // rest continues (exit 3); an optional step failure is a warning; ALL config patches
 // land in ONE applyConfig call; the dry run injects the throwing dryRunner (DryRunWrite
 // = "would write", never an error) and writes nothing. The token phase runs tokenStep.
-// The swapDist helper is shared with T7. SIGINT: the live report is exposed on
-// ctx.state so the CLI can print it on the way out (exit 130 - the T2 race).
+// SIGINT: the live report is exposed on ctx.state so the CLI can print it on the
+// way out (exit 130 - the T2 race).
 import { dirname, join } from "node:path";
 import { applyConfig } from "./configmerge.ts";
+import { releaseDeploy } from "./release.ts";
 import { FEATURES, orderFor } from "./features.ts";
 import { dryRunner, DryRunWrite } from "./runner.ts";
 import { ConsentRefused } from "./prompt.ts";
@@ -29,44 +30,6 @@ export interface Plan {
   /** [wizard bug 2] the SELECTED features a blocking check dropped, with the check
    *  text: the caller reports them (report.failed) and never records them. */
   dropped: Array<{ feature: FeatureId; why: string; refused?: boolean }>;
-}
-
-export type SwapResult = { ok: true; keptPrev?: string } | { ok: false; why: string };
-
-/** [secrev N3] The staged-build swap. The staging dir must be a REAL directory of ours
- *  (lstat: not a symlink, our uid - a planted link never swaps). `live` moves aside
- *  (dist/web.old-<ts>, or dist/web.prev when `keepPrev` - T7's update semantics), the
- *  staging dir renames into place, the aside is removed after; when the SECOND rename
- *  fails the aside is renamed BACK (the live tree is never lost). */
-export async function swapDist(fs: SetupFs, repo: string, o: { keepPrev?: boolean; now?: () => number } = {}): Promise<SwapResult> {
-  const next = join(repo, "dist", "web.next");
-  const live = join(repo, "dist", "web");
-  const st = await fs.lstat(next).catch(() => undefined);
-  if (st === undefined) return { ok: false, why: "dist/web.next is missing: the build step did not run" };
-  if (st.isSymbolicLink() || !st.isDirectory() || st.uid !== (process.getuid?.() ?? -1)) {
-    return { ok: false, why: "dist/web.next is not a real directory owned by this user" };
-  }
-  const ts = (o.now ?? Date.now)().toString(36);
-  const asideName = o.keepPrev === true ? "web.prev" : `web.old-${ts}`;
-  const aside = join(repo, "dist", asideName);
-  const hadLive = await fs.lstat(live).then(() => true, () => false);
-  try {
-    if (hadLive) {
-      // [N3a] recursive (an existing dist/web.prev DIR never blocks) and INSIDE the try
-      // (a failure of the FIRST rename throws the rollback path too)
-      await fs.rm(aside, { recursive: true, force: true }).catch(() => {});
-      await fs.rename(live, aside);
-    }
-    await fs.rename(next, live);
-  } catch (err) {
-    if (hadLive) await fs.rename(aside, live).catch(() => {}); // rollback: never lose the live tree
-    void err;
-    return { ok: false, why: "the staged build could not be swapped into place" };
-  }
-  // the aside goes after a successful swap - EXCEPT in keepPrev mode (T7's update keeps
-  // dist/web.prev for the documented rollback)
-  if (hadLive && o.keepPrev !== true) await fs.rm(aside, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
-  return { ok: true, ...(o.keepPrev === true && hadLive ? { keptPrev: aside } : {}) };
 }
 
 /** [secrev N3] Clears the staging dir before the build: vite does not empty an outDir
@@ -193,7 +156,8 @@ export function renderPlan(plan: Plan): string {
     else if (s.kind === "config") {
       const keys = [...Object.keys(s.patch.set ?? {}), ...Object.keys(s.patch.append ?? {}).map((k) => `${k} (append)`)];
       out.push(`  [${s.phase}] ${s.label}: ${keys.join(", ")}`);
-    } else out.push(`  [${s.phase}] ${s.label}${s.path.startsWith("/") ? `: ${s.path}` : ""}`); // [live check] no raw sentinel ids (core.clear-staging)
+    } else if (s.kind === "release") out.push(`  [${s.phase}] ${s.label}`);
+    else out.push(`  [${s.phase}] ${s.label}${s.path.startsWith("/") ? `: ${s.path}` : ""}`); // [live check] no raw sentinel ids
   }
   out.push("Config changes:");
   for (const s of plan.steps) {
@@ -285,6 +249,15 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
   const failedFeatures = new Set<FeatureId>();
   let aborted = false;
   const runStep = async (s: Step): Promise<void> => {
+    if (s.kind === "release") {
+      if (ctx.dryRun) return;
+      await clearStaging(ctx.fs, ctx.repo).catch(() => {}); // a legacy staged dir must not linger next to the release
+      const out = await releaseDeploy(ctx, { noRestart: true });
+      for (const w of out.warnings) report.warnings.push(w);
+      for (const d of out.done) report.done.push(d);
+      if (out.code !== 0) throw Object.assign(new Error(out.failed.join("; ") || "the release deploy failed"), { step: s });
+      return;
+    }
     if (s.kind === "run") {
       const r = await runner[s.feature === "core" ? "apply" : "apply"]({ argv: s.argv, timeoutMs: s.timeoutMs, cwd: ctx.repo, network: s.network, ...(s.env !== undefined ? { env: s.env } : {}), ...(s.facts !== undefined ? { facts: s.facts } : {}) });
       if (r.timedOut || (r.code !== 0 && r.code !== null)) {
@@ -305,17 +278,6 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
       return;
     }
     if (s.kind === "dir") {
-      if (s.path === "core.swap-dist") {
-        if (ctx.dryRun) return;
-        const r = await swapDist(ctx.fs, ctx.repo);
-        if (!r.ok) throw new Error(r.why);
-        return;
-      }
-      if (s.path === "core.clear-staging") {
-        if (ctx.dryRun) return;
-        await clearStaging(ctx.fs, ctx.repo);
-        return;
-      }
       if (ctx.dryRun) return; // a dry run writes NOTHING, not even directories
       await ensureDir(ctx.fs, s.path, ctx.uid, s.mode);
       return;

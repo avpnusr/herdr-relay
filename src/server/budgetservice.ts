@@ -3,7 +3,7 @@
 // delivers the pushes under quiet/cap/budget gates and answers get() for the Quota tab.
 import { join } from "node:path";
 import {
-  monthKey, STATE_MAX_BYTES, parseBudgetStateFile, serializeBudgetStateFile,
+  monthKey, STATE_MAX_BYTES, parseBudgetStateFile, serializeBudgetStateFile, WARN_FRACTION,
   FLOOR_MAX_BYTES, FLOOR_NAMES_MAX, SPENT_MAX, isSessionName, parseSpendFloor, serializeSpendFloor,
   type Budgets, type BudgetAnswer, type BudgetRow, type BudgetRowState, type Notified,
 } from "../shared/budgets.ts";
@@ -147,6 +147,34 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
         lastTry.clear();
       }
       lastMonth = month;
+      // [lc115] F1: a raised limit resets its alert marks from the known spend, so the owner
+      // alerts again at the new limit; a cleared limit drops the entry and that session's
+      // failed-send backoff. Only a raise against the limit known before counts, so a restart
+      // with a cold or partial read never resets the persisted marks. A raise is also seen when
+      // no mark exists yet (a failed or held alert at the old limit)
+      const touched = new Set([
+        ...Object.keys(notified),
+        ...[...lastTry.keys()].map((k) => k.slice(k.indexOf(":") + 1)),
+        ...Object.keys(budgets.sessions),
+      ]);
+      for (const name of touched) {
+        const L = budgets.sessions[name]?.limit;
+        if (typeof L !== "number" || !Number.isFinite(L)) {
+          delete notified[name];
+          lastTry.delete(`warn:${name}`);
+          lastTry.delete(`reached:${name}`);
+          continue;
+        }
+        const oldL = limits.get(name);
+        if (oldL === undefined || !(L > oldL)) continue;
+        const S = lastSpend.get(name) ?? 0;
+        if (S >= L) continue; // at or over the limit: marks stay
+        lastTry.delete(`warn:${name}`); // the new limit's alerts are not held back by the old limit's failures
+        lastTry.delete(`reached:${name}`);
+        const entry = notified[name];
+        if (S < WARN_FRACTION * L) delete notified[name]; // below 80%: a future warn and reached alert again
+        else if (entry === undefined || !entry.warn || entry.reached) notified[name] = { month: entry?.month ?? month, warn: true, reached: false }; // 80% already passed: no immediate warn, reached alerts again
+      }
       // LOOSENING, before decide: a raised/cleared/continued limit must lift a pause even
       // when the snapshot is permanently partial (S >= newL below still pauses again)
       for (const name of [...prevPaused]) {

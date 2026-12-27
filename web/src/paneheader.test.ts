@@ -3,15 +3,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
-import { escapeClosesMenu, menuHasContent, replyIsPrimary } from "./paneheader.ts";
+import { controlIsPrimary, escapeClosesMenu, menuHasContent, replyIsPrimary } from "./paneheader.ts";
 import { cssSource } from "./csssource.ts";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 
-test("replyIsPrimary: Reply is the bright button only when the pane is blocked or done", () => {
-  assert.equal(replyIsPrimary("blocked"), true);
-  assert.equal(replyIsPrimary("done"), true);
-  for (const s of ["working", "idle", "unknown", undefined] as (AgentStatus | undefined)[]) assert.equal(replyIsPrimary(s), false, String(s));
+test("[lc115] the one bright button: Take control on a blocked pane nobody here controls, Reply on a finished one, else none", () => {
+  const table: [AgentStatus | undefined, boolean, boolean, boolean][] = [ // status, controlling, Take control, Reply
+    ["blocked", false, true, false], ["blocked", true, false, false],
+    ["done", false, false, true], ["done", true, false, true],
+    ["working", false, false, false], ["working", true, false, false],
+    ["idle", false, false, false], ["idle", true, false, false],
+    ["unknown", false, false, false], ["unknown", true, false, false],
+    [undefined, false, false, false], [undefined, true, false, false],
+  ];
+  for (const [s, controlling, control, reply] of table) {
+    assert.equal(controlIsPrimary(s, controlling), control, `control ${s} ${controlling}`);
+    assert.equal(replyIsPrimary(s), reply, `reply ${s}`);
+  }
 });
 
 test("menuHasContent: the menu button exists only when it would not be empty", () => {
@@ -22,10 +31,10 @@ test("menuHasContent: the menu button exists only when it would not be empty", (
   assert.equal(menuHasContent({ chip: false, zoomable: true }), true);
 });
 
-test("PaneHeader.tsx: Take control is quiet, Reply is primary by state, the menu holds dir/size/zoom, double click zooms", () => {
+test("PaneHeader.tsx: Take control and Reply are primary by state, Take over stays quiet, the menu holds dir/size/zoom, double click zooms", () => {
   const src = read("PaneHeader.tsx");
-  assert.doesNotMatch(src, /class="primary" data-testid="take-control"/);
-  assert.match(src, /data-testid="take-control"/);
+  assert.match(src, /class=\{controlIsPrimary\(p\.status, p\.controlling\) \? "primary" : undefined\} data-testid="take-control"/);
+  assert.match(src, /<button type="button" data-testid="take-over"/);
   assert.match(src, /class=\{`reply-btn\$\{replyIsPrimary\(p\.status\) \? " primary" : ""\}`\}/);
   assert.doesNotMatch(src, /aria-haspopup|role="menu"/, "plain buttons: no false menu semantics");
   assert.match(src, /aria-expanded=\{open\}/);

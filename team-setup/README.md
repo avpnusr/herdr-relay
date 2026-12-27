@@ -91,7 +91,7 @@ Full team (`herdr-team-full.sh`):
 
 Small team (`herdr-team-small.sh`): explorer (`explorer`, glm-5.3-flash, low, read-only), builder (`backend-developer`, deepseek-v4.1-flash:1214, high), tests (`test-engineer`, minimax-m3.1-flash, medium), reviewer (`code-reviewer`, claude-opus-5-6, high, read-only), all in tab `crew`. The lead defaults to `claude-bridge/claude-sonnet-5-6` high (`HERDR_TEAM_MODEL_LEAD` / `--model lead=...`, only used when `--create-session` starts the lead).
 
-"read-only" = `--tools read,grep,find,ls,intercom`. An allowlist hides extension tools, so `intercom` must be in it or the worker cannot talk to the team.
+"read-only" = `--tools read,grep,find,ls,intercom,hand_in`. An allowlist hides extension tools, so `intercom` (talk to the team) and `hand_in` (close the own task; only where the member extension is installed) must be in it.
 
 ## What `up` writes
 Into `<dir>/.herdr-team/` (`.herdr-team/` is added to `.git/info/exclude` when `<dir>` is a git repo; no tracked file is touched):

@@ -449,14 +449,43 @@ no session.
 |---|---|
 | budgets (a): 80 % | limit 10 typed into the row, spend 8.50: the row says `80 % used`, the alert fires exactly once |
 | budgets (b): paused | spend 12 against 10: `PAUSED`, the state file lists the name, mode `0600` in a `0700` dir |
-| budgets (c): continue | `Continue this month` removes the name from the state file and stores `until` = this month; the row says `continued` |
+| budgets (c): continue | `Continue without limit this month` removes the name from the state file and stores `until` = this month; the row says `limit off until the 1st of next month` |
 | budgets (d): clear | an empty input says `no limit` and the entry leaves the setting |
 | budgets (e): lowered | a limit lowered below the spend pauses again |
 | budgets (f): quiet hours | quiet hours on: the pause is written and no alert is sent; off: the alert is sent exactly once |
 | budgets (g): a 390 px phone | the Quota tab, the block and every row do not overflow sideways |
 | budgets (h): no leak | the page shows no path, no planted folder or file name and no planted prompt text |
+| budgets (i): a limit alert tap | a cold tap on a limit alert lands on that session's row, and a meter tap lands on its card |
+| budgets (j): [lc115] raise limit and resume | a paused row's **Raise limit and resume** (`budget-raise`) opens the form under the row (`budget-form`) prefilled with the current limit 10 and the note "Spent this month: $12.00. Enter more than $12.00."; saving 20 writes the setting (limit 20, no `until`), lifts the pause, the row says `ok` and the status line says "Resumed. Waiting turns go on within 30 seconds." |
+| budgets (k): [lc115] re-enable limit | a continued row (after reload it says `limit off until the 1st of next month`) offers **Re-enable limit** (`budget-enable`) while spent 12 and limit 10; the form warns "Already spent: $12.00 of $10. The session pauses at each agent's next turn." and "Enter more than $12.00 to keep it running.", its save button reads **Re-enable and pause**; saving drops `until`, keeps limit 10, lists the name in the state file again and the row says `PAUSED` with the status line "Limit is on again. The session is paused." |
 
 **Not checked here** (the owner's manual list): the real push on a phone at 80 % and 100 %, a real pi that waits (install with `deploy/quota-guard/install.sh`, restart the pis), and whether pi's sub-agent children carry the marker.
+
+## Blocked inbox entry (`tests/e2e/blockedterminal.test.ts`) [lc115]
+
+**No model call.** The fixture is `askTeam` from `tests/e2e/roomaskfixture.ts` (a throwaway herdr session, a lead and a lane pi pane running a symlink to `cat`, planted session files and queue log) plus a second pane split with `herdr pane split` so the tab is not a one-pane tab: on a desktop a one-pane tab sends a `term.control` frame by itself for the pane size (review P2-5), which would hide whether the page asked for control. The harness app runs with `HOME=<h.home>` (a temp dir). The test opens `#/s/<session>/room/decisions`, takes the blocked entry's new plain link and checks read-only behaviour; it never types into a real terminal or changes a real pane.
+
+| Test | Checks |
+|---|---|
+| blockedterminal | the blocked inbox entry's **Open live terminal** (`decision-terminal-0`) is an `<a>` with the pane route `#/s/<session>/t/<tab>/p/<pane>`; clicking it opens that pane in observe mode (`waitMode("observe")`); **Take control** (`take-control`) carries `primary` while **Reply** (`pane-reply`) does not; no `term.control`, `term.takeover` or `term.input` frame is sent; typed keys do not change the pane screen. The room header link stays on `#/s/<session>/room/decisions` (no `?scope=all`) because no other session has a blocked agent |
+
+## Decision inbox: this session and all sessions (`tests/e2e/decisioninbox.test.ts`, `tests/e2e/inboxall.test.ts`, `tests/e2e/inboxphone.test.ts`) [lc116]
+
+**No model call.** All three files use the room fixture (`askTeam` from `tests/e2e/roomaskfixture.ts`): a throwaway herdr session with an idle lead and a backend lane running a symlink `pi` to `cat`, planted pi session files and a queue log under the harness temp `HOME` (real queue events written with `plantQueue` / `askLine`). The real home is never touched. A team's state is planted with `writeState` (lead pane and terminal); the app reads the work views through the server's normal `work.decisions` path.
+
+| Test | Checks |
+|---|---|
+| `decisioninbox.test.ts` | the header link counts this session's two questions plus a blocked agent and stays on `#/s/<session>/room/decisions` when no other session has a blocked agent; the switch starts on **This session**; the intro says "Open questions, results to review and blocked agents of ..."; two open questions show the per-question note, the oldest first, and a blocked agent is listed without options; tapping an option sends `Answer to p5-db (<id>): Use SQLite` to the lead once and closes only that question |
+| `inboxall.test.ts` | two teams A and B, a question in each and a blocked agent in B (two-pane tab, review P2-5); from A's room the header link reads "Decision inbox (2)" and opens `#/s/<A>/room/decisions?scope=all`; **All sessions** is on, coverage says "All N sessions were read." for the sessions herdr lists, groups show A first then B; answering B's option sends `Answer to pB (<id>): Two` to B's lead exactly once and nothing to A's lead, removes B's question while A's question and B's blocked agent stay; B's `decision-terminal` plain link goes to B's pane route and opens read-only (observe mode, Take control bright, no `term.control`/`term.takeover`/`term.input` frames, typed keys reach nothing) |
+| `inboxphone.test.ts` | a 360x800 touch phone in light and dark (`emulateMedia`): the `?scope=all` inbox with a question and a blocked agent has no sideways scrolling and no sideways-scrolling control; every visible button/link/input/select/summary is at least 44 px; the scope switch halves are 44 px buttons; the dark scheme changes the palette; no console, CSP or server error frames |
+
+## Draft to assignment (`tests/e2e/draftassign.test.ts`) [lc115]
+
+**No model call.** `askTeam` plants idle pi panes and session files so the room has its lead pane and a message feed. The test writes into the harness's temp `HOME` only: a team record at `<h.home>/.local/share/herdr-webui/teams/<session>/record.json` (lead Milo plus a backend member) and an executable `herdr-queue` stub at `<h.home>/.local/bin/herdr-queue` (the server refuses an assignment write without the CLI), and creates `.herdr-team/{briefs,reports}` mode `0700` in the throwaway project folder. The real home is never read or written. The page opens the lead's drawer in `#/s/<session>/room`.
+
+| Test | Checks |
+|---|---|
+| draftassign | the lead's drawer has the prompt field `room-hero-reply` labelled "Prompt for Milo"; typing a multi-line draft enables **Make this an assignment** (`draft-assign`); its form (`assign-dialog`) holds the draft as `assign-text`; **Cancel** closes the form, reopens the drawer with the draft byte for byte and the focus back in the composer; recording the assignment closes on a receipt containing "Recorded for Milo", clears the draft on reopening, and no `pane.prompt` was sent on the button click, on Cancel or on submit. The read cooldown `limit` errors for `feed`, `thread` and `lastmessage` are allowed; any other error frame fails the test |
 
 ## The OpenAI meter (`tests/e2e/usageopenai.test.ts`, `tests/e2e/usageopenai.states.test.ts`, `tests/e2e/usageopenai.room.test.ts`)
 

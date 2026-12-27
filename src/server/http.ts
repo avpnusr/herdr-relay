@@ -10,7 +10,7 @@ import { createServer as createHttpServer, STATUS_CODES, type IncomingMessage, t
 import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { LoginLimiter, loadTokenHash, SessionStore, verifyToken } from "./auth.ts";
+import { LoginLimiter, loadTokenHash, SessionStore, tokenHashFingerprint, verifyToken } from "./auth.ts";
 import { serveStatic } from "./static.ts";
 import { renderIndex } from "./indexpage.ts";
 import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
@@ -170,7 +170,10 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
   const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
   const origins = new Set(deps.allowedOrigins);
-  const store = new SessionStore({ ttlMs: limits.sessionTtlMs, max: limits.sessionMax, now });
+  const store = new SessionStore({
+    ttlMs: limits.sessionTtlMs, max: limits.sessionMax, now, dir: deps.authDir, fp: tokenHashFingerprint(tokenHash),
+    log: (event, fields) => audit.log(event, fields),
+  });
   const ipLimiter = new LoginLimiter(limits.loginMax, limits.loginWindowMs, now);
   const globalLimiter = new LoginLimiter(limits.globalLoginMax, limits.loginWindowMs, now);
   // __Host- (Secure, Path=/, no Domain) cannot be planted or overwritten from a sibling subdomain or over plain http
@@ -265,13 +268,16 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
 
   function logout(req: IncomingMessage, res: ServerResponse): void {
     const id = sessionIdOf(req, COOKIE);
+    let held = true;
     if (id) {
       audit.log("logout", {}, fpOf(id));
-      store.destroy(id);
+      held = store.destroy(id);
       for (const c of connections.get(id) ?? []) c.kill(1008, "logged out");
       connections.delete(id);
     }
-    json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` });
+    const clear = { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` };
+    if (!held) return json(res, 500, "internal", clear); // a restart would resurrect the login
+    json(res, 200, { ok: true }, clear);
   }
 
   function logoutAll(req: IncomingMessage, res: ServerResponse): void {
@@ -279,7 +285,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     if (!store.valid(id)) return json(res, 401, "unauthorized"); // a destructive endpoint needs a logged-in caller
     audit.log("logout_all", {}, fpOf(id!));
     void deps.lifecycle.cancelTeams(); // a running team start dies with the logout (B5c)
-    store.destroyAll();
+    const held = store.destroyAll();
     // logout-all also clears a STANDING snooze: a device that logged out everywhere must
     // not keep the owner's alerts silenced; quiet hours stay (a configuration, not a state).
     // No standing snooze: nothing to clear, no write, no audit line (review item 6)
@@ -294,7 +300,9 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     else if (before > 0) audit.log("push_remove_failed", { count: before }, fpOf(id!)); // the write failed, memory rolled back
     for (const set of connections.values()) for (const c of set) c.kill(1008, "logged out");
     connections.clear();
-    json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` });
+    const clear = { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` };
+    if (!held) return json(res, 500, "internal", clear); // a restart would resurrect the logins
+    json(res, 200, { ok: true }, clear);
   }
 
   const me = (req: IncomingMessage, res: ServerResponse) =>

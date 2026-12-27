@@ -5,7 +5,7 @@ import { existsSync, readFileSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initToken, rotateToken } from "./auth.ts";
+import { initToken, loadTokenHash, rotateToken } from "./auth.ts";
 import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
 import { createHub } from "./hub.ts";
@@ -34,6 +34,7 @@ import { alertDelayMs } from "../shared/settings.ts";
 import { loadOrCreateVapid } from "./vapid.ts";
 import { createPushStore } from "./pushstore.ts";
 import { createBudget, createNotifier } from "./notify.ts";
+import { createDecisionAlerts } from "./decisionalerts.ts";
 import { createPushSender } from "./pushsender.ts";
 import { createPushService } from "./pushservice.ts";
 import { createViewRegistry } from "./views.ts";
@@ -52,7 +53,7 @@ import { createIdeasStore } from "./ideasstore.ts";
 import { backgroundStoreFor } from "./backgroundstore.ts";
 import { uploadStoreFor } from "./uploadstore.ts";
 import { activityFor } from "./activityrecorder.ts";
-import { readCheckoutCommit } from "./gitcommit.ts";
+import { readCheckoutCommit, readReleaseCommit } from "./gitcommit.ts";
 import { createDiag, gitFlagsOf } from "./diagnostics.ts";
 import { createDayScanner } from "./usagetoday.ts";
 import { createTimelineService } from "./timelineservice.ts";
@@ -227,8 +228,9 @@ async function serve(): Promise<void> {
   // [lc55 T4] the quiet gate is HOISTED out of the push block: the notifier, the usage alerts
   // AND the budget service reuse the SAME instance, with or without push
   const quietReason = createQuietGate({ settings, now: Date.now, audit: (event, fields) => audit.log(event, fields) });
-  let notifier: { close(): void } | undefined;
+  let notifier: ReturnType<typeof createNotifier> | undefined;
   let usageAlerts: { close(): void } | undefined;
+  let decisionAlerts: ReturnType<typeof createDecisionAlerts> | undefined;
   if (push.available()) {
     notifier = createNotifier({
       hub,
@@ -244,6 +246,16 @@ async function serve(): Promise<void> {
       record,
       watch: (n) => !cfg.alertIgnoreSessions.some((p) => n.startsWith(p)), // [lc30-fix] the e2e throwaway sessions never push
     });
+    decisionAlerts = createDecisionAlerts({
+      settings,
+      quietReason,
+      budget: pushBudget,
+      views,
+      deliver: (a) => { push.deliverDecision(a); },
+      questionPushed: (session, askedAt) => notifier?.questionPushed(session, askedAt),
+      now: Date.now,
+      watch: (n) => !cfg.alertIgnoreSessions.some((p) => n.startsWith(p)),
+    });
     usageAlerts = createUsageAlerts({
       usage, settings, quietReason, budget: pushBudget, now: Date.now,
       deliver: (w, p, seq) => void push.deliverUsage(w, p, seq),
@@ -256,7 +268,10 @@ async function serve(): Promise<void> {
   // ONCE at boot, so a later pull in the checkout makes checkout differ from running -
   // that difference is exactly what the Diagnostics tab must surface.
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-  const diag = createDiag({ running: readCheckoutCommit(repoRoot), repoRoot, buildFile: fileURLToPath(new URL("../../dist/build.json", import.meta.url)), ...(containers !== undefined ? { gitFlags: () => gitFlagsOf(containers.modes) } : {}) });
+  const ownReleaseFile = fileURLToPath(new URL("../../release.json", import.meta.url));
+  const currentReleaseFile = join(homedir(), ".local", "share", "herdr-webui", "app", "current", "release.json");
+  const runningCommit = readReleaseCommit(ownReleaseFile) ?? (existsSync(ownReleaseFile) ? undefined : readCheckoutCommit(repoRoot));
+  const diag = createDiag({ running: runningCommit, repoRoot, buildFile: fileURLToPath(new URL("../../dist/build.json", import.meta.url)), currentFile: currentReleaseFile, ...(containers !== undefined ? { gitFlags: () => gitFlagsOf(containers.modes) } : {}) });
   // [lc50] the Quota tab's "today by session": ONE scanner over the pi sessions root (the
   // conversation reader's root) and ONE mapper; panesOf maps the RUNNING sessions' pane cwds
   // to their session names (never SessionSummary.directory: that is herdr's own session folder).
@@ -334,6 +349,7 @@ async function serve(): Promise<void> {
     now: Date.now,
     feed: feedService,
     audit: (event, fields, login) => audit.log(event, fields, login),
+    ...(decisionAlerts !== undefined ? { decisionAlerts } : {}),
   });
   // [lc56] the worker-queue delivery service: reads the queue logs, decides, prompts the worker panes.
   const workerQueue = createWorkerQueue({
@@ -351,7 +367,7 @@ async function serve(): Promise<void> {
   });
   workerQueueRef = workerQueue;
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
-  const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, inputAt: (s, p) => inputLog.at(s, p), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
+  const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, decided: (s) => works.decided(s), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
   let server: ReturnType<typeof createServer>;
   try {
     server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
@@ -406,8 +422,35 @@ async function serve(): Promise<void> {
   void team.catalog(); // warm the cache; a failure writes the one team_unavailable line
 }
 
+/** [lc109 B2] `main.ts check`: prove a release copy can load its modules, config,
+ *  token file and dist/web, then exit without listening, writing or touching the service. */
+async function check(): Promise<void> {
+  // main.ts's static imports loaded every server module; load the one lazy module too
+  await import("./backup/cli.ts");
+  if (existsSync(configPath)) {
+    try { loadConfig(configPath); } catch (err) { die(`check failed: ${(err as Error).message}`); }
+  }
+  const tokenHash = join(authDir, "token.hash");
+  if (existsSync(tokenHash)) {
+    try { loadTokenHash(authDir); } catch (err) { die(`check failed: ${(err as Error).message}`); }
+  }
+  let html: string;
+  try { html = readFileSync(join(staticDir, "index.html"), "utf8"); } catch {
+    die(`check failed: dist/web/index.html cannot be read at ${staticDir}`);
+  }
+  const refs = [...html.matchAll(/(?:src|href)="([^"']*assets\/[^"']+\.(?:js|css))"/g)]
+    .map((m) => m[1]!.replace(/^[.][/]?/, "").replace(/^\//, ""));
+  if (refs.length === 0) die("check failed: dist/web/index.html has no assets/ reference");
+  for (const ref of refs) {
+    if (!existsSync(join(staticDir, ref))) die(`check failed: dist/web/${ref} is missing`);
+  }
+  process.stdout.write("check ok\n");
+}
+
 const command = process.argv[2];
-if (command === "init") {
+if (command === "check") {
+  await check();
+} else if (command === "init") {
   const { created, plaintext } = initToken(authDir);
   if (created) showToken(plaintext!, "Login token created.");
   else process.stderr.write(`A token already exists in ${authDir}. It cannot be shown again; run "rotate" to replace it.\n`);
@@ -422,5 +465,5 @@ if (command === "init") {
 } else if (command === undefined || command === "serve") {
   await serve();
 } else {
-  die(`usage: main.ts [serve | init | rotate | backup | restore]`);
+  die(`usage: main.ts [serve | init | rotate | backup | restore | check]`);
 }

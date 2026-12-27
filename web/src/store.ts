@@ -373,6 +373,7 @@ export function applyServerMsg(m: ServerMsg): void {
     case "work.deliverables":
     case "work.journal":
     case "work.members":
+    case "work.decisions":
       workHooks.msg?.(m);
       return;
     case "member.progress":

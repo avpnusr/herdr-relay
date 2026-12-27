@@ -4,6 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { collectDiag, createDiag, gitFlagsOf, type DiagSeams } from "./diagnostics.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseDiag, type Diag } from "../shared/diag.ts";
 
 const seam = (over: Partial<DiagSeams> = {}): DiagSeams => ({
@@ -187,4 +190,29 @@ test("createDiag passes gitFlags through: within the 1 s cache the seam is read 
   assert.deepEqual(a.git, { tamper: ["shop"], unverified: [] });
   assert.deepEqual(b.git, { tamper: ["shop"], unverified: [] });
   assert.equal(calls, 1, "the 1 s cache covers the flag seam too");
+});
+
+test("[lc109 wire] createDiag: running reads its own release.json; the checkout value is the commit of current (no current -> the git checkout)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hw-diag-rel-"));
+  try {
+    const write = (p: string, commit: string | null): string => {
+      writeFileSync(p, JSON.stringify({ v: 1, commit, source: "/home/u/dev/herdr-webui", builtAt: "2026-12-26T10:00:00.000Z" }));
+      return p;
+    };
+    const own = write(join(dir, "release.json"), "a".repeat(40));
+    const cur = write(join(dir, "current.json"), "b".repeat(40));
+    const s: DiagSeams = seam({ home: dir, running: undefined, checkout: undefined });
+    const get = createDiag({ running: undefined, repoRoot: "/nonexistent", buildFile: join(dir, "none"), releaseFile: own, currentFile: cur, seams: s, now: () => 10 });
+    const d = get();
+    // the seams fixture overrides checkout/running; check the real createDiag seams through a second call without seams
+    assert.equal(parseDiag(d) !== undefined, true);
+    const real = createDiag({ running: undefined, repoRoot: dir, buildFile: join(dir, "none"), releaseFile: own, currentFile: cur, now: () => 10 });
+    const realD = real();
+    assert.deepEqual(realD.versions, { running: "aaaaaaa", checkout: "bbbbbbb" });
+    // a tarball release commit null: running absent; current tarball absent (unreadable)
+    const tarOwn = write(join(dir, "tar-release.json"), null);
+    const tarCur = write(join(dir, "tar-current.json"), null);
+    const tarGet = createDiag({ running: undefined, repoRoot: dir, buildFile: join(dir, "none"), releaseFile: tarOwn, currentFile: tarCur, now: () => 10 });
+    assert.deepEqual(tarGet().versions, {});
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

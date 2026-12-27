@@ -8,7 +8,7 @@ import { TIMELINE_MAX_DAYS } from "../shared/timeline.ts";
 import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 import { allPeriods, classifyLine, foldPoint, laneOf, mergePeriods, newFold, pruneFold, type Fold, type LaneId, type Period, type Point } from "./timelinefold.ts";
 
-export interface TimelineScanOpts { root: string; seams?: ReadSeams; now?: () => number; chunk?: number; byteBudget?: number }
+export interface TimelineScanOpts { root: string; seams?: ReadSeams; now?: () => number; chunk?: number; byteBudget?: number; periodsMax?: number; statesMax?: number }
 export interface LaneData { id: LaneId; periods: Period[]; sent: Map<string, number>; recv: Map<string, number> } // merged over all files of one lane
 export interface ScanSnapshot { lanes: LaneData[]; partial: boolean; reading: boolean; skipped: number; at: number }
 
@@ -21,6 +21,8 @@ const DEPTH = 2; // root/<dir>/*.jsonl only: run-N and forks subdirs cost no cap
 const CACHE_MS = 5_000;
 const MAP_CAP = 500; // per-file sent/recv ids kept (B7.4: was 5000)
 const FOLD_KEEP = 5000; // closed periods kept per file before the merge
+const PERIODS_MAX = 300_000; // total retained periods across all file states (1.5M periods did not fit the 1 GB service)
+const STATES_MAX = 5000; // hard cap on tracked file states, also while the walk is partial
 const PATH_MAX = 4096;
 const CTRL = /[\x00-\x1f\x7f]/;
 const DAY = 86_400_000;
@@ -38,6 +40,7 @@ interface FileState {
   fold: Fold;
   sent: Map<string, number>; recv: Map<string, number>;
   skipped: number;
+  seen: number;
   dead?: true; // a failed header: remembered, never re-read until it shrinks or the inode changes
 }
 
@@ -53,11 +56,85 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
   const s = o.seams ?? realReadSeams();
   const chunkSize = o.chunk ?? CHUNK;
   const budgetSize = o.byteBudget ?? BUDGET;
+  const periodsMax = o.periodsMax ?? PERIODS_MAX;
+  const statesMax = o.statesMax ?? STATES_MAX;
   const now = (): number => (o.now !== undefined ? o.now() : s.now());
   const files = new Map<string, FileState>(); // key = dev:ino
   let inFlight: Promise<ScanSnapshot> | undefined;
   let cache: { at: number; res: ScanSnapshot } | undefined;
   let startAt = 0; // rotating start index (B7.5): a budget-hogging first file must not starve the rest
+  let seenTick = 0;
+  let capPartial = false; // anything cut by the state or period caps is partial
+
+  const trimPeriods = (): number => {
+    let total = 0;
+    const nonempty: FileState[] = [];
+    for (const st of files.values()) {
+      const n = st.fold.periods.length + (st.fold.open !== undefined ? 1 : 0);
+      total += n;
+      if (n > 0) nonempty.push(st);
+    }
+    if (total <= periodsMax) return 0;
+    let excess = total - periodsMax;
+    type Cur = { st: FileState; i: number; e: number; s: number };
+    const heap: Cur[] = [];
+    const less = (a: Cur, b: Cur): boolean => a.e < b.e || (a.e === b.e && (a.s < b.s || (a.s === b.s && a.i < b.i)));
+    const push = (c: Cur): void => {
+      heap.push(c);
+      let i = heap.length - 1;
+      while (i > 0) {
+        const parentIdx = (i - 1) >> 1;
+        const ci = heap[i]!, pi = heap[parentIdx]!;
+        if (!less(ci, pi)) break;
+        heap[i] = pi; heap[parentIdx] = ci; i = parentIdx;
+      }
+    };
+    const pop = (): Cur => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1, r = l + 1;
+          let m = i;
+          if (l < heap.length && less(heap[l]!, heap[m]!)) m = l;
+          if (r < heap.length && less(heap[r]!, heap[m]!)) m = r;
+          if (m === i) break;
+          const tmp = heap[i]!; heap[i] = heap[m]!; heap[m] = tmp; i = m;
+        }
+      }
+      return top;
+    };
+    const curOf = (st: FileState, i: number): Cur | undefined => {
+      const p = i < st.fold.periods.length ? st.fold.periods[i] : i === st.fold.periods.length ? st.fold.open : undefined;
+      return p === undefined ? undefined : { st, i, e: p.e, s: p.s };
+    };
+    for (const st of nonempty) {
+      const c = curOf(st, 0);
+      if (c !== undefined) push(c);
+    }
+    const dropClosed = new Map<FileState, number>();
+    const dropOpen = new Set<FileState>();
+    let cut = 0;
+    while (excess > 0 && heap.length > 0) {
+      const c = pop();
+      if (c.i < c.st.fold.periods.length) dropClosed.set(c.st, (dropClosed.get(c.st) ?? 0) + 1);
+      else dropOpen.add(c.st);
+      excess--; cut++;
+      const next = curOf(c.st, c.i + 1);
+      if (next !== undefined) push(next);
+    }
+    for (const [st, k] of dropClosed) {
+      st.fold.periods.splice(0, k);
+      st.fold.dropped += k;
+    }
+    for (const st of dropOpen) {
+      st.fold.open = undefined;
+      st.fold.dropped += 1;
+    }
+    return cut;
+  };
 
   const readFile = async (cand: { path: string; key: string }, t: number, budgetLeft: number): Promise<{ used: number; failed: boolean; budgetHit: boolean }> => {
     let fd: number | undefined;
@@ -68,9 +145,16 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
       if (`${st.dev}:${st.ino}` !== cand.key) return { used: 0, failed: false, budgetHit: false }; // a swapped file is picked up next scan
       const prev = files.get(cand.key);
       const isRestart = prev === undefined || st.size < prev.size;
+      if (prev === undefined && files.size >= statesMax) {
+        let oldestKey: string | undefined;
+        let oldestSeen = Infinity;
+        for (const [k, st] of files) if (st.seen < oldestSeen) { oldestSeen = st.seen; oldestKey = k; }
+        if (oldestKey !== undefined) { files.delete(oldestKey); capPartial = true; } // keep the most recently seen states
+      }
       const st8: FileState = isRestart
-        ? { pos: 0, skipping: false, size: st.size, fold: newFold(), sent: new Map(), recv: new Map(), skipped: 0 }
+        ? { pos: 0, skipping: false, size: st.size, fold: newFold(), sent: new Map(), recv: new Map(), skipped: 0, seen: ++seenTick }
         : prev!;
+      if (prev !== undefined) st8.seen = ++seenTick;
       files.set(cand.key, st8);
       if (st8.dead === true) return { used: 0, failed: false, budgetHit: false }; // remembered dead: skip until it shrinks or its inode changes
       const start = Math.min(st8.pos, st.size);
@@ -164,6 +248,7 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
       visited++;
       if (r.failed) partial = true; // an unreadable file: the caps, the budget and unreadable files set partial
       if (r.budgetHit) reading = true; // this file is not caught up yet
+      if (trimPeriods() > 0) capPartial = true; // over the total retained-periods cap: oldest periods went
     }
     startAt = brokeOnBudget ? (startAt + visited) % Math.max(n, 1) : 0; // the next scan starts after the last visited file
     if (!w.partial) {
@@ -192,7 +277,7 @@ export function createTimelineScanner(o: TimelineScanOpts): { scan(): Promise<Sc
     out.sort((a, b) => (a.id.group < b.id.group ? -1 : a.id.group > b.id.group ? 1 : a.id.role < b.id.role ? -1 : a.id.role > b.id.role ? 1 : 0)); // stable; the client sorts again
     let skipped = 0;
     for (const st8 of files.values()) skipped += st8.skipped;
-    return { lanes: out, partial, reading, skipped, at: t };
+    return { lanes: out, partial: partial || capPartial, reading, skipped, at: t };
   };
 
   return {

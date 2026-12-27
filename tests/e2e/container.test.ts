@@ -135,6 +135,14 @@ const progress = (c: RawClient, n: string) => c.msgs.filter((m) => m.t === "sess
 const finalOf = (c: RawClient, n: string) => progress(c, n).find((p) => p.step === "done" || p.step === "failed");
 const finished = async (c: RawClient, n: string, ms = 120_000) => { await waitUntil(`progress done/failed for ${n}`, () => finalOf(c, n) !== undefined, ms); return finalOf(c, n)!; };
 const gap = () => sleep(2400); // the lifecycle has a global 2 s cooldown between operations
+/** Stop, and wait until the OPERATION is over, not only the container gone: a Start or Delete sent while a Stop is in flight is refused `busy`. */
+async function stopAndWait(c: RawClient): Promise<void> {
+  const stops = (): number => h.serverLog().split("\n").filter((l) => l.includes('"event":"session_stop"') && l.includes(name)).length;
+  const n = stops();
+  c.send({ t: "session.stop", name, typedName: name });
+  await waitUntil(`the stop of ${name} to finish`, () => stops() > n, 90_000).catch((e: Error) => { throw new Error(`${e.message} | replies: ${JSON.stringify(c.msgs.filter((m) => m.t === "error"))}`); });
+  assert.equal(ctrOf(), "", "the container is gone");
+}
 
 async function open(): Promise<Page> {
   const p = await openPage(h, true, { width: 1400, height: 850 });
@@ -413,21 +421,19 @@ test("stop, start, refusals: Stop removes the container; Start creates a NEW con
   assert.ok(before, "the container exists");
   const k = await client();
   await gap();
-  k.send({ t: "session.stop", name, typedName: name });
-  await waitUntil("the container to be gone", () => ctrOf() === "", 90_000);
+  await stopAndWait(k);
   assert.notEqual(sh("systemctl", ["--user", "is-active", `${before}.service`]), "active", "the container unit is down");
   assert.deepEqual(hostServers(name), [], "no host server was started in its place");
   await gap();
   k.send({ t: "session.start", name });
-  await waitUntil("a new container", () => ctrOf() !== "" && ctrOf() !== before, 120_000);
-  assert.notEqual(ctrOf(), before, "a NEW container (a new random suffix)");
+  // the whole Start, not only the new container: the Stop below is refused `busy` while this Start is still in flight
+  assert.equal((await finished(k, name, 150_000)).step, "done", `Start: ${JSON.stringify(progress(k, name))}`);
+  assert.ok(ctrOf() !== "" && ctrOf() !== before, `a NEW container (a new random suffix): ${ctrOf()}`);
   const sessDir = join(dataDir(), "container-sessions", name, "cfg", "herdr", "sessions", name);
   assert.ok(existsSync(join(sessDir, "session.json")), "the session state (the mounted dir) survived: herdr restores the workspaces from it");
   // refusal: with the container stopped and the mode file CORRUPT at app start, Start fails closed and nothing starts
   await gap();
-  const k1 = await client();
-  k1.send({ t: "session.stop", name, typedName: name });
-  await waitUntil("the container to be gone again", () => ctrOf() === "", 90_000);
+  await stopAndWait(await client());
   const good = readFileSync(modeFile());
   writeFileSync(modeFile(), "{ not json", { mode: 0o600 });
   try {
@@ -466,8 +472,7 @@ test("Delete: the session dir, the mode entry (last), the agent home, the env fi
   if (skipped(t)) return;
   const k = await client();
   await gap();
-  k.send({ t: "session.stop", name, typedName: name });
-  await waitUntil("the container to be gone", () => ctrOf() === "", 90_000);
+  await stopAndWait(k);
   await gap();
   k.send({ t: "session.delete", name, typedName: name });
   await waitUntil("the mode entry to be gone", () => { try { return !(name in (JSON.parse(readFileSync(modeFile(), "utf8")) as { sessions: object }).sessions); } catch { return true; } }, 60_000);

@@ -24,11 +24,15 @@ const realHome = (): { home: string; configDir: string; dataDir: string; repo: s
   const configDir = join(home, ".config", "herdr-webui");
   const dataDir = join(home, ".local", "share", "herdr-webui");
   const repo = join(root, "repo");
-  for (const d of [configDir, dataDir, repo, join(repo, "deploy"), join(repo, "dist", "web.next"), join(repo, "bin")]) {
+  for (const d of [configDir, dataDir, repo, join(repo, "deploy"), join(repo, "dist", "web.next"), join(repo, "bin"), join(repo, "node_modules")]) {
     mkdirSync(d, { recursive: true, mode: 0o700 });
   }
-  // a stub herdr ON THE SESSION PATH (the probes lstat the real fs; the runner is faked)
+  const lockText = JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", version: "1.0.0" }, "node_modules/dep": { version: "1.0.0" } } }) + "\n";
+  writeFileSync(join(repo, "package-lock.json"), lockText);
+  writeFileSync(join(repo, "node_modules", ".package-lock.json"), JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "x", version: "1.0.0" }, "node_modules/dep": { version: "1.0.0" } } }) + "\n");
+  // stubs ON THE SESSION PATH (the probes lstat the real fs; the runner is faked)
   writeFileSync(join(repo, "bin", "herdr"), "#!/bin/sh\necho herdr 0.9.5\n", { mode: 0o755 });
+  for (const b of ["node", "npm", "systemctl", "loginctl"]) writeFileSync(join(repo, "bin", b), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   chmodSync(home, 0o755); // this env's umask 002 leaves a fresh dir group-writable - the preflight would refuse it
   chmodSync(configDir, 0o700); // the ensureIdeasDir leaf rule (mkdir's mode is umask-masked: chmod AFTER)
   chmodSync(dataDir, 0o700);
@@ -45,7 +49,7 @@ const realDeps = (o: { home: string; configDir: string; dataDir: string; repo: s
   io: { out: (s) => void io.out.push(s), err: (s) => void io.err.push(s), isTty: o.isTty ?? false },
   input: process.stdin,
   fs: o.fs ?? realFs(),
-  runner: (o.runner ?? fakeRunner((r: { opts: { argv: readonly string[] } }) => {
+  runner: (o.runner ?? fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
     const argv = r.opts.argv;
     if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
     if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
@@ -53,12 +57,12 @@ const realDeps = (o: { home: string; configDir: string; dataDir: string; repo: s
     if (argv.includes("is-active")) return { code: 0, stdout: "active\n" }; // [review 2] the verify poll
     if (argv.includes("show")) return { code: 0, stdout: "ActiveState=active\nSubState=running\n" };
     if (argv.includes("build")) {
-      // the (faked) build RE-PLANTS the staging tree SYNCHRONOUSLY like the real one
-      // (the clear-staging step removed it first; sync so the swap's lstat cannot race)
-      rmSync(join(o.repo, "dist", "web.next"), { recursive: true, force: true });
-      mkdirSync(join(o.repo, "dist", "web.next", "assets"), { recursive: true, mode: 0o755 });
-      writeFileSync(join(o.repo, "dist", "web.next", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
-      writeFileSync(join(o.repo, "dist", "web.next", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+      // the (faked) release build writes its dist/web into the release temp copy
+      const dir = r.opts.cwd ?? o.repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
     }
     return { code: 0 };
   })).runner,
@@ -210,12 +214,14 @@ test("install --yes --features core --no-start: full plan + exit 0 (a REAL temp 
   writeFileSync(join(repo, "dist", "web.next", "index.html"), "<html/>");
   const io = { out: [] as string[], err: [] as string[] };
   const code = await main(["install", "--yes", "--features", "core", "--no-start"], realDeps({ home, configDir, dataDir, repo }, io));
-  assert.equal(code, 0, `exit 0 (stderr: ${io.err.join("\n").slice(-500)})`);
+  assert.equal(code, 0, `exit 0 (out: ${io.out.join(" | ").slice(-700)}; stderr: ${io.err.join("\n").slice(-500)})`);
   const cfg = JSON.parse(readFileSync(join(configDir, "config.json"), "utf8"));
   assert.equal(cfg.herdrBin, join(repo, "bin", "herdr"), "[secrev N2] the config writes the CHECKED herdr path");
   assert.equal(cfg.cookieSecure, false);
-  assert.ok(existsSync(join(repo, "dist", "web", "index.html")), "the staged build is live");
-  assert.ok(!existsSync(join(repo, "dist", "web.next")), "the staging dir is gone");
+  assert.ok(existsSync(join(dataDir, "app", "current", "dist", "web", "index.html")), "the release is live (app/current)");
+  assert.ok(existsSync(join(dataDir, "app", "current", "release.json")), "the release has its release.json");
+  assert.ok(!existsSync(join(repo, "dist", "web.next")), "the legacy staging dir is gone");
+  assert.ok(!existsSync(join(repo, "dist", "web", "index.html")), "the checkout dist/web is untouched by the release build");
   const state = JSON.parse(readFileSync(join(configDir, "install.json"), "utf8"));
   const { parseState } = await import("./state.ts");
   assert.ok(parseState(readFileSync(join(configDir, "install.json"), "utf8")).ok, "[bug 9] the written install.json re-parses (the invariant)");
@@ -374,7 +380,7 @@ test("[wizard bug 1] --token-file end to end: the token is created BEFORE the un
   }
   assert.ok(!readFileSync(join(configDir, "token.hash"), "utf8").includes(plaintext), "only the hash is stored");
   assert.ok(io.out.join("\n").includes("Plan:"), "the plan printed (the run went past the refusal)");
-  assert.ok(existsSync(join(repo, "dist", "web", "index.html")), "the build swapped (install.sh ran)");
+  assert.ok(existsSync(join(dataDir, "app", "current", "dist", "web", "index.html")), "the release is live (install.sh runs against app/current)");
 });
 
 test("[wizard bug 1] an existing token.hash: the --yes run proceeds (the refusal never fires)", { timeout: 30_000 }, async () => {
@@ -574,7 +580,7 @@ test("[secrev p2] the install restart warns about host team starts; under --yes 
 test("[secrev P1] an install over a PINNED state keeps the pin (a changed URL never silently re-pins)", { timeout: 30_000 }, async () => {
   const { createHash } = await import("node:crypto");
   const sha = (v: string): string => createHash("sha256").update(v).digest("hex");
-  const mkRunner = (url: string, repo: string): ReturnType<typeof fakeRunner> => fakeRunner((r: { opts: { argv: readonly string[] } }) => {
+  const mkRunner = (url: string, repo: string): ReturnType<typeof fakeRunner> => fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
     const argv = r.opts.argv;
     if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
     if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
@@ -584,11 +590,12 @@ test("[secrev P1] an install over a PINNED state keeps the pin (a changed URL ne
     if (argv.includes("rev-parse")) return { code: 0, stdout: "0".repeat(40) + "\n" };
     if (argv.includes("config") && argv.includes("remote.origin.url")) return { code: 0, stdout: `${url}\n` };
     if (argv.includes("build")) {
-      // the (faked) build re-plants the staging tree like the default realDeps script
-      rmSync(join(repo, "dist", "web.next"), { recursive: true, force: true });
-      mkdirSync(join(repo, "dist", "web.next", "assets"), { recursive: true, mode: 0o755 });
-      writeFileSync(join(repo, "dist", "web.next", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
-      writeFileSync(join(repo, "dist", "web.next", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+      // the (faked) release build writes its dist/web into the release temp copy
+      const dir = r.opts.cwd ?? repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
     }
     return { code: 0 };
   });
@@ -649,4 +656,146 @@ test("[secrev r3] an install whose git probe yields NO url keeps the PREVIOUS pi
   assert.equal(code, 0, "the install succeeds");
   const state = JSON.parse(readFileSync(join(configDir, "install.json"), "utf8"));
   assert.equal(state.remoteUrlSha256, sha("THE-PIN"), "the PREVIOUS pin is kept - no 'first pin' from a missing url");
+});
+
+test("[r2 #5] install over an ACTIVE service without install.json restarts after the host-team warning", { timeout: 30_000 }, async () => {
+  const { home, configDir, dataDir, repo } = realHome();
+  writeFileSync(join(configDir, "token.hash"), '{"h":"x"}\n', { mode: 0o600 });
+  // an existing active hand-made unit, no install.json
+  mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true, mode: 0o700 });
+  chmodSync(join(home, ".config", "systemd", "user"), 0o700);
+  writeFileSync(join(home, ".config", "systemd", "user", "herdr-webui.service"), "[Service]\nExecStart=/usr/bin/node x\nEnvironment=HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json\n");
+  const calls: string[] = [];
+  const runner = fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
+    const argv = r.opts.argv;
+    calls.push(argv.join(" "));
+    if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
+    if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
+    if (argv.includes("is-system-running")) return { code: 0, stdout: "running\n" };
+    if (argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+    if (argv.includes("show")) return { code: 0, stdout: "" };
+    if (argv.includes("build")) {
+      const dir = r.opts.cwd ?? repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+    }
+    return { code: 0, stdout: "" };
+  });
+  const io = { out: [] as string[], err: [] as string[] };
+  const fetchFn: typeof fetch = async (u: string | URL | Request): Promise<Response> => {
+    const name = String((u instanceof Request ? u.url : String(u)).split("/").pop() ?? "");
+    if (name.endsWith(".js")) return new Response("JS-BYTES", { status: 200 });
+    return new Response('<html data-palette="dark"><script type="module" src="/assets/index-hwrun.js"></script></html>', { status: 200 });
+  };
+  const code = await main(["install", "--yes", "--features", "core"], realDeps({ home, configDir, dataDir, repo, runner, fetch: fetchFn }, io));
+  assert.equal(code, 0, `active-service install succeeds (out: ${io.out.join(" | ").slice(-500)}; err: ${io.err.join(" | ").slice(0, 300)})`);
+  assert.ok(io.err.join("\n").includes("the running processes could not be read - the restart may cut off a running host team start"), "usual generic host-team warning printed");
+  assert.ok(calls.some((c) => c.includes("restart herdr-webui")), "the active service was restarted");
+  assert.ok(io.out.join("\n").includes("the active service restarted (the new release is active)"), "reports the restart");
+  assert.ok(io.out.join("\n").includes("asset references match"), "verification passed after the restart");
+});
+
+test("[r3 B] fresh core over an ACTIVE service with --no-restart: no restart, no core verify, manual line", { timeout: 30_000 }, async () => {
+  const { home, configDir, dataDir, repo } = realHome();
+  writeFileSync(join(configDir, "token.hash"), '{"h":"x"}\n', { mode: 0o600 });
+  const calls: string[] = [];
+  let fetched = 0;
+  const runner = fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
+    const argv = r.opts.argv;
+    calls.push(argv.join(" "));
+    if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
+    if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
+    if (argv.includes("is-system-running")) return { code: 0, stdout: "running\n" };
+    if (argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+    if (argv.includes("show")) return { code: 0, stdout: "" };
+    if (argv.includes("build")) {
+      const dir = r.opts.cwd ?? repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+    }
+    return { code: 0, stdout: "" };
+  });
+  const fetchFn: typeof fetch = async () => { fetched += 1; return new Response("", { status: 404 }); };
+  const io = { out: [] as string[], err: [] as string[] };
+  const code = await main(["install", "--yes", "--features", "core", "--no-restart"], realDeps({ home, configDir, dataDir, repo, runner, fetch: fetchFn }, io));
+  assert.equal(code, 0, `no-restart install succeeds (out: ${io.out.join(" | ").slice(-400)}; err: ${io.err.join(" | ").slice(0, 200)})`);
+  assert.ok(!calls.some((c) => c.includes("restart herdr-webui")), "no restart with --no-restart");
+  assert.equal(fetched, 0, "core verify skipped (the old active process was not restarted)");
+  assert.ok(io.out.join("\n").includes("restart the active service to run the new release: systemctl --user restart herdr-webui"), "manual restart line printed");
+});
+
+test("[r3 B] `core.enable=false` never restarts an active service; skips core verify and prints the manual line", { timeout: 30_000 }, async () => {
+  const { home, configDir, dataDir, repo } = realHome();
+  writeFileSync(join(configDir, "token.hash"), '{"h":"x"}\n', { mode: 0o600 });
+  const answersFile = join(home, "answers.json");
+  writeFileSync(answersFile, JSON.stringify({ v: 1, enable: false }));
+  const calls: string[] = [];
+  let fetched = 0;
+  const runner = fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
+    const argv = r.opts.argv;
+    calls.push(argv.join(" "));
+    if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
+    if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
+    if (argv.includes("is-system-running")) return { code: 0, stdout: "running\n" };
+    if (argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+    if (argv.includes("show")) return { code: 0, stdout: "" };
+    if (argv.includes("build")) {
+      const dir = r.opts.cwd ?? repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+    }
+    return { code: 0, stdout: "" };
+  });
+  const fetchFn: typeof fetch = async () => { fetched += 1; return new Response("", { status: 404 }); };
+  const io = { out: [] as string[], err: [] as string[] };
+  const code = await main(["install", "--yes", "--features", "core", "--answers", answersFile], realDeps({ home, configDir, dataDir, repo, runner, fetch: fetchFn }, io));
+  assert.equal(code, 0, `enable=false install succeeds (out: ${io.out.join(" | ").slice(-400)}; err: ${io.err.join(" | ").slice(0, 200)})`);
+  assert.ok(!calls.some((c) => c.includes("restart herdr-webui")), "no restart when core.enable=false");
+  assert.ok(!calls.some((c) => c.includes("enable --now herdr-webui")), "enable --now skipped");
+  assert.equal(fetched, 0, "core verify skipped");
+  assert.ok(io.out.join("\n").includes("restart the active service to run the new release: systemctl --user restart herdr-webui"), "manual restart line printed");
+});
+
+test("[r4] active install without install.json when the restart fails: exit 3, install.json written, manual line, no verify", { timeout: 30_000 }, async () => {
+  const { home, configDir, dataDir, repo } = realHome();
+  writeFileSync(join(configDir, "token.hash"), '{"h":"x"}\n', { mode: 0o600 });
+  mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true, mode: 0o700 });
+  chmodSync(join(home, ".config", "systemd", "user"), 0o700);
+  writeFileSync(join(home, ".config", "systemd", "user", "herdr-webui.service"), "[Service]\nExecStart=/usr/bin/node x\nEnvironment=HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json\n");
+  const calls: string[] = [];
+  let fetched = 0;
+  const runner = fakeRunner((r: { opts: { argv: readonly string[]; cwd?: string } }) => {
+    const argv = r.opts.argv;
+    calls.push(argv.join(" "));
+    if (argv[0]?.endsWith("herdr") && argv[1] === "--version") return { code: 0, stdout: "herdr 0.9.5\n" };
+    if (argv[0]?.endsWith("node") && argv[1] === "--version") return { code: 0, stdout: "v22.23.5\n" };
+    if (argv.includes("is-system-running")) return { code: 0, stdout: "running\n" };
+    if (argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+    if (argv.includes("show")) return { code: 0, stdout: "" };
+    if (argv.includes("restart") && argv.includes("herdr-webui")) return { code: 1, stdout: "", stderr: "restart failed" };
+    if (argv.includes("build")) {
+      const dir = r.opts.cwd ?? repo;
+      rmSync(join(dir, "dist"), { recursive: true, force: true });
+      mkdirSync(join(dir, "dist", "web", "assets"), { recursive: true, mode: 0o755 });
+      writeFileSync(join(dir, "dist", "web", "index.html"), '<html><script type="module" src="/assets/index-hwrun.js"></script></html>', { mode: 0o644 });
+      writeFileSync(join(dir, "dist", "web", "assets", "index-hwrun.js"), "JS-BYTES", { mode: 0o644 });
+    }
+    return { code: 0, stdout: "" };
+  });
+  const io = { out: [] as string[], err: [] as string[] };
+  const fetchFn: typeof fetch = async () => { fetched += 1; return new Response("", { status: 404 }); };
+  const code = await main(["install", "--yes", "--features", "core"], realDeps({ home, configDir, dataDir, repo, runner, fetch: fetchFn }, io));
+  assert.equal(code, 3, `failed restart exits 3 (out: ${io.out.join(" | ").slice(-500)}; err: ${io.err.join(" | ").slice(0, 300)})`);
+  assert.ok(existsSync(join(configDir, "install.json")), "install.json still written");
+  const outText = io.out.join("\n");
+  assert.match(outText, /restart failed \(exit 1\) - the service may be down or still run the old release/);
+  assert.match(outText, /restart the active service to run the new release: systemctl --user restart herdr-webui/);
+  assert.equal(fetched, 0, "verify skipped after failed restart");
+  assert.ok(calls.some((c) => c.includes("restart herdr-webui")), "restart was attempted");
 });

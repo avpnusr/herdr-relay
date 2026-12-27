@@ -23,14 +23,33 @@ For the **session lifecycle** (new/start/stop/delete from the browser) two more 
 
 The recommended way to install and to update. User-facing description with every option, consent token and exit code: [wiki, Setup wizard](../docs/wiki/Setup-wizard.md). What is different about it for someone who deploys:
 
-- **The door** `deploy/setup.sh [install|update|status|adopt] [options]` is a thin bash script (the whole body in `main() { ... }`, so a pull that rewrites it cannot corrupt the running shell, under 100 lines). It refuses non-Linux, bash older than 4.4, root, `sudo`/`doas`/`pkexec` and a `HOME` that group or others can write to; resolves `node` (and `git`, `flock`) with the same trusted-binary rule as the wizard (absolute `PATH` entries only, the directory chain owned by root or you and not group/world-writable, the **real** path is executed, never in a container project root, the data dir, `dist` or `node_modules`); clears `NODE_OPTIONS`/`NODE_PATH`; takes the lock; for `update` runs `deploy/setup-pull.sh`; then `exec`s `node src/server/setup/cli.ts` (the wizard). `--help` is answered by the door itself.
+- **The door** `deploy/setup.sh [install|update|status|adopt|deploy|back] [options]` is a thin bash script (the whole body in `main() { ... }`, so a pull that rewrites it cannot corrupt the running shell, under 100 lines). It refuses non-Linux, bash older than 4.4, root, `sudo`/`doas`/`pkexec` and a `HOME` that group or others can write to; resolves `node` (and `git`, `flock`) with the same trusted-binary rule as the wizard (absolute `PATH` entries only, the directory chain owned by root or you and not group/world-writable, the **real** path is executed, never in a container project root, the data dir, `dist` or `node_modules`); clears `NODE_OPTIONS`/`NODE_PATH`; takes the lock; for `update` runs `deploy/setup-pull.sh`; then `exec`s `node src/server/setup/cli.ts` (the wizard), or `node src/server/setup/release.ts` for `deploy` and `back`. `--help` is answered by the door itself.
 - **The wizard runs on a fresh clone**: `cli.ts` imports only Node built-ins and a few app modules, so no `npm ci` is needed first (`npm ci --ignore-scripts` and the build are wizard steps). `main.ts` (`serve`, `init`, `rotate`) is not touched.
 - **The lock** is `flock -n` on `~/.config/herdr-webui/.setup.lock` (opened append-only; the directory must be a real 0700 directory of yours). `flock` comes from util-linux; without it the door refuses and names the package. The lock file descriptor (fd 9) is inherited by the wizard, so the kernel releases the lock when the run ends, however it ends. Every other external command the door starts has fd 9 closed, so a background child can never keep the lock. `status` and `--dry-run` take no lock and write nothing.
-- **What `install` checks afterwards.** When it started the service, the wizard verifies it (service active, the served page's asset references and script hash match `dist/web`, the login token fingerprint, and each applied feature's own check, for containers the app's pre-flight with the configured image tag); a failure exits 3 and leaves what was applied in place. Adding features to a running install asks for a restart (`--no-restart` skips it).
+- **What `install` checks afterwards.** When it started the service, the wizard verifies it (service active, the served page's asset references and script hash match the build the service runs — the current release's `dist/web`, or the checkout's before a release — the login token fingerprint, and each applied feature's own check, for containers the app's pre-flight with the configured image tag); a failure exits 3 and leaves what was applied in place. Adding features to a running install asks for a restart (`--no-restart` skips it).
 - **No `--config-dir`.** The config directory has one source: the directory of `HERDR_WEBUI_CONFIG` (an absolute path), else `~/.config/herdr-webui`; `install`, `update` and `adopt` refuse any other location (exit 2). The unit pins `HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json`.
 - **The `HOME` test seam.** Everything the wizard writes is under `HOME`, so a run with `HOME=<scratch dir>` (plus `XDG_RUNTIME_DIR=/run/user/<uid>`) is a safe rehearsal; `deploy/setup.test.ts` does exactly that against a fixture checkout with stub `npm`, `systemctl`, `herdr`, `pi` and `podman` (`deploy/setup.fixture.ts`; the pull rows use a local `git daemon`).
 - **The pull block** (`deploy/setup-pull.sh`, sourced by the door for `update` only) is described on the wiki page: it runs git only when a pull will really happen (`--pull`); then the `.git/config` scan, the dirty-tree refusal, the remote pin (`remoteUrlSha256` in `install.json`, a loud warning when there is none), hardened git, fast-forward to exactly the shown commit; local-path remotes need `--no-pull`.
 - The wizard **does not replace** `deploy/install.sh`, `deploy/quota-guard/install.sh`, `deploy/ideas/install.sh`, `scripts/deploy-team-setup.sh` or `deploy/containers/*.sh`; it runs them and checks the result. They keep working by hand as described below.
+
+## Fixed-copy releases (`deploy` and `back`)
+
+The live service runs from a fixed copy of one commit under `~/.local/share/herdr-webui/app/`: release folders in `releases/<12 hex>/` (a tarball checkout uses `t<UTC timestamp>`), relative links `current` and `previous`, and `release.json` (`v`, `commit` — 40 hex or null for a tarball, `source` — the checkout path, `builtAt`). The unit runs the link path `<app>/current/src/server/main.ts`; a running process keeps its own release folder after `current` moves. `app/`, `app/releases/` and each release folder are `0700`, `release.json` is `0600`, and only `current` and `previous` may be symlinks.
+
+- **`deploy/setup.sh deploy [<commit>] [--no-restart]`** builds a commit (default `HEAD`) into its own release:
+  1. For a git checkout, `git archive` of the resolved 40-hex commit (uncommitted files never get in; hardened git flags, `GIT_CONFIG_GLOBAL`/`SYSTEM=/dev/null`); a tarball checkout copies its tree without `.git`, `node_modules` and `dist`.
+  2. `package-lock.json` must equal the checkout's and the checkout's `node_modules` must exist (and its hidden lock versions must agree); otherwise it stops with `run npm ci first`. Dependencies are copied offline into the release, as they are: run `npm ci --ignore-scripts` right before `deploy`.
+  3. `npm run build` inside the release with `HERDR_BUILD_COMMIT=<40 hex>` (the copy has no `.git`); then `npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund` (a failure only warns and keeps the dev packages).
+  4. `node <release>/src/server/main.ts check` loads all modules, checks `config.json` (missing is allowed on a fresh host) and `token.hash` (missing is allowed) and the release's `dist/web/index.html` and its `assets/*.js|css`, without listening or writing.
+  5. Renames the temp folder to its final name, then moves `previous` (if there is an older current) and `current` by atomic renames.
+  6. Unless `--no-restart`: runs the **new release's** `deploy/install.sh` (never uncommitted checkout files), `systemctl --user reset-failed herdr-webui`, restarts and verifies the service against that release's own `dist/web`. With `--no-restart` it stops after the link switch: no `install.sh`, no restart, no verify. The service keeps running the old release until the next restart; the output says `restart pending`. If the unit still points at the checkout (a first deploy without a restart), it says to run `deploy/install.sh` before the next restart, because a restart alone will not switch.
+  - A failure before the switch removes the temp folder and leaves the live service untouched (exit 1). If `install.sh`, the restart or verification fails, it switches back by itself (to the old release, or to the checkout on a first deploy), restores the exact pre-install unit file (or removes a unit that did not exist), runs `daemon-reload`, `reset-failed`, restarts and verifies the old installation, then exits 3. If that rollback fails too it prints the two manual commands `systemctl --user reset-failed herdr-webui` and `systemctl --user restart herdr-webui`.
+  - After a successful deploy it prunes releases, keeping the newest 3. It never deletes `current`, `previous`, or a release whose path appears in a running process's command line or working directory; invalid `release.json` releases are kept with a warning.
+  - A reused release (same commit as an existing folder) is checked again before it is switched to; an id used by a different commit refuses.
+- **`deploy/setup.sh back`** swaps `current` and `previous`, runs `reset-failed`, restarts and verifies the previous release. It does **not** run `install.sh` and does **not** reinstall or rewrite the unit: it assumes the unit already points at `app/current`. It is refused (exit 1) when there is no previous release, when `current` and `previous` are the same, or when either release has no valid `release.json`; if the restarted release fails verification it swaps back, restarts and verifies the release that was current, and exits 3 (or prints the two manual commands if that rollback fails too).
+- **Broken `current`:** `deploy/install.sh` uses `app/current` whenever it exists. If it is not a symlink or lacks `src/server/main.ts` or `dist/web/index.html`, the installer stops with `not a usable release: run ... setup.sh back, or remove the link to run from a checkout` and **never** falls back to the checkout. Run `deploy/setup.sh back` to return to the previous release; if there is none, remove `app/current` and run `deploy/install.sh` from the checkout.
+- **First upgrade from an install that ran the checkout:** nothing changes until the first `deploy` (or `update` with this version). Record the running commit first (`git rev-parse HEAD` in the checkout, or the version `status`/Diagnostics shows): the first deploy has no `previous` release, so a failed first start removes `current`, puts the previous unit back and restarts the checkout, which is already at the new code you pulled. Check out the recorded commit, run `npm ci --ignore-scripts && npm run build` and restart if you need the old version back. On a fresh host, the manual order is `npm ci --ignore-scripts`, `deploy/setup.sh deploy --no-restart`, `node src/server/main.ts init`, `deploy/install.sh`, `systemctl --user enable --now herdr-webui`.
+- **Wizard integration:** `install` (core) and `update` build and switch a release (`releaseDeploy` with `--no-restart` in the plan); `update` then installs the unit and, after asking, restarts and verifies against the current release. Its rollback text is `deploy/setup.sh back` when a previous release exists; a first update without one prints the manual commands (`rm -f <app>/current`, checkout the previous commit, `npm ci --ignore-scripts`, `bash deploy/install.sh`, `reset-failed`, `restart`). `status` reads the version from the unit's `release.json` and warns `restart pending` when a valid release is current but the unit points elsewhere or the running process is in another folder. Diagnostics shows the running release's commit (`Server running`) and `current/release.json` (`Deployed`); a tarball release has no commit and reads as unreadable.
 
 ## Installation
 
@@ -38,9 +57,12 @@ The steps below are what the wizard does for the core install; you can still do 
 
 ```bash
 cd /path/to/herdr-webui
-npm ci && npm run build          # builds the client into dist/web
+npm ci --ignore-scripts          # packages for the release build
+deploy/setup.sh deploy --no-restart   # builds HEAD into app/releases/<id>, switches app/current
 node src/server/main.ts init     # creates the login token
 ```
+
+The unit is installed below and runs `~/.local/share/herdr-webui/app/current` once that link exists (otherwise the checkout); `deploy/install.sh` is run after `init`. `deploy/setup.sh deploy --no-restart` builds a fixed copy and changes nothing in the running service.
 
 `init` prints the token **exactly once** on stdout. Only a hash is stored, in `~/.config/herdr-webui/token.hash` (0600).
 Put it into a password manager. A second `init` prints nothing; `node src/server/main.ts rotate` creates a new token
@@ -161,7 +183,8 @@ journalctl --user -u herdr-webui -f
 loginctl enable-linger $USER     # otherwise the service dies when you log out
 ```
 
-`install.sh` aborts if `dist/web` or `token.hash` is missing, if Node < 22.18, if `node` does not resolve to an absolute path, or
+`install.sh` writes the unit to run `~/.local/share/herdr-webui/app/current` when that link exists, else this checkout, wherever the script is run from. With a `current` link the unit keeps the link path, so a later deploy moves the code without rewriting the unit. It saves the replaced unit as `~/.config/systemd/user/herdr-webui.service.prev`. If `current` exists but is not a symlink or lacks `src/server/main.ts` or `dist/web/index.html`, it stops with `not a usable release: run ... setup.sh back` and never falls back to the checkout.
+`install.sh` aborts if the build (`dist/web`) or `token.hash` is missing, if Node < 22.18, if `node` does not resolve to an absolute path, or
 if the repo/node path contains anything but letters, digits and `._/+-` (spaces, `%`, `$`, `&` ... would be wrong in the unit).
 A missing `config.json` is only a note with the next step (the service does not start without it). The unit is written to a
 temp file first and then replaced atomically, so a failed installation leaves an existing unit unchanged.
@@ -338,7 +361,7 @@ outside every mount), `container-sessions/<name>/` (the session dir the containe
 block and restart the service, `systemctl --user disable --now herdr-webui-signing-agent.service`, delete the unit file and the directories above,
 `podman rmi localhost/herdr-webui-agent`, remove the public key at your Git host.
 
-**Before you downgrade** to a build from before container teams: delete every **team** container session in the UI first (or stop the service and remove the `team` keys from `session-backends.json`). The old build does not know the `team` key, treats the file as **corrupt** and refuses **EVERY** container session (solo ones too) until the file is fixed.
+**Before you downgrade** to a build from before container teams: delete every **team** container session in the UI first (or stop the service and remove the `team` keys from `session-backends.json`). The old build does not know the `team` key, treats the file as **corrupt** and refuses **EVERY** container session (solo ones too) until the file is fixed. If you go back to a version before 0.4.1, delete `~/.config/herdr-webui/sessions.json` afterwards; that version ignores it, and a login you ended there can come back with the next update.
 
 **Redeploying `team-setup/` while a team container exists:** `scripts/deploy-team-setup.sh` swaps the directory by rename and removes the old one, but a running container's `/opt/hw/team` mount still pins the OLD (now emptied) inode. There is exactly **one** exec per container, at session creation (a Start never execs), so two things can happen: (a) a redeploy in the few seconds between the container's `begin` and that exec makes **that start refuse** (the app compares the recorded dev:ino of the mount and of the host path right before the exec: `owner`, journal `container_team_exec_refused`, shown as a failed-team panel; fail-closed); (b) in a **running** team container the lead's `herdr-team status|relaunch|down` (`bin/herdr-team -> /opt/hw/team/herdr-team-full.sh`) finds the emptied old directory and fails until you **Stop and Start** the session: Start re-mounts the new directory and records it again (no delete needed). An already built team keeps running.
 
@@ -513,8 +536,8 @@ before.
   (0600/0700), belongs to someone else, is a symlink or is corrupt.
 - `rotate` creates a new token; it takes effect after a restart of the service (`systemctl --user restart herdr-webui`).
   Until then the old token still works and the existing cookie sessions stay valid.
-- Cookie sessions live 30 days, in memory: a server restart ends them all. **"Log out all browsers"** clears the session store and closes all open WebSockets at once;
-  every browser has to log in again.
+- Cookie sessions live 30 days. They are saved in `~/.config/herdr-webui/sessions.json` (0600, atomic; only sha256 hashes of the cookie ids and their expiry, tied to the token hash, at most 50) and survive a restart; a rotated token ends all of them. **"Log out all browsers"** ends every saved login, closes all open WebSockets and deletes every stored push subscription; **Log out** ends this browser. A logout that cannot be saved answers 500; when neither writing nor deleting works the server keeps retrying until one of them works.
+- **Rolling back to a version before 0.4.1:** that version ignores `sessions.json`. After going back to one, delete `~/.config/herdr-webui/sessions.json`; otherwise a login you ended there can come back with the next update.
 
 ## Push notifications (optional)
 
@@ -666,8 +689,10 @@ is the app machine's LAN address, reachable only from the proxy machine (firewal
 `~/.config/herdr-webui` (token hash, config), `dist/` and the unit file, drive herdr directly, and re-mint the token with
 `rotate` plus a restart. This is *not* the same as in pi-command-center, where a restart visibly kills the running agents, so
 that project can rely on the restart as an alarm. A restart of herdr-webui does **not** stop the herdr sessions (they run in their
-own server), so a stolen token can be replaced quietly. The mitigation is the `token_fingerprint` in the journal: compare it with
-the value from the previous start; a changed fingerprint means the token was rotated. Check it after every update.
+own server), so a stolen token can be replaced quietly. The `token_fingerprint` in the journal catches a rotated token: compare it with
+the value from the previous start; a changed fingerprint means the token was rotated. It does **not** catch a login planted in `sessions.json`,
+which does not change the token hash or the fingerprint; for that, check the browser count next to **"Log out all browsers"** in the Account menu and
+press **"Log out all browsers"** if the number is higher than you expect. Check the fingerprint after every update.
 
 Further accepted limits:
 

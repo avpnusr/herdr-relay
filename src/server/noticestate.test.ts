@@ -235,3 +235,53 @@ describe("lead activity", () => {
     assert.equal(s.activeFrom("b", "w1:p1", "g1"), undefined);
   });
 });
+
+
+describe("[lc109] notice state reminder repeats", () => {
+  const MIN = 60_000;
+  it("repeats after 30, 60, 120 and 240 min, then stops until the key changes", () => {
+    const ns = createNoticeState();
+    const t0 = 1_000_000;
+    assert.equal(ns.remindDue("s", "architect|open:ab12cd34", t0), true);
+    ns.remindSent("s", "architect|open:ab12cd34", t0);
+    let at = t0;
+    for (const wait of [30, 60, 120, 240]) {
+      assert.equal(ns.remindDue("s", "architect|open:ab12cd34", at + wait * MIN - 1), false);
+      at += wait * MIN;
+      assert.equal(ns.remindDue("s", "architect|open:ab12cd34", at), true);
+      ns.remindSent("s", "architect|open:ab12cd34", at);
+    }
+    assert.equal(ns.remindDue("s", "architect|open:ab12cd34", at + 1000 * MIN), false, "stops after the fifth reminder");
+    assert.equal(ns.remindDue("s", "architect|open:ef56ab78", at + 1), true, "a changed key starts fresh");
+  });
+  it("forget drops the schedule of a key that is no longer relevant", () => {
+    const ns = createNoticeState();
+    ns.remindSent("s", "k1", 1000);
+    ns.remindSent("s", "k1", 2000);
+    assert.equal(ns.remindDue("s", "k1", 3000), false);
+    ns.forget("s", new Set(["k2"]));
+    assert.equal(ns.remindDue("s", "k1", 3000), true);
+  });
+  it("prune drops the schedule with a vanished session", () => {
+    const ns = createNoticeState();
+    ns.remindSent("s", "k", 1000);
+    ns.prune(new Set(), 2000);
+    assert.equal(ns.remindDue("s", "k", 2000), true);
+  });
+});
+
+
+describe("[lc109] notice state session repeat gate", () => {
+  const MIN = 60_000;
+  it("repeats wait until the session's last reminder is 30 min old; first reminders stay immediate", () => {
+    const ns = createNoticeState();
+    const t0 = 1_000_000;
+    ns.remindSent("s", "a", t0);
+    assert.equal(ns.remindDue("s", "b", t0 + 1), true, "another key's first reminder is unaffected");
+    ns.remindSent("s", "b", t0 + 1);
+    assert.equal(ns.remindDue("s", "a", t0 + 30 * MIN), false, "a's own 30 min is due, but the session's last reminder is only 29 min old");
+    assert.equal(ns.remindDue("s", "b", t0 + 30 * MIN), false, "same gate for b");
+    assert.equal(ns.remindDue("s", "c", t0 + 10 * MIN), true, "a new key first reminder is not gated");
+    assert.equal(ns.remindDue("s", "a", t0 + 30 * MIN + 1), true, "due once the session's last reminder is 30 min old");
+  });
+});

@@ -172,3 +172,43 @@ test("serve builds the lifecycle and warns when systemd-run is missing", async (
   // a warning, never a refusal: the lifecycle is built and the app listens
   await p.waitFor(/listening on 127\.0\.0\.1:/);
 });
+
+
+test("[lc109] a login survives a service restart; rotating the token drops it", async () => {
+  const s = setup();
+  const env = { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath };
+  const init = spawnMain(["init"], env);
+  const [, { code }] = await Promise.all([init.waitFor(/^[A-Za-z0-9_-]{43}$/m), init.exited]);
+  assert.equal(code, 0);
+  const token = init.stdout().trim();
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, herdrBin: s.bin, allowedOrigins: [url], cookieSecure: false }));
+  const serve = async () => {
+    const p = spawnMain(["serve"], env);
+    await p.waitFor(/listening on 127\.0\.0\.1:/);
+    return p;
+  };
+  let p = await serve();
+  let cookie = "";
+  try {
+    const res = await fetch(`${url}/api/login`, { method: "POST", headers: { Origin: url, "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+    assert.equal(res.status, 200);
+    cookie = (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+    assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: cookie } })).status, 200);
+    p.child.kill("SIGTERM");
+    await p.exited;
+    assert.equal(existsSync(join(s.configDir, "sessions.json")), true, "the session was saved on login");
+    p = await serve();
+    assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: cookie } })).status, 200, "the same cookie is still logged in after the restart");
+    p.child.kill("SIGTERM");
+    await p.exited;
+    const rot = spawnMain(["rotate"], env);
+    await Promise.all([rot.waitFor(/^[A-Za-z0-9_-]{43}$/m), rot.exited]);
+    p = await serve();
+    assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: cookie } })).status, 401, "a rotated token drops persisted logins");
+  } finally {
+    try { p.child.kill("SIGTERM"); } catch { /* gone */ }
+    await p.exited;
+  }
+});

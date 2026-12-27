@@ -592,6 +592,10 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
           return { out: `ok ${target.task} done\n${note}`, code: 0, err: "" };
         };
         const cancelled = { out: `ok ${task} already closed (cancelled)\n`, code: 0, err: "" };
+        const alreadyDone = () => ({
+          out: `ok ${task} already done\n${summary !== undefined || report !== undefined || verdict !== undefined ? "summary, report and verdict not stored\n" : ""}`,
+          code: 0 as const, err: "",
+        });
         // the lead's own task (worker lead): --for lead names it explicitly; without --for it is closed
         // ONLY when no other worker has a sent-not-done brief or open assign with the same task id
         const ownLeadPicked = leadCaller && (forRole === undefined || forRole === "lead")
@@ -630,8 +634,12 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
           const picked = pickAssign(q, task, caller, e.worker);
           const doneEntry = isClosed(e);
           if (doneEntry && (picked === undefined || picked === "ambiguous")) {
+            // the newest closed record of the caller's project decides between done and cancelled
+            const projectDir = who?.dir ?? e.dir;
+            const last = q.assigns.filter((a) => a.task === task && a.worker === e.worker && a.dir === projectDir && isClosed(a) && !a.dropped).at(-1);
+            if (last !== undefined) return last.doneAt !== undefined ? alreadyDone() : cancelled;
             if (e.doneAt === undefined) return cancelled;
-            return { out: `ok ${e.task} already done\n`, code: 0, err: "" };
+            return alreadyDone();
           }
           const assign = picked === "ambiguous" ? undefined : picked;
           // a reused task id: a CLOSED entry falls through to the NEW open assign (worker/dir from the assign)
@@ -646,7 +654,9 @@ function run(argv: string[], env: NodeJS.ProcessEnv, o?: { dir?: string; cwd?: s
         }
         const picked = pickAssign(q, task, who.caller, forRole);
         if (picked === undefined) {
-          if (wasCancelled(q, task, who.caller.who === "role" ? who.caller.role : forRole)) return cancelled;
+          const worker = who.caller.who === "role" ? who.caller.role : forRole;
+          const last = q.assigns.filter((a) => a.task === task && a.dir === who.dir && isClosed(a) && !a.dropped && (worker === undefined || a.worker === worker)).at(-1);
+          if (last !== undefined) return last.doneAt !== undefined ? alreadyDone() : cancelled;
           return fail(1, "not found (that brief was never sent)");
         }
         if (picked === "ambiguous") return fail(1, "several roles have this task: pass --for <role>");

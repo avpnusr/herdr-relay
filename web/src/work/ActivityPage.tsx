@@ -33,11 +33,11 @@ const AWAY_KEY = "@activity"; // no session is named like this; one mark for eac
 const VIEWS = [{ id: "highlights", label: "Highlights", icon: "layers" }, { id: "timeline", label: "Timeline", icon: "bars" }, { id: "mission", label: "By mission", icon: "flag" }] as const;
 const CAT_TEXT: Record<JournalCategory, string> = { all: "All work", results: "Results", handoffs: "Handoffs", decisions: "Decisions" };
 const KIND_TEXT: Record<(typeof JOURNAL_KINDS)[number], string> = {
-  assigned: "Assigned", started: "Started", handed_in: "Files handed in", completed: "Completed", verdict: "Review verdict", owner_review: "Your review",
+  assigned: "Assigned", started: "Started", handed_in: "Files handed in", completed: "Completed", closed: "Marked as done", verdict: "Review verdict", owner_review: "Your review",
   asked: "Question for you", decided: "Your answer", cancelled: "Cancelled", mission_created: "Mission created", mission_completed: "Mission completed",
 };
 const RANGE_TEXT: Record<RangeName, string> = { today: "Today", "7d": "7 days", "30d": "30 days", custom: "Custom" };
-const EVENT_RE: Record<Exclude<JournalCategory, "all">, readonly string[]> = { results: ["completed", "handed_in", "verdict", "owner_review"], handoffs: [], decisions: ["asked", "decided", "owner_review"] };
+const EVENT_RE: Record<Exclude<JournalCategory, "all">, readonly string[]> = { results: ["completed", "closed", "handed_in", "verdict", "owner_review"], handoffs: [], decisions: ["asked", "decided", "owner_review"] };
 
 /** When this device last left this session's page (5.4): read once for each session shown, written on leaving and on hiding. */
 function useLastVisit(of: string | undefined): number | undefined {
@@ -95,6 +95,19 @@ function allowed(data: SessionData, f: ActFilters): Set<string> | undefined {
     && (f.mission === undefined || e.mission === f.mission)
     && (q === "" || [e.actor, e.to, e.title, e.text].some((s) => s?.toLowerCase().includes(q)));
   return new Set((data.all.data?.events ?? []).flatMap((e) => (e.assignment !== undefined && match(e) ? [e.assignment] : [])));
+}
+
+/** Each number the briefing names, as the way to it; with several sessions the first one that has some. When more than one has questions or results, the inbox of all sessions is that way
+ *  [lc116 D1.17], opened in `host`, a running session if any is (a stopped one has no room). "Blocked" counts queue blockers, not blocked agents: it keeps the queue. */
+export function briefLinks(waiting: readonly { session: string; questions: number; blockers: number; ready: number }[], host: string): { k: "ready" | "questions" | "blockers"; text: string; href: string }[] {
+  const inbox = (one: string, some: number): string => roomDecisionsHref(some > 1 ? host : one, some > 1);
+  return ([["ready", "Review"], ["questions", "Answer"], ["blockers", "Blocked"]] as const).flatMap(([k, label]) => {
+    const having = waiting.filter((w) => w[k] > 0);
+    const at = having[0]?.session;
+    if (at === undefined) return [];
+    const href = k === "blockers" ? roomQueueHref(at) : k === "ready" && having.length === 1 ? deliverablesHref(at, undefined, "state=ready") : inbox(at, having.length);
+    return [{ k, text: `${label} (${having.reduce((n, w) => n + w[k], 0)})`, href }];
+  });
 }
 
 export function ActivityPage({ activity, query }: { activity?: true | undefined; query?: string | undefined }) {
@@ -218,9 +231,7 @@ export function ActivityPage({ activity, query }: { activity?: true | undefined;
     return { session, questions: d.facts.openAsks?.size ?? o.questions, blockers: o.blockers, ready: (d.missions.data?.assignments ?? []).filter((a) => a.state === "ready_for_review").length };
   });
   const total = (k: "questions" | "blockers" | "ready"): number => waiting.reduce((n, w) => n + w[k], 0);
-  // each number the briefing names, as the way to it; with several sessions the first one that has some
-  const links = ([["ready", "Review", (s: string) => deliverablesHref(s, undefined, "state=ready")], ["questions", "Answer", roomDecisionsHref], ["blockers", "Blocked", roomQueueHref]] as const)
-    .flatMap(([k, text, href]) => { const at = waiting.find((w) => w[k] > 0); return at === undefined ? [] : [{ k, text: `${text} (${total(k)})`, href: href(at.session) }]; });
+  const links = briefLinks(waiting, names[0] ?? "");
   const brief = briefingOf({
     events: wide, since: sinceTs, questions: total("questions"),
     ready: total("ready"),

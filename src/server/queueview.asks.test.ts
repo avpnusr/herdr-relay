@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { paneGen } from "./hub.ts";
 import { createQueueView } from "./queueview.ts";
 import { emptyAnswer, parseQueueAnswer } from "../shared/queueview.ts";
-import { TIME_MAX, encodeQueueEvent, type QueueEvent } from "../shared/queue.ts";
+import { encodeQueueEvent, type QueueEvent } from "../shared/queue.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 
 const NOW = 1_766_000_000_000;
@@ -17,9 +17,8 @@ after(() => { for (const r of roots) { try { chmodSync(r, 0o700); } catch { /* g
 
 type ViewOpts = {
   workedAt?: (s: string, p: string) => number | undefined;
-  inputAt?: (s: string, p: string) => number | undefined;
+  decided?: (s: string) => ReadonlySet<string>;
   container?: boolean;
-  startedAt?: number;
 };
 type Fx = ReturnType<typeof mk>;
 
@@ -53,8 +52,7 @@ const mk = (o: { noState?: boolean } = {}) => {
     isContainer: () => opts.container === true,
     uid: uid(),
     now: () => NOW,
-    ...(opts.inputAt !== undefined ? { inputAt: opts.inputAt } : {}),
-    ...(opts.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
+    ...(opts.decided !== undefined ? { decided: opts.decided } : {}),
   });
   const writeState = (over: Record<string, unknown> = {}): void => {
     writeFileSync(join(dir, ".herdr-team", "state.json"), JSON.stringify({ ...state, ...over }), { mode: 0o600 });
@@ -85,31 +83,32 @@ test("ask-only log with an idle lead -> state ok + asks; AskView has no dir/pane
   assert.equal(text.includes("term_"), false, "no terminal id");
 });
 
-test("owner input after ts clears -> none; inputAt == ts / undefined / -Infinity / >TIME_MAX keeps (clamped)", () => {
+test("owner input and lead work clear nothing; a decided id closes only its own question", () => {
   const fx = mk();
-  fx.writeLog(askLine(fx));
-  const calls: Array<[string, string]> = [];
-  const v = (at: number | undefined) => fx.view({ inputAt: (s, p) => { calls.push([s, p]); return at; } });
-  assert.deepEqual(v(NOW)("s1"), emptyAnswer("none"), "inputAt > ts clears the only ask");
-  assert.deepEqual(calls, [["s1", "w1:p1"]], "inputAt called with session + lead pane");
-  assert.equal(v(NOW - 1000)("s1").asks?.length, 1, "inputAt == ts kept (strict >)");
-  assert.equal(v(NOW - 1001)("s1").asks?.length, 1);
-  assert.equal(v(undefined)("s1").asks?.length, 1);
-  assert.equal(v(-Infinity)("s1").asks?.length, 1, "never-typed inputAt -Infinity ignored");
-  assert.equal(v(TIME_MAX + 1)("s1").asks?.length, 1, "out-of-range inputAt clamped/ignored");
+  fx.writeLog(askLine(fx, { id: "aaaaaa01", text: "first", task: "t1", ts: NOW - 1000 }) + askLine(fx, { id: "bbbbbb02", text: "second", task: "t2", ts: NOW - 2000 }));
+  const leadWork: Array<[string, string]> = [];
+  const kept = fx.view({ workedAt: (s, p) => { leadWork.push([s, p]); return NOW + 11_000; } })("s1");
+  assert.equal(kept.state, "ok");
+  assert.deepEqual(kept.asks?.map((x) => x.id), ["aaaaaa01", "bbbbbb02"], "lead work after the ask clears nothing");
+  assert.deepEqual(leadWork, [], "lead workedAt is no longer consulted for asks");
+
+  const seen: string[] = [];
+  const closed = fx.view({ decided: (s) => { seen.push(s); return new Set(["aaaaaa01"]); } })("s1");
+  assert.deepEqual(seen, ["s1"], "decided called with the session");
+  assert.deepEqual(closed.asks?.map((x) => x.id), ["bbbbbb02"], "only the decided id closes");
+  const other = fx.view({ decided: () => new Set(["cccccc03"]) })("s1");
+  assert.deepEqual(other.asks?.map((x) => x.id), ["aaaaaa01", "bbbbbb02"], "an unrelated id closes nothing");
+  // a throwing or unreadable work log leaves the questions visible
+  const failed = fx.view({ decided: () => { throw new Error("unreadable"); } })("s1");
+  assert.deepEqual(failed.asks?.map((x) => x.id), ["aaaaaa01", "bbbbbb02"], "fail open: questions stay visible");
 });
 
-test("lead worked 11 s after ts clears; 5 s / 10 s after and undefined / >TIME_MAX keep", () => {
+test("ask age ends at 72 h; older asks drop, the 72 h edge stays", () => {
   const fx = mk();
-  fx.writeLog(askLine(fx, { ts: NOW }));
-  const calls: Array<[string, string]> = [];
-  const v = (at: number | undefined) => fx.view({ workedAt: (s, p) => { calls.push([s, p]); return at; } });
-  assert.deepEqual(v(NOW + 11_000)("s1"), emptyAnswer("none"), "workedAt > ts + 10 s clears");
-  assert.deepEqual(calls, [["s1", "w1:p1"]], "workedAt called with session + lead pane");
-  assert.equal(v(NOW + 10_000)("s1").asks?.length, 1, "workedAt == ts + grace kept");
-  assert.equal(v(NOW + 5_000)("s1").asks?.length, 1);
-  assert.equal(v(undefined)("s1").asks?.length, 1);
-  assert.equal(v(TIME_MAX + 1)("s1").asks?.length, 1, "out-of-range workedAt ignored");
+  fx.writeLog(askLine(fx, { id: "aaaaaa01", text: "edge", task: "t1", ts: NOW - 72 * 3_600_000 }) +
+    askLine(fx, { id: "bbbbbb02", text: "old", task: "t2", ts: NOW - 72 * 3_600_000 - 1 }));
+  const a = fx.view()("s1");
+  assert.deepEqual(a.asks?.map((x) => x.id), ["aaaaaa01"]);
 });
 
 test("lead identity: unnamed and any-name lead work; gen mismatch / non-pi / absent -> none", () => {
@@ -138,22 +137,6 @@ test("lead identity: unnamed and any-name lead work; gen mismatch / non-pi / abs
   const noTeam = mk({ noState: true });
   noTeam.writeLog(askLine(noTeam));
   assert.deepEqual(noTeam.view()("s1"), emptyAnswer("none"), "no team.json -> fail closed");
-});
-
-test("S2 trackedSince: workedAt clears only asks older than server start (strict); post-start ask survives a worker wake", () => {
-  const fx = mk();
-  const start = NOW;
-  fx.writeLog(askLine(fx, { id: "aaaaaa01", text: "pre", ts: start - 1 }));
-  assert.deepEqual(fx.view({ startedAt: start, workedAt: () => start + 11_000 })("s1"), emptyAnswer("none"), "pre-start ask still clears");
-  for (const [id, ts] of [["aaaaaa02", start], ["aaaaaa03", start + 100]] as const) {
-    fx.writeLog(askLine(fx, { id, text: "post", ts }));
-    const a = fx.view({ startedAt: start, workedAt: () => ts + 10_001 })("s1");
-    assert.equal(a.asks?.length, 1, `ts ${ts} (>= trackedSince) survives worker-woken lead after grace`);
-  }
-  // a pre-start ask with the same workedAt fact clears even while a post-start ask survives
-  fx.writeLog(askLine(fx, { id: "aaaaaa01", text: "pre", ts: start - 1 }) + askLine(fx, { id: "aaaaaa02", text: "post", ts: start + 100 }));
-  const both = fx.view({ startedAt: start, workedAt: () => start + 11_000 })("s1");
-  assert.deepEqual(both.asks?.map((x) => x.text), ["post"], "only the pre-start ask is cleared");
 });
 
 test("container path unchanged: ask log + container -> emptyAnswer(container)", () => {

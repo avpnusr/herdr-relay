@@ -6,7 +6,8 @@ import { isSessionName } from "./ids.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
 import { readPrivateBuffer, readPrivateFile } from "./privatefile.ts";
 import { putBytes, readBlob } from "./blobstore.ts";
-import { addEntry, appendQueue, checkBrief, readQueue, type RecordRead, type Team } from "./queuefile.ts";
+import { ASK_CLOSED_TEXT } from "../shared/askanswer.ts";
+import { addEntry, appendQueue, checkBrief, readQueue, readTeam, type RecordRead, type Team } from "./queuefile.ts";
 import { briefText, reworkName, reviewName, safeTitle, replaceBrief, writeBrief, type BriefData, type BriefKind, type BriefMission, type BriefTo } from "./workbrief.ts";
 import type { WorkStore } from "./workstore.ts";
 import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
@@ -16,7 +17,7 @@ import {
 import { newId } from "../shared/ideas.ts";
 import {
   WORK_DECISION_MAX, WORK_OBJECTIVE_MAX, WORK_OP_RE,
-  chainsOf, normalizeWorkText, revisionDigestInput, revisionsOf, type WorkEvent, type WorkFoldResult, type WorkRevision,
+  chainsOf, normalizeWorkText, parseWorkLine, revisionDigestInput, revisionsOf, type WorkEvent, type WorkFoldResult, type WorkRevision,
 } from "../shared/work.ts";
 import { workState } from "../shared/workstate.ts";
 import type { WorkClientMsg, WorkResultCode, WorkResultMsg } from "../shared/workproto.ts";
@@ -27,9 +28,9 @@ import type { TeamRecord } from "../shared/members.ts";
 export const WORK_WRITES_PER_SEC = 2;
 export const WORK_WRITES_PER_MIN = 30;
 
-export type WorkWriteMsg = Extract<WorkClientMsg, { t: "assign.create" | "assign.edit" | "assign.move" | "assign.cancel" | "mission.create" | "mission.edit" | "mission.state" | "mission.link" | "review.approve" | "review.changes" | "review.request" }>;
+export type WorkWriteMsg = Extract<WorkClientMsg, { t: "assign.create" | "assign.edit" | "assign.move" | "assign.cancel" | "assign.done" | "mission.create" | "mission.edit" | "mission.state" | "mission.link" | "review.approve" | "review.changes" | "review.request" | "ask.close" }>;
 export const isWorkWriteMsg = (m: WorkClientMsg): m is WorkWriteMsg =>
-  m.t.startsWith("assign.") || m.t.startsWith("mission.") || m.t.startsWith("review.");
+  m.t.startsWith("assign.") || m.t.startsWith("mission.") || m.t.startsWith("review.") || m.t.startsWith("ask.");
 
 export interface WorkWritesDeps {
   dir: string; // absolute queue dir (readQueue/appendQueue/addEntry)
@@ -67,6 +68,7 @@ export interface WorkWriteContext { login?: string }
 export interface AssignHistory { assigns: Assign[]; incomplete: boolean }
 
 const UNSENT_CODES = new Set(["not_found", "blocked", "bad_request", "draft", "busy"]);
+const ILL_FORMED = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/; // lone surrogates stay refused before clipNorm
 const isHex64 = (s: string): boolean => /^[0-9a-f]{64}$/.test(s);
 
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -91,7 +93,8 @@ const canonical = (v: unknown): unknown => {
 
 /** N5 payload hash of assign.create, independent of op and session. */
 export function assignCreateHash(msg: Extract<WorkClientMsg, { t: "assign.create" }>): string {
-  const { t: _t, session: _s, op: _o, ...rest } = msg;
+  // [lc114-hash] steerLead is delivery only: a lost answer retried as "Queue instead" must keep the same op valid
+  const { t: _t, session: _s, op: _o, steerLead: _st, ...rest } = msg;
   return sha256(JSON.stringify(canonical(rest)));
 }
 /** The same for move and rework; `t` is part of it, so one op cannot serve two actions. */
@@ -895,6 +898,72 @@ export function createWorkWrites(d: WorkWritesDeps) {
     }
   }
 
+  /** [lc109] closed work events already in the log, keyed by op: idempotency for assign.done without a request event. */
+  const closedByOp = (session: string): { op: string; a: string }[] => {
+    const text = d.work.text(session);
+    if (text === undefined) return [];
+    const out: { op: string; a: string }[] = [];
+    for (const line of text.split("\n").slice(0, -1)) {
+      if (line === "") continue;
+      const e = parseWorkLine(line);
+      if (e !== undefined && e.t === "closed") out.push({ op: e.op, a: e.a });
+    }
+    return out;
+  };
+
+  async function assignDone(msg: Extract<WorkClientMsg, { t: "assign.done" }>, o: WorkWriteContext): Promise<WorkResultMsg> {
+    try {
+      const ctx = load(msg.session);
+      const a = ctx.q.assigns.find((x) => x.id === msg.id) ?? ctx.q.assigns.find((x) => x.entryId === msg.id);
+      if (a === undefined) code("not_found");
+      // same op twice: one queue done and one closed work event; a different id with that op is refused
+      const prior = closedByOp(msg.session).find((x) => x.op === msg.op);
+      if (prior !== undefined) {
+        if (prior.a !== a.id) code("changed");
+        log("assign.done", msg.session, "ok", [a.id], { op: msg.op, login: o.login });
+        return result(msg.op, true, [a.id]);
+      }
+      const openPartsOf = (q: QueueState, cur: Assign): Assign[] =>
+        cur.worker !== "lead" ? [] : q.assigns.filter((x) =>
+          x.parent === cur.task && x.id !== cur.id && x.dir === cur.dir && x.dropped !== true && !isClosed(x));
+      const eligible = (cur: Assign): boolean => {
+        if (cur.dropped === true || isClosed(cur)) return false;
+        if (cur.cancelTs !== undefined) return false; // stopping: not shown for Mark as done
+        if (cur.entryId !== undefined && cur.sentAt === undefined) return false; // queued: use Cancel
+        return true;
+      };
+      if (!eligible(a)) code("changed");
+      const parts = openPartsOf(ctx.q, a);
+      if (parts.length > 0) {
+        log("assign.done", msg.session, "open_work", parts.map((x) => x.id), { op: msg.op, login: o.login });
+        return failed(msg.op, "open_work", parts.map((x) => x.id).slice(0, 24));
+      }
+      // fresh re-read immediately before the writes, no await between the checks and the appends
+      const q = queueNow(msg.session);
+      if (q === undefined) code("failed");
+      const cur = q.assigns.find((x) => x.id === a.id);
+      if (cur === undefined || !eligible(cur)) code("changed");
+      const partsNow = openPartsOf(q, cur);
+      if (partsNow.length > 0) {
+        log("assign.done", msg.session, "open_work", partsNow.map((x) => x.id), { op: msg.op, login: o.login });
+        return failed(msg.op, "open_work", partsNow.map((x) => x.id).slice(0, 24));
+      }
+      const now = d.now();
+      // order: queue done (by lead, so older CLIs accept it), then the work closed event
+      const qe = appendQ(msg.session, { t: "done", task: cur.task, worker: cur.worker, by: "lead", ts: now });
+      if (qe !== undefined) code(qe);
+      const we = appendWork(msg.session, { t: "closed", ts: now, op: msg.op, a: cur.id });
+      // if only the second write fails: still ok, with an audit line; Activity then names the role
+      log("assign.done", msg.session, we === undefined ? "ok" : "failed", [cur.id], { op: msg.op, login: o.login });
+      return result(msg.op, true, [cur.id]);
+    } catch (e) {
+      const c = e instanceof Code ? e.code : "failed";
+      const ids = e instanceof Code ? e.ids : undefined;
+      log("assign.done", msg.session, c, ids ?? [msg.id], { op: msg.op, login: o.login });
+      return failed(msg.op, c, ids);
+    }
+  }
+
   // ---- step 4: missions -------------------------------------------------------------------
 
   const checkIdeas = (session: string, ids: readonly string[] | undefined): WorkResultCode | undefined => {
@@ -1282,16 +1351,61 @@ export function createWorkWrites(d: WorkWritesDeps) {
 
   // ---- step 6: decision for pane.prompt with ask ------------------------------------------
 
-  /** Writes the decision event for an open ask in this session; false = no open ask or bad text. */
-  function recordDecision(session: string, askId: string, rawText: string, o: WorkWriteContext & { op?: string } = {}): boolean {
+  /** [lc113-a1] the owner's "Already answered": closes one question as a decision event, idempotently.
+   *  [lc113-a1fix] no record.json needed: the ask's own dir gives the validated team state. */
+  async function askClose(msg: Extract<WorkClientMsg, { t: "ask.close" }>, o: WorkWriteContext): Promise<WorkResultMsg> {
+    try {
+      if (!isSessionName(msg.session)) code("not_found");
+      if (d.sessionKnown !== undefined && !d.sessionKnown(msg.session)) code("no_team");
+      if (d.isContainer?.(msg.session) === true) code("container");
+      const read = d.work.read(msg.session);
+      if (!read.ok) code("failed");
+      const r = readQueue(d.dir, msg.session);
+      if (r === undefined) code("failed");
+      if (r.state === "too_large") code("full");
+      const existing = read.fold.decisions.find((d) => d.op === msg.op);
+      if (existing !== undefined) {
+        if (existing.ask !== msg.ask) code("changed");
+        log("ask.close", msg.session, "ok", [msg.ask], { op: msg.op, login: o.login });
+        return result(msg.op, true, [msg.ask]);
+      }
+      const ask = [...r.q.asks.values()].find((a) => a.id === msg.ask);
+      if (ask === undefined) code("not_found");
+      if (!readTeam(ask.dir, msg.session, { uid }).ok) code("no_team");
+      if (read.fold.decisions.some((d) => d.ask === ask.id)) {
+        log("ask.close", msg.session, "ok", [msg.ask], { op: msg.op, login: o.login });
+        return result(msg.op, true, [msg.ask]);
+      }
+      const err = appendWork(msg.session, {
+        t: "decision", ts: d.now(), op: msg.op, ask: ask.id,
+        ...(ask.task !== undefined ? { task: ask.task } : {}), text: ASK_CLOSED_TEXT,
+      });
+      if (err !== undefined) code(err);
+      log("ask.close", msg.session, "ok", [msg.ask], { op: msg.op, login: o.login });
+      return result(msg.op, true, [msg.ask]);
+    } catch (e) {
+      const c = e instanceof Code ? e.code : "failed";
+      log("ask.close", msg.session, c, [msg.ask], { op: msg.op, login: o.login });
+      return failed(msg.op, c);
+    }
+  }
+
+  /** Writes the decision event for an open ask in this session; false = no open ask, bad text or not the lead pane. */
+  function recordDecision(session: string, askId: string, rawText: string, o: WorkWriteContext & { op?: string; pane?: string } = {}): boolean {
     if (!isSessionName(session) || d.sessionKnown?.(session) === false || d.isContainer?.(session) === true) return false;
     const r = readQueue(d.dir, session);
     if (r === undefined || r.state !== "ok") return false;
     const ask = [...r.q.asks.values()].find((a) => a.id === askId);
     if (ask === undefined) return false;
-    if (typeof rawText !== "string") return false;
-    const text = normalizeWorkText(rawText, WORK_DECISION_MAX);
+    // [lc113-a1fix] the team comes from the ask's own dir, not record.json; only its lead pane closes a question
+    const team = readTeam(ask.dir, session, { uid });
+    if (!team.ok || o.pane === undefined || o.pane !== team.leadPane) return false;
+    if (typeof rawText !== "string" || ILL_FORMED.test(rawText)) return false;
+    const text = clipNorm(rawText, WORK_DECISION_MAX); // [lc113-a1] a 201+ char answer still closes
     if (text === undefined) return false;
+    // an id that is already decided returns true without a second event
+    const w = d.work.read(session);
+    if (w.ok && w.fold.decisions.some((x) => x.ask === ask.id)) return true;
     const ts = d.now();
     const op = o.op !== undefined && WORK_OP_RE.test(o.op) ? o.op : sha256(`decision:${session}:${askId}:${ts}`).slice(0, 16);
     const err = appendWork(session, { t: "decision", ts, op, ask: ask.id, ...(ask.task !== undefined ? { task: ask.task } : {}), text });
@@ -1307,6 +1421,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
       case "assign.edit": return assignEdit(msg, o);
       case "assign.move": return assignMove(msg, o);
       case "assign.cancel": return assignCancel(msg, o);
+      case "assign.done": return assignDone(msg, o);
       case "mission.create": return missionCreate(msg, o);
       case "mission.edit": return missionEdit(msg, o);
       case "mission.state": return missionState(msg, o);
@@ -1314,6 +1429,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
       case "review.approve": return reviewApprove(msg, o);
       case "review.changes": return reviewChanges(msg, o);
       case "review.request": return reviewRequest(msg, o);
+      case "ask.close": return askClose(msg, o);
     }
   }
 

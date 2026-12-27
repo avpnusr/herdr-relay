@@ -115,6 +115,24 @@ test("an old server refuses every work.* message: subscribe, reads, unsubscribe 
   assert.equal(lastError.get()?.code, "bad_request", "one more than was sent is somebody else's");
 });
 
+test("[lc116] work.decisions: one read per session, one in flight; the answer arrives and a new head asks for that session again", () => {
+  const shop = { t: "work.decisions", session: "shop" } as const, docs = { t: "work.decisions", session: "docs" } as const;
+  holdRead(shop); holdRead(docs);
+  assert.deepEqual(types(), ["work.sub", "work.decisions", "work.sub"]);
+  msg({ t: "work.decisions", session: "shop", state: "ok", asks: [], results: [] });
+  assert.equal(read(shop).phase, "ok");
+  assert.deepEqual(sent.at(-1), docs);
+  msg({ t: "work.decisions", session: "docs", state: "container" });
+  assert.equal((read(docs).data as { state?: string }).state, "container");
+  for (const session of ["shop", "docs"]) { // a session's first head reads once more; answered, so nothing is in flight
+    head(1, session);
+    msg({ t: "work.decisions", session, state: "ok", asks: [], results: [] });
+  }
+  sent = [];
+  head(2, "docs");
+  assert.deepEqual(sent, [docs]);
+});
+
 test("an answer the strict parser refuses is an error, not data", () => {
   holdRead(MISSIONS);
   msg({ t: "work.missions", session: "shop", missions: [{ id: "x" }], assignments: [] });
@@ -239,4 +257,18 @@ test("a write refused as changed gets a new op next time: the old one can never 
   msg({ t: "work.result", op: first, ok: false, code: "changed" });
   submitWork("x", CANCEL);
   assert.notEqual(opOf(sent.length - 1), first);
+});
+
+test("[lc116] after a reconnect a held work.decisions read is loading until it is answered again; its data stays", () => {
+  const ask = { t: "work.decisions", session: "shop" } as const;
+  const answer = () => msg({ t: "work.decisions", session: "shop", state: "ok", asks: [], results: [] });
+  holdRead(ask);
+  holdRead(MISSIONS);
+  answer();
+  missions();
+  setConnection("down");
+  setConnection("up");
+  assert.equal(read(ask).phase, "loading");
+  assert.equal(read(ask).data !== undefined, true);
+  assert.equal(read(MISSIONS).phase, "ok", "other screens keep what they show");
 });

@@ -104,6 +104,7 @@ export function RoomComposer({ session, pane, label, paneStatus, paneAgent, auto
       {mine.status === "failed" && mine.reason !== undefined && <p class="error" role="alert" data-testid="reply-error">{mine.reason}</p>}
       {v.chipNote !== undefined && <p class="error" role="alert" data-testid="reply-chip-note" dir="auto">{v.chipNote}</p>}
       {mine.status === "idle" && mine.reason !== undefined && <p class="hint" role="status" data-testid="reply-note-kept">{mine.reason}</p>}
+      {d.note !== undefined && <p class="hint" role="status" data-testid="reply-draft-note">{d.note}</p>}
     </div>
   );
 }

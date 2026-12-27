@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { ACTIVITY_KIND_TEXT, USAGE_LABELS, badgeFor as sharedBadgeFor } from "../../src/shared/activity.ts";
 import { idbCursorStore } from "./cursors.ts";
+import { buildDecisionPayload } from "../../src/shared/push.ts";
+import { openHashOf } from "./pushstore.ts";
 import { parseRoute } from "./route.ts";
 import { fakeIdb, type FakeIdb } from "./fakeidb.ts";
 
@@ -257,11 +259,10 @@ const LABELS: Record<string, string> = { claude5h: "Claude 5-hour limit", claude
 
 for (const w of USAGE_WINDOWS) {
   for (const pct of [0, 90, 100]) {
-    test(`usage: ${w} at ${pct} % -> exactly one notification with the fixed label, tag hw-usage-${w}, no data`, async () => {
+    test(`usage: ${w} at ${pct} % -> exactly one notification with the fixed label, tag hw-usage-${w}, data naming only the meter`, async () => {
       const f = load();
       await push(f, { v: 1, kind: "usage", window: w, pct });
-      assert.deepEqual(f.shown[0], { title: "herdr", options: { body: `${LABELS[w]}: ${pct} % used`, tag: `hw-usage-${w}`, renotify: true, icon: "./icon-192.png" } });
-      assert.ok(!("data" in f.shown[0].options));
+      assert.deepEqual(f.shown[0], { title: "herdr", options: { body: `${LABELS[w]}: ${pct} % used`, tag: `hw-usage-${w}`, renotify: true, icon: "./icon-192.png", data: { to: "meter", meter: w.startsWith("claude") ? "claude" : "ollama" } } });
     });
   }
 }
@@ -300,6 +301,7 @@ test("usage: extra payload fields (url, title, body, icon, data, tag, actions) a
   const s = JSON.stringify(f.shown[0]);
   assert.ok(!/EVIL|evil\.example|actions|"url"/.test(s), s);
   assert.equal(f.shown[0].options.tag, "hw-usage-claude7d");
+  assert.deepEqual(f.shown[0].options.data, { to: "meter", meter: "claude" }, "the payload's own data is never used");
   assert.equal(f.shown[0].options.icon, "./icon-192.png");
 });
 
@@ -308,7 +310,7 @@ test("usage: a rejecting or throwing showNotification still leaves exactly one c
   await push(load({ showThrows: true }), { v: 1, kind: "usage", window: "ollamaWeek", pct: 95 });
 });
 
-test("usage: a click on a usage notification (no data) posts no message; with no window it opens ./", async () => {
+test("usage: a click on a notification without data (an old worker's usage or budget one) posts no message; with no window it opens ./", async () => {
   const w = load({ windows: true });
   await click(w, undefined);
   assert.deepEqual(w.messages, []);
@@ -328,15 +330,14 @@ test("usage: the worker's WINDOW_LABELS keys equal USAGE_WINDOWS (shared vocabul
 
 // ---- budget alerts (spend limits spec, T4) ----
 
-test("budget: warn and reached render exactly the two fixed bodies, cents formatted as n.nn USD, tag hw-budget-<session>, no data and no seq", async () => {
+test("budget: warn and reached render exactly the two fixed bodies, cents formatted as n.nn USD, tag hw-budget-<session>, data naming only the session, no seq", async () => {
   for (const [state, body] of [
     ["warn", "alpha: 80 % of the monthly limit used (estimate)"],
-    ["reached", "alpha: monthly limit of 120.00 USD reached (estimate), its agents wait. Open Settings, Quota."],
+    ["reached", "alpha: monthly limit of 120.00 USD reached (estimate), its agents wait. Tap to open its limit."],
   ] as const) {
     const f = load();
     await push(f, { v: 1, kind: "budget", state, session: "alpha", limit: 12000 });
-    assert.deepEqual(f.shown[0], { title: "herdr", options: { body, tag: "hw-budget-alpha", renotify: true, icon: "./icon-192.png" } });
-    assert.ok(!("data" in f.shown[0].options), "a tap only opens the app");
+    assert.deepEqual(f.shown[0], { title: "herdr", options: { body, tag: "hw-budget-alpha", renotify: true, icon: "./icon-192.png", data: { to: "limit", session: "alpha" } } });
     assert.ok(!("seq" in f.shown[0]), "the badge is never bumped");
   }
 });
@@ -368,13 +369,14 @@ test("budget: a bad state, session or limit falls back to the generic notificati
   }
 });
 
-test("budget: the branch sits AFTER the v === 1 check and BEFORE the KINDS membership check; nothing becomes data", () => {
+test("budget: the branch sits AFTER the v === 1 check and BEFORE the KINDS membership check; only the validated session becomes data", () => {
   const i = source.indexOf("d.v !== 1");
   const b = source.indexOf('d.kind === "budget"');
   const k = source.indexOf("Object.hasOwn(KINDS, d.kind)");
   assert.ok(i > 0 && b > i && k > b, "order of the checks");
   assert.match(source, /tag: `hw-budget-\$\{d\.session\}`/);
-  assert.doesNotMatch(source.slice(b, k), /data:|d\.url|d\.title|d\.body|d\.icon|seqOf/);
+  assert.match(source.slice(b, k), /data: \{ to: "limit", session: d\.session \}/);
+  assert.doesNotMatch(source.slice(b, k), /d\.data|d\.url|d\.title|d\.body|d\.icon|seqOf/);
 });
 
 test("usage: the branch sits AFTER the v === 1 check and BEFORE the KINDS membership check; the tag comes from the validated map key", () => {
@@ -383,7 +385,45 @@ test("usage: the branch sits AFTER the v === 1 check and BEFORE the KINDS member
   const k = source.indexOf("Object.hasOwn(KINDS, d.kind)");
   assert.ok(i > 0 && u > i && k > u, "order of the checks");
   assert.match(source, /tag: `hw-usage-\$\{d\.window\}`/);
-  assert.doesNotMatch(source.slice(u, k), /data:|d\.url|d\.title|d\.body|d\.icon/);
+  assert.match(source.slice(u, k), /data: \{ to: "meter", meter: METERS\[d\.window\] \}/);
+  assert.doesNotMatch(source.slice(u, k), /d\.data|d\.url|d\.title|d\.body|d\.icon/);
+});
+
+// ---- alert taps open the right place [lc113-a9] ----
+
+const TAPS: [string, unknown, string][] = [
+  ["a limit", { to: "limit", session: "shop" }, "#/usage?limit=shop"],
+  ["a claude meter", { to: "meter", meter: "claude" }, "#/usage?meter=claude"],
+  ["an ollama meter", { to: "meter", meter: "ollama" }, "#/usage?meter=ollama"],
+];
+for (const [name, data, hash] of TAPS) {
+  test(`click: ${name} opens ${hash}, in a running window and cold`, async () => {
+    const warm = load({ windows: true });
+    await click(warm, data);
+    assert.deepEqual(warm.messages, [{ type: "hw-open", hash }]);
+    assert.deepEqual(warm.opened, []);
+    const cold = load();
+    await click(cold, data);
+    assert.deepEqual(cold.opened, ["./" + hash]);
+    assert.notEqual(parseRoute(hash).name, "home", "the page accepts it");
+  });
+}
+
+test("click: a hostile limit or meter gives no hash, or one the route parser calls home", async () => {
+  for (const data of [
+    { to: "limit" }, { to: "limit", session: 5 }, { to: "limit", session: "" }, { to: "limit", session: "s".repeat(81) },
+    { to: "meter" }, { to: "meter", meter: "radius" }, { to: "meter", meter: "claude&x=1" }, { to: "meter", meter: "__proto__" }, { to: "meter", meter: ["claude"] },
+    { to: "other", session: "shop" },
+  ]) {
+    const f = load();
+    await click(f, data);
+    assert.deepEqual(f.opened, ["./"], JSON.stringify(data));
+  }
+  for (const session of ["a/b", "../x", "a&meter=claude", "a#/s/x"]) {
+    const f = load();
+    await click(f, { to: "limit", session });
+    assert.deepEqual(parseRoute(f.opened[0]!.slice(2)), { name: "home" }, session);
+  }
 });
 
 // ---- app icon badge (activity feed spec rev 2) ----
@@ -593,4 +633,55 @@ test("contract: both sides ask for the SAME database version (a different one on
   await store.get("badgeSeq");
   assert.deepEqual([...new Set(idb.requested)], [1], `versions requested: ${idb.requested.join(",")}`);
   assert.equal(idb.versions.get("hw-activity"), 1);
+});
+
+// ---- decision alerts [lc113-a4] --------------------------------------------------------------------------------------------------
+
+test("asked and result: the server's own payloads show the two fixed bodies, one tag per session and kind, and data that names only the target", async () => {
+  for (const [kind, body, data] of [
+    ["asked", "The lead has a question for you", { to: "decisions", session: "shop" }],
+    ["result", "A result is ready for your approval", { to: "result", session: "shop", a: "0123abcd" }],
+  ] as const) {
+    const f = load();
+    await push(f, JSON.parse(buildDecisionPayload(kind, "shop", "0123abcd")!));
+    assert.deepEqual(f.shown, [{ title: "shop", options: { body, tag: `hw-${kind}-shop`, renotify: true, icon: "./icon-192.png", data } }]);
+  }
+});
+
+test("asked and result: hostile values give the generic notification; extra fields are never used", async () => {
+  for (const bad of [
+    { v: 1, kind: "asked" }, { v: 1, kind: "asked", session: "" }, { v: 1, kind: "asked", session: "s".repeat(81) }, { v: 1, kind: "asked", session: 5 },
+    { v: 1, kind: "result", session: "shop" }, { v: 1, kind: "result", session: "shop", a: "0123ABCD" }, { v: 1, kind: "result", session: "shop", a: "../x" }, { v: 1, kind: "result", session: "shop", a: 12345678 },
+  ]) {
+    const f = load();
+    await push(f, bad);
+    assert.deepEqual(f.shown[0], GENERIC, JSON.stringify(bad));
+  }
+  const f = load();
+  await push(f, { v: 1, kind: "asked", session: "shop", a: "0123abcd", body: "x", url: "https://evil.example", seq: 9 });
+  assert.equal(f.shown[0]!.options.body, "The lead has a question for you");
+  assert.deepEqual(f.shown[0]!.options.data, { to: "decisions", session: "shop" });
+});
+
+test("asked and result taps open the open questions and the result, warm and cold, and the page accepts the hash", async () => {
+  for (const [data, hash] of [[{ to: "decisions", session: "shop" }, "#/s/shop/room/decisions"], [{ to: "result", session: "shop", a: "0123abcd" }, "#/s/shop/deliverables/0123abcd"]] as const) {
+    const warm = load({ windows: true });
+    await click(warm, data);
+    assert.deepEqual(warm.messages, [{ type: "hw-open", hash }]);
+    assert.equal(openHashOf(warm.messages[0]), hash);
+    const cold = load();
+    await click(cold, data);
+    assert.deepEqual(cold.opened, [`./${hash}`]);
+  }
+});
+
+test("a hostile decisions or result target gives no hash, or one the route parser calls home", async () => {
+  for (const data of [{ to: "decisions" }, { to: "decisions", session: "" }, { to: "result", session: "shop" }, { to: "result", session: "shop", a: "x/../y" }, { to: "result", a: "0123abcd" }]) {
+    const f = load();
+    await click(f, data);
+    assert.deepEqual(f.opened, ["./"], JSON.stringify(data));
+  }
+  const f = load();
+  await click(f, { to: "decisions", session: "a/b?x=#" });
+  assert.deepEqual(parseRoute(f.opened[0]!.slice(2)), { name: "home" });
 });

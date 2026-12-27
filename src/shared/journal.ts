@@ -75,6 +75,17 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
   for (const a of q.assigns) if (a.entryId !== undefined) byEntry.set(a.entryId, a);
   const entryById = new Map(q.entries.map((e) => [e.id, e]));
   const { missions, requests } = foldWork(input.work);
+  // [lc109] owner closes proven by the work log: the queue done line names the role, this map names the owner
+  // [lc109 r2] only a closed line at the same time as the assignment's own done line proves the owner's close
+  const closedByA = new Map<string, Set<number>>();
+  for (const line of input.work.split("\n").slice(0, -1)) {
+    if (line === "") continue;
+    const e = parseWorkLine(line);
+    if (e === undefined || e.t !== "closed") continue;
+    const set = closedByA.get(e.a) ?? new Set<number>();
+    set.add(e.ts);
+    closedByA.set(e.a, set);
+  }
   // `owner` on a queue line proves nothing (any local process can write it): only the owner's request does
   const owned = new Set(requests.flatMap((r) => r.planned));
   const missionOf = (label: string | undefined): string | undefined =>
@@ -161,10 +172,14 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
     } else if (e.t === "done") {
       const a = q.assigns.find((x) => x.worker === e.worker && x.task === e.task && x.doneAt === e.ts && !closed.has(x.id));
       if (a !== undefined) closed.add(a.id);
+      // [lc109] the owner's close that lost the race with the worker's own done: not a second "completed"
+      else if (e.by === "lead" && [...closedByA].some(([id, at]) => at.has(e.ts) && byId.get(id)?.worker === e.worker && byId.get(id)?.task === e.task)) continue;
       const o = { a, task: e.task };
       if (a?.cancelTs !== undefined) emit(e.ts, "cancelled", e.worker, { ...o, text: a.title }); // stopped, then reported (2.5)
       else if (e.verdict !== undefined && a?.kind !== "task") {
         emit(e.ts, "verdict", e.worker, { ...o, text: `${VERDICT_TEXT[e.verdict]}${e.summary !== undefined ? `: ${e.summary}` : ""}` });
+      } else if (a !== undefined && closedByA.get(a.id)?.has(e.ts)) {
+        // [lc109] the closed work event below emits this close as the owner
       } else emit(e.ts, "completed", e.worker, { ...o, text: e.summary });
     } else if (e.t === "cancel" || e.t === "drop") {
       // who stopped it is not recorded: the actor is whose work it was
@@ -200,6 +215,10 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
         to: a?.worker, a, assignment: e.a,
         text: `${VERDICT_TEXT[e.verdict]}${e.note !== undefined ? `: ${e.note}` : ""}`,
       });
+    } else if (e.t === "closed") {
+      const a = byId.get(e.a);
+      if (a === undefined || a.doneAt !== e.ts) continue; // a close only counts at the assignment's own done time
+      emit(e.ts, "closed", "owner", { to: a.worker, a, assignment: e.a });
     } else if (e.t === "decision") {
       const ask = asks.get(e.ask);
       const task = e.task ?? ask?.task;
@@ -212,7 +231,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
 }
 
 const IN_CATEGORY: Record<Exclude<JournalCategory, "all">, (e: JournalEntry) => boolean> = {
-  results: (e) => ["completed", "handed_in", "verdict", "owner_review"].includes(e.event.kind),
+  results: (e) => ["completed", "handed_in", "verdict", "owner_review", "closed"].includes(e.event.kind),
   handoffs: (e) => e.handoff === true,
   decisions: (e) => ["asked", "decided", "owner_review"].includes(e.event.kind),
 };

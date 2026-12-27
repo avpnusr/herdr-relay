@@ -504,7 +504,7 @@ test("i: Robot animation and Long messages survive a reload, and Alerts shows Wh
   assert.equal(await page.locator(".settings-row-title", { hasText: "What happens next" }).isVisible(), true, "the What happens next row is shown");
   const lines = await preview.locator(".alert-preview li").allInnerTexts();
   assert.equal(lines.length, 2, `two preview lines: ${JSON.stringify(lines)}`);
-  assert.match(lines[0]!, /^Lead asks for input now: an alert right away\.$/);
+  assert.match(lines[0]!, /^Lead is blocked on an approval now: an alert right away\.$/);
   assert.match(lines[1]!, /^Lead finishes now and no worker is working: an alert after 2 min\.$/);
 });
 

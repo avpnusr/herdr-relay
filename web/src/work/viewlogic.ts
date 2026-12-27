@@ -3,6 +3,7 @@ import type { IconName } from "../room/icons.ts";
 import { STATE_TAGS } from "./missionlogic.ts";
 import type { StatusTone } from "./parts.tsx";
 import type { DeliverableView, FileType, FileView, ReviewState } from "./types.ts";
+import type { ReviewEvidence } from "./workmap.ts";
 
 export const TYPE_LABEL: Record<FileType, string> = { markdown: "Report", image: "Screenshot", code: "Code", diff: "Changes", pdf: "PDF", text: "Text", binary: "File" };
 const ICON: Record<FileType, IconName> = { markdown: "doc", image: "camera", code: "session", diff: "session", pdf: "copy", text: "copy", binary: "copy" };
@@ -26,6 +27,20 @@ export function approveBlock(d: DeliverableView): string | undefined {
   if (d.state === "working") return "Still working: it can be approved once it is handed in.";
   if (d.state === "approved") return "This version is approved.";
   return undefined;
+}
+
+/** What Approve does that is not obvious [lc114-b1]: an unanswered review stays queued, and a reviewer's "changes" can be overruled. */
+export function approveWarnings(state: ReviewState, reviews: readonly ReviewEvidence[]): string[] {
+  const out: string[] = [];
+  if (state === "in_review") {
+    const who = reviews.filter((r) => r.open === true).at(-1)?.name;
+    out.push(who !== undefined ? `${who} has not answered yet. Approving accepts it without that review; a review already queued still runs.`
+      : reviews.some((r) => r.verdict === undefined) ? "The review ended without a verdict. Approving accepts this version anyway."
+      : "The requested review has no answer yet. Approving accepts it without that review.");
+  }
+  const newest = reviews.filter((r) => r.verdict !== undefined).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
+  if (newest?.verdict === "changes") out.push(`${newest.name} asked for changes. Approving accepts this version anyway.`);
+  return out;
 }
 
 const TAGS: Record<ReviewState, { tone: StatusTone; word: string }> = {

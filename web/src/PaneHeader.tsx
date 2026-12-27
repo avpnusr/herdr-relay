@@ -9,7 +9,7 @@ import { avatarUrl, type Persona } from "./room/personas.ts";
 import { cursorMarker, sizeChip } from "./tailview.ts";
 import { StatusPill } from "./StatusPill.tsx";
 import { useDismiss } from "./useDismiss.ts";
-import { escapeClosesMenu, menuHasContent, replyIsPrimary } from "./paneheader.ts";
+import { controlIsPrimary, escapeClosesMenu, menuHasContent, replyIsPrimary } from "./paneheader.ts";
 
 export interface PaneHeaderProps {
   variant: PaneVariant;
@@ -83,7 +83,7 @@ export function PaneHeader(p: PaneHeaderProps) {
       {marker !== undefined && <span class="chip chip-cursor" data-testid="cursor-hidden">{marker}</span>}
       {p.controlling && <span class="pill pill-blocked pill-control"><span class="pill-text">Controlling</span></span>}
       <span class="cell-actions">
-        {!p.controlling && <button type="button" data-testid="take-control" disabled={!p.canControl} onPointerDown={keep} onClick={p.onTakeControl}>{p.elsewhere ? "Take control here" : "Take control"}</button>}
+        {!p.controlling && <button type="button" class={controlIsPrimary(p.status, p.controlling) ? "primary" : undefined} data-testid="take-control" disabled={!p.canControl} onPointerDown={keep} onClick={p.onTakeControl}>{p.elsewhere ? "Take control here" : "Take control"}</button>}
         {!p.controlling && p.held && <button type="button" data-testid="take-over" onClick={p.onTakeOver}>Take over</button>}
         {p.controlling && <button type="button" data-testid="release" onClick={p.onRelease}>Release</button>}
         {p.controlling && <button type="button" onClick={p.onFit} title="Resize the real pty of this pane to this screen">Fit pane to this screen</button>}

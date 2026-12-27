@@ -71,9 +71,15 @@ test("install: wrapper, program, skill and data dir are created with the right m
     // [lc67 P5 T8] the installed skill teaches the lead how to ask the owner
     assert.ok(skillText.includes("herdr-queue ask"), "the installed skill teaches `herdr-queue ask`");
     assert.ok(skillText.includes("herdr-queue ask --clear"), "the installed skill teaches `herdr-queue ask --clear`");
-    // [lc67 P5 T8b] the skill says what the lead receives and what a tap does to several open asks
-    assert.ok(skillText.includes("Answer to <id or task>: <your option>"), "the skill says what the lead receives");
-    assert.ok(skillText.includes("one tap of the owner clears them all"), "the skill says what a tap does to several asks");
+    // [lc67 P5 T8b / lc113-a1] the skill says what the lead receives and that each answer closes only its own ask
+    assert.ok(skillText.includes("Answer to <task> (<id>): <answer>"), "the skill says what the lead receives with a task");
+    assert.ok(skillText.includes("Answer to <id>: <answer>"), "the skill says the id-only form");
+    assert.ok(skillText.includes("It closes only that question; the others stay open"), "an answer closes only its own question");
+    assert.ok(skillText.includes("Do not re-ask them"), "the skill says not to re-ask the others");
+    assert.ok(skillText.includes("Nothing else closes it"), "the skill says a plain or terminal answer must be cleared");
+    assert.ok(skillText.includes("run `herdr-queue ask --clear [--id <task>]` yourself"), "the skill says to run ask --clear yourself");
+    assert.ok(skillText.includes("Give each open question its own `--id`"), "each open question gets its own id");
+    assert.equal(skillText.includes("one tap of the owner clears them all"), false, "the old clears-all rule is gone");
     // the data dir
     assert.equal(statSync(data).mode & 0o777, 0o700);
     assert.equal(ls(data).isDirectory(), true);

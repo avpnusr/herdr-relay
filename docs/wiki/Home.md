@@ -2,7 +2,7 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when an agent needs you.
 
-![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the request that needs you with its quick replies and reply field, the Team summary, the Working now cards and the Team roster tiles with faces and states, between the sidebar and the Live collaboration panel](../screenshots/team-room-themes.png)
+![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the header with New assignment, Decision inbox (1) and Focus; the request that needs you with its answer options, Answer in your own words, Already answered, the reply field and Make this an assignment; the Team summary; the Working now cards and the Team roster tiles with faces and states, between the sidebar and the Live collaboration panel](../screenshots/team-room-themes.png)
 
 The app has one design, in light, dark and high contrast.
 
@@ -62,7 +62,7 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 
 - [Usage and quota](Usage-and-quota.md): the Claude, Ollama, Radius and OpenAI meters, the **Usage & budget** page, the quota guard, usage alerts.
 - [Diagnostics](Diagnostics.md): the System health tab - one verdict with reasons, the real machine numbers, and the four versions.
-- [Notifications and activity](Notifications-and-activity.md): push alerts, snooze and quiet hours, the activity log and the icon badge.
+- [Notifications and activity](Notifications-and-activity.md): push alerts (also the two opt-in alerts for a question of the lead and a result that needs approval), snooze and quiet hours, the activity log and the icon badge.
 - [Activity: highlights, timeline and missions](Work-timeline.md): three views over recorded work and pi session files: Highlights (briefing and expandable entries), Timeline (who worked when, handoffs and alerts on one chart) and By mission.
 - [Spend limits](Spend-limits.md): a monthly budget per herdr session; at the limit its agents pause and you get a push alert, until you continue.
 

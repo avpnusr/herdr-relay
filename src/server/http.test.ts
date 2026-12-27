@@ -1,7 +1,7 @@
 import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cookieOf, CSP, HOST, login, ORIGIN, req, start, wsOpen } from "./http-fixture.ts";
@@ -271,4 +271,70 @@ test("[lc63 T6] a fresh install's first paint is auto with two theme-color metas
   assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBar}" media="(prefers-color-scheme: light)">`));
   assert.ok(res.body.includes(`<meta name="theme-color" content="${PALETTES.auto.statusBarDark}" media="(prefers-color-scheme: dark)">`));
   assert.ok(!res.body.includes(`content="${PALETTES.auto.statusBar}">`), "no bare meta");
+});
+
+
+// ---------------------------------------------------------------- [lc109] persisted sessions
+
+test("[lc109] login saves sessions.json (0600, sha256 key, no cookie or token); logout removes it; log has no cookie", async () => {
+  const f = await start();
+  const res = await login(f);
+  const cookie = cookieOf(res);
+  const id = cookie.split("=")[1]!;
+  const file = join(f.authDir, "sessions.json");
+  assert.ok(existsSync(file));
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const raw = readFileSync(file, "utf8");
+  assert.ok(!raw.includes(id), "cookie value not in file");
+  assert.ok(!raw.includes(f.token), "login token not in file");
+  const j = JSON.parse(raw) as { v: number; fp: string; sessions: [string, number][] };
+  const { createHash } = await import("node:crypto");
+  assert.equal(j.v, 1);
+  assert.match(j.fp, /^[0-9a-f]{64}$/);
+  assert.deepEqual(j.sessions.map(([k]) => k), [createHash("sha256").update(id).digest("hex")]);
+  assert.ok(!f.auditLines.join("\n").includes(id), "cookie value not in any log");
+  const out = await req(f, "POST", "/api/logout", { cookie });
+  assert.equal(out.status, 200);
+  const j2 = JSON.parse(readFileSync(file, "utf8")) as { sessions: unknown[] };
+  assert.deepEqual(j2.sessions, []);
+});
+
+test("[lc109] a login whose file write fails still works until restart and audits; a logout with a failing disk answers 500 and audits", async () => {
+  const f = await start();
+  chmodSync(f.authDir, 0o500);
+  try {
+    const res = await login(f);
+    assert.equal(res.status, 200);
+    const c = cookieOf(res);
+    assert.equal((await req(f, "GET", "/api/me", { cookie: c })).status, 200, "the login works in memory");
+    assert.ok(f.auditLines.some((l) => l.includes("sessions_write_failed")), "a failed save is audited");
+    assert.ok(!f.auditLines.join("\n").includes(c.split("=")[1]!), "no cookie value in the log");
+  } finally {
+    chmodSync(f.authDir, 0o700);
+  }
+  // a logout whose write and delete both fail answers 500 and audits
+  const c3 = cookieOf(await login(f)); // make sure a session exists in memory
+  chmodSync(f.authDir, 0o500);
+  try {
+    const out = await req(f, "POST", "/api/logout", { cookie: c3 });
+    assert.equal(out.status, 500);
+    assert.ok(f.auditLines.some((l) => l.includes("sessions_write_failed")), "failed delete/write audited");
+    assert.ok(!f.auditLines.join("\n").includes(c3.split("=")[1]!));
+  } finally {
+    chmodSync(f.authDir, 0o700);
+  }
+});
+
+test("[lc109] logout-all with a failing disk answers 500 and audits", async () => {
+  const f = await start();
+  const c = cookieOf(await login(f));
+  chmodSync(f.authDir, 0o500);
+  try {
+    const res = await req(f, "POST", "/api/logout-all", { cookie: c });
+    assert.equal(res.status, 500);
+    assert.ok(f.auditLines.some((l) => l.includes(`"logout_all"`)));
+    assert.ok(f.auditLines.some((l) => l.includes("sessions_write_failed")));
+  } finally {
+    chmodSync(f.authDir, 0o700);
+  }
 });

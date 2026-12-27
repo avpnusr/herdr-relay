@@ -62,7 +62,7 @@
   .usage-head h2 { font-size: 1.5rem; }
   .usage-details summary { min-height: 2.75rem; line-height: 2.75rem; }
   .usage-sec > .usage-block { padding: var(--space-3) var(--space-4); }
-  .usage-sec .budget-input, .usage-sec .budget-continue { min-height: 2.75rem; }
+  .usage-sec .budget-input, .usage-sec .budget-continue, .usage-sec .budget-act { min-height: 2.75rem; }
   .usage-ranges > button { min-height: 2.75rem; }
 }
 .usage-ranges { display: flex; flex-wrap: wrap; gap: var(--space-2); }

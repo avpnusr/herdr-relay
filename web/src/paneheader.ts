@@ -1,8 +1,9 @@
 // Pure rules of the pane header diet [lc46 U1].
 import type { AgentStatus } from "../../src/shared/protocol.ts";
 
-/** Reply is the one bright button of a pane only when it is the likely next action: the agent waits for an answer or has finished. */
-export const replyIsPrimary = (status: AgentStatus | undefined): boolean => status === "blocked" || status === "done";
+/** At most one bright button per pane, the likely next action: Reply when the agent has finished, [lc115] Take control when it is blocked (an approval is answered in the terminal). */
+export const replyIsPrimary = (status: AgentStatus | undefined): boolean => status === "done";
+export const controlIsPrimary = (status: AgentStatus | undefined, controlling: boolean): boolean => status === "blocked" && !controlling;
 
 /** Escape closes the open pane menu (and is then consumed: it must not reach the terminal, where it would be sent to the agent as a real key). */
 export const escapeClosesMenu = (e: { key: string }): boolean => e.key === "Escape";

@@ -59,12 +59,15 @@ const mkUpdate = (o: {
   made.ctx.now = (): number => { clock += 600; return clock; };
   made.ctx.fetch = (async (u: string | URL | Request): Promise<Response> => {
     const name = String((u instanceof Request ? u.url : String(u)).split("/").pop() ?? "");
+    // [lc109 wire] the release current link points at the fresh build
+    const cur = (made.fs as unknown as { dump(): Record<string, import("./testkit.ts").FakeEntry> }).dump()["/home/u/.local/share/herdr-webui/app/current"];
+    const base = cur?.kind === "symlink" && cur.target !== undefined ? `/home/u/.local/share/herdr-webui/app/${cur.target}` : "/home/u/dev/herdr-webui";
     if (name.endsWith(".js")) {
-      const js = await made.ctx.fs.readFile(`/home/u/dev/herdr-webui/dist/web/assets/${name}`).catch(() => undefined);
+      const js = await made.ctx.fs.readFile(`${base}/dist/web/assets/${name}`).catch(() => undefined);
       if (js === undefined) return new Response("", { status: 404 });
       return new Response(js, { status: 200 });
     }
-    const idx = await made.ctx.fs.readFile("/home/u/dev/herdr-webui/dist/web/index.html").catch(() => undefined);
+    const idx = await made.ctx.fs.readFile(`${base}/dist/web/index.html`).catch(() => undefined);
     if (idx === undefined) return new Response("", { status: 404 });
     return new Response(idx, { status: 200 });
   }) as typeof fetch;
@@ -137,34 +140,27 @@ test("a failed build leaves dist/web as it was and exits 3 with rollback command
   const r = await runUpdate(ctx);
   assert.ok(r.failed.some((f) => /build failed/.test(f.why) && /untouched/.test(f.why)), "the build failure");
   assert.equal((ctx.fs as unknown as { dump: () => Record<string, import("./testkit.ts").FakeEntry> }).dump()["/home/u/dev/herdr-webui/dist/web/index.html"]?.content, "LIVE", "the live tree survived");
-  assert.ok(r.manual.some((m) => m.includes("rollback: git -C")), "the rollback commands");
+  assert.ok(r.manual.some((m) => m.includes("rollback: deploy/setup.sh back")), "the release rollback text");
+  assert.ok(r.manual.some((m) => m.includes("nothing was swapped")), "the failed build swapped nothing");
 });
 
-test("swap happens right before the restart and not with --no-restart (status says staged)", async () => {
-  // with the restart: the swap runs (web.prev kept)
-  const { ctx, fs: fs0 } = mkUpdate({
-    entries: {
-      "/home/u/dev/herdr-webui/dist": { kind: "dir", mode: 0o755, uid: 1000 },
-      "/home/u/dev/herdr-webui/dist/web": { kind: "dir", mode: 0o755, uid: 1000 },
-      "/home/u/dev/herdr-webui/dist/web/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "OLD" },
-    },
-  });
+test("update builds and switches a release; --no-restart leaves it current and waiting (restart pending)", async () => {
+  // with the restart: the release is current and release.json records the checkout source
+  const { ctx, fs: fs0 } = mkUpdate({});
   const r = await runUpdate(ctx);
-  assert.ok(r.done.some((d) => d.includes("dist/web.prev")), `the prev kept (done: ${r.done.join(" | ")})`);
-  assert.notEqual(fs0.dump()["/home/u/dev/herdr-webui/dist/web/index.html"]?.content, "OLD", "swapped (the fresh build is live)");
-  assert.equal(fs0.dump()["/home/u/dev/herdr-webui/dist/web.prev/index.html"]?.content, "OLD", "web.prev holds the OLD tree");
-  assert.ok(fs0.dump()["/home/u/dev/herdr-webui/dist/web.prev"] !== undefined, "web.prev exists");
-  // --no-restart: NO swap, the staged warning
-  const { ctx: c2, fs: fs2 } = mkUpdate({
-    flags: { noRestart: true },
-    entries: {
-      "/home/u/dev/herdr-webui/dist/web.next/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "NEW" },
-      "/home/u/dev/herdr-webui/dist/web/index.html": { kind: "file", mode: 0o644, uid: 1000, content: "OLD" },
-    },
-  });
+  assert.ok(r.done.some((d) => d.includes("release t")), `the release built and switched (done: ${r.done.join(" | ")})`);
+  const cur0 = fs0.dump()["/home/u/.local/share/herdr-webui/app/current"];
+  assert.equal(cur0?.kind, "symlink", "the current link is a symlink");
+  assert.match(cur0?.target ?? "", /^releases\/t\d{8}T\d{6}Z$/, "the tarball release id");
+  assert.equal(fs0.dump()["/home/u/dev/herdr-webui/dist/web.index"] , undefined);
+  assert.equal(fs0.dump()["/home/u/dev/herdr-webui/dist/web.prev"], undefined, "no legacy dist/web.prev");
+  // --no-restart: the release is switched, no restart, and the warning says restart pending
+  const { ctx: c2, fs: fs2, log } = mkUpdate({ flags: { noRestart: true } });
   const r2 = await runUpdate(c2);
-  assert.equal(fs2.dump()["/home/u/dev/herdr-webui/dist/web/index.html"]?.content, "OLD", "NOT swapped");
-  assert.ok(r2.warnings.some((w) => w.includes("staged") || w.includes("goes live at the next restart")), "the staged warning");
+  const cur2 = fs2.dump()["/home/u/.local/share/herdr-webui/app/current"];
+  assert.equal(cur2?.kind, "symlink", "the release current link was switched");
+  assert.ok(r2.warnings.some((w) => w.includes("restart pending") && w.includes("goes live at the next restart")), "the restart-pending warning");
+  assert.ok(!log.runs.some((x) => x.opts.argv.includes("restart")), "the service was not restarted");
 });
 
 test("restart question default yes; host-team processes are listed; unreadable cgroup prints the generic warning", async () => {
@@ -320,7 +316,8 @@ test("[live check minor] a failed VERIFICATION exits 3 (applied, verification fa
   const r = await runUpdate(ctx);
   assert.ok(r.failed.some((f) => f.verify === true), "the verify failure carries the flag");
   assert.equal(exitFor(r, 0), 3, "a failed verify after a successful apply is exit 3, not 1");
-  assert.ok(r.manual.some((m) => m.includes("rollback:") && m.includes("dist/web.prev")), "the rollback text names dist/web.prev");
+  assert.ok(r.manual.some((m) => m.includes("rollback:") && m.includes("rm -f") && m.includes("app/current")), "first upgrade without previous: the real manual rollback steps");
+  assert.ok(r.manual.some((m) => m.includes("rollback: git -C /home/u/dev/herdr-webui checkout 0123456789abcdef0123456789abcdef01234567")), "first upgrade: checkout the previous commit");
   // a core failure DURING the apply still exits 1
   const { ctx: c2 } = mkUpdate({ runner: (r) => (r.opts.argv.includes("build") ? { code: 1 } : { code: 0, stdout: "active\n" }) });
   const r2 = await runUpdate(c2);
@@ -354,16 +351,18 @@ test("[live check run 2] the rollback lists only what happened: a failed build s
   assert.ok(r.failed.length > 0, "the build failed");
   const roll = r.manual.filter((m) => m.startsWith("rollback:"));
   assert.ok(roll.some((m) => /nothing was swapped/.test(m)), "the text says nothing was swapped");
-  assert.ok(!roll.some((m) => /dist\/web\.prev back/.test(m)), "no swap-back line after a failed build");
-  assert.ok(!roll.some((m) => /restart/.test(m)), "no restart line after a failed build");
-  // a failure AFTER the swap (the verify) keeps the swap-back + restart lines
+  assert.ok(!roll.some((m) => /dist\/web\.prev back/.test(m)), "no legacy swap-back line after a failed build");
+  assert.ok(!roll.some((m) => /systemctl.*restart/.test(m)), "no restart line after a failed build");
+  // a failure AFTER the switch (the verify) prints the setup.sh back rollback
   const { ctx: c2 } = mkUpdate({});
   c2.fetch = (async (): Promise<Response> => new Response("", { status: 404 })) as typeof fetch;
   const r2 = await runUpdate(c2);
-  assert.ok(r2.failed.some((f) => f.verify === true), "the verify failed (after the swap)");
+  assert.ok(r2.failed.some((f) => f.verify === true), "the verify failed (after the switch)");
   const roll2 = r2.manual.filter((m) => m.startsWith("rollback:"));
-  assert.ok(roll2.some((m) => /dist\/web\.prev back/.test(m)), "the swap-back line is there");
-  assert.ok(roll2.some((m) => /restart herdr-webui/.test(m)), "the restart line is there");
+  assert.ok(roll2.some((m) => /rm -f .*app\/current/.test(m)), "first upgrade without previous: the real manual rollback steps");
+  assert.ok(roll2.some((m) => /git -C .* checkout /.test(m)), "first upgrade: checkout the previous commit");
+  assert.ok(!roll2.some((m) => /^rollback: deploy\/setup\.sh back$/.test(m)), "no bogus setup.sh back without app/previous");
+  assert.ok(!roll2.some((m) => /dist\/web\.prev back/.test(m)), "no legacy dist/web.prev rollback");
 });
 
 test("[bug 9] an update on a checkout WITHOUT .git keeps install.json valid (round trip)", async () => {
@@ -559,4 +558,154 @@ test("[reviewer M2] the update runs the INSTALLED features' verify hooks (blocki
   const { ctx: c3 } = mkUpdate({ entries: { "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: {} } }) } });
   const r3 = await runUpdate(c3);
   assert.ok(!r3.done.concat(r3.warnings).some((d) => /container pre-?flight|Podman did not answer/.test(d)), "no containers line without the feature");
+});
+
+// --- lc109-release-wire r2 fixes -------------------------------------------------------
+
+const preRelease = (id: string, commit: string): Record<string, FakeEntry> => {
+  const app = "/home/u/.local/share/herdr-webui/app";
+  const rel = `${app}/releases/${id}`;
+  return {
+    [app]: { kind: "dir", mode: 0o700, uid: 1000 },
+    [`${app}/releases`]: { kind: "dir", mode: 0o700, uid: 1000 },
+    [rel]: { kind: "dir", mode: 0o700, uid: 1000 },
+    [`${rel}/release.json`]: { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ v: 1, commit, source: "/home/u/dev/herdr-webui", builtAt: "2026-12-26T10:00:00.000Z" }) + "\n" },
+    [`${rel}/dist/web/index.html`]: { kind: "file", mode: 0o644, uid: 1000, content: '<html><script type="module" src="./assets/index-a.js"></script></html>' },
+    [`${rel}/dist/web/assets/index-a.js`]: { kind: "file", mode: 0o644, uid: 1000, content: "JS" },
+    [`${app}/current`]: { kind: "symlink", mode: 0o777, uid: 1000, target: `releases/${id}` },
+  };
+};
+
+test("[r2 #1] rollbackText: first upgrade has no app/previous -> real manual steps; with previous -> setup.sh back; tarball says old source is needed", async () => {
+  const failInstall = (r: { opts: { argv: readonly string[] } }) =>
+    r.opts.argv.some((a) => String(a).endsWith("deploy/install.sh")) ? { code: 1, stdout: "", stderr: "install boom" } : { code: 0, stdout: "active\n" };
+  // first upgrade (git install: prev known, no previous link)
+  const { ctx } = mkUpdate({ flags: { noRestart: true }, runner: failInstall });
+  const r = await runUpdate(ctx);
+  assert.ok(r.failed.some((f) => /install\.sh failed/.test(f.why)), "failed after the switch");
+  const lines = r.manual.filter((m) => m.startsWith("rollback:"));
+  assert.ok(lines.some((m) => /rm -f .*app\/current/.test(m) && /remove the link app\/current/.test(m)), `remove app/current (${lines.join(" | ")})`);
+  assert.ok(lines.some((m) => m === "rollback: git -C /home/u/dev/herdr-webui checkout 0123456789abcdef0123456789abcdef01234567"), "git checkout prev");
+  assert.ok(lines.some((m) => m === "rollback: npm ci --ignore-scripts"), "npm ci");
+  assert.ok(lines.some((m) => m === "rollback: bash deploy/install.sh"), "install.sh");
+  assert.ok(lines.some((m) => m === "rollback: systemctl --user reset-failed herdr-webui"), "reset-failed");
+  assert.ok(lines.some((m) => m === "rollback: systemctl --user restart herdr-webui"), "restart");
+  assert.ok(!lines.some((m) => /^rollback: deploy\/setup\.sh back$/.test(m)), "no setup.sh back without previous");
+  // tarball first upgrade: old source is needed
+  const tarState = installJson({ core: { installedAt: NOW, fingerprint: {} } }, { repoCommit: null, prevCommit: null });
+  const { ctx: c2 } = mkUpdate({
+    entries: { "/home/u/.config/herdr-webui/install.json": tarState },
+    flags: { noRestart: true, prevCommit: "none" }, runner: failInstall,
+  });
+  const r2 = await runUpdate(c2);
+  assert.ok(r2.manual.some((m) => m.startsWith("rollback:") && /old source is needed/i.test(m)), "tarball says the old source is needed");
+  assert.ok(!r2.manual.some((m) => /rollback: git -C /.test(m)), "no git checkout for a tarball");
+  // normal upgrade with app/previous after the switch: setup.sh back works
+  const shaA = "a".repeat(40);
+  const { ctx: c3 } = mkUpdate({
+    entries: preRelease("aaaaaaaaaaaa", shaA),
+    flags: { noRestart: true }, runner: failInstall,
+  });
+  const r3 = await runUpdate(c3);
+  assert.ok(r3.failed.some((f) => /install\.sh failed/.test(f.why)), "failed after switch with previous");
+  assert.ok(r3.manual.some((m) => m === "rollback: deploy/setup.sh back"), "setup.sh back when previous exists");
+  assert.ok(!r3.manual.some((m) => /rm -f .*app\/current/.test(m)), "no manual chain when back works");
+});
+
+test("[r2 #2] --no-restart checks the token: stale tokenFp is a loud failure and kept; --accept-token-change refreshes it", async () => {
+  const { tokenFingerprintOf } = await import("./verify.ts");
+  const liveFp = tokenFingerprintOf(Buffer.from("LIVE-TOKEN\n"));
+  const entries: Record<string, FakeEntry> = {
+    ...coreFix,
+    "/home/u/.config/herdr-webui/token.hash": { kind: "file", mode: 0o600, uid: 1000, content: "LIVE-TOKEN\n" },
+    "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: { tokenFp: "00000000" } } }),
+  };
+  // without the flag: loud block, stored tokenFp unchanged
+  const { ctx, fs: fs1 } = mkUpdate({ entries, flags: { noRestart: true } });
+  const r1 = await runUpdate(ctx);
+  assert.ok(r1.failed.some((f) => /token CHANGED/.test(f.why) && /--accept-token-change/.test(f.why)), `loud token failure (${JSON.stringify(r1.failed)})`);
+  assert.ok(r1.manual.some((m) => m.startsWith("rollback:")), "rollback printed");
+  assert.equal(JSON.parse(fs1.dump()["/home/u/.config/herdr-webui/install.json"]?.content ?? "{}").features.core?.fingerprint?.tokenFp, "00000000", "stored tokenFp unchanged");
+  // with the flag: refreshed even without a restart
+  const { ctx: c2, fs: fs2 } = mkUpdate({ entries, flags: { noRestart: true, acceptTokenChange: true } });
+  const r2 = await runUpdate(c2);
+  assert.ok(!r2.failed.some((f) => /token CHANGED/.test(f.why)), "accepted token change does not fail");
+  assert.ok(r2.done.some((d) => /ACCEPTED/.test(d) && /--accept-token-change/.test(d)), "reports accepted");
+  assert.equal(JSON.parse(fs2.dump()["/home/u/.config/herdr-webui/install.json"]?.content ?? "{}").features.core?.fingerprint?.tokenFp, liveFp, "stored tokenFp refreshed");
+});
+
+test("[r2 #6] update runs reset-failed before the restart (result ignored)", async () => {
+  const { ctx, log } = mkUpdate({
+    runner: (r) => (r.opts.argv.includes("reset-failed") ? { code: 1, stdout: "", stderr: "reset failed ignored" } : { code: 0, stdout: "active\n" }),
+  });
+  const r = await runUpdate(ctx);
+  assert.ok(r.failed.length === 0, `update succeeds (failed: ${JSON.stringify(r.failed)})`);
+  const calls = log.runs.map((x) => x.opts.argv.join(" "));
+  const reset = calls.findIndex((c) => c.includes("reset-failed herdr-webui"));
+  const restart = calls.findIndex((c) => c.includes("restart herdr-webui"));
+  assert.ok(reset >= 0 && restart >= 0, "both ran");
+  assert.ok(reset < restart, `reset-failed before restart (reset ${reset}, restart ${restart})`);
+  assert.ok(calls.some((c) => c.includes("restart herdr-webui")), "restart ran despite reset-failed failing");
+});
+
+test("[r2 #7] wording after the switch: a broken release says current was switched, not that the live release is untouched", async () => {
+  // pre-create the exact tarball release id this run reuses (dist index without assets)
+  const id = "t19700101T001640Z";
+  const app = "/home/u/.local/share/herdr-webui/app";
+  const rel = `${app}/releases/${id}`;
+  const { ctx } = mkUpdate({
+    entries: {
+      [app]: { kind: "dir", mode: 0o700, uid: 1000 },
+      [`${app}/releases`]: { kind: "dir", mode: 0o700, uid: 1000 },
+      [rel]: { kind: "dir", mode: 0o700, uid: 1000 },
+      [`${rel}/release.json`]: { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ v: 1, commit: null, source: "/home/u/dev/herdr-webui", builtAt: "1970-01-01T00:16:40.000Z" }) + "\n" },
+      [`${rel}/dist/web/index.html`]: { kind: "file", mode: 0o644, uid: 1000, content: "<html>no assets here</html>" },
+    },
+  });
+  const r = await runUpdate(ctx);
+  assert.ok(r.failed.length > 0, "the asset sanity check failed");
+  const why = r.failed.map((f) => f.why).join("\n");
+  assert.match(why, /build looks broken/, "names the broken build");
+  assert.match(why, /current was switched/, "acknowledges the release link was switched");
+  assert.match(why, /see the rollback steps below/, "points at the rollback steps");
+  assert.doesNotMatch(why, /roll back with deploy\/setup\.sh back/, "does not inline the wrong rollback command");
+  assert.doesNotMatch(why, /live release is untouched/, "does not falsely claim nothing changed");
+});
+
+test("[r3 C] update with no token.hash and a changed lockfile keeps the stored string tokenFp", async () => {
+  const { ctx, fs } = mkUpdate({
+    entries: {
+      ...coreFix,
+      "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: { tokenFp: "deadbeef", lockfile: "0".repeat(64) } } }),
+    },
+    flags: { noRestart: true },
+    runner: () => ({ code: 0, stdout: "active\n" }),
+  });
+  const r = await runUpdate(ctx);
+  assert.ok(r.failed.length === 0, `update succeeds (failed: ${JSON.stringify(r.failed)})`);
+  const after = JSON.parse(fs.dump()["/home/u/.config/herdr-webui/install.json"]?.content ?? "{}");
+  assert.equal(after.features.core?.fingerprint?.tokenFp, "deadbeef", "stored string tokenFp kept although token.hash is absent");
+  // a stored null tokenFp is NOT kept (only a string is)
+  const { ctx: c2, fs: fs2 } = mkUpdate({
+    entries: {
+      ...coreFix,
+      "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: { tokenFp: null, lockfile: "0".repeat(64) } } }),
+    },
+    flags: { noRestart: true },
+    runner: () => ({ code: 0, stdout: "active\n" }),
+  });
+  const r2 = await runUpdate(c2);
+  assert.ok(r2.failed.length === 0, "second update succeeds");
+  const after2 = JSON.parse(fs2.dump()["/home/u/.config/herdr-webui/install.json"]?.content ?? "{}");
+  assert.equal(after2.features.core?.fingerprint?.tokenFp, undefined, "null stored tokenFp is not kept");
+});
+
+test("[r3 D] restart failure ends with 'see the rollback steps below', not the old inline command", async () => {
+  const { ctx } = mkUpdate({
+    runner: (r) => (r.opts.argv.includes("restart") ? { code: 1, stdout: "", stderr: "restart boom" } : { code: 0, stdout: "active\n" }),
+  });
+  const r = await runUpdate(ctx);
+  const why = r.failed.map((f) => f.why).join("\n");
+  assert.match(why, /restart failed \(exit 1\) - see the rollback steps below/);
+  assert.doesNotMatch(why, /roll back with deploy\/setup\.sh back/);
 });

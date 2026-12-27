@@ -1,8 +1,16 @@
 import { useEffect, useState } from "preact/hooks";
+import type { LogoutResult } from "./auth.ts";
 import { clearBadgeQuiet } from "./badge.ts";
 
+const LOGOUT_TEXT: Record<Exclude<LogoutResult, "saved">, string> = {
+  expired: "Your login had expired, so other browsers were not logged out. Sign in and try again.",
+  unsaved: "Logged out here, but the server could not save it. A restart may bring the login back.",
+  unreached: "Could not reach the server. This browser is still logged in.",
+};
+
 /** Token login: the token lives only in this form state, never in storage or the URL. */
-export function Login({ onLogin }: { onLogin(): void }) {
+/** `after`: how the logout that led here went. */
+export function Login({ onLogin, after }: { onLogin(): void; after?: LogoutResult }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -31,6 +39,7 @@ export function Login({ onLogin }: { onLogin(): void }) {
   return (
     <main class="login">
       <h1>herdr relay</h1>
+      {after !== undefined && after !== "saved" && <p class="error" role="alert">{LOGOUT_TEXT[after]}</p>}
       <form onSubmit={submit}>
         <label for="token">Token</label>
         <input

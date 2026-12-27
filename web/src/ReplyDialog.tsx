@@ -139,6 +139,7 @@ export function ReplyDialog({ session, pane, label, paneStatus, onClose }: { ses
         {mine.status === "failed" && mine.reason !== undefined && <p class="error" role="alert" data-testid="reply-error">{mine.reason}</p>}
         {v.chipNote !== undefined && <p class="error" role="alert" data-testid="reply-chip-note" dir="auto">{v.chipNote}</p>}
         {mine.status === "idle" && mine.reason !== undefined && <p class="hint" role="status" data-testid="reply-note-kept">{mine.reason}</p>}
+        {d.note !== undefined && <p class="hint" role="status" data-testid="reply-draft-note">{d.note}</p>}
         <div class="dialog-actions">
           <button type="button" data-testid="reply-cancel" onClick={onClose}>Cancel</button>
           <button type="button" class="primary" data-testid="reply-send" disabled={v.sendDisabled} onClick={send}>{v.sendLabel}</button>

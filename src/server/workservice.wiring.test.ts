@@ -34,5 +34,26 @@ test("http.ts creates one work write limiter from WORK_WRITES_PER_* and passes w
   assert.match(http, /workWritesLimiter/);
   assert.match(http, /deps\.works/);
   assert.match(ws, /ctx\.workWritesLimiter\.take\(ctx\.browserFp\)/);
-  assert.match(ws, /ctx\.works\.recordDecision\(m\.session, m\.ask, text/);
+  assert.match(ws, /ctx\.works\.recordDecision\(m\.session, a\.id, a\.text/);
+});
+
+test("[lc113-a1] main.ts wires queueView decided to works.decided, not owner input or lead work", () => {
+  const q = main.slice(main.indexOf("const queueView = createQueueView({"));
+  const body = q.slice(0, q.indexOf("});"));
+  assert.match(body, /decided: \(s\) => works\.decided\(s\)/);
+  assert.equal(body.includes("inputAt"), false, "owner input no longer clears questions");
+  assert.equal(body.includes("startedAt"), false);
+});
+
+
+test("[lc113-a2] main.ts wires decisionAlerts to the push service, quiet gate, views, budget, ignore list and notifier", () => {
+  assert.match(main, /import \{ createDecisionAlerts \} from "\.\/decisionalerts\.ts";/);
+  const a = main.slice(main.indexOf("decisionAlerts = createDecisionAlerts({"));
+  const ab = a.slice(0, a.indexOf("});"));
+  for (const dep of ["settings", "quietReason", "budget: pushBudget", "views", "deliver: (a) => { push.deliverDecision(a); }",
+    "questionPushed: (session, askedAt) => notifier?.questionPushed(session, askedAt)", "now: Date.now", "watch:"]) {
+    assert.ok(ab.includes(dep), `decision alerts dep ${dep}`);
+  }
+  assert.match(ab, /watch: \(n\) => !cfg\.alertIgnoreSessions\.some\(\(p\) => n\.startsWith\(p\)\)/);
+  assert.match(main, /decisionAlerts !== undefined \? \{ decisionAlerts \} : \{\}/);
 });

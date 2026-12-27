@@ -32,7 +32,19 @@ export async function probeAuth(fetchFn: typeof fetch = fetch): Promise<Probe> {
 /** Seconds-scale backoff for the boot probe: 1 s, 2 s, 4 s ... capped at 15 s. */
 export const probeDelay = (attempt: number): number => Math.min(15_000, 1000 * 2 ** attempt);
 
+/**
+ * "saved": ended (401 on a single logout: the login was already invalid).
+ * "expired": 401 on logout-all, so nothing ended on the other browsers.
+ * "unsaved": the server's 500, it could not save it (it cleared the cookie anyway), so a restart may bring the login back.
+ * "unreached": no answer, or one that did not end the login (proxy, rate limit): the cookie is still there.
+ */
+export type LogoutResult = "saved" | "expired" | "unsaved" | "unreached";
+
 /** Ends this login (or every login). Same-origin POST: the browser adds the Origin header the server requires. */
-export async function logout(all: boolean, fetchFn: typeof fetch = fetch): Promise<void> {
-  try { await fetchFn(all ? "/api/logout-all" : "/api/logout", { method: "POST", credentials: "same-origin" }); } catch { /* the server closes our socket anyway */ }
+export async function logout(all: boolean, fetchFn: typeof fetch = fetch): Promise<LogoutResult> {
+  try {
+    const res = await fetchFn(all ? "/api/logout-all" : "/api/logout", { method: "POST", credentials: "same-origin" });
+    if (res.status === 401) return all ? "expired" : "saved";
+    return res.ok ? "saved" : res.status === 500 ? "unsaved" : "unreached";
+  } catch { return "unreached"; }
 }

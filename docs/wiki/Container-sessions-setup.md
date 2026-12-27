@@ -147,7 +147,7 @@ A team (lead + workers) can run inside one container. In addition to the steps a
 
 Two optional keys in the `containers` block: `teamLimits` (default 8g memory, 4 CPUs, 4096 processes for the **whole** team; one team container can take half the RAM of a 16 GB machine) and `maxTeamSessions` (default 1; 0 = no team containers). Every container now also gets a **swap limit equal to its memory limit**.
 
-Only a team start refuses on these checks, before anything is created, with a fixed text (*image missing or too old*, *Podman or its OCI runtime too old*, *folder not allowed*). **Before you downgrade** to a version without container teams, delete the team container sessions first: the old version cannot read the new `team` entry and would refuse every container session.
+Only a team start refuses on these checks, before anything is created, with a fixed text (*image missing or too old*, *Podman or its OCI runtime too old*, *folder not allowed*). **Before you downgrade** to a version without container teams, delete the team container sessions first: the old version cannot read the new `team` entry and would refuse every container session. If you go back to a version before 0.5, delete `~/.config/herdr-webui/sessions.json` afterwards: those versions ignore it, and a login you ended there can come back with the next update.
 
 ### Uninstall container sessions
 

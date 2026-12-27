@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   WORK_ANSWER_MAX_BYTES, WORK_ASSIGNMENTS_MAX, WORK_DELIVERABLES_MAX, WORK_JOURNAL_MAX, WORK_MISSIONS_MAX,
-  WORK_RESULT_CODES, parseWorkClientMsg, parseWorkServerMsg,
+  WORK_RESULT_CODES, WORK_CLIENT_TYPES, JOURNAL_KINDS, parseWorkClientMsg, parseWorkServerMsg,
   type WorkClientMsg, type WorkServerMsg,
 } from "./workproto.ts";
 import { parseClientMsg, type ClientMsg, type ServerMsg } from "./protocol.ts";
@@ -89,6 +89,7 @@ const CLIENT_OK: Record<string, WorkClientMsg> = {
   "mission.link": { t: "mission.link", session: S, op: OP, id: MID, assignment: ID, on: true },
   "review.approve": { t: "review.approve", session: S, op: OP, a: ID, rev: 1, digest: SHA },
   "review.changes": { t: "review.changes", session: S, op: OP, a: ID, rev: 1, digest: SHA, note: "Fix it", to: "backend" },
+  "ask.close": { t: "ask.close", session: S, op: OP, ask: ID },
   "work.sub": { t: "work.sub", session: S },
   "work.unsub": { t: "work.unsub", session: S },
   "work.missions": { t: "work.missions", session: S },
@@ -97,6 +98,7 @@ const CLIENT_OK: Record<string, WorkClientMsg> = {
   "work.deliverables": { t: "work.deliverables", session: S, before: T, mission: MID, assignment: ID, member: "backend", state: "approved", q: "report" },
   "work.journal": { t: "work.journal", session: S, from: T - 10, to: T, before: T, mission: MID, assignment: ID, member: "lead", kind: "completed", category: "results", q: "report" },
   "work.members": { t: "work.members", session: S },
+  "work.decisions": { t: "work.decisions", session: S },
 };
 
 const SERVER_OK: Record<string, unknown> = {
@@ -118,6 +120,14 @@ const SERVER_OK: Record<string, unknown> = {
   },
   "work.deliverables": { t: "work.deliverables", session: S, items: [DELIVERABLE], more: true, notice: "Partial history" },
   "work.journal": { t: "work.journal", session: S, events: [JOURNAL], more: true },
+  "work.decisions": {
+    t: "work.decisions", session: S, state: "ok",
+    asks: [{ id: ID, text: "Which one?", options: ["A", "B"], task: "t1", since: T }],
+    results: [{ id: "bbbbbbb2", title: "Do the work", member: PERSON, at: T, changes: true }],
+    lead: { name: "Milo", avatar: "milo" }, leadPane: "w1:p2", unpaired: 1, more: true, notice: "Partial history",
+  },
+  "work.decisions.container": { t: "work.decisions", session: S, state: "container", notice: "Only blocked agents" },
+  "work.decisions.unreadable": { t: "work.decisions", session: S, state: "unreadable" },
 };
 
 test("[lc98-w1c] every client message round-trips through workproto and parseClientMsg", () => {
@@ -289,6 +299,7 @@ const CLIENT_REQUIRED: Record<string, string[]> = {
   "work.sub": ["session"], "work.unsub": ["session"], "work.missions": ["session"], "work.members": ["session"],
   "work.mission": ["session", "id"], "work.assignment": ["session", "id"],
   "work.deliverables": ["session"], "work.journal": ["session", "from", "to"],
+  "work.decisions": ["session"],
 };
 const SERVER_REQUIRED: Record<string, string[]> = {
   "work.head": ["session", "rev"],
@@ -299,6 +310,7 @@ const SERVER_REQUIRED: Record<string, string[]> = {
   "work.assignment": ["session", "id", "root", "assignment", "chain", "revisions", "reviews", "history"],
   "work.deliverables": ["session", "items"],
   "work.journal": ["session", "events"],
+  "work.decisions": ["session", "state", "asks", "results"],
 };
 
 test("[lc98-w1c] every message refuses a missing required field", () => {
@@ -372,7 +384,7 @@ test("[lc98-x7] review.request is strict; row brief fields, notReviewed, progres
     ...(SERVER_OK["work.missions"] as Record<string, unknown>),
     assignments: [{
       ...baseA, text: "Do it", expect: "Tests pass", extra: "Small steps", notReviewed: true,
-      parts: [{ ...(ASSIGNMENT_VIEW.parts[0]!), notReviewed: true, responsibility: "API" }],
+      parts: [{ ...(ASSIGNMENT_VIEW.parts[0]!), notReviewed: true, review: true, reviewNext: true, responsibility: "API" }],
     }],
   });
   assert.ok(row && row.t === "work.missions");
@@ -380,6 +392,12 @@ test("[lc98-x7] review.request is strict; row brief fields, notReviewed, progres
     assert.equal(row.assignments[0]!.extra, "Small steps");
     assert.equal(row.assignments[0]!.notReviewed, true);
     assert.equal(row.assignments[0]!.parts[0]!.notReviewed, true);
+    assert.equal(row.assignments[0]!.parts[0]!.review, true);
+    assert.equal(row.assignments[0]!.parts[0]!.reviewNext, true);
+  }
+  const basePart = (ASSIGNMENT_VIEW.parts[0]!) as unknown as Record<string, unknown>;
+  for (const over of [{ review: false }, { review: 1 }, { review: "yes" }, { reviewNext: false }, { reviewNext: 1 }, { reviewNext: "yes" }]) {
+    assert.equal(parse({ ...(SERVER_OK["work.missions"] as Record<string, unknown>), assignments: [{ ...baseA, parts: [{ ...basePart, ...over }] }] }), undefined, JSON.stringify(over));
   }
   for (const over of [{ notReviewed: false }, { notReviewed: 1 }, { extra: 5 }, { extra: "a\u0000b" }]) {
     assert.equal(parse({ ...(SERVER_OK["work.missions"] as Record<string, unknown>), assignments: [{ ...baseA, ...over }] }), undefined, JSON.stringify(over));
@@ -418,4 +436,98 @@ test("[lc98-x7] review.request is strict; row brief fields, notReviewed, progres
     ...(SERVER_OK["work.assignment"] as Record<string, unknown>),
     history: [{ ...HISTORY, kind: "progress" }],
   }), undefined);
+});
+
+
+test("[lc113-a1] ask.close client message parses strictly (only the ask id, no free text)", () => {
+  const m = { t: "ask.close", session: "shop", op: "0123456789abcdef", ask: "abcdef12" };
+  assert.deepEqual(parseWorkClientMsg(JSON.stringify(m)), m);
+  assert.deepEqual(parseClientMsg(JSON.stringify(m)), m);
+  assert.ok((WORK_CLIENT_TYPES as readonly string[]).includes("ask.close"));
+  for (const bad of [
+    { ...m, extra: 1 }, { ...m, ask: "XYZ" }, { ...m, ask: "ABCDEF12" }, { ...m, ask: "abcdef1" },
+    { ...m, op: "short" }, { ...m, session: "../x" }, { ...m, ask: undefined },
+  ]) assert.equal(parseWorkClientMsg(JSON.stringify(bad)), undefined, JSON.stringify(bad));
+});
+
+test("[lc109] assign.done client message and closed journal kind parse strictly", () => {
+  const m = { t: "assign.done", session: "shop", op: "0123456789abcdef", id: "abcdef12" };
+  assert.deepEqual(parseWorkClientMsg(JSON.stringify(m)), m);
+  assert.ok((WORK_CLIENT_TYPES as readonly string[]).includes("assign.done"));
+  for (const bad of [
+    { ...m, extra: 1 }, { ...m, id: "nope" }, { ...m, op: "short" }, { ...m, session: "../x" }, { ...m, id: "ABCDEF12" },
+  ]) assert.equal(parseWorkClientMsg(JSON.stringify(bad)), undefined, JSON.stringify(bad));
+  assert.ok(JOURNAL_KINDS.includes("closed"));
+  const j = parseWorkServerMsg(JSON.stringify({
+    t: "work.journal", session: "shop",
+    events: [{ ts: 1, kind: "closed", actor: "You", to: "Kit", assignment: "abcdef12", title: "T" }],
+  }));
+  assert.ok(j !== undefined && j.t === "work.journal" && j.events[0]!.kind === "closed");
+});
+
+test("[lc116-s1] work.decisions: client read and strict server answer on both sides", () => {
+  const c = { t: "work.decisions", session: "shop" };
+  assert.deepEqual(parseWorkClientMsg(JSON.stringify(c)), c);
+  assert.deepEqual(parseClientMsg(JSON.stringify(c)), c);
+  assert.ok((WORK_CLIENT_TYPES as readonly string[]).includes("work.decisions"));
+  for (const bad of [{ ...c, extra: 1 }, { t: "work.decisions" }, { t: "work.decisions", session: "../x" }]) {
+    assert.equal(parseWorkClientMsg(JSON.stringify(bad)), undefined, JSON.stringify(bad));
+  }
+
+  const parse = (m: unknown) => parseWorkServerMsg(JSON.stringify(m));
+  const base = {
+    t: "work.decisions", session: S, state: "ok",
+    asks: [{ id: ID, text: "Which one?", options: ["A", "B"], task: "t1", since: T }],
+    results: [{ id: "bbbbbbb2", title: "Do the work", member: PERSON, at: T, changes: true }],
+    lead: { name: "Milo", avatar: "milo" }, leadPane: "w1:p2", unpaired: 1, more: true, notice: "Partial history",
+  };
+  assert.deepEqual(parse(base), base);
+  assert.deepEqual(parse({ t: "work.decisions", session: S, state: "ok", asks: [], results: [] }), { t: "work.decisions", session: S, state: "ok", asks: [], results: [] });
+  const ask8 = Array.from({ length: 8 }, (_, i) => ({ id: "aaaaaa0" + "12345678"[i % 8]!, text: "Which one?", since: T }));
+  const result50 = Array.from({ length: 50 }, () => ({ id: "bbbbbbb2", title: "Do the work", member: PERSON }));
+  assert.ok(parse({ t: "work.decisions", session: S, state: "ok", asks: ask8, results: result50 }));
+  assert.deepEqual(parse({ ...base, results: [{ id: "bbbbbbb2", title: "Do the work", member: PERSON }] }), { ...base, results: [{ id: "bbbbbbb2", title: "Do the work", member: PERSON }] });
+
+  for (const over of [
+    { extra: 1 }, { state: "failed" }, { session: "../x" }, { session: undefined }, { state: undefined },
+    { asks: Array.from({ length: 9 }, () => base.asks[0]) }, { results: Array.from({ length: 51 }, () => base.results[0]) },
+    { asks: [{ ...base.asks[0], extra: 1 }] }, { asks: [{ ...base.asks[0], id: "XYZ" }] },
+    { results: [{ ...base.results[0], extra: 1 }] }, { results: [{ ...base.results[0], id: "XYZ" }] },
+    { results: [{ ...base.results[0], title: "" }] }, { results: [{ ...base.results[0], title: "x".repeat(121) }] },
+    { results: [{ ...base.results[0], member: { name: "", avatar: "pip" } }] },
+    { results: [{ ...base.results[0], member: { name: "x".repeat(65), avatar: "pip" } }] },
+    { results: [{ ...base.results[0], member: { name: "Pip", avatar: "nope" } }] },
+    { results: [{ ...base.results[0], member: { name: "Pip", avatar: "pip", extra: 1 } }] },
+    { results: [{ ...base.results[0], at: -1 }] }, { results: [{ ...base.results[0], at: "x" }] }, { results: [{ ...base.results[0], at: 1.5 }] },
+    { results: [{ ...base.results[0], changes: false }] }, { results: [{ ...base.results[0], changes: 1 }] },
+    { lead: { name: "Milo", avatar: "nope" } }, { lead: { name: "Milo", avatar: "milo", working: true } },
+    { leadPane: "p1" }, { leadPane: "w1:p" }, { leadPane: "w1:t1" }, { leadPane: 5 }, { leadPane: "" },
+    { unpaired: -1 }, { unpaired: 1.5 }, { unpaired: "1" }, { unpaired: 1_000_001 },
+    { more: false }, { notice: "Bad\nnotice" }, { notice: "x".repeat(301) }, { asks: undefined }, { results: undefined },
+  ]) {
+    assert.equal(parse({ ...base, ...over }), undefined, JSON.stringify(over).slice(0, 120));
+  }
+
+  // a state other than ok carries no items
+  for (const state of ["container", "unreadable"]) {
+    assert.deepEqual(parse({ t: "work.decisions", session: S, state }), { t: "work.decisions", session: S, state });
+    for (const item of [
+      { asks: [] }, { results: [] }, { lead: { name: "Milo", avatar: "milo" } }, { leadPane: "w1:p2" },
+      { unpaired: 0 }, { more: true }, { extra: 1 },
+    ]) {
+      assert.equal(parse({ t: "work.decisions", session: S, state, ...item }), undefined, `${state} ${JSON.stringify(item)}`);
+    }
+  }
+  // hostile own keys
+  const proto = '{"t":"work.decisions","session":"shop","state":"ok","asks":[],"results":[],"__proto__":{}}';
+  assert.equal(parseWorkServerMsg(proto), undefined);
+  const protoItem = '{"t":"work.decisions","session":"shop","state":"ok","asks":[],"results":[{"id":"bbbbbbb2","title":"Do the work","member":{"name":"Pip","avatar":"pip"},"__proto__":{}}]}';
+  assert.equal(parseWorkServerMsg(protoItem), undefined);
+  assert.equal(parseWorkServerMsg('{"t":"work.decisions","session":"shop","state":"ok","asks":[],"results":[],"constructor":{}}'), undefined);
+});
+
+test("[lc116-sfix] work.decisions refuses duplicate question ids", () => {
+  const ask = { id: ID, text: "Which one?", since: T };
+  const msg = { t: "work.decisions", session: S, state: "ok", asks: [ask, { ...ask, task: "t2" }], results: [] };
+  assert.equal(parseWorkServerMsg(JSON.stringify(msg)), undefined);
 });

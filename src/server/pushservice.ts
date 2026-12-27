@@ -4,13 +4,15 @@
 // another device of the same fan-out answered ok or gone — a server-side VAPID fault
 // (e.g. Apple's 403 BadJwtToken) must never wipe every subscription (tripwire).
 // Endpoints and keys never reach the audit lines.
-import { buildPayload, buildUsagePayload, type UsageWindow, buildBudgetPayload } from "../shared/push.ts";
+import { buildPayload, buildUsagePayload, buildDecisionPayload, type UsageWindow, buildBudgetPayload } from "../shared/push.ts";
+import type { DecisionAlert } from "./decisionalerts.ts";
 import type { Alert, Budget } from "./notify.ts";
 import { canonicalEndpoint } from "./pushendpoint.ts";
 import type { PushSub, PushStore } from "./pushstore.ts";
 import type { PushSender, SendOutcome } from "./pushsender.ts";
 
 const TTL_SEC = 3600;
+export const DECISION_TTL_SEC = 12 * 3600; // [lc113-a2] overnight phone still gets these
 // 3, not 4: each send starts with a DNS lookup on libuv's 4-thread pool; a slow resolver
 // must not be able to starve the whole server's fs work (security review). The bound is
 // GLOBAL: one shared counter + FIFO queue for every deliver and test send combined.
@@ -29,6 +31,7 @@ export interface PushService {
   deliver(a: Alert): Promise<void>;
   deliverUsage(window: UsageWindow, pct: number, seq?: number): Promise<void>; // usage alert spec + activity seq: a fixed vocabulary payload, same fan-out and pruning as deliver
   deliverBudget(e: { kind: "warn" | "reached"; session: string; limit: number }): Promise<boolean>; // [lc55] spend limits: true ONLY when a payload really went to a sender
+  deliverDecision(a: DecisionAlert): Promise<void>; // [lc113-a2] asked/result with 12 h TTL
   test(endpoint: string): Promise<"ok" | "unknown" | "limit" | "failed">;
 }
 
@@ -62,21 +65,21 @@ export function createPushService(o: {
     if (next === undefined) inflight -= 1;
     else next();
   };
-  const sendOne = async (t: PushSub, payload: string, urgency: "normal" | "high"): Promise<SendOutcome> => {
+  const sendOne = async (t: PushSub, payload: string, urgency: "normal" | "high", ttl: number = TTL_SEC): Promise<SendOutcome> => {
     const sender = o.sender;
     if (sender === undefined) return "failed"; // unreachable: callers check availability
     await acquire();
     try {
-      return await sender.send(t, payload, { ttl: TTL_SEC, urgency });
+      return await sender.send(t, payload, { ttl, urgency });
     } catch {
       return "failed"; // a rejecting sender never escapes deliver
     } finally {
       release();
     }
   };
-  const sendAll = async (targets: PushSub[], payload: string, urgency: "normal" | "high"): Promise<Map<string, SendOutcome>> => {
+  const sendAll = async (targets: PushSub[], payload: string, urgency: "normal" | "high", ttl: number = TTL_SEC): Promise<Map<string, SendOutcome>> => {
     const outcomes = new Map<string, SendOutcome>();
-    await Promise.all(targets.map(async (t) => { outcomes.set(t.endpoint, await sendOne(t, payload, urgency)); }));
+    await Promise.all(targets.map(async (t) => { outcomes.set(t.endpoint, await sendOne(t, payload, urgency, ttl)); }));
     return outcomes;
   };
 
@@ -162,6 +165,21 @@ export function createPushService(o: {
         finish("usage", subs, await sendAll(subs, payload, "normal"));
       } catch {
         /* never throws: the next crossing tells the story */
+      }
+    },
+
+    async deliverDecision(a) {
+      try {
+        if (!available()) return;
+        const subs = o.store.list();
+        if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
+        const payload = a.kind === "asked"
+          ? buildDecisionPayload("asked", a.session)
+          : buildDecisionPayload("result", a.session, a.a);
+        if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return; }
+        finish(a.kind, subs, await sendAll(subs, payload, a.kind === "asked" ? "high" : "normal", DECISION_TTL_SEC));
+      } catch {
+        /* never throws: the next tick tells the story */
       }
     },
 

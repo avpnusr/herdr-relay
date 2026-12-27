@@ -50,7 +50,7 @@ cnt "full: 3 tabs created" 3 'tab create --workspace w1'
 for t in design build verify; do has "full: tab $t" "--label $t"; done
 cnt "full: 3 right splits" 3 'pane split .*--direction right'
 cnt "full: 4 down splits (the build tab is a 2x2 with senior)" 4 'pane split .*--direction down'
-cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom'
+cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom,hand_in'
 cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
 has "full: backend model" "ollama-cloud/deepseek-v4.1-flash:1214"
 has "full: architect model" "claude-bridge/claude-opus-5-6"
@@ -79,7 +79,7 @@ cnt "small: 1 tab" 1 'tab create --workspace w1'
 has "small: tab crew" "--label crew"
 cnt "small: 2x2 = 1 right + 2 down splits" 1 'pane split .*--direction right'
 cnt "small: down splits" 2 'pane split .*--direction down'
-cnt "small: read-only roles (explorer, reviewer)" 2 '--tools read,grep,find,ls,intercom'
+cnt "small: read-only roles (explorer, reviewer)" 2 '--tools read,grep,find,ls,intercom,hand_in'
 has "small: builder persona" "backend-developer.md"
 has "small: explorer top-left" "agent start explorer --kind pi --pane <pane:crew:1>"
 has "small: builder top-right" "agent start builder --kind pi --pane <pane:crew:2>"
@@ -438,7 +438,7 @@ fxrun "$SMALL" relaunch builder explorer --force --session T --dir "$PROJ2" --dr
 rc0 "persona/tools in state.json are ignored"
 hasnt "no persona from state.json" "/etc/passwd"
 has "persona comes from the role table" "$TMP/agents/backend-developer.md"
-has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --model ollama-cloud/glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/team.md --tools read,grep,find,ls,intercom"
+has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --model ollama-cloud/glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/team.md --tools read,grep,find,ls,intercom,hand_in"
 fx_new; sj '.session="other"'
 fxrun "$SMALL" status --session T --dir "$PROJ2"; rcN "state of another session refused"
 fx_new; sj '.variant="full"'
@@ -513,8 +513,8 @@ R="$PU/.herdr-team"
 # [lc67 P5 T8] the lead is told how to ask the owner
 grep -q 'herdr-queue ask' "$PU/.herdr-team/lead.md" && ok "lead rules: ask the owner with herdr-queue ask" || bad "lead rules without the ask rule"
 # [lc67 P5 T8b] what the lead receives and what a tap does to several open asks
-grep -q 'Answer to <id or task>: <your option>' "$PU/.herdr-team/lead.md" && ok "lead rules: what the lead receives" || bad "lead rules without the answer text"
-grep -q 'one tap of the owner clears them all' "$PU/.herdr-team/lead.md" && ok "lead rules: one tap clears the asks" || bad "lead rules without the tap rule"
+grep -q 'Answer to <task> (<id>): <your answer>' "$PU/.herdr-team/lead.md" && ok "lead rules: what the lead receives" || bad "lead rules without the answer text"
+grep -q 'An answer closes only its own question' "$PU/.herdr-team/lead.md" && ok "lead rules: an answer closes only its question" || bad "lead rules without the answer rule"
 ! grep -lE '\{(S|ROLES|NAMES|VARIANT)\}' "$PU"/.herdr-team/*.md >/dev/null && ok "no unrendered placeholders" || bad "unrendered placeholder left"
 grep -q 'T.builder' "$PU/.herdr-team/team.md" && ok "team rules list the names" || bad "team rules names"
 grep -qi 'they report only by' "$PU/.herdr-team/team.md" && ok "protocol: read-only roles report by intercom only" || bad "protocol wording"

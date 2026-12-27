@@ -50,13 +50,14 @@ export function fieldsOf(sub: { toJSON(): unknown }): { endpoint: string; p256dh
   return ok(endpoint) && ok(keys?.p256dh) && ok(keys?.auth) ? { endpoint, p256dh: keys.p256dh, auth: keys.auth } : undefined;
 }
 
-/** A notification click tells the page where to go; only a hash our own route parser calls a tab or session is ever applied. */
+/** A notification click tells the page where to go; only a hash our own route parser calls a tab, a session, usage, the open questions or one deliverable is ever applied. */
 export function openHashOf(data: unknown): string | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
   const { type, hash } = data as { type?: unknown; hash?: unknown };
   if (type !== "hw-open" || typeof hash !== "string" || hash.length > 512) return undefined;
   const r = parseRoute(hash);
-  return r.name === "tab" || r.name === "session" ? hash : undefined;
+  const target = r.name === "tab" || r.name === "session" || r.name === "usage" || (r.name === "room" && r.view === "decisions") || (r.name === "deliverables" && r.id !== undefined);
+  return target ? hash : undefined;
 }
 
 export interface PushSub { endpoint: string; toJSON(): unknown; unsubscribe(): Promise<boolean> }

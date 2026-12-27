@@ -3,7 +3,7 @@ import "./work.css";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Button } from "../ui/Button.tsx";
-import { ACTION_LABELS, REASON_TEXT, STATE_TAGS, confirmText, costText, ownersOf, rowActions, showsMeta, type ConfirmAction, type RowAction } from "./missionlogic.ts";
+import { ACTION_LABELS, REASON_TEXT, STATE_TAGS, answeredText, confirmText, costText, ownersOf, rowActions, showsMeta, type ConfirmAction, type RowAction } from "./missionlogic.ts";
 import { BriefVersions } from "./Brief.tsx";
 import { FaceImg, OwnerCell, StatusTag } from "./parts.tsx";
 import { ReviewRequest } from "./ReviewRequest.tsx";
@@ -23,13 +23,13 @@ export interface RowCallbacks {
   onUnlink?(assignment: string): void;
 }
 
-const CONFIRMED: readonly RowAction[] = ["cancel", "stop", "close"];
+const CONFIRMED: readonly RowAction[] = ["cancel", "stop", "close", "done"];
 
 function Actions({ title, part, openParts, busy, onAction, onUnlink }: { title: string; part: PartView; openParts?: number | undefined; busy: boolean } & Pick<RowCallbacks, "onAction" | "onUnlink">) {
   const [ask, setAsk] = useState<ConfirmAction>();
   const box = useRef<HTMLDivElement>(null);
   const asked = useRef<ConfirmAction | undefined>(undefined); // to give the focus back to the button that asked
-  const offered = rowActions(part);
+  const offered = rowActions(part, openParts);
   const confirm = ask !== undefined && offered.includes(ask) ? ask : undefined; // the state moved on: the question is gone
   useLayoutEffect(() => {
     if (confirm !== undefined) box.current?.querySelector<HTMLElement>('[data-testid="mission-keep"]')?.focus();
@@ -48,7 +48,7 @@ function Actions({ title, part, openParts, busy, onAction, onUnlink }: { title: 
         </>
       ) : (
         <div class="w-ask" role="group" aria-label="Confirm" onKeyDown={(e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setAsk(undefined); } }}>
-          <p dir="auto">{confirmText(confirm, title, part, openParts)}</p>
+          <p dir="auto">{confirmText(confirm, title, part, openParts, part.review)}</p>
           <div class="w-acts">
             <Button size="sm" data-testid="mission-keep" onClick={() => setAsk(undefined)}>Keep it</Button>
             <Button size="sm" variant="primary" data-testid="mission-confirm" disabled={busy} onClick={() => { setAsk(undefined); onAction(confirm, part.id); }}>{ACTION_LABELS[confirm]}</Button>
@@ -74,7 +74,7 @@ export function Decisions({ items, busy, onAnswer, onMessageLead }: { items: rea
       {items.map((d) => (
         <div key={d.id} class={d.answered === undefined ? "w-decision w-pending" : "w-decision"} data-testid="mission-decision">
           <p dir="auto">{d.text} <small>{d.when}</small></p>
-          {d.answered !== undefined ? <p class="w-note" dir="auto">{d.answered === null ? "Answer not recorded" : `You answered: ${d.answered}`}</p> : (
+          {d.answered !== undefined ? <p class="w-note" dir="auto">{answeredText(d.answered)}</p> : (
             <div class="w-acts">
               {d.options.map((o, i) => <Button key={`${i}:${o}`} size="sm" disabled={busy} data-testid="mission-answer" onClick={() => onAnswer(d.id, o)}><span dir="auto">{o}</span></Button>)}
               <Button size="sm" variant="ghost" data-testid="mission-answer-own" onClick={() => onMessageLead(d.id)}>Answer in your own words</Button>

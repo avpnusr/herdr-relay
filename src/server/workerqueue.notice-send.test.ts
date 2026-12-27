@@ -6,6 +6,7 @@ import { createWorkerQueue, type QueueHub, type WorkerQueueDeps } from "./worker
 import { createNoticeState } from "./noticestate.ts";
 import { paneGen } from "./hub.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
+import { parseRecord, type Member, type TeamRecord } from "../shared/members.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -350,7 +351,7 @@ test("flaps: stuck is listed once; the worker working and idle again, a done by 
   fx.workerOver = {};
   fx.now += 700_000;
   await q.tick();
-  assert.equal(fx.prompts.length, 1);
+  assert.equal(notices(fx).filter((p) => !p.text.includes(" open (")).length, 1);
   assert.equal(fx.ns.isListed("s1", `backend|sent:${id}`), true);
 });
 
@@ -364,7 +365,9 @@ test("a new last sent id is a new episode and is announced again after the gap",
   fx.now += 700_000;
   await q.tick();
   assert.equal(notices(fx).length, 2);
-  assert.match(notices(fx)[1]!.text, /no done for b/);
+  // [lc109 r2 d] the remind line replaces the stuck line for the same worker
+  assert.match(notices(fx)[1]!.text, /backend: 1 open \(b\), idle /);
+  assert.doesNotMatch(notices(fx)[1]!.text, /no done for b/);
 });
 
 // ---------------------------------------------------------------- accounting
@@ -402,7 +405,7 @@ test("unconfirmed and failed keep the listing and count as an attempt; never ret
     assert.equal(fx.ns.lastAttempt("s1"), NOW0);
     fx.now += 3_600_000;
     await q.tick();
-    assert.equal(fx.prompts.length, 1);
+    assert.equal(notices(fx).filter((p) => !p.text.includes(" open (")).length, 1);
   }
 });
 
@@ -429,7 +432,7 @@ test("fitNotice throwing in two consecutive ticks: exactly ONE audit line (the g
   assert.equal(fx.prompts.length, 0);
 });
 
-test("over-length: only the first worker's items are sent and listed, the rest follow after the gap", async () => {
+test("over-length: as many roles as fit are sent and listed, the rest follow after the gap", async () => {
   const names = ["a", "b", "c", "d"].map((c) => c.repeat(60));
   const fx = mk(["s1"], names);
   const ids = (["backend", "frontend", "tests", "debugger"] as const).map((w, i) => stuck(fx, "s1", w, names[i]!));
@@ -437,12 +440,16 @@ test("over-length: only the first worker's items are sent and listed, the rest f
   await q.tick();
   assert.equal(notices(fx).length, 1);
   assert.ok(notices(fx)[0]!.text.length <= 400);
-  assert.match(notices(fx)[0]!.text, /^\[queue\] backend: no done for a{60}, idle 11 min\. Run herdr-queue list\.$/);
-  assert.deepEqual(["backend", "frontend", "tests", "debugger"].map((w, i) => fx.ns.isListed("s1", `${w}|sent:${ids[i]}`)), [true, false, false, false]);
-  fx.now += 600_000;
-  await q.tick();
-  assert.equal(notices(fx).length, 2);
-  assert.match(notices(fx)[1]!.text, /^\[queue\] frontend: .*; tests: .*; debugger: /);
+  assert.match(notices(fx)[0]!.text, /^\[queue\] backend: no done for a{60}, idle 11 min; frontend: no done for b{60}, idle 11 min; tests: no done for c{60}, idle 11 min\. Run herdr-queue list\.$/);
+  assert.deepEqual(["backend", "frontend", "tests", "debugger"].map((w, i) => fx.ns.isListed("s1", `${w}|sent:${ids[i]}`)), [true, true, true, false]);
+  for (let i = 0; i < 4 && !fx.ns.isListed("s1", `tests|open:${ids[2]}`); i++) {
+    fx.now += 600_000;
+    await q.tick();
+    for (const n of notices(fx)) assert.ok(n.text.length <= 400);
+  }
+  assert.ok(notices(fx).some((n) => new RegExp(`tests: 1 open \\(c{60}\\)`).test(n.text)), notices(fx).map((n) => n.text).join(" || "));
+  assert.equal(fx.ns.isListed("s1", `debugger|sent:${ids[3]}`), true);
+  assert.equal(fx.ns.isListed("s1", `tests|open:${ids[2]}`), true);
 });
 
 test("audit: exactly session, kinds, result; result in the allowed set; no task, path or text", async () => {
@@ -537,4 +544,265 @@ test("a throwing hub in one session (the g2 tree read) reaches the outer catch a
   await createWorkerQueue({ ...base, hub }).tick();
   assert.ok(calls >= 3);
   assert.deepEqual(notices(fx).map((p) => p.name), ["s2"]);
+});
+
+
+// ---------------------------------------------------------------- [lc109] A1 reminder covers all open work
+
+let aidSeq = 0;
+const aid = (): string => (0xa0000000 + ++aidSeq).toString(16).padStart(8, "0");
+const assignEvent = (fx: Fx, task: string, worker: string, o: { dir?: string; ts?: number; dependsOn?: string[]; id?: string } = {}): string => {
+  const id = o.id ?? aid();
+  const r = appendQueue(fx.qdir, "s1", {
+    t: "assign", id, task, worker, from: "lead", by: "lead", kind: "task", title: "T",
+    ...(o.dependsOn !== undefined ? { dependsOn: o.dependsOn } : {}),
+    dir: o.dir ?? fx.projs["s1"]!.dir, ts: o.ts ?? NOW0 - 700_000,
+  });
+  assert.equal(r, "ok");
+  return id;
+};
+const archFx = (): Fx => {
+  const fx = mk();
+  const p = fx.projs["s1"]!;
+  writeFileSync(join(p.dir, ".herdr-team", "state.json"), JSON.stringify({
+    session: "s1", dir: p.dir, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead",
+    roles: { architect: { pane: "w1:p9", terminal: "term_a" }, backend: { pane: "w1:p5", terminal: "term_b" } },
+  }), { mode: 0o600 });
+  const t = build(fx, "s1");
+  t.panes["w1:p9"] = pane("w1:p9", "architect", "term_a");
+  fx.trees.set("s1", t);
+  return fx;
+};
+const archLine = (n = 1, task = "rev", mins = 11): string =>
+  `[queue] architect: ${n} open (${task}), idle ${mins} min. Close finished work with herdr-queue done <task> --for <role>.`;
+
+test("[lc109] assign-only read-only role with no record is reminded (no entries in the log)", async () => {
+  const fx = archFx();
+  assignEvent(fx, "rev", "architect");
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 1);
+  assert.equal(notices(fx)[0]!.text, archLine());
+});
+
+test("[lc109] closed, dropped, other-project and queued work is not reminded", async () => {
+  // closed
+  let fx = archFx();
+  assignEvent(fx, "rev", "architect");
+  ok(appendQueue(fx.qdir, "s1", { t: "done", task: "rev", worker: "architect", by: "worker", ts: NOW0 - 1000 }));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "closed");
+  // queued (entry with a title, never sent) plus dropped unsent
+  fx = archFx();
+  const p = fx.projs["s1"]!;
+  ok(appendQueue(fx.qdir, "s1", { t: "add", id: "b0000001", worker: "architect", brief: `${p.dir}/.herdr-team/briefs/a.md`, task: "a", dir: p.dir, by: "lead", ts: NOW0 - 700_000, title: "T" }));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "queued");
+  ok(appendQueue(fx.qdir, "s1", { t: "drop", id: "b0000001" }));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "dropped");
+  // other project dir is not the team dir
+  fx = archFx();
+  const other = join(p.dir, "..", "other");
+  assignEvent(fx, "old", "architect", { dir: other, ts: NOW0 - 800_000 });
+  assignEvent(fx, "new", "architect", { ts: NOW0 - 700_000 });
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 1);
+  assert.ok(notices(fx)[0]!.text.includes("1 open (new)"), notices(fx)[0]!.text);
+  assert.ok(!notices(fx)[0]!.text.includes("old"));
+});
+
+test("[lc109] an open dependency is skipped; a role with a fresh declared wait is skipped", async () => {
+  let fx = archFx();
+  assignEvent(fx, "dep", "architect", { ts: NOW0 - 700_000, id: "a0000010" });
+  assignEvent(fx, "blocked", "architect", { ts: NOW0 - 600_000, id: "a0000011", dependsOn: ["dep"] });
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 1);
+  assert.ok(notices(fx)[0]!.text.includes("1 open (dep)"), notices(fx)[0]!.text);
+  assert.ok(!notices(fx)[0]!.text.includes("blocked"));
+  // a fresh declared wait (younger than 30 min) skips the role
+  fx = archFx();
+  const p = fx.projs["s1"]!;
+  assignEvent(fx, "rev", "architect");
+  ok(appendQueue(fx.qdir, "s1", { t: "wait", worker: "architect", on: "x", text: "waiting", dir: p.dir, by: "lead", ts: NOW0 - 29 * MIN }));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "fresh wait");
+  // an old wait no longer skips
+  ok(appendQueue(fx.qdir, "s1", { t: "resume", worker: "architect" }));
+  ok(appendQueue(fx.qdir, "s1", { t: "wait", worker: "architect", on: "x", text: "waiting", dir: p.dir, by: "lead", ts: NOW0 - 31 * MIN }));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 1, "old wait");
+});
+
+test("[lc109] down also counts open assigns (assign-only role without a pane)", async () => {
+  const fx = archFx();
+  const t = fx.trees.get("s1")!;
+  delete t.panes["w1:p9"];
+  assignEvent(fx, "rev", "architect");
+  const q = createWorkerQueue(depsOf(fx));
+  await q.tick();
+  fx.now += 120_000;
+  await q.tick();
+  assert.equal(notices(fx).length, 1);
+  assert.match(notices(fx)[0]!.text, /architect: not running or duplicated/);
+});
+
+test("[lc109] reminder repeats after 30, 60, 120, 240 min then stops", async () => {
+  const fx = archFx();
+  assignEvent(fx, "rev", "architect");
+  const q = createWorkerQueue(depsOf(fx));
+  const sentAt: number[] = [];
+  fx.onPrompt = () => sentAt.push(fx.now);
+  await q.tick();
+  assert.equal(notices(fx).length, 1);
+  for (const [before, at] of [[29, 30], [59, 60], [119, 120], [239, 240]] as const) {
+    const n0 = notices(fx).length;
+    fx.now += before * MIN;
+    await q.tick();
+    assert.equal(notices(fx).length, n0, `no prompt at ${before} min`);
+    fx.now += MIN;
+    await q.tick();
+    assert.equal(notices(fx).length, n0 + 1, `prompt at ${at} min`);
+  }
+  assert.equal(sentAt.length, 5);
+  fx.now += 600 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 5, "stopped after 240 min until the key changes");
+});
+
+test("[lc109] a new open id changes the key and resets the schedule", async () => {
+  const fx = archFx();
+  assignEvent(fx, "one", "architect", { id: "a0000020" });
+  const q = createWorkerQueue(depsOf(fx));
+  await q.tick();
+  assert.equal(notices(fx).length, 1);
+  fx.now += 10 * MIN;
+  assignEvent(fx, "two", "architect", { id: "a0000021", ts: NOW0 });
+  await q.tick();
+  assert.equal(notices(fx).length, 2, "a changed key sends without waiting for the old 30 min");
+  assert.ok(notices(fx)[1]!.text.includes("2 open (one, two)"), notices(fx)[1]!.text);
+  assert.ok(notices(fx)[1]!.text.includes("idle 21 min"), notices(fx)[1]!.text);
+});
+
+test("[lc109] 24 roles stay under 400 characters and all get their turn", async () => {
+  const fx = mk();
+  const p = fx.projs["s1"]!;
+  const roles: Record<string, { pane: string; terminal: string }> = {};
+  const t = build(fx, "s1");
+  for (let i = 1; i <= 24; i++) {
+    const w = `role${String(i).padStart(2, "0")}`;
+    roles[w] = { pane: `w1:p${20 + i}`, terminal: `term_r${i}` };
+    t.panes[`w1:p${20 + i}`] = pane(`w1:p${20 + i}`, w, `term_r${i}`);
+    assignEvent(fx, `task${String(i).padStart(2, "0")}`, w, { ts: NOW0 - 700_000 });
+  }
+  writeFileSync(join(p.dir, ".herdr-team", "state.json"), JSON.stringify({
+    session: "s1", dir: p.dir, prefix: "team", lead_pane: "w1:p1", lead_terminal: "term_lead", roles,
+  }), { mode: 0o600 });
+  fx.trees.set("s1", t);
+  const q = createWorkerQueue(depsOf(fx));
+  const seen = new Set<string>();
+  for (let i = 0; i < 6 && seen.size < 24; i++) {
+    if (i > 0) fx.now += 10 * MIN;
+    await q.tick();
+  }
+  for (const n of notices(fx)) {
+    assert.ok(n.text.length <= 400, `length ${n.text.length}`);
+    for (const m of n.text.matchAll(/role\d{2}:/g)) seen.add(m[0].slice(0, -1));
+  }
+  assert.equal(seen.size, 24, `all roles got a turn, saw ${seen.size}`);
+});
+
+
+test("[lc109 r2 a] closing a newer task does not restart an older row's reminder schedule", async () => {
+  const fx = archFx();
+  assignEvent(fx, "one", "architect", { id: "a0000020" });
+  const q = createWorkerQueue(depsOf(fx));
+  await q.tick();
+  assert.equal(notices(fx).length, 1);
+  fx.now += 1 * MIN;
+  assignEvent(fx, "two", "architect", { id: "a0000021", ts: fx.now });
+  await q.tick(); // newest open is two, too young: no prompt, but one's key must stay relevant
+  assert.equal(notices(fx).length, 1);
+  fx.now += 1 * MIN;
+  ok(appendQueue(fx.qdir, "s1", { t: "done", task: "two", worker: "architect", by: "worker", ts: fx.now }));
+  fx.now = NOW0 + 11 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 1, "role idle 11 min, past the notice gap, but no reminder before one's own 30 min repeat");
+  fx.now = NOW0 + 30 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 2, "one's own repeat time is unchanged");
+  assert.ok(notices(fx)[1]!.text.includes("architect: 1 open (one)"), notices(fx)[1]!.text);
+});
+
+test("[lc109 r2 b] free survives an old open assign; only down counts it", async () => {
+  const fx = archFx();
+  const p = fx.projs["s1"]!;
+  const id = "a0000031";
+  ok(appendQueue(fx.qdir, "s1", {
+    t: "add", id, worker: "architect", brief: p.brief("a"), task: "a", dir: p.dir, by: "lead", ts: NOW0 - 700_000, title: "T",
+  }));
+  sent(fx, "s1", id);
+  assignEvent(fx, "old", "architect", { id: "a0000030" });
+  fx.trees.get("s1")!.panes["w1:p9"] = pane("w1:p9", "architect", "term_a", { since: NOW0 - 2 * MIN });
+  const q = createWorkerQueue(depsOf(fx));
+  await q.tick(); // first tick: last brief still unacked, so the episode is not seeded
+  assert.equal(notices(fx).length, 0);
+  done(fx, "s1", "a", "architect");
+  await q.tick();
+  assert.equal(notices(fx).length, 1);
+  assert.equal(notices(fx)[0]!.text, "[queue] architect: free, queue empty. Run herdr-queue list.");
+});
+
+test("[lc109 r2 c] due repeats share one line once the session's last reminder is 30 min old", async () => {
+  const fx = archFx();
+  assignEvent(fx, "rev", "architect", { id: "a0000040" });
+  assignEvent(fx, "api", "backend", { id: "a0000041" });
+  fx.trees.get("s1")!.panes["w1:p5"] = pane("w1:p5", "backend", "term_b", { since: NOW0 - 5 * MIN }); // idle 5 min at NOW0; 16 min at +11
+  const q = createWorkerQueue(depsOf(fx));
+  await q.tick();
+  assert.equal(notices(fx).length, 1, "only architect is idle enough at first");
+  assert.ok(notices(fx)[0]!.text.includes("architect: 1 open (rev)"));
+  fx.now = NOW0 + 11 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 2, "backend's first reminder");
+  assert.ok(notices(fx)[1]!.text.includes("backend: 1 open (api)"));
+  fx.now = NOW0 + 30 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 2, "architect's repeat waits: the session's last reminder is only 19 min old");
+  fx.now = NOW0 + 41 * MIN;
+  await q.tick();
+  assert.equal(notices(fx).length, 3, "both due repeats arrive together in one line");
+  assert.ok(notices(fx)[2]!.text.includes("architect: 1 open (rev)"), notices(fx)[2]!.text);
+  assert.ok(notices(fx)[2]!.text.includes("backend: 1 open (api)"), notices(fx)[2]!.text);
+});
+
+test("[lc109 r2 e] unusable or other-project record gets no reminder from extra state.json roles", async () => {
+  const member = (key: string): Member => ({
+    key, name: `N ${key}`, avatar: "kit", role: "Dev", access: "write", model: "a/b", thinking: "low",
+    prompt: { from: "own" }, promptRev: 0, state: "active", joinedAt: 1,
+  });
+  const writeRec = (fx: Fx, dir: string, text: string): void => {
+    const recDir = join(fx.root, "teams", "s1");
+    mkdirSync(recDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(recDir, "record.json"), text, { mode: 0o600 });
+  };
+  // other project: a valid record whose dir is not the latest entry's project dir
+  let fx = archFx();
+  const p = fx.projs["s1"]!;
+  assignEvent(fx, "rev", "architect");
+  add(fx, "s1", "a", "backend"); // an entry names the project dir for readRecord
+  const rec = {
+    v: 1, session: "s1", dir: join(fx.root, "other-proj"), prefix: "team", rev: 1, order: ["backend"], sort: "manual",
+    lead: { name: "Milo", avatar: "milo", pane: "w1:p1", rules: true }, members: [member("backend")], former: [], history: [],
+  } as unknown as TeamRecord;
+  assert.notEqual(parseRecord(JSON.parse(JSON.stringify(rec))), null, "fixture record valid");
+  writeRec(fx, p.dir, JSON.stringify(rec));
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "other project record");
+  // unusable record: corrupt JSON
+  fx = archFx();
+  assignEvent(fx, "rev", "architect");
+  add(fx, "s1", "a", "backend");
+  writeRec(fx, p.dir, "{corrupt");
+  await createWorkerQueue(depsOf(fx)).tick();
+  assert.equal(notices(fx).length, 0, "unusable record");
 });

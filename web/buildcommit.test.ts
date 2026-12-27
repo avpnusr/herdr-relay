@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCommit, buildCommitPlugin } from "./buildcommit.ts";
+import { buildCommit, buildCommitPlugin, BUILD_COMMIT_ENV } from "./buildcommit.ts";
 
 const FULL = "0123456789abcdef0123456789abcdef01234567";
 
@@ -23,8 +23,19 @@ test("buildCommit: anything but 40 hex is undefined (8-char --short answer, uppe
 });
 
 test("buildCommit: the real git runs in this repo (7 hex) or answers undefined, never throws", () => {
-  const c = buildCommit();
+  const c = buildCommit(undefined, {});
   assert.ok(c === undefined || /^[0-9a-f]{7}$/.test(c), String(c));
+});
+
+test("[lc109] buildCommit reads HERDR_BUILD_COMMIT (40 hex, cut to 7) without calling git; a bad env value is undefined; empty falls back to git", () => {
+  let called = 0;
+  const exec = (): string => { called += 1; return "fedcba9876543210fedcba9876543210fedcba98\n"; };
+  assert.equal(buildCommit(exec, { [BUILD_COMMIT_ENV]: FULL }), "0123456", "env commit sliced to 7");
+  assert.equal(called, 0, "git was not called when the env value is set");
+  assert.equal(buildCommit(exec, { [BUILD_COMMIT_ENV]: FULL.toUpperCase() }), undefined, "uppercase env is refused");
+  assert.equal(buildCommit(exec, { [BUILD_COMMIT_ENV]: "abc1234" }), undefined, "a short env value is refused");
+  assert.equal(buildCommit(exec, { [BUILD_COMMIT_ENV]: "" }), "fedcba9", "empty falls back to git");
+  assert.equal(called, 1);
 });
 
 function tmp() { return tmpDir("bc-"); }

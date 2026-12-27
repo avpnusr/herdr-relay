@@ -614,7 +614,10 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
     const s0 = seq.get(session) ?? 0;
     let live = true;
     void getState(session).then((s) => {
-      if (live && (seq.get(session) ?? 0) === s0) { try { fn(s); } catch { /* ignore */ } }
+      if (!live) return;
+      let out = s;
+      if ((seq.get(session) ?? 0) !== s0) { try { out = { ...buildSyncState(session), manageable: s.manageable }; } catch { return; } }
+      try { fn(out); } catch { /* ignore */ }
     }, () => {});
     return () => {
       live = false;
@@ -631,8 +634,9 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
       bumpSeq(session);
       const s0 = seq.get(session);
       void getState(session).then((s) => {
-        if (seq.get(session) !== s0) return; // a newer push is on its way
-        for (const fn of [...(watchers.get(session) ?? [])]) { try { fn(s); } catch { /* ignore */ } }
+        let out = s;
+        if (seq.get(session) !== s0) { try { out = { ...buildSyncState(session), manageable: s.manageable }; } catch { return; } } // seq moved: a fast notify only pushed fastManageable; keep the fresh busy too
+        for (const fn of [...(watchers.get(session) ?? [])]) { try { fn(out); } catch { /* ignore */ } }
       }, () => {});
     }
   };

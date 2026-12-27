@@ -16,14 +16,14 @@ import { connection, sessions, sessionsLoaded, trees, usage } from "../store.ts"
 import { useNow } from "../useNow.ts";
 import { useMedia } from "../usemedia.ts";
 import { useSignal } from "../useSignal.ts";
-import { useRead } from "../work/useRead.ts";
-import { assigning, openAssign } from "../work/workclient.ts";
+import { useHeld, useRead } from "../work/useRead.ts";
+import { assigning, openAssign, readOf, workReads } from "../work/workclient.ts";
 import { RoomMissions } from "./RoomMissions.tsx";
 import { activeMissions, resultsKnown, reviewItems, withReviews } from "./roomwork.ts";
 import { AgentDrawer } from "./AgentDrawer.tsx";
 import { AttentionCard } from "./AttentionCard.tsx";
 import { DecisionInbox } from "./DecisionInbox.tsx";
-import { decisionsOf, inboxKnown } from "./decisions.ts";
+import { coverageOf, decisionsOf, headerOf, othersBlocked, readSessions, type Source } from "./decisions.ts";
 import { exitKey, focusKey, OVERLAYS } from "./focusmode.ts";
 import { roomDecisionsHref } from "../route.ts";
 import { AwayPanel } from "./AwayPanel.tsx";
@@ -67,7 +67,7 @@ import "./room-conv.css"; // the Conversations page (lc85 D4)
 import "./room-roster.css"; // the roster tiles and list (lc76 1b)
 import "./usage-rings.css"; // the header usage rings (lc76 1c)
 
-export function RoomPage({ session, view, item, onNewSession, dialogOpen = false }: { session: string; view?: "queue" | "messages" | "decisions"; item?: string | undefined; onNewSession?: () => void; dialogOpen?: boolean }) {
+export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen = false }: { session: string; view?: "queue" | "messages" | "decisions"; item?: string | undefined; scope?: "all" | undefined; onNewSession?: () => void; dialogOpen?: boolean }) {
   const conn = useSignal(connection);
   const list = useSignal(sessions);
   const loaded = useSignal(sessionsLoaded);
@@ -85,7 +85,8 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
   const u = useSignal(usage);
   const guard = useSignal(quotaGuard);
   const last = useSignal(lastMessages); // the lead's last message (the briefing holds it): a lead that waits for an answer is a hero item and `input` [fx9]
-  const hidden = hiddenFor(useSignal(hiddenAsks), session); // the asks the owner already answered here (a confirmed send), until the server drops them [lc67 p5]
+  const hiddenAll = useSignal(hiddenAsks);
+  const hidden = hiddenFor(hiddenAll, session); // the asks the owner already answered here (a confirmed send), until the server drops them [lc67 p5]
   const team = useSignal(members); // names and faces [lc94]
   const cards = useMemo(() => cardsFor(tree, qa, session, now, { timeline, usage: u, guard, last, hidden, ...(feed !== undefined ? { feed } : {}) }), [tree, qa, session, now, timeline, u, guard, last, feed, hidden, team]); // the ONE set of cards: the roster, the hero, the toast, the chat and the drawer all read it
   const snap = useSignal(timelineSnapshot);
@@ -118,6 +119,7 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
   const messageFromFeed = useCallback((c: Card) => message(c, "msg-open-drawer"), [message]); // the Conversations page watches; writing is the drawer's
   const closeDrawer = useCallback(() => setOpen(undefined), []);
   const openRef = useLatest(open);
+  const sessionNow = useLatest(session);
   useEffect(() => onDrawerBack(window, closeDrawer, () => openRef.current !== undefined), []); // a phone: the Back closes the drawer [lc74 T9b]
   const isOpen = open !== undefined;
   const wasOpen = useRef(false);
@@ -169,6 +171,7 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
   const records = useRead(view === undefined ? { t: "work.missions", session } : undefined); // the records [lc98-f8]: results to review, the mission lines
   const work = records.data;
   const reviews = useMemo(() => reviewItems(session, work), [work, session]);
+  const firstResult = reviews[0]?.review?.href;
   const banner = useMemo(() => withReviews(heroAll, reviews), [heroAll, reviews]);
   const lines = activeMissions(session, work);
   const needsYou = useMemo(() => new Set(heroAll.filter((i) => i.kind !== "done").map((i) => i.paneId)), [heroAll]);
@@ -176,7 +179,13 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
   const heroPanes = useMemo(() => new Set(heroAll.map((i) => i.paneId)), [heroAll]); // the briefing does not repeat what the banner holds [lc90]
   const awayQueue = qa?.session === session ? { ...qa.a, asks: notInBanner(qa.a.asks ?? [], asksFor(qa, session, tree, leadPane).map((x) => x.ask)) } : undefined; // without `hidden`: an answered ask is no news either
   const decisions = askBadge(qa, session, hidden) + heroBlocked; // the one "needs you" number: open asks + blocked agents, as on the sidebar and the phone bar [lc85]
-  const decisionList = useMemo(() => decisionsOf({ session, qa, trees: all, sessions: list, hidden, ...(leadPane !== undefined ? { leadPane } : {}) }), [session, qa, leadPane, all, list, hidden]);
+  // [lc116] the inbox: one `work.decisions` read for this session, and one for each session only while "All sessions" is on screen
+  const inboxAll = view === "decisions" && scope === "all";
+  useHeld((inboxAll ? readSessions(session, list) : [session]).map((s) => ({ t: "work.decisions" as const, session: s })));
+  const reads = useSignal(workReads);
+  const inbox: Source = { open: session, all: inboxAll, qa, asked, conn, loaded, sessions: list, trees: all, fed: feed !== undefined && feed.status !== "loading" && tree !== undefined && tree.instance !== "", ...(leadPane !== undefined ? { leadPane } : {}), read: (s) => readOf(reads, { t: "work.decisions", session: s }), hidden: (s) => hiddenFor(hiddenAll, s) };
+  const decisionList = decisionsOf(inbox);
+  const inboxLink = headerOf(inbox);
   const [focused, setFocused] = useState(false); // Focus Mode [lc85 F5]: memory only
   const focusOn = focused && view === undefined;
   useEffect(() => { if (view !== undefined) setFocused(false); }, [view]);
@@ -211,6 +220,9 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
   const leadName = leadNameOf(feed, tree);
   const drawerLines = drawerCard === undefined ? undefined : cardLines(feed, drawerCard.paneId, now); // only a CONFIRMED lead message gets through cardLines
   const drawerAsks = drawerCard === undefined || tree === undefined ? [] : asksFor(qa, session, tree, leadPane, hidden).filter((x) => x.paneId === drawerCard.paneId).map((x) => x.ask);
+  // [lc115] the lead's draft can become an assignment; a cancelled form brings this drawer back with its composer focused (the drawer closes while the form is open)
+  // The form can outlive a change of session, and pane ids repeat between sessions: no drawer then.
+  const draftBack = drawer !== undefined && open === leadPane ? () => { if (sessionNow.current === session) setOpen(drawer.pane, true, drawer.back, "conversation"); } : undefined;
   const main = useRef<HTMLElement>(null);
   const bare = narrow && view === undefined; // a phone's Team view: the bottom bar names the page, the h1 stays for screen readers [lc85]
   return (
@@ -221,15 +233,15 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
           <h1{...(bare ? { class: "sr-only" } : {})}>{view === "queue" ? "Worker queue" : view === "messages" ? "Conversations" : view === "decisions" ? "Decisions" : "Team room"}</h1>
           <div class="r-hdr-tools">
             {state === "ready" && <button type="button" class="r-btn is-primary" data-testid="new-assignment" onClick={() => openAssign(session)}>New assignment</button>}
-            {view !== "decisions" && decisionList.length > 0 && <a class="r-btn r-dec-link" data-testid="decision-inbox-link" href={roomDecisionsHref(session)}>{`Decision inbox (${decisionList.length})`}</a>}
+            {view !== "decisions" && inboxLink !== undefined && <a class="r-btn r-dec-link" data-testid="decision-inbox-link" href={roomDecisionsHref(session, inboxLink.all)}>{inboxLink.label}</a>}
             {(focusOn || (state === "ready" && !narrow && view === undefined)) && <button type="button" class="r-btn" data-testid="focus-toggle" title="Alt+Shift+F" aria-keyshortcuts="Alt+Shift+F" onClick={() => setFocused(!focusOn)}>{focusOn ? "Exit focus" : "Focus"}</button>}
           </div>
         </div>
         {missions.length > 0 && lines.length === 0 && <p class="r-focus-mission" data-testid="focus-mission">{missions.length === 1 ? "Mission: " : "Missions: "}<span dir="auto">{missions.map(iso).join(" · ")}</span></p>}
-        <RoomToast session={session} cards={cards} {...(drawerCard !== undefined && drawerPane !== undefined ? { openPane: drawerCard.paneId } : {})} />
+        <RoomToast session={session} cards={cards} asks={asksFor(qa, session, tree, leadPane, hidden)} {...(drawerCard !== undefined && drawerPane !== undefined ? { openPane: drawerCard.paneId } : {})} />
         {view === "queue" && <RoomQueue session={session} cards={cards} item={item} />}
         {view === "messages" && <MessagesView session={session} tree={tree} feed={feed} cards={cards} attention={needsYou} onMessage={messageFromFeed} />}
-        {view === "decisions" && <DecisionInbox session={session} items={decisionList} cards={cards} trees={all} now={now} known={inboxKnown({ qa, session, asked, conn, loaded, sessions: list, trees: all })} onOpen={(c, back) => setOpen(c.paneId, false, back, "conversation", true)} />}
+        {view === "decisions" && <DecisionInbox session={session} items={decisionList} cards={cards} trees={all} now={now} all={inboxAll} coverage={coverageOf(inbox)} others={inboxAll ? 0 : othersBlocked(inbox)} narrow={narrow} onOpen={(c, back) => setOpen(c.paneId, false, back, "conversation", true)} />}
         {view === undefined && state === "skeleton" && <Skeleton />}
         {view === undefined && (state === "empty" || state === "stopped" || state === "disconnected") && (
           <div class="r-empty" data-testid="room-empty" data-kind={state}>
@@ -239,15 +251,15 @@ export function RoomPage({ session, view, item, onNewSession, dialogOpen = false
             {onNewSession !== undefined && <button type="button" class="r-btn is-primary" onClick={onNewSession}>New session</button>}
           </div>
         )}
-        {view === undefined && state === "ready" && tree !== undefined && <AttentionCard tree={tree} cards={cards} session={session} items={banner} now={now} openId={open} focusPane={focusPane} narrow={narrow} onReply={(id) => setOpen(id, true, "room-hero-open-chat", "conversation", true)} />}
-        {view === undefined && state === "ready" && tree !== undefined && <Briefing session={session} cards={cards} heroCount={decisions} heroPanes={heroPanes} results={reviews.length} resultsUnread={!resultsKnown(records)} assignments={qa?.session === session ? qa.a.assignments ?? [] : []} asksKnown={asked !== "noanswer" && qa?.session === session && (qa.a.state === "ok" || qa.a.state === "none")} onOpen={openCard} now={now} narrow={narrow} running {...(leadCard !== undefined ? { leadCard } : {})} onMessage={(c) => message(c, "room-hero-message-lead")}>
-          <AwayPanel key={session} session={session} cards={cards} decisions={decisionList.length} onOpen={openCard} {...(leadCard !== undefined ? { leadCard } : {})} {...(awayQueue !== undefined ? { queue: awayQueue, queueAt: qa!.at } : {})} />
+        {view === undefined && state === "ready" && tree !== undefined && <AttentionCard tree={tree} cards={cards} session={session} items={banner} now={now} openId={open} focusPane={focusPane} narrow={narrow} {...(leadPane !== undefined ? { leadPane } : {})} onReply={(id) => setOpen(id, true, "room-hero-open-chat", "conversation", true)} />}
+        {view === undefined && state === "ready" && tree !== undefined && <Briefing session={session} cards={cards} heroCount={decisions} heroPanes={heroPanes} results={reviews.length} resultsUnread={!resultsKnown(records)} resultHref={firstResult} assignments={qa?.session === session ? qa.a.assignments ?? [] : []} asksKnown={asked !== "noanswer" && qa?.session === session && (qa.a.state === "ok" || qa.a.state === "none")} onOpen={openCard} now={now} narrow={narrow} running {...(leadCard !== undefined ? { leadCard } : {})} onMessage={(c) => message(c, "room-hero-message-lead")}>
+          <AwayPanel key={session} session={session} cards={cards} decisions={decisionList.filter((d) => d.kind !== "result").length} onOpen={openCard} resultHref={firstResult} {...(leadCard !== undefined ? { leadCard } : {})} {...(awayQueue !== undefined ? { queue: awayQueue, queueAt: qa!.at } : {})} />
         </Briefing>}
         {view === undefined && state === "ready" && lines.length > 0 && <RoomMissions session={session} lines={lines} />}
         {view === undefined && state === "ready" && tree !== undefined && <div data-testid="room-roster-slot"><Roster session={session} tree={tree} cards={cards} handoffs={handoffs} loaded={handoffsLoaded} {...(leadCard !== undefined ? { leadCard } : {})} queue={q} feed={feed} now={now} running={state === "ready"} onOpen={openFromRoster} onMessage={messageCard} openId={open} /></div>}
       </main>
       {(view === undefined || view === "messages" || view === "decisions") && state === "ready" && !dialogOpen && !assignOpen && tree !== undefined && drawer !== undefined && drawerCard !== undefined && drawerPane !== undefined && drawerLines !== undefined && ( // beside the scroller, never inside it
-        <Fragment key={jump}><AgentDrawer key={drawerCard.paneId} card={drawerCard} session={session} tabId={drawerPane.tabId} tree={tree} feed={feed} queue={q} cards={cards} handoffs={handoffs} asks={drawerAsks} {...(snap !== undefined ? { timeline: snap.answer } : {})} msgs={cardMsgLabels(drawerLines, leadName, now)} task={cardTask(drawerCard, drawerLines.fromLead, leadName, now)} leadName={leadName} now={now} canMsg={canMessage(drawerCard, true)} narrow={narrow} initialTab={drawer.tab} autoFocus={drawer.compose} back={drawer.back} request={drawer.n} latest={drawer.latest} wide={wide} onWide={setWide} paneStatus={drawerPane.status} paneAgent={drawerPane.agent} onClose={closeDrawer} /></Fragment>
+        <Fragment key={jump}><AgentDrawer key={drawerCard.paneId} card={drawerCard} session={session} tabId={drawerPane.tabId} tree={tree} feed={feed} queue={q} cards={cards} handoffs={handoffs} asks={drawerAsks} {...(snap !== undefined ? { timeline: snap.answer } : {})} msgs={cardMsgLabels(drawerLines, leadName, now)} task={cardTask(drawerCard, drawerLines.fromLead, leadName, now)} leadName={leadName} now={now} canMsg={canMessage(drawerCard, true)} narrow={narrow} initialTab={drawer.tab} autoFocus={drawer.compose} back={drawer.back} request={drawer.n} latest={drawer.latest} wide={wide} onWide={setWide} paneStatus={drawerPane.status} paneAgent={drawerPane.agent} {...(draftBack !== undefined ? { onDraftBack: draftBack } : {})} onClose={closeDrawer} /></Fragment>
       )}
     </div>
   );

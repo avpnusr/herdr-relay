@@ -150,9 +150,9 @@ The service reads **only** the `openai-codex` entry of that file and sends only 
 
 **Usage alerts**
 
-- **One push** when a window passes **90 % used**. The windows are the Claude 5-hour and 7-day limits, the Ollama session and weekly limits and the Ollama credits. The text is fixed ("Claude 5-hour limit: 90 % used"). A tap opens the app.
+- **One push** when a window passes **90 % used**. The windows are the Claude 5-hour and 7-day limits, the Ollama session and weekly limits and the Ollama credits. The text is fixed ("Claude 5-hour limit: 90 % used"). A tap opens **Usage & budget** at that provider's card (**Claude** or **Ollama**), scrolled to and focused once its reading is there; the address drops the target after landing, so a second tap on the same alert lands again.
 - **One alert per window.** The window has to end in the future and the reading has to be fresh: a reading older than 6 hours never alerts.
-- At most **3 usage alerts per hour**, and the same total budget as the other alerts. **Snooze and quiet hours apply** to them too.
+- At most **3 usage alerts per hour**, and the same total budget as the other alerts. **Snooze and quiet hours apply** to them too; a suppressed usage alert is dropped, not held.
 - After a restart of the service, a window that is still high can alert **once more**.
 
 **How "Today by session" is worked out**

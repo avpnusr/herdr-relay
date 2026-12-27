@@ -133,6 +133,7 @@ function fixture(o: { withRecord?: boolean; withState?: boolean; withPis?: numbe
     onSleep: undefined as (() => void) | undefined,
     emitTree: () => { for (const fn of [...(treeCbs.get("shop") ?? [])]) fn(tree!); },
     lifecycleFree: true,
+    waitIdleHook: undefined as (() => Promise<boolean>) | undefined,
     mutexCalls: [] as string[],
     promptCalls,
     promptErr: undefined as string | undefined,
@@ -182,7 +183,7 @@ function fixture(o: { withRecord?: boolean; withState?: boolean; withPis?: numbe
       },
       set: async (input: unknown) => { fake.modelSetCalls.push(input); },
     },
-    lifecycle: { waitIdle: async () => fake.lifecycleFree, withMutex: async <T>(name: string, fn: () => Promise<T>): Promise<T> => { if (!fake.lifecycleFree) throw new Error("busy"); fake.mutexCalls.push(name); return await fn(); } },
+    lifecycle: { waitIdle: async () => fake.waitIdleHook !== undefined ? await fake.waitIdleHook() : fake.lifecycleFree, withMutex: async <T>(name: string, fn: () => Promise<T>): Promise<T> => { if (!fake.lifecycleFree) throw new Error("busy"); fake.mutexCalls.push(name); return await fn(); } },
     templates: { state: async () => fake.templateState },
     audit: { log: (event: string, fields?: Record<string, string | number>) => { fake.auditLines.push({ event, fields: fields ?? {} }); } } as unknown as Audit,
     env: { PATH: "/usr/bin:/bin", HOME: home },
@@ -2036,6 +2037,80 @@ test("[lc94-p25] a getState that finishes after a newer one neither stores nor p
     assert.deepEqual(seen.filter((m) => m !== "failed"), [], `proof ${proof}: nothing stale is pushed`);
     off();
   }
+});
+
+test("[lc109] subscribe sends the fresh state when seq moved while getState ran", async () => {
+  const f = fixture();
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let calls = 0;
+  f.fake.catalogHook = async () => { calls++; if (calls === 1) { await held; return null; } return CATALOG; };
+  const seen: unknown[] = [];
+  const off = f.ops.subscribe("shop", (st) => seen.push(st.manageable));
+  await wait(() => calls === 1);
+  f.ops.notifyChange!("shop");
+  assert.equal(seen.length >= 1, true, "the notify pushed its fast state");
+  release();
+  await wait(() => seen.includes("failed"), 1000);
+  assert.equal(seen.at(-1), "failed", "the fresh manageable is sent after the sequence moved");
+  off();
+});
+
+test("[lc109] refreshWatched sends the fresh state when seq moved while getState ran", async () => {
+  const f = fixture();
+  const seen: unknown[] = [];
+  const off = f.ops.subscribe("shop", (st) => seen.push(st.manageable));
+  await wait(() => seen.length >= 1);
+  assert.equal(seen.at(-1), true);
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let calls = 0;
+  f.fake.catalogHook = async () => { calls++; await held; return null; };
+  const kept = f.ops.keep({ session: "shop", op: "c000000000000001", key: "backend" });
+  await wait(() => calls === 1);
+  f.ops.notifyChange!("shop");
+  release();
+  await kept;
+  await wait(() => seen.includes("failed"), 1000);
+  assert.equal(seen.at(-1), "failed", "refreshWatched pushes the fresh state after the sequence moved");
+  off();
+});
+
+test("[lc109 2a] subscribe catch-up keeps a fresh busy manageable", async () => {
+  const f = fixture();
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let reached = false;
+  f.fake.waitIdleHook = async () => { reached = true; await held; return false; };
+  const seen: unknown[] = [];
+  const off = f.ops.subscribe("shop", (st) => seen.push(st.manageable));
+  await wait(() => reached);
+  f.ops.notifyChange!("shop");
+  assert.equal(seen.includes(true), true, "the notify pushed the fast record state");
+  release();
+  await wait(() => seen.includes("busy"), 1000);
+  assert.equal(seen.at(-1), "busy", "the fresh busy manageable reaches the subscriber");
+  off();
+});
+
+test("[lc109 2a] refreshWatched catch-up keeps a fresh busy manageable", async () => {
+  const f = fixture();
+  const seen: unknown[] = [];
+  const off = f.ops.subscribe("shop", (st) => seen.push(st.manageable));
+  await wait(() => seen.length >= 1);
+  assert.equal(seen.at(-1), true);
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let reached = false;
+  f.fake.waitIdleHook = async () => { reached = true; await held; return false; };
+  const kept = f.ops.keep({ session: "shop", op: "c000000000000002", key: "backend" });
+  await wait(() => reached);
+  f.ops.notifyChange!("shop");
+  release();
+  await kept;
+  await wait(() => seen.includes("busy"), 1000);
+  assert.equal(seen.at(-1), "busy", "refreshWatched pushes the fresh busy manageable");
+  off();
 });
 
 test("[lc94-p25] a late link reply of an older proof refresh changes nothing a newer one decided", async () => {

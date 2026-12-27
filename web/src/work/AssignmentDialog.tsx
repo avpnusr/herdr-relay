@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../room/Icon.tsx";
 import { lockBehind } from "../room/useModalLock.ts";
 import { buttonClass } from "../ui/uiview.ts";
-import { MISSION_NAME_MAX, TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, titleOf, type AssignForm } from "./assignlogic.ts";
+import { MISSION_NAME_MAX, TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, steerDraft, titleOf, type AssignForm } from "./assignlogic.ts";
 import { FaceImg } from "./parts.tsx";
 import { safeTitle, type AssignmentDraft, type AssignmentInitial, type LeadChoice, type MemberChoice, type MissionChoice, type Priority, type Start } from "./types.ts";
 
@@ -21,6 +21,8 @@ export interface AssignmentDialogProps {
   error?: string;
   /** Why nothing can be assigned at all (no team folder, container session). */
   blocked?: string;
+  /** [lc115] Opened from a composer draft, which stays whatever happens here. */
+  draft?: boolean;
   onSubmit(draft: AssignmentDraft): void;
   onClose(): void;
 }
@@ -28,7 +30,7 @@ export interface AssignmentDialogProps {
 const value = (e: Event): string => (e.currentTarget as HTMLInputElement).value;
 const checked = (e: Event): boolean => (e.currentTarget as HTMLInputElement).checked;
 
-export function AssignmentDialog({ members, lead, missions, initial = {}, busy = false, error, blocked, onSubmit, onClose }: AssignmentDialogProps) {
+export function AssignmentDialog({ members, lead, missions, initial = {}, busy = false, error, blocked, draft = false, onSubmit, onClose }: AssignmentDialogProps) {
   const [f, setF] = useState<AssignForm>(() => initialForm(initial, members));
   const [ask, setAsk] = useState<"steer" | "discard" | undefined>();
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
@@ -62,7 +64,7 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
     if (needsSteer(f, lead)) setAsk("steer");
     else onSubmit(draftOf(f, members, lead));
   };
-  const steer = () => { setAsk(undefined); onSubmit({ ...draftOf(f, members, lead), steerLead: true }); };
+  const answer = (steer: boolean) => { setAsk(undefined); onSubmit(steerDraft(f, members, lead, steer)); };
   const toggle = (key: string) => patch({ picked: f.picked.includes(key) ? f.picked.filter((k) => k !== key) : [...f.picked, key] });
 
   return (
@@ -205,10 +207,12 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
           <p class="w-note" id="w-assign-why" aria-live="polite" data-testid="assign-why" dir="auto">{reason}</p>
           {ask !== undefined ? (
             <div class="w-ask" role="group" aria-labelledby="w-assign-ask">
-              <p id="w-assign-ask" dir="auto">{ask === "steer" ? `${lead.name} is working. Send it into the running turn?` : "Discard what you entered?"}</p>
+              <p id="w-assign-ask" dir="auto">{ask === "steer" ? `${lead.name} is working. Send it into the running turn?` : draft ? "Discard your changes? Your message draft is kept." : "Discard what you entered?"}</p>
+              {ask === "steer" && <p class="w-note" id="w-assign-queue-help" dir="auto">Queue instead: {lead.name} gets it when this turn ends.</p>}
               <div class="w-foot">
                 <button type="button" class={buttonClass("secondary")} data-testid="assign-back" onClick={() => setAsk(undefined)}>{ask === "steer" ? "Back" : "Keep editing"}</button>
-                <button type="button" class={buttonClass("primary")} data-testid="assign-confirm" onClick={ask === "steer" ? steer : onClose}>{ask === "steer" ? "Send into the running turn" : "Discard"}</button>
+                {ask === "steer" && <button type="button" class={buttonClass("secondary")} data-testid="assign-queue" aria-describedby="w-assign-queue-help" onClick={() => answer(false)}>Queue instead</button>}
+                <button type="button" class={buttonClass("primary")} data-testid="assign-confirm" onClick={ask === "steer" ? () => answer(true) : onClose}>{ask === "steer" ? "Send into the running turn" : "Discard"}</button>
               </div>
             </div>
           ) : (

@@ -157,9 +157,73 @@ test("already-done entry: prints already done and applies NO extras (log unchang
   assert.equal(appendQueue(f.dir, "s1", { t: "sent", id: eid, ts: NOW - 1500 }), "ok");
   assert.equal(runQ(["done", "e1"], f, "w1:p5").code, 0);
   const before = lines(f.dir).length;
+  const plain = runQ(["done", "e1"], f, "w1:p5");
+  assert.deepEqual(plain, { out: "ok e1 already done\n", code: 0, err: "" }, "no extras given: no note");
   const again = runQ(["done", "e1", "--summary", "Second summary", "--report", "lc67-r1.md"], f, "w1:p5");
-  assert.deepEqual(again, { out: "ok e1 already done\n", code: 0, err: "" });
+  assert.deepEqual(again, { out: "ok e1 already done\nsummary, report and verdict not stored\n", code: 0, err: "" });
   assert.equal(lines(f.dir).length, before, "no extra event or extras written");
+});
+
+test("[lc109] done on a closed assign answers already done (exit 0, no write); lead --for too", () => {
+  const f = mk();
+  seed(f, { task: "lc109-a", worker: "backend" });
+  assert.deepEqual(runQ(["done", "lc109-a"], f, "w1:p5"), { out: "ok lc109-a done\n", code: 0, err: "" });
+  const before = lines(f.dir).length;
+  const again = runQ(["done", "lc109-a", "--summary", "late"], f, "w1:p5");
+  assert.deepEqual(again, { out: "ok lc109-a already done\nsummary, report and verdict not stored\n", code: 0, err: "" });
+  assert.equal(lines(f.dir).length, before, "already done writes nothing");
+
+  seed(f, { task: "lc109-b", worker: "frontend" });
+  assert.equal(runQ(["done", "lc109-b", "--for", "frontend"], f, "w1:p1").code, 0);
+  const leadAgain = runQ(["done", "lc109-b", "--for", "frontend", "--summary", "late"], f, "w1:p1");
+  assert.deepEqual(leadAgain, { out: "ok lc109-b already done\nsummary, report and verdict not stored\n", code: 0, err: "" });
+});
+
+test("[lc109] an open assign with the same task id wins over a closed one; unknown task still fails", () => {
+  const f = mk();
+  const oldId = seed(f, { task: "lc109-c", worker: "backend" });
+  assert.equal(runQ(["done", "lc109-c"], f, "w1:p5").code, 0);
+  const newId = seed(f, { task: "lc109-c", worker: "backend" });
+  const r = runQ(["done", "lc109-c", "--summary", "second"], f, "w1:p5");
+  assert.deepEqual(r, { out: "ok lc109-c done\n", code: 0, err: "" });
+  const qs = q(f.dir);
+  assert.equal(qs.assigns.find((a) => a.id === oldId)!.doneAt !== undefined, true);
+  assert.equal(qs.assigns.find((a) => a.id === newId)!.doneSummary, "second");
+  assert.equal(lines(f.dir).filter((l) => l.includes(`"t":"done"`) && l.includes(`"task":"lc109-c"`)).length, 2, "the open one was closed");
+  deny(f, ["done", "lc109-never"], "w1:p5", /not found \(that brief was never sent\)/);
+});
+
+test("[lc109 2c] newest closed assign decides already done vs cancelled; only the caller's project counts", () => {
+  const f = mk();
+  // cancel, assign again, done, done -> already done (the newest closed record is done)
+  seed(f, { task: "lc109-c1", worker: "backend" });
+  assert.equal(appendQueue(f.dir, "s1", { t: "cancel", id: q(f.dir).assigns.find((a) => a.task === "lc109-c1")!.id, ts: NOW - 500, final: true }), "ok");
+  seed(f, { task: "lc109-c1", worker: "backend" });
+  assert.deepEqual(runQ(["done", "lc109-c1"], f, "w1:p5"), { out: "ok lc109-c1 done\n", code: 0, err: "" });
+  assert.deepEqual(runQ(["done", "lc109-c1"], f, "w1:p5"), { out: "ok lc109-c1 already done\n", code: 0, err: "" });
+  // a newer close that is a cancel wins over an older done
+  seed(f, { task: "lc109-c2", worker: "backend" });
+  assert.equal(runQ(["done", "lc109-c2"], f, "w1:p5").code, 0);
+  const c2new = seed(f, { task: "lc109-c2", worker: "backend" });
+  assert.equal(appendQueue(f.dir, "s1", { t: "cancel", id: c2new, ts: NOW - 500, final: true }), "ok");
+  assert.deepEqual(runQ(["done", "lc109-c2"], f, "w1:p5"), { out: "ok lc109-c2 already closed (cancelled)\n", code: 0, err: "" });
+  // a closed record of another project is not "already done" here
+  const otherDir = join(f.proj, "other");
+  const otherId = seed(f, { task: "lc109-c3", worker: "backend", dir: otherDir });
+  assert.equal(appendQueue(f.dir, "s1", { t: "done", task: "lc109-c3", worker: "backend", by: "worker", ts: NOW - 400 }), "ok");
+  assert.equal(q(f.dir).assigns.find((a) => a.id === otherId)!.doneAt, NOW - 400);
+  deny(f, ["done", "lc109-c3"], "w1:p5", /not found \(that brief was never sent\)/);
+});
+
+test("[lc109 2d] already-done assign with extras prints the not-stored note; without extras it does not", () => {
+  const f = mk();
+  seed(f, { task: "lc109-d1", worker: "backend" });
+  assert.equal(runQ(["done", "lc109-d1"], f, "w1:p5").code, 0);
+  const before = lines(f.dir).length;
+  assert.deepEqual(runQ(["done", "lc109-d1"], f, "w1:p5"), { out: "ok lc109-d1 already done\n", code: 0, err: "" });
+  const note = runQ(["done", "lc109-d1", "--summary", "late", "--report", "lc67-r1.md", "--verdict", "approved"], f, "w1:p5");
+  assert.deepEqual(note, { out: "ok lc109-d1 already done\nsummary, report and verdict not stored\n", code: 0, err: "" });
+  assert.equal(lines(f.dir).length, before, "no write");
 });
 
 test("list shows assignments: open by default, recorded-for by=lead suffix, done only with --all, no (no entries) when assignments exist", () => {
@@ -208,7 +272,7 @@ test("F1 reused task id after done: done closes the NEW assign (worker, lead, le
     assert.equal(qs.assigns.length, 2);
     const before = lines(f.dir).length;
     const again = runQ(["done", "a", "--summary", "later", ...extra], f, finalPane);
-    assert.deepEqual(again, { out: "ok a already done\n", code: 0, err: "" });
+    assert.deepEqual(again, { out: "ok a already done\nsummary, report and verdict not stored\n", code: 0, err: "" });
     assert.equal(lines(f.dir).length, before, "no open assign -> already done, no write");
   };
   runReused("w1:p5", []);

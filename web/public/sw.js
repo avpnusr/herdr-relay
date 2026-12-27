@@ -56,9 +56,13 @@ self.addEventListener("fetch", (e) => {
 // ever used through the fixed vocabulary below plus the 1-80 char ids; nothing else becomes text.
 const KINDS = { blocked: "Needs your input", finished: "Finished, waiting for you", test: "Test notification" };
 // Usage alerts (usage alerts spec): the window name is looked up in this FIXED map (never used as text or in a URL) and the percent must be an integer 0..100; the
-// notification carries no data, so a click only focuses or opens the app. An old cached worker has no such branch and shows the generic notification (no harm).
+// notification's data names only the meter (fixed map), so a click lands on that provider's card. An old cached worker has no such branch and shows the generic notification (no harm).
 const WINDOW_LABELS = { claude5h: "Claude 5-hour limit", claude7d: "Claude 7-day limit", ollamaSession: "Ollama session limit", ollamaWeek: "Ollama weekly limit", ollamaCredits: "Ollama credits" };
+const METERS = { claude5h: "claude", claude7d: "claude", ollamaSession: "ollama", ollamaWeek: "ollama", ollamaCredits: "ollama" };
 const okId = (s) => typeof s === "string" && s.length >= 1 && s.length <= 80;
+// Decision alerts [lc113-a4]: two fixed bodies; `a` (the result's root) must be 8 hex.
+const DECISIONS = { asked: "The lead has a question for you", result: "A result is ready for your approval" };
+const okRoot = (s) => typeof s === "string" && /^[0-9a-f]{8}$/.test(s);
 
 // A valid `seq` (integer 0 < seq < 2^31) or undefined. It is NEVER placed in the title, body, tag or data.
 const seqOf = (d) => (Number.isInteger(d.seq) && d.seq > 0 && d.seq < 2 ** 31 ? d.seq : undefined);
@@ -71,17 +75,22 @@ function pushContent(event) {
   if (d.kind === "usage") {
     const ok = typeof d.window === "string" && Object.hasOwn(WINDOW_LABELS, d.window) && typeof d.pct === "number" && Number.isInteger(d.pct) && d.pct >= 0 && d.pct <= 100;
     if (!ok) return generic;
-    return { title: "herdr", options: { body: `${WINDOW_LABELS[d.window]}: ${d.pct} % used`, tag: `hw-usage-${d.window}`, renotify: true, icon: "./icon-192.png" }, seq: seqOf(d) }; // no `data`: nothing from the payload becomes a target
+    return { title: "herdr", options: { body: `${WINDOW_LABELS[d.window]}: ${d.pct} % used`, tag: `hw-usage-${d.window}`, renotify: true, icon: "./icon-192.png", data: { to: "meter", meter: METERS[d.window] } }, seq: seqOf(d) };
   }
-  // Budget alerts (spend limits spec): the session name appears ONLY in the body as text; no
-  // `data` (a tap only opens the app) and no `seq` (the icon badge is never bumped).
+  // Budget alerts (spend limits spec): the session name appears in the body as text, and in `data`
+  // only to land on its limit; no `seq` (the icon badge is never bumped).
   if (d.kind === "budget") {
     const ok = (d.state === "warn" || d.state === "reached") && okId(d.session) && Number.isInteger(d.limit) && d.limit >= 1 && d.limit <= 10_000_000;
     if (!ok) return generic;
     const body = d.state === "warn"
       ? `${d.session}: 80 % of the monthly limit used (estimate)`
-      : `${d.session}: monthly limit of ${(d.limit / 100).toFixed(2)} USD reached (estimate), its agents wait. Open Settings, Quota.`;
-    return { title: "herdr", options: { body, tag: `hw-budget-${d.session}`, renotify: true, icon: "./icon-192.png" } };
+      : `${d.session}: monthly limit of ${(d.limit / 100).toFixed(2)} USD reached (estimate), its agents wait. Tap to open its limit.`;
+    return { title: "herdr", options: { body, tag: `hw-budget-${d.session}`, renotify: true, icon: "./icon-192.png", data: { to: "limit", session: d.session } } };
+  }
+  if (d.kind === "asked" || d.kind === "result") {
+    if (!okId(d.session) || (d.kind === "result" && !okRoot(d.a))) return generic;
+    const data = d.kind === "asked" ? { to: "decisions", session: d.session } : { to: "result", session: d.session, a: d.a };
+    return { title: d.session, options: { body: DECISIONS[d.kind], tag: `hw-${d.kind}-${d.session}`, renotify: true, icon: "./icon-192.png", data } };
   }
   if (typeof d.kind !== "string" || !Object.hasOwn(KINDS, d.kind)) return generic;
   const base = { body: KINDS[d.kind], renotify: true, icon: "./icon-192.png" };
@@ -148,12 +157,20 @@ self.addEventListener("push", (event) => {
   event.waitUntil(Promise.all([shown.catch(() => {}), badge.catch(() => {})]));
 });
 
+// Every hash is a fixed template filled with validated parts; "" = only focus or open the app.
+function hashOf(d) {
+  if (!d || typeof d !== "object") return "";
+  if (d.to === "limit") return okId(d.session) ? `#/usage?limit=${encodeURIComponent(d.session)}` : "";
+  if (d.to === "meter") return d.meter === "claude" || d.meter === "ollama" ? `#/usage?meter=${d.meter}` : "";
+  if (d.to === "decisions") return okId(d.session) ? `#/s/${encodeURIComponent(d.session)}/room/decisions` : "";
+  if (d.to === "result") return okId(d.session) && okRoot(d.a) ? `#/s/${encodeURIComponent(d.session)}/deliverables/${d.a}` : "";
+  if (d.to !== undefined || !okId(d.session) || !okId(d.tab)) return "";
+  return `#/s/${encodeURIComponent(d.session)}/t/${encodeURIComponent(d.tab)}${okId(d.pane) ? `?reply=${encodeURIComponent(d.pane)}` : ""}`; // a bad or missing pane: today's plain hash
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const d = event.notification.data;
-  const hash = d && typeof d === "object" && okId(d.session) && okId(d.tab)
-    ? `#/s/${encodeURIComponent(d.session)}/t/${encodeURIComponent(d.tab)}${okId(d.pane) ? `?reply=${encodeURIComponent(d.pane)}` : ""}` // a bad or missing pane: today's plain hash
-    : "";
+  const hash = hashOf(event.notification.data);
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
       if (wins.length === 0) return self.clients.openWindow("./" + hash);

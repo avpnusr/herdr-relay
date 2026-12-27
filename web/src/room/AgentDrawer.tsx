@@ -58,7 +58,7 @@ function assignedTimes(queue: QueueAnswer | undefined, role: string): { current?
   return { ...(open.length > 0 ? { current: Math.max(...open) } : {}), ...(done.length > 0 ? { done: Math.max(...done) } : {}) };
 }
 
-export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, handoffs, asks, timeline, msgs, task, leadName, now, canMsg, narrow, initialTab = "conversation", autoFocus = false, back, request, latest = false, wide, onWide, paneStatus, paneAgent, onClose }: { card: Card; session: string; tabId: string; tree: SessionTree; feed: FeedState | undefined; queue: QueueAnswer | undefined; cards: readonly Card[]; handoffs: readonly Handoff[]; asks: readonly AskView[]; timeline?: TimelineAnswer; msgs?: { from?: CardMsgLabel; to?: CardMsgLabel }; task?: CardTask; leadName: string; now: number; canMsg: boolean; narrow: boolean; initialTab?: DrawerTab; autoFocus?: boolean; back: string; request: number; latest?: boolean; wide: boolean; onWide: (wide: boolean) => void; paneStatus: AgentStatus | undefined; paneAgent?: string; onClose: () => void }) {
+export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, handoffs, asks, timeline, msgs, task, leadName, now, canMsg, narrow, initialTab = "conversation", autoFocus = false, back, request, latest = false, wide, onWide, paneStatus, paneAgent, onClose, onDraftBack }: { card: Card; session: string; tabId: string; tree: SessionTree; feed: FeedState | undefined; queue: QueueAnswer | undefined; cards: readonly Card[]; handoffs: readonly Handoff[]; asks: readonly AskView[]; timeline?: TimelineAnswer; msgs?: { from?: CardMsgLabel; to?: CardMsgLabel }; task?: CardTask; leadName: string; now: number; canMsg: boolean; narrow: boolean; initialTab?: DrawerTab; autoFocus?: boolean; back: string; request: number; latest?: boolean; wide: boolean; onWide: (wide: boolean) => void; paneStatus: AgentStatus | undefined; paneAgent?: string; onClose: () => void; onDraftBack?: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
@@ -287,7 +287,7 @@ export function AgentDrawer({ card, session, tabId, tree, feed, queue, cards, ha
             </>}
           </div>
         </div>
-        <DrawerFoot card={card} session={session} tabId={tabId} tab={tab} canMsg={canMsg} autoFocus={write} paneStatus={paneStatus} paneAgent={paneAgent} asks={asks} pop={pop} onPop={setPop} onWrite={() => { show("conversation"); setWrite(true); }} onOverview={toOverview} />
+        <DrawerFoot card={card} session={session} tabId={tabId} tab={tab} canMsg={canMsg} autoFocus={write} paneStatus={paneStatus} paneAgent={paneAgent} asks={asks} pop={pop} onPop={setPop} onWrite={() => { show("conversation"); setWrite(true); }} onOverview={toOverview} {...(onDraftBack !== undefined ? { onDraftBack, onClose } : {})} />
       </div>
       {records.dialogs}
     </>

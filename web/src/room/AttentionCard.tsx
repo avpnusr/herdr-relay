@@ -18,7 +18,9 @@ import { useSignal } from "../useSignal.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Icon } from "./Icon.tsx";
 import { RoomComposer } from "./RoomComposer.tsx";
-import { tapGuard, tapAsk } from "./askhide.ts";
+import { AskActions } from "./AskActions.tsx";
+import { DraftToAssignment } from "./DraftToAssignment.tsx";
+import { draftAnswers, tapGuard, tapAsk } from "./askhide.ts";
 import { askAnswerText, askKeyOf, asksPending } from "./askview.ts";
 import { cardOfMember } from "./roomwork.ts";
 import { roleLine } from "./rolelabel.ts";
@@ -34,7 +36,7 @@ const keyOf = (i: HeroItem): string => (i.kind === "ask" ? `ask:${i.ask?.id}:${i
 const needsOf = (i: HeroItem, card: Card): string => (i.kind === "review" ? (i.review?.changes === true ? "Changes requested" : "Ready for your review") : i.kind === "blocked" ? "Needs your approval" : i.kind === "ask" || card.state === "input" ? "Needs your answer" : "Finished");
 
 /** `items` is the room page's ONE hero list (heroItemsFor: asks, blocked agents, finished leads); several asks share the lead's pane, so an item is never keyed by its pane alone. */
-export function AttentionCard({ tree, cards, session, items, now, openId, focusPane, narrow = false, onReply }: { tree: SessionTree; cards: Card[]; session: string; items: readonly HeroItem[]; now: number; openId?: string; focusPane?: string; narrow?: boolean; onReply?: (paneId: string) => void }) {
+export function AttentionCard({ tree, cards, session, items, now, openId, focusPane, narrow = false, onReply, leadPane }: { tree: SessionTree; cards: Card[]; session: string; items: readonly HeroItem[]; now: number; openId?: string; focusPane?: string; narrow?: boolean; onReply?: (paneId: string) => void; leadPane?: string }) {
   const last = useSignal(lastMessages);
   const quick = useSignal(quickReplies);
   const ready = useSignal(settingsLoaded); // before the first `settings` push the list is the starters, not the owner's: no chips
@@ -97,7 +99,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
   const v = heroView(item, last, ready ? quick : [], card.label);
   const mine: typeof cs = cs.key === paneKey(session, item.paneId) ? cs : { status: "idle" };
   const rv = replyView({ status: mine.status, text: "", unbound: false, paneStatus: tree.panes[item.paneId]?.status, ...(tree.panes[item.paneId]?.agent !== undefined ? { paneAgent: tree.panes[item.paneId].agent } : {}), ...(mine.source === "chip" && mine.chip !== undefined ? { source: "chip" as const, chip: mine.chip } : {}) });
-  const chipsDisabled = rv.chipsDisabled;
+  const chipsDisabled = rv.chipsDisabled || cs.status === "sending"; // one prompt at a time, whoever it goes to [lc116 D1.10]
   const ask = item.kind === "ask" ? item.ask : undefined;
   const tappable = guard(ask === undefined ? undefined : askKeyOf(ask));
   const needs = needsOf(item, card);
@@ -153,10 +155,15 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
             {when !== undefined && <span data-testid={ask !== undefined ? "room-hero-ask-when" : "room-hero-when"}><Ago at={when.at} text={when.text} /></span>}
           </p>
         )}
-        {ask !== undefined && v.kind === "reply" && v.quick.length > 0 && ( // the lead's own options: their own group, never the owner's saved replies; the first is styled primary but takes no focus
+        {ask !== undefined && v.kind === "reply" && ( // the lead's own options: their own group, never the owner's saved replies; the first is styled primary but takes no focus
           <>
             <div key={askKeyOf(ask)} class="r-hero-ask" role="group" aria-label="Answer options">
               {v.quick.map((t, i) => <button key={`${i}:${t}`} type="button" class={`r-btn${i === 0 ? " is-primary" : ""}`} data-testid="room-hero-ask-option" dir="auto" disabled={chipsDisabled || !ready} onClick={() => { if (tappable()) tapAsk(session, item.paneId, ask, askAnswerText(ask, t)); }}>{t}</button>)}
+              <AskActions session={session} ask={ask} ownId="room-hero-ask-own" doneId="room-hero-ask-done" tappable={tappable} onOwnWords={() => {
+                if (mode === "inline") box.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(); // inside the tap: a phone opens its keyboard only then
+                draftAnswers(session, item.paneId, [ask]);
+                if (mode === "chat") onReply?.(item.paneId);
+              }} />
             </div>
             {chipsDisabled && (rv.note ?? rv.chipNote) !== undefined && <p class="r-hero-ask-note" data-testid="room-hero-ask-note" role="status">{rv.note ?? rv.chipNote}</p>}
           </>
@@ -189,6 +196,7 @@ export function AttentionCard({ tree, cards, session, items, now, openId, focusP
                 )}
                 <div data-testid="room-hero-composer-slot">
                   {openId === undefined && <RoomComposer key={item.paneId} session={session} pane={item.paneId} label={card.label} paneStatus={tree.panes[item.paneId]?.status} paneAgent={tree.panes[item.paneId]?.agent} autoFocus={composeFor === item.paneId} />}
+                  {openId === undefined && item.paneId === leadPane && <DraftToAssignment session={session} pane={item.paneId} />}
                 </div>
               </>
             )}

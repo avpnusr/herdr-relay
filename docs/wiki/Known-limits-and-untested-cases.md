@@ -126,11 +126,15 @@ Feature page: [Notifications and activity](Notifications-and-activity.md).
 - A snooze across a daylight-saving change.
 - Clocks that are wrong: a phone clock behind the server shows a snooze as "Not confirmed"; a clock more than 1 hour behind turns a 1 hour snooze into "Not confirmed"; a clock ahead of the server by more than the remaining snooze hides the indicator while the server still mutes.
 - The **What happens next** preview in the browser with alerts on (the fixture had none).
+- A real opt-in **question** or **result** alert on a phone, and the **Finished** suppression when the lead asks a question and then stops within a minute.
+- A real tap on a usage or monthly limit alert landing on the provider card or the session's limit row (focus and scrolling are covered by unit tests with a faked DOM, not on a device).
 
 **Good to know**
 
 - A turn so short that it falls between two reads of the session tree cancels no pending alert.
 - **What happens next** is a preview for right now, from the snooze, quiet hours and wait currently shown. It changes no setting and sends nothing.
+- The opt-in **question** and **result** alerts are pushes only: they are not rows in the activity log and do not count in the app icon badge. The monthly limit alerts are not activity-log rows either.
+- A device still running an older service worker shows the generic "herdr: attention needed" for the opt-in question and result alerts, and its tap only opens the app. Swipe the app away and open it once to pick up the new worker.
 
 ## Needs-you ages and the push tap
 
@@ -362,17 +366,26 @@ Feature page: [Team room](Team-room.md).
 - **Links and pictures in messages.** Web links in agent messages open in a new tab, but not from a folded message, a table cell, the Reply dialog or a one-line preview, and not when the address is refused (see [Team room](Team-room.md#good-to-know)). A bare address with no path at the very end of a message stays text. An attached picture is not shown inline: it appears as its `picture: <path>` text.
 - **No copy button over plain `http://`.** The **Copy code** button of a code block in the drawer needs the browser clipboard, which is only available over HTTPS (or localhost).
 - **Drafts are lost on reload.** A message draft is kept per agent while the page is open, also over closing the drawer and switching tabs, and is lost when you reload or log out.
+- **A draft's uploaded picture can be evicted before a queued assignment starts.** Uploads are kept for **7 days**, and when the store of **64** is full, the oldest file older than **15 minutes** is evicted (see [Attach a picture](Known-limits-and-untested-cases.md#attach-a-picture)). An assignment that waits in the queue or starts days later may therefore point at a removed `picture: <path>` file.
+- **Make this an assignment** is offered only for the lead and only with the draft it can see (it never sends a plain message). A draft that answers an open question keeps the button off until the answer line is sent or removed; an unconfirmed send keeps it off until the conversation settles.
+- **The decision inbox reads at most 16 sessions.** **All sessions** reads the open session first, then running sessions, then the rest; sessions past 16 are named in one line (`3 more sessions are not read: ...`, at most 8 names then `and n more`) and their questions and results are not shown, though blocked agents of unread running sessions still come from the live trees. Reads happen only while **All sessions** is on screen, one per session at a time, and again when that session's work head moves; there is no timer. The list can move while reads arrive; the 600 ms tap guard covers the scope, the gap lines and the "blocked elsewhere" line.
+- **Container sessions** show only their blocked agents (from the live tree): their questions and results are not recorded on the host, so the page says `container session. Only its blocked agents can be read.` A container session with nothing blocked still shows `(?)` on the header link, never an all-clear.
+- **Unpaired questions.** A question is listed only when the server names its lead pane and that pane is the live tree's lead. A session whose lead is missing or not running has its open questions counted, not listed: `N open questions cannot be shown, its lead is not there.` A question of another session whose lead is not certain shows **Its lead cannot be reached from here.** with **Open session** and **Already answered**, but no answer buttons; an answer goes only to the recorded pane after the server checks it again. In **This session** the open session's own questions still come from its queue answer.
+- **"Not every item is shown" can appear although nothing waiting is missing.** The read marks `more` when records were cut: more than 50 results wait, more than 8 questions in a session, a group with more than 50 parts, or a large finished objective or history cut by the work-log limits. The gap line `not every item is shown. Open the session for the rest.` then appears and the page does not claim an all-clear, even when only old finished work was cut and every waiting item is already listed.
+- **Stopped and disconnected sessions** are read too inside the 16-session cap, because their results can still wait. A stopped session's result says "This session is not running. Start it to review the result." and has no **Review result** link. A disconnected or unreadable session is a gap (`its agents cannot be read right now.` or `its records could not be read.` with **Try again**), never an all-clear; after a reconnect the old answers count as loading until they are read again.
+- **Hidden sessions and alert ignore.** Sessions in `hideSessions` are never sent to the browser, so they are neither read nor counted. `alertIgnoreSessions` only silences pushes and activity rows; such a session is still in the sidebar and is read by the inbox.
+- **Activity Answer and Review links.** `Review (n)` counts only `ready_for_review` results while the inbox also lists `changes_requested` results, so the inbox can show more than n. They open **All sessions** only when more than one session has some, in a running session's room when one is running (a stopped session has no room).
+- **Answers are per session.** After a confirmed answer the question is hidden for that session only; **Already answered** closes only that session's question. While any prompt is being sent, the option buttons of the inbox, the request card and the drawer are off.
 - **Activity reading position.** The Activity tab keeps your place while it is open; if new events arrive while another tab is open, the position can shift when you come back.
 - The model switch list, failed reply rows and bookmark jump were checked in unit tests and browser fixtures, not on a real team.
 
 **Asking the owner** (see [Team room](Team-room.md) and [Worker queue](Worker-queue.md))
 
 - A request is shown only when the lead runs `herdr-queue ask`, or when the lead's last message ends in a question mark. A request that has neither is not seen as one.
-- After a **server restart** the server no longer knows what you typed into the lead's terminal before, so an old request can stay open until the lead clears it or you answer again.
-- If you type something **about another matter** into the lead's terminal, the server takes it as your answer and clears the open requests.
-- **One tap clears all open requests** of the session, not only the one you answered.
-- The room shows **at most 4** requests, and drops one that is **older than 24 hours**.
-- **No push alert** is sent for a request; the existing alerts for a blocked or finished lead still apply.
+- After an **update**, questions of the last 72 hours that were answered in plain words but never cleared can appear again once: tap **Already answered** to close them. Reload browser tabs that were open during the update: an older tab still sends `Answer to <task>: ...` without the id, so the server keeps the question open, and with more than four open questions an old tab refuses the queue answer.
+- A plain message, or one typed in the terminal, closes no ask. The lead clears it with `herdr-queue ask --clear`, or you tap **Already answered**. A question ends after **72 hours** at the latest.
+- The room shows **at most 8** asks, and drops one that is **older than 72 hours**.
+- A **question** alert and a **result** alert are opt-in and off by default (see [Notifications and activity](Notifications-and-activity.md)); the existing alerts for a blocked or finished lead still apply.
 - The room recognises the lead by its **missing agent name**: a lead that was given a name by hand is not found, and its request is not shown.
 
 **The moving faces**
@@ -394,7 +407,8 @@ Feature page: [Team room](Team-room.md).
 - The disconnected card, and a push tap while the drawer is open, were checked in code only.
 - The rule that hides a wait once the agent worked after declaring (`workedAt`) is covered by unit tests only, not against a real herdr.
 - The look was checked in a browser at 1440, 820 and 390 px against mock data, not on a real team.
-- The **decision inbox** and **Focus Mode** were checked in the code, in unit tests and in a browser against mock data, not on a real team; a real phone was not tried.
+- The **decision inbox** and **Focus Mode** were checked in the code, in unit tests and in a browser against mock data, not on a real team; a real phone was not tried. The blocked entry's **Open live terminal** link was only opened against the fixture panes, not from a real blocked agent in a real terminal, and its bright **Take control** / quiet **Reply** buttons were not checked with a screen reader. The 16-session cap, container records, unpaired questions and the cut `not every item is shown` line are covered by unit and harness tests only; the 360 px light and dark phone check runs in a headless browser on fixture panes.
+- The lead's **Make this an assignment** button, its Cancel path and its clearing of the recorded draft were checked in a browser with fixture panes, not on a real team; Cancel with the on-screen keyboard on a real phone was not tried.
 
 ## Session order and renaming a tab
 
@@ -500,6 +514,7 @@ Feature page: [Settings, palettes and backgrounds](Settings-palettes-and-backgro
 - The installed app's splash screen and window colour come from the web manifest, which cannot follow a palette: they are the light colour. With Dark, High contrast, or Auto on a dark device the splash shows light for a moment on launch; the page itself and the browser bar follow your palette.
 - A settings file that never stored a palette used to open in the old dark teal look; it now follows the device (Auto), so a device in light mode shows the light look. A stored Teal or Graphite is read as Dark.
 - **Robot animation** and **Long messages** are stored only in this browser (`hw.anim`, `hw.longmessages`); clearing site data returns them to **Full** and **Folded**. **Long messages** applies to the agent drawer's Conversation tab and the Conversations page, and **Show all** and **Show less** still work. Robot animation removes motion in CSS only, so the system's reduced motion setting still wins.
+- An older app or service that does not know the `decisionAlerts` setting drops that key when it saves any setting, so after the next upgrade both opt-in alert switches are off again. Check **Alert when the lead asks a question** and **Alert when a result needs approval** in **Settings > Alerts**.
 
 ## Diagnostics
 
@@ -553,7 +568,8 @@ Feature page: [Spend limits](Spend-limits.md).
 - The amount is pi's list-price estimate, not a bill. A long model call can overshoot the limit, because a pause only holds the **next** turn.
 - Spend is counted from the moment the guard is installed and the pi is restarted, so the first month **under-counts**. Sub-agent runs count only if they carry the marker (not yet confirmed on a real run). Container sessions are not supported.
 - If the server is down for 10 minutes the state file is stale and nothing is held. Replies stamped more than 5 minutes in the future are skipped.
-- A limit raised while the server is down, followed by a permanently incomplete read, keeps the old pause until **Continue this month** or the 1st of the month.
+- A limit raised while the server is down, followed by a permanently incomplete read, keeps the old pause until **Continue without limit this month** or the 1st of the month. A raise saved before the first budget evaluation after a server restart is not seen as a raise either (an open tab can still show an answer from before the restart): the old alert marks stay, so no alert fires at the new limit, and with an incomplete read the pause stays and the status line names the spend and the limit as the reason. It errs on the safe side: no overspend.
+- **Raise limit and resume** is off while the usage read is in progress, needs an amount above both the spend and the current limit, and is saved from the form's button only (**Cancel** and **Escape** close without saving). **Re-enable limit** and **Continue without limit this month** change the setting at once; the state file follows on the next budget update (up to 30 seconds), and the guard re-reads the state file at each agent's next turn, so a turn already running is not cut.
 - The pause is a courtesy brake: an agent of the same user can edit the state file or the installed extension. A second herdr-webui instance that shares the cache folder overwrites the state file of the first.
 - There is no check that the budget wiring in `main.ts` is started (no seam for a test): the end-to-end test is the proof.
 
@@ -561,6 +577,8 @@ Feature page: [Spend limits](Spend-limits.md).
 
 - The real push alert at 80 % and at 100 % on a phone, and a real paused agent (the live check with the installer on the real home).
 - Whether the runs of pi's sub-agents carry the marker.
+- The raised-limit, re-enable and continue forms on a real phone with the on-screen keyboard and with a screen reader (the browser e2e uses a headless Chromium at desktop width for these forms).
+- The "Saved, but still paused" line and the 5-second "not confirmed yet" line in a browser (the decision is in unit tests only).
 
 ## Team conversations
 

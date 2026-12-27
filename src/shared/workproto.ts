@@ -2,9 +2,10 @@
 // Client messages, server answers, view types and strict parsers on BOTH sides.
 // Every message is bounded and rejects unknown keys; ids/enums/state names come from
 // work.ts / workstate.ts / queue.ts, never free text. No fs, process or clock reads.
-import { isSessionName } from "../server/ids.ts";
+import { isPaneId, isSessionName } from "../server/ids.ts";
 import { ASK_OPTIONS_MAX, isAssignFrom, isDeliverFile, isKind, isMission, isOption, isTitle, isVerdict, parseProgressBody, type DeliverFile, type ProgressBody } from "./queueassign.ts";
-import { TIME_MAX, TASK_RE, BRIEF_MAX_BYTES, type QueueBy } from "./queue.ts";
+import { ASKS_MAX, TIME_MAX, TASK_RE, BRIEF_MAX_BYTES, type QueueBy } from "./queue.ts";
+import { parseAsk, type AskView } from "./queueview.ts";
 import { isValidAvatarId, isValidMemberKey, isValidMemberName, isValidRoleLabel, MEMBERS_MAX, type AvatarId } from "./members.ts";
 import {
   MISSION_STATES, WORK_ASSIGN_ID_RE, WORK_CRITERIA_MAX, WORK_CRITERION_MAX, WORK_DECISION_MAX, WORK_ID_RE,
@@ -33,6 +34,7 @@ export const WORK_META_MAX = 300;
 export const WORK_SENTENCE_MAX = 500;
 export const WORK_HREF_MAX = 500;
 export const WORK_BRIEFS_MAX = 50;
+export const WORK_DECISION_RESULTS_MAX = 50;
 
 export const WORK_RESULT_CODES = [
   "no_team", "container", "no_cli", "member", "leaving", "foreign", "joining", "full", "started",
@@ -55,13 +57,15 @@ export type WorkDeliverableFilter = (typeof WORK_DELIVERABLE_FILTERS)[number];
 
 export const JOURNAL_KINDS = [
   "assigned", "started", "handed_in", "completed", "verdict", "owner_review", "asked", "decided",
-  "cancelled", "mission_created", "mission_completed",
+  "cancelled", "closed", "mission_created", "mission_completed",
 ] as const;
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
 export const JOURNAL_CATEGORIES = ["all", "results", "handoffs", "decisions"] as const;
 export type JournalCategory = (typeof JOURNAL_CATEGORIES)[number];
 export const WORK_HISTORY_KINDS = ["assigned", "sent", "done", "cancel", "drop", "deliver", "reassign", "progress"] as const;
 export type WorkHistoryKind = (typeof WORK_HISTORY_KINDS)[number];
+export const WORK_DECISIONS_STATES = ["ok", "container", "unreadable"] as const;
+export type WorkDecisionsState = (typeof WORK_DECISIONS_STATES)[number];
 
 // --- client messages (writes and reads) ------------------------------------------------------
 
@@ -83,6 +87,7 @@ export type WorkClientMsg =
     }
   | { t: "assign.move"; session: string; op: string; id: string; to: WorkTarget }
   | { t: "assign.cancel"; session: string; op: string; id: string; mode: "queued" | "stop" | "final" }
+  | { t: "assign.done"; session: string; op: string; id: string }
   | {
       t: "mission.create"; session: string; op: string;
       title: string; objective: string; criteria?: string[];
@@ -98,6 +103,7 @@ export type WorkClientMsg =
   | { t: "review.approve"; session: string; op: string; a: string; rev: number; digest: string }
   | { t: "review.changes"; session: string; op: string; a: string; rev: number; digest: string; note: string; to?: string }
   | { t: "review.request"; session: string; op: string; a: string; rev?: number; digest?: string; to?: string }
+  | { t: "ask.close"; session: string; op: string; ask: string }
   | { t: "work.sub" | "work.unsub"; session: string }
   | { t: "work.missions"; session: string }
   | { t: "work.mission"; session: string; id: string }
@@ -110,14 +116,16 @@ export type WorkClientMsg =
       t: "work.journal"; session: string; from: number; to: number; before?: number;
       mission?: string; assignment?: string; member?: string; kind?: JournalKind; category?: JournalCategory; q?: string;
     }
-  | { t: "work.members"; session: string };
+  | { t: "work.members"; session: string }
+  | { t: "work.decisions"; session: string };
 
 export const WORK_CLIENT_TYPES = [
-  "assign.create", "assign.edit", "assign.move", "assign.cancel",
+  "assign.create", "assign.edit", "assign.move", "assign.cancel", "assign.done",
   "mission.create", "mission.edit", "mission.state", "mission.link",
   "review.approve", "review.changes", "review.request",
+  "ask.close",
   "work.sub", "work.unsub", "work.missions", "work.mission", "work.assignment",
-  "work.deliverables", "work.journal", "work.members",
+  "work.deliverables", "work.journal", "work.members", "work.decisions",
 ] as const;
 export const isWorkClientType = (t: string): boolean => (WORK_CLIENT_TYPES as readonly string[]).includes(t);
 
@@ -134,7 +142,7 @@ export interface WorkDeliverableLink { title: string; href: string }
 export interface WorkUsageView { atLeast: number; from?: number; of?: number }
 export interface WorkPartView {
   id: string; task: string; member: WorkPerson; state: WorkStateName;
-  reason?: QueueReason; responsibility?: string; idle?: true; notReviewed?: true;
+  reason?: QueueReason; responsibility?: string; idle?: true; notReviewed?: true; review?: true; reviewNext?: true;
 }
 export interface WorkAssignmentView {
   id: string; root: string; title: string; state: WorkStateName; reason?: QueueReason; openParts?: number;
@@ -183,6 +191,16 @@ export interface WorkJournalEvent {
   ts: number; kind: JournalKind; actor: string; to?: string; assignment?: string; mission?: string; missionLabel?: string;
   replaces?: string; sentAt?: number; title?: string; text?: string;
 }
+export interface WorkDecisionResult { id: string; title: string; member: WorkPerson; at?: number; changes?: true }
+export interface WorkDecisionsOk {
+  t: "work.decisions"; session: string; state: "ok";
+  asks: AskView[]; results: WorkDecisionResult[];
+  lead?: WorkPerson; leadPane?: string; unpaired?: number; more?: true; notice?: string;
+}
+export interface WorkDecisionsEmpty {
+  t: "work.decisions"; session: string; state: "container" | "unreadable"; notice?: string;
+}
+export type WorkDecisionsMsg = WorkDecisionsOk | WorkDecisionsEmpty;
 export interface WorkMembersMsg {
   t: "work.members"; session: string;
   members: { key: string; name: string; role: string; avatar: AvatarId; availability: string; disabled?: string; note?: string }[];
@@ -219,6 +237,7 @@ export type WorkServerMsg =
   | { t: "work.deliverables"; session: string; items: WorkDeliverableSummary[]; more?: true; notice?: string }
   | { t: "work.journal"; session: string; events: WorkJournalEvent[]; more?: true }
   | WorkMembersMsg
+  | WorkDecisionsMsg
   | WorkResultMsg;
 
 // --- strict parser helpers (shared by client and server parsers) -----------------------------
@@ -417,6 +436,11 @@ export function parseWorkClientMsg(raw: string): WorkClientMsg | undefined {
     if (m.mode !== "queued" && m.mode !== "stop" && m.mode !== "final") return undefined;
     return { t: "assign.cancel", session: m.session, op: m.op, id: m.id, mode: m.mode };
   }
+  if (m.t === "assign.done") {
+    if (!hasOnly(m, ["t", "session", "op", "id"])) return undefined;
+    if (!isSessionName(m.session) || !isOp(m.op) || !isAssignId(m.id)) return undefined;
+    return { t: "assign.done", session: m.session, op: m.op, id: m.id };
+  }
   if (m.t === "mission.create") {
     if (!hasOnly(m, ["t", "session", "op", "title", "objective", "criteria", "ideas", "labels"])) return undefined;
     if (!isSessionName(m.session) || !isOp(m.op)) return undefined;
@@ -475,12 +499,17 @@ export function parseWorkClientMsg(raw: string): WorkClientMsg | undefined {
     if (has(m, "to")) { if (!isLeadOrKey(m.to)) return undefined; out.to = m.to; }
     return out;
   }
+  if (m.t === "ask.close") {
+    if (!hasOnly(m, ["t", "session", "op", "ask"])) return undefined;
+    if (!isSessionName(m.session) || !isOp(m.op) || !isAssignId(m.ask)) return undefined;
+    return { t: "ask.close", session: m.session, op: m.op, ask: m.ask };
+  }
   // --- reads ---
   if (m.t === "work.sub" || m.t === "work.unsub") {
     if (!hasOnly(m, ["t", "session"]) || !isSessionName(m.session)) return undefined;
     return { t: m.t, session: m.session };
   }
-  if (m.t === "work.missions" || m.t === "work.members") {
+  if (m.t === "work.missions" || m.t === "work.members" || m.t === "work.decisions") {
     if (!hasOnly(m, ["t", "session"]) || !isSessionName(m.session)) return undefined;
     return { t: m.t, session: m.session };
   }
@@ -626,7 +655,7 @@ const parseUsage = (v: unknown, allowNull: boolean): WorkUsageView | null | unde
 };
 
 const parsePart = (v: unknown): WorkPartView | undefined => {
-  const o = rec(v, ["id", "task", "member", "state", "reason", "responsibility", "idle", "notReviewed"]); if (o === undefined) return undefined;
+  const o = rec(v, ["id", "task", "member", "state", "reason", "responsibility", "idle", "notReviewed", "review", "reviewNext"]); if (o === undefined) return undefined;
   if (!isAssignId(o.id) || !isTask(o.task) || !isState(o.state)) return undefined;
   const member = parsePerson(o.member); if (member === undefined) return undefined;
   const out: WorkPartView = { id: o.id, task: o.task, member, state: o.state };
@@ -636,6 +665,8 @@ const parsePart = (v: unknown): WorkPartView | undefined => {
   if (resp === null) return undefined; if (resp !== undefined) out.responsibility = resp;
   if (has(o, "idle")) { if (o.idle !== true) return undefined; out.idle = true; }
   if (has(o, "notReviewed")) { if (o.notReviewed !== true) return undefined; out.notReviewed = true; }
+  if (has(o, "review")) { if (o.review !== true) return undefined; out.review = true; }
+  if (has(o, "reviewNext")) { if (o.reviewNext !== true) return undefined; out.reviewNext = true; }
   return out;
 };
 
@@ -908,6 +939,38 @@ const parseMembersAnswer = (o: Record<string, unknown>): WorkMembersMsg | undefi
   return out;
 };
 
+const isDecisionsState = (v: unknown): v is WorkDecisionsState => isStr(v) && (WORK_DECISIONS_STATES as readonly string[]).includes(v);
+const parseDecisionResult = (v: unknown): WorkDecisionResult | undefined => {
+  const o = rec(v, ["id", "title", "member", "at", "changes"]); if (o === undefined) return undefined;
+  if (!isAssignId(o.id)) return undefined;
+  const title = exactText(o.title, 120); if (title === undefined) return undefined;
+  const member = parsePerson(o.member); if (member === undefined) return undefined;
+  const out: WorkDecisionResult = { id: o.id, title, member };
+  if (has(o, "at")) { if (!isTs(o.at)) return undefined; out.at = o.at; }
+  if (has(o, "changes")) { if (o.changes !== true) return undefined; out.changes = true; }
+  return out;
+};
+const parseDecisionsAnswer = (o: Record<string, unknown>): WorkDecisionsMsg | undefined => {
+  if (!isSessionName(o.session) || !isDecisionsState(o.state)) return undefined;
+  if (o.state !== "ok") {
+    for (const k of ["asks", "results", "lead", "leadPane", "unpaired", "more"]) if (has(o, k)) return undefined;
+    const out: WorkDecisionsEmpty = { t: "work.decisions", session: o.session, state: o.state };
+    if (has(o, "notice")) { const n = exactText(o.notice, WORK_NOTICE_MAX); if (n === undefined) return undefined; out.notice = n; }
+    return out;
+  }
+  const asks = parseArray(o.asks, ASKS_MAX, parseAsk); if (asks === undefined) return undefined;
+  const askIds = new Set<string>();
+  for (const a of asks) { if (askIds.has(a.id)) return undefined; askIds.add(a.id); }
+  const results = parseArray(o.results, WORK_DECISION_RESULTS_MAX, parseDecisionResult); if (results === undefined) return undefined;
+  const out: WorkDecisionsOk = { t: "work.decisions", session: o.session, state: "ok", asks, results };
+  if (has(o, "lead")) { const lead = parsePerson(o.lead); if (lead === undefined) return undefined; out.lead = lead; }
+  if (has(o, "leadPane")) { if (!isPaneId(o.leadPane)) return undefined; out.leadPane = o.leadPane; }
+  if (has(o, "unpaired")) { if (!isIntIn(o.unpaired, 0, 1_000_000)) return undefined; out.unpaired = o.unpaired; }
+  if (has(o, "more")) { if (o.more !== true) return undefined; out.more = true; }
+  if (has(o, "notice")) { const n = exactText(o.notice, WORK_NOTICE_MAX); if (n === undefined) return undefined; out.notice = n; }
+  return out;
+};
+
 const parseResultMsg = (o: Record<string, unknown>): WorkResultMsg | undefined => {
   if (!isOp(o.op) || !isBool(o.ok)) return undefined;
   const out: WorkResultMsg = { t: "work.result", op: o.op, ok: o.ok };
@@ -948,6 +1011,10 @@ export function parseWorkServerMsg(raw: string): WorkServerMsg | undefined {
   if (m.t === "work.members") {
     const o = rec(m, ["t", "session", "members", "lead", "why"]); if (o === undefined) return undefined;
     return parseMembersAnswer(o);
+  }
+  if (m.t === "work.decisions") {
+    const o = rec(m, ["t", "session", "state", "asks", "results", "lead", "leadPane", "unpaired", "more", "notice"]); if (o === undefined) return undefined;
+    return parseDecisionsAnswer(o);
   }
   if (m.t === "work.missions") {
     const o = rec(m, ["t", "session", "missions", "assignments", "more", "notice"]); if (o === undefined) return undefined;

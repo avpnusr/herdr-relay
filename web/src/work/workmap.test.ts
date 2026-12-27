@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseWorkServerMsg, WORK_RESULT_CODES, type WorkServerMsg } from "../../../src/shared/workproto.ts";
-import { answerDraft, assignmentView, earlierBriefs, reviewerChoices, copiedText, historyLine, reviewHref, deliverableOf, detailView, dialogMembers, linkChoices, memberKeys, missionCards, missionChoices, noticeOf, readText, recipientsOf, resultText, rowDetail, writeText } from "./workmap.ts";
+import { answerDraft, assignmentView, earlierBriefs, reviewerChoices, copiedText, historyLine, reviewHref, deliverableOf, detailView, dialogMembers, evidenceOf, linkChoices, memberKeys, missionCards, missionChoices, noticeOf, readText, recipientsOf, resultText, rowDetail, writeText } from "./workmap.ts";
 import { fmtWhen } from "../timelinefeed.ts";
 
 const NOW = Date.UTC(2026, 11, 24, 12);
@@ -134,6 +134,7 @@ test("others are offered only when the creator cannot take the work back", () =>
 test("every refusal code has a fixed sentence; a write state says what happened", () => {
   for (const code of WORK_RESULT_CODES) assert.match(resultText(code, "assign.create"), /\.$/, code);
   assert.match(resultText("busy", "assign.cancel"), /Stop not delivered yet/);
+  assert.equal(resultText("open_work", "assign.done"), "It still has open parts. Those must be finished, closed or cancelled first."); // [lc109]
   assert.match(resultText("changed", "review.approve"), /newer version/);
   assert.equal(writeText(undefined), undefined);
   assert.equal(writeText({ op: "x", type: "assign.create", phase: "sending" }), undefined);
@@ -250,5 +251,85 @@ test("a result of a completed mission says that changes reopen it [lc98-f13]", (
   assert.match(readFileSync(new URL("./DeliverableRoute.tsx", import.meta.url), "utf8"), /mission\.data\?\.mission\.state === "completed" \? \{ reopens: true \}/);
   const viewer = readFileSync(new URL("./DeliverableViewer.tsx", import.meta.url), "utf8");
   assert.match(viewer, /\{p\.reopens && <p class="w-note" id="w-reopens" data-testid="deliverable-reopens">This reopens the mission\.<\/p>/);
-  assert.match(viewer, /data-testid="deliverable-send" aria-describedby=\{p\.reopens \? "w-reopens" : undefined\}/);
+  assert.match(viewer, /data-testid="deliverable-send" aria-describedby=\{p\.reopens \? "w-sends w-reopens" : "w-sends"\}/);
+});
+
+test("a part that is a review says so, for the Mark as done question [lc109]", () => {
+  const m = wire({ t: "work.mission", session: "shop", mission: DETAIL });
+  const w = m.mission.assignments[0]!;
+  assert.equal(assignmentView({ ...w, parts: [{ ...w.parts[0]!, review: true } as never] }, NOW, "shop").parts[0]!.review, true);
+  assert.equal(assignmentView(w, NOW, "shop").parts[0]!.review, undefined);
+  assert.equal(assignmentView({ ...w, parts: [{ ...w.parts[0]!, reviewNext: true } as never] }, NOW, "shop").parts[0]!.reviewNext, true);
+  assert.equal(assignmentView(w, NOW, "shop").parts[0]!.reviewNext, undefined);
+  const real = wire({ t: "work.mission", session: "shop", mission: { ...DETAIL, assignments: [row({ parts: [part({ review: true, reviewNext: true })] })] } });
+  const v = assignmentView(real.mission.assignments[0]!, NOW, "shop").parts[0]!;
+  assert.deepEqual([v.review, v.reviewNext], [true, true], "the strict parser lets both through");
+  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /confirmText\(confirm, title, part, openParts, part\.review\)/);
+});
+
+// ---- lc114-b1: the evidence beside Approve ---------------------------------------------------------------------------------
+
+const rev = (n: number, at: number, over: Record<string, unknown> = {}) => revision(n, { at, doneAt: at, files: [file], doneSummary: `v${n}`, digest: n === 1 ? D1 : D2, ...over });
+const task = (over: Record<string, unknown> = {}) => ({ id: "aaaaaaaa", task: "t1", worker: "backend", from: "lead", by: "lead", kind: "task", title: "Payment form", ts: NOW - 1000, doneAt: NOW - 900, ...over });
+const review = (id: string, ts: number, over: Record<string, unknown> = {}) => task({ id, task: `r-${id}`, worker: "tests", kind: "review", ts, doneAt: undefined, ...over });
+const change = (n: number, ts: number, note: string) => ({ ts, op: `${n}`.repeat(16), a: "aaaaaaaa", rev: n, digest: n === 1 ? D1 : D2, verdict: "changes", note });
+
+test("evidence: each version shows its own review, and version 2 on what you asked for before it", () => {
+  const m = answer({
+    assignment: row({ state: "ready_for_review", worker: "backend", text: "Build the form.", expect: "A working form." }),
+    revisions: [rev(1, NOW - 900), rev(2, NOW - 400)], reviews: [change(1, NOW - 600, "Add the totals.")],
+    chain: [task(), review("11111111", NOW - 800, { verdict: "changes", doneAt: NOW - 700, doneSummary: "No totals." }), review("22222222", NOW - 300, { verdict: "approved", doneAt: NOW - 200, doneSummary: HOSTILE })],
+  });
+  assert.deepEqual(evidenceOf(m, 1, members), { request: "A working form.", summary: "v1", files: 1, reviews: [{ name: "Pip", verdict: "changes", summary: "No totals.", at: NOW - 700 }] });
+  assert.deepEqual(evidenceOf(m, 2, members), { request: "A working form.", asked: "Add the totals.", summary: "v2", files: 1, reviews: [{ name: "Pip", verdict: "approved", summary: HOSTILE, at: NOW - 200 }] });
+});
+
+test("evidence: a late copy starts its version when it was copied, not when the server dates it", () => {
+  const m = answer({
+    revisions: [rev(1, NOW - 900), rev(2, NOW - 900, { doneAt: undefined, files: [{ ...file, late: NOW - 100 }], doneSummary: "v1" })],
+    chain: [task(), review("11111111", NOW - 500, { verdict: "approved", doneAt: NOW - 450 })],
+  });
+  assert.equal(evidenceOf(m, 1, members)!.reviews.length, 1, "asked before the files arrived");
+  assert.deepEqual(evidenceOf(m, 2, members)!.reviews, []);
+  assert.deepEqual([evidenceOf(m, 1, members)!.late, evidenceOf(m, 2, members)!.late], [undefined, true]);
+});
+
+test("evidence: a review belongs to the files it saw, also after a late copy [lc114-b1fix]", () => {
+  const carried = { ...file, late: NOW - 500 };
+  const handIn = answer({ // copied late, reviewed, then another file handed in: the server dates that one by itself
+    revisions: [rev(1, NOW - 900), rev(2, NOW - 900, { doneAt: undefined, files: [carried] }), rev(3, NOW - 100, { doneAt: undefined, files: [carried, { ...file, name: "more.md" }] })],
+    chain: [task(), review("11111111", NOW - 400, { verdict: "approved", doneAt: NOW - 350 })],
+  });
+  assert.deepEqual([1, 2, 3].map((n) => evidenceOf(handIn, n, members)!.reviews.length), [0, 1, 0]);
+  const copiedAfter = { ...file, late: NOW - 100 }; // the report arrives after the rework was finished
+  const m = answer({
+    revisions: [rev(1, NOW - 900), rev(2, NOW - 900, { doneAt: undefined, files: [copiedAfter] }), rev(3, NOW - 500, { files: [copiedAfter] })],
+    chain: [task(), review("11111111", NOW - 450, { verdict: "changes", doneAt: NOW - 400 })],
+  });
+  assert.deepEqual([1, 2, 3].map((n) => evidenceOf(m, n, members)!.reviews.length), [0, 0, 1], "a finished version is dated by its done time");
+  const rework = { assignmentId: "bbbbbbbb" }; // [lc114-b1fix2] the FIRST task's report is copied after a hand-in for the finished rework was reviewed
+  const last = answer({
+    revisions: [rev(1, NOW - 900), rev(2, NOW - 900, { doneAt: undefined, files: [copiedAfter] }), rev(3, NOW - 500, { ...rework, files: [copiedAfter] }), rev(4, NOW - 400, { ...rework, doneAt: undefined, files: [copiedAfter, { ...file, name: "more.md" }] })],
+    chain: [task(), task({ id: "bbbbbbbb", task: "t2", ts: NOW - 700, doneAt: NOW - 500 }), review("11111111", NOW - 300, { verdict: "approved", doneAt: NOW - 250 })],
+  });
+  assert.deepEqual([1, 2, 3, 4].map((n) => evidenceOf(last, n, members)!.reviews.length), [0, 0, 0, 1], "a normal hand-in keeps its own time");
+});
+
+test("evidence: a cut or incomplete answer is marked, so nothing missing is claimed [lc114-b1fix]", () => {
+  for (const over of [{ more: true }, { notice: "Some records could not be read." }]) assert.equal(evidenceOf(answer({ revisions: [rev(1, NOW)], ...over }), 1, members)!.incomplete, true);
+  assert.equal(evidenceOf(answer({ revisions: [rev(1, NOW)] }), 1, members)!.incomplete, undefined);
+});
+
+test("evidence: an open review has no answer; a cancelled or dropped one is not shown; one finished without a verdict says so", () => {
+  const m = answer({
+    revisions: [rev(1, NOW - 900)],
+    chain: [task(), review("11111111", NOW - 800), review("22222222", NOW - 700, { cancelTs: NOW - 650 }), review("33333333", NOW - 600, { dropped: true }), review("44444444", NOW - 500, { worker: "lead", doneAt: NOW - 450, doneSummary: "looked" })],
+  });
+  assert.deepEqual(evidenceOf(m, 1, members)!.reviews, [{ name: "Pip", open: true }, { name: "Milo", summary: "looked", at: NOW - 450 }]);
+});
+
+test("evidence: nothing recorded is nothing claimed; an unknown version is none", () => {
+  const m = answer({ revisions: [rev(1, NOW, { files: [], doneSummary: "" })] });
+  assert.deepEqual(evidenceOf(m, 1, undefined), { files: 0, reviews: [] });
+  assert.equal(evidenceOf(m, 7, undefined), undefined);
 });

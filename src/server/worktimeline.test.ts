@@ -5,7 +5,7 @@ import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { realReadSeams, type ReadSeams } from "./pisessionread.ts";
 import { createTimelineScanner, type LaneData, type ScanSnapshot } from "./worktimeline.ts";
@@ -51,8 +51,8 @@ const counterSeam = (): { s: ReadSeams; bytes: () => number; readdirs: () => num
   return { s, bytes: () => readBytes, readdirs: () => readdirs };
 };
 
-const mk = (root: string, o?: { seams?: ReadSeams; byteBudget?: number; chunk?: number }) =>
-  createTimelineScanner({ root, seams: o?.seams ?? realReadSeams(), now: () => clock.t, ...(o?.byteBudget !== undefined ? { byteBudget: o.byteBudget } : {}), ...(o?.chunk !== undefined ? { chunk: o.chunk } : {}) });
+const mk = (root: string, o?: { seams?: ReadSeams; byteBudget?: number; chunk?: number; periodsMax?: number; statesMax?: number }) =>
+  createTimelineScanner({ root, seams: o?.seams ?? realReadSeams(), now: () => clock.t, ...(o?.byteBudget !== undefined ? { byteBudget: o.byteBudget } : {}), ...(o?.chunk !== undefined ? { chunk: o.chunk } : {}), ...(o?.periodsMax !== undefined ? { periodsMax: o.periodsMax } : {}), ...(o?.statesMax !== undefined ? { statesMax: o.statesMax } : {}) });
 
 const laneOf = (snap: ScanSnapshot, role: string): LaneData | undefined =>
   snap.lanes.find((l) => l.id.role === role);
@@ -199,6 +199,52 @@ test("the walk cap sets partial", async () => {
     assert.equal(snap.partial, true, "1001 files > 1000: partial");
     assert.equal(snap.lanes.length, 1000, "the counted part is still returned");
   } finally { clean(root); }
+});
+
+test("[lc109] the total retained periods cap drops the oldest periods across files and sets partial", async () => {
+  const root = makeRoot();
+  try {
+    const exch = (t: number): string => userLine(t) + stopLine(t + MIN);
+    put(root, "s/a.jsonl", headerLine("/g", T0) + nameLine("g.a", T0) + exch(T0 + MIN) + exch(T0 + 20 * MIN));
+    put(root, "s/b.jsonl", headerLine("/h", T0) + nameLine("h.b", T0) + exch(T0 + 40 * MIN) + exch(T0 + 60 * MIN));
+    const sc = mk(root, { periodsMax: 3 });
+    const snap = await sc.scan();
+    assert.equal(snap.partial, true, "the cap cut periods");
+    const a = laneOf(snap, "a");
+    const b = laneOf(snap, "b");
+    assert.ok(a && b);
+    assert.equal(a.periods.length, 1, "a lost its oldest period");
+    assert.equal(a.periods[0]!.s, T0 + 20 * MIN, "a kept the newer period");
+    assert.equal(b.periods.length, 2, "b's newer periods stay");
+    assert.equal(a.periods.length + b.periods.length, 3, "total retained periods <= cap");
+    clock.t += 6_000;
+    assert.equal((await sc.scan()).partial, true, "the cut stays partial on the unchanged repeat");
+  } finally { clean(root); }
+});
+
+test("[lc109] the tracked-file-state cap bounds states, keeps within the cap and sets partial", async () => {
+  const root = makeRoot();
+  try {
+    for (let i = 0; i < 3; i++) put(root, `s/f${i}.jsonl`, headerLine(`/d${i}`, T0) + nameLine(`d${i}.a`, T0) + userLine(T0 + MIN));
+    const snap = await mk(root, { statesMax: 2 }).scan();
+    assert.equal(snap.partial, true, "states over the cap set partial");
+    assert.equal(snap.lanes.length, 2, "only statesMax file states are tracked");
+  } finally { clean(root); }
+});
+
+test("[lc109] the state cap still bounds states when the walk was partial", async () => {
+  const root = makeRoot();
+  try {
+    for (let i = 0; i < 1001; i++) put(root, `many/f${String(i).padStart(4, "0")}.jsonl`, headerLine(`/dir${i}`, T0) + nameLine(`d${i}.a`, T0) + userLine(T0 + MIN));
+    const snap = await mk(root, { statesMax: 2 }).scan();
+    assert.equal(snap.partial, true, "partial walk and state cap");
+    assert.equal(snap.lanes.length, 2, "states are still bounded");
+  } finally { clean(root); }
+});
+
+test("[lc109 2b] default retained period cap is 300_000", () => {
+  const src = readFileSync(new URL("./worktimeline.ts", import.meta.url), "utf8");
+  assert.match(src, /const PERIODS_MAX = 300_000;/, "a 1.5M-period cap does not fit the 1G service");
 });
 
 test("a small byteBudget: scan 1 reads, repeated scans reach reading false with the same lanes as a one-shot scan", async () => {

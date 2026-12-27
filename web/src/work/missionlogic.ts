@@ -1,4 +1,5 @@
 // The pure rules of the Missions screens [lc98-f2a]: filter, search, words for states, what each row offers, the editor's limits.
+import { ASK_CLOSED_TEXT } from "../../../src/shared/askanswer.ts";
 import type { BlockerKind, MissionStatusName, QueueReason, WorkStateName } from "../../../src/shared/workstate.ts";
 import type { StatusTone } from "./parts.tsx";
 import { safeTitle, type AssignmentView, type BlockerView, type MissionCard, type MissionDraft, type MissionValue, type PartView, type Person, type Priority, type Progress, type UsageRead } from "./types.ts";
@@ -51,32 +52,40 @@ export const REASON_TEXT: Record<QueueReason, string> = {
 const BLOCKER_TEXT: Record<BlockerKind, string> = { wait: "Waiting", hold: "On hold", cannot_start: "Cannot start", no_result: "No result yet" };
 export const blockerLine = (b: BlockerView): string => `${BLOCKER_TEXT[b.kind]}: ${b.title}${b.note === undefined ? "" : ` (${b.note})`}`;
 
-export type RowAction = "edit" | "reassign" | "cancel" | "stop" | "close" | "again";
+export type RowAction = "edit" | "reassign" | "cancel" | "stop" | "close" | "done" | "again";
 export const ACTION_LABELS: Record<RowAction, string> = {
-  edit: "Edit", reassign: "Reassign", cancel: "Cancel", stop: "Stop", close: "Close without a result", again: "Assign again",
+  edit: "Edit", reassign: "Reassign", cancel: "Cancel", stop: "Stop", close: "Close without a result", done: "Mark as done", again: "Assign again",
 };
-export function rowActions(p: PartView): RowAction[] {
+/** `openParts`: with open parts the server always refuses "done", so it is not offered. */
+export function rowActions(p: PartView, openParts = 0): RowAction[] {
   switch (p.state) {
     case "queued": return ["edit", "reassign", "cancel"];
-    case "open": case "delivered": case "working": case "no_result": return p.idle === true ? ["stop", "close"] : ["stop"];
+    case "open": case "delivered": case "working": case "no_result": return [...(p.idle === true ? ["stop", "close"] as const : ["stop"] as const), ...(openParts > 0 ? [] : ["done"] as const)];
     case "stopping": return p.idle === true ? ["close"] : [];
     case "cancelled": return ["again"];
     default: return [];
   }
 }
-export type ConfirmAction = "cancel" | "stop" | "close";
-/** `openParts`: of the lead's objective, what a Stop passes on to the specialists. */
-export function confirmText(action: ConfirmAction, title: string, p: PartView, openParts = 0): string {
+export type ConfirmAction = "cancel" | "stop" | "close" | "done";
+/** `openParts`: of the lead's objective, what a Stop passes on to the specialists. `review`: the record is a review. */
+export function confirmText(action: ConfirmAction, title: string, p: PartView, openParts = 0, review = false): string {
   const what = `"${title}" (${p.task})`;
   const who = p.member.name;
   if (action === "cancel") return `Cancel ${who}'s queued assignment ${what}?`;
   if (action === "stop") return `Stop ${who}'s work on ${what}? The files stay as they are.${openParts > 0 ? ` ${who} is asked to stop its ${openParts} open ${openParts === 1 ? "part" : "parts"}.` : ""}`;
+  if (action === "done") {
+    // "working" without idle: the agent is at it now. Closing a record does not touch it, and its own later `done` changes nothing.
+    const busy = p.state === "working" && p.idle !== true ? ` ${who} is working: the agent is not stopped. A summary or report it sends with done later is not stored.` : "";
+    return `Mark ${what} as done for ${who}?${busy}${review ? " The review closes without a verdict." : ""}${p.reviewNext ? " The chosen reviewer starts now." : ""}`;
+  }
   return `Close ${what} without a result from ${who}?`;
 }
 
 /** The completion gate as the rows show it; the server decides. */
 export const openWorkOf = (rows: readonly AssignmentView[]): string[] =>
   rows.flatMap((r) => r.parts.filter((p) => p.state !== "done" && p.state !== "cancelled").map((p) => `${r.title} (${p.member.name}): ${STATE_TAGS[p.state].label}`));
+/** The line under an answered question; "Already answered" records a fixed text the owner never wrote, so it is not quoted as theirs [lc113-a4]. */
+export const answeredText = (a: string | null): string => (a === null ? "Answer not recorded" : a === ASK_CLOSED_TEXT ? a : `You answered: ${a}`);
 export const firstDecision = (rows: readonly AssignmentView[]): string | undefined => rows.find((r) => r.decisions.some((d) => d.answered === undefined))?.id;
 export const reviewHrefOf = (rows: readonly AssignmentView[]): string | undefined => rows.find((r) => r.reviewHref !== undefined)?.reviewHref;
 

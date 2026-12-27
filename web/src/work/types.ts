@@ -98,6 +98,10 @@ export interface PartView {
   idle?: boolean;
   /** An independent review is set, and the newest revision has none [lc98-f9 R37]. */
   notReviewed?: true;
+  /** The record is a review: closing it gives no verdict [lc109]. */
+  review?: true;
+  /** A chosen reviewer starts when this part is done [lc109]. */
+  reviewNext?: true;
 }
 /** A lower bound in US dollars; `from`/`of` say over how many assignments (the mission total). */
 export interface UsageView { atLeast: number; from?: number; of?: number }

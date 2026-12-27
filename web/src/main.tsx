@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { logout, probeAuth, probeDelay } from "./auth.ts";
+import { logout, type LogoutResult, probeAuth, probeDelay } from "./auth.ts";
 import { startAutoUpdate } from "./autoupdate.ts";
 import { Login } from "./Login.tsx";
 import { Shell } from "./Shell.tsx";
@@ -22,6 +22,7 @@ function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [offline, setOffline] = useState(false); // the boot probe got no definitive answer yet
   const [browsers, setBrowsers] = useState(0);
+  const [after, setAfter] = useState<LogoutResult>(); // state, not a flag read once: the dropped socket may show the login page before the logout answers
 
   // boot: only a 401 shows the login form; a proxy error or a restarting server keeps "checking" and retries with backoff
   useEffect(() => {
@@ -45,10 +46,10 @@ function App() {
 
   // logout or an expired login: nothing of this login survives (terminals, trees, subscriptions)
   const end = () => { resetOnLogout(); setAuthed(false); };
-  const onLogout = async (all: boolean) => { await push.onLogout(); await logout(all); end(); }; // the subscription goes first (bounded to 2 s), the server forgets it before the cookie is gone
+  const onLogout = async (all: boolean) => { await push.onLogout(); setAfter(await logout(all)); end(); }; // the subscription goes first (bounded to 2 s), the server forgets it before the cookie is gone
 
   if (authed === null) return <div class="boot">{offline ? "Server unreachable, retrying…" : "Checking login…"}</div>;
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
+  if (!authed) return <Login after={after} onLogin={() => { setAfter(undefined); setAuthed(true); }} />;
   return <Shell browsers={browsers} onLogout={onLogout} onExpired={end} />;
 }
 

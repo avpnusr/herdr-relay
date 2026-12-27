@@ -13,7 +13,7 @@ import { avatarUrl } from "./personas.ts";
 import { roleLabel } from "./rolelabel.ts";
 import type { Card } from "./roomview.ts";
 
-export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, queue, queueAt }: { session: string; cards: Card[]; decisions?: number /* what waits in the inbox now */; leadCard?: Card; onOpen?: (c: Card, tab: DrawerTab) => void; queue?: QueueAnswer; queueAt?: number }) {
+export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, resultHref, queue, queueAt }: { session: string; cards: Card[]; decisions?: number /* what waits in the inbox now */; leadCard?: Card; onOpen?: (c: Card, tab: DrawerTab) => void; /** the first result that waits for the owner */ resultHref?: string | undefined; queue?: QueueAnswer; queueAt?: number }) {
   const [away, setAway] = useState<{ from: number; to: number }>();
   const [open, setOpen] = useState(false);
   const [marked, setMarked] = useState(false);
@@ -73,7 +73,7 @@ export function AwayPanel({ session, cards, decisions = 0, leadCard, onOpen, que
           </ul>
           {u.hidden > 0 && <p class="r-away-more">and {u.hidden} more</p>}
           <div class="r-away-foot">
-            {u.results > 0 && <a class="r-link" data-testid="away-results" href={roomQueueHref(session)}>Review results</a>}
+            {(u.results > 0 || resultHref !== undefined) && <a class="r-link" data-testid="away-results" href={resultHref ?? roomQueueHref(session)}>{resultHref === undefined ? "See completed work" : "Review results"}</a>}
             {decisions > 0 && <a class="r-link" data-testid="away-decision" href={roomDecisionsHref(session)}>Open decision</a>}
             <a class="r-link" href={timelineHref}>Full activity</a>
             <button type="button" class="r-away-btn" data-testid="away-read" onClick={read}>Mark as read</button>

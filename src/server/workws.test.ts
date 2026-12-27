@@ -12,13 +12,14 @@ const CREATE = {
 };
 const EMPTY_MISSIONS: WorkServerMsg = { t: "work.missions", session: "shop", missions: [], assignments: [] };
 
-function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; failWrite?: boolean } = {}) {
+function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; failWrite?: boolean; leadPane?: string } = {}) {
   const calls = {
     writes: [] as { msg: WorkClientMsg; ctx?: { login?: string } }[],
     reads: [] as WorkClientMsg[],
     subs: [] as string[],
     unsubs: 0,
-    decisions: [] as { session: string; ask: string; text: string; login?: string }[],
+    decisions: [] as { session: string; ask: string; text: string; login?: string; pane?: string }[],
+    closed: [] as { ask: string; text: string }[],
   };
   const subs = new Map<string, (m: Extract<WorkServerMsg, { t: "work.head" }>) => void>();
   const w: WorkService = {
@@ -43,9 +44,16 @@ function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; fail
     rev: () => 1,
     bump: () => {},
     recordDecision: (session, ask, text, ctx) => {
-      calls.decisions.push({ session, ask, text, ...(ctx?.login !== undefined ? { login: ctx.login } : {}) });
+      calls.decisions.push({
+        session, ask, text,
+        ...(ctx?.login !== undefined ? { login: ctx.login } : {}),
+        ...(ctx?.pane !== undefined ? { pane: ctx.pane } : {}),
+      });
+      if (o.leadPane !== undefined && ctx?.pane !== o.leadPane) return false;
+      calls.closed.push({ ask, text });
       return true;
     },
+    decided: () => new Set<string>(),
     tick: () => {},
     assigns: () => undefined,
     briefCheck: () => undefined,
@@ -184,6 +192,7 @@ test("[lc98-w4e] pane.prompt with ask records the decision only after a successf
   assert.equal(fx.calls.decisions[0]!.session, "webui-test-1");
   assert.equal(fx.calls.decisions[0]!.ask, ask);
   assert.equal(fx.calls.decisions[0]!.text, "Option A");
+  assert.equal(fx.calls.decisions[0]!.pane, "w1:p1", "the pane travels to recordDecision");
   assert.equal(typeof fx.calls.decisions[0]!.login, "string");
   const lines = f.auditLines.filter((l) => l.includes("prompt_sent"));
   assert.ok(lines.length >= 1);
@@ -199,4 +208,67 @@ test("[lc98-w4e] pane.prompt with ask records the decision only after a successf
   c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: "Will fail", ask: "11112222" });
   await c.waitFor((x) => x.t === "error" && typeof x.ref === "string" && x.ref.startsWith("prompt"));
   assert.equal(fx.calls.decisions.length, 1, "no decision when the prompt failed");
+});
+
+test("[lc113-a1] pane.prompt records each line-anchored answer and closes only the ids it names", async () => {
+  const fx = fakeWorks();
+  const f = await start({ works: fx.w });
+  const c = await wsOpen(f);
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: "Answer to t1 (aaaaaaaa): First\nAnswer to t2 (bbbbbbbb): Second" });
+  await c.waitFor((x) => x.t === "prompt.result");
+  await until(() => fx.calls.decisions.length === 2, "two decisions recorded");
+  assert.deepEqual(fx.calls.decisions.map((d) => [d.ask, d.text, d.pane]), [
+    ["aaaaaaaa", "First", "w1:p1"],
+    ["bbbbbbbb", "Second", "w1:p1"],
+  ]);
+  // one answer in the text closes only that one question
+  f.clock.t += 2000;
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: "Answer to t1 (aaaaaaaa): Because" });
+  await until(() => fx.calls.decisions.length === 3, "the single answer recorded");
+  assert.equal(fx.calls.decisions[2]!.ask, "aaaaaaaa");
+  assert.equal(fx.calls.decisions[2]!.text, "Because");
+  // a 201+ character answer still reaches recordDecision (clipped there)
+  f.clock.t += 2000;
+  const long = "x".repeat(201);
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: `Answer to t1 (aaaaaaaa): ${long}` });
+  await until(() => fx.calls.decisions.length === 4, "the long answer recorded");
+  assert.equal(fx.calls.decisions[3]!.ask, "aaaaaaaa");
+  assert.equal(fx.calls.decisions[3]!.text, long);
+  // the legacy ask field is recorded only when the text did not name it
+  f.clock.t += 2000;
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: "Answer to t1 (aaaaaaaa): Same", ask: "aaaaaaaa" });
+  await until(() => fx.calls.decisions.length === 5, "one decision, not two");
+  assert.equal(fx.calls.decisions[4]!.ask, "aaaaaaaa");
+  assert.equal(fx.calls.decisions[4]!.text, "Same");
+});
+
+test("[lc113-a1] a refused, failed or unconfirmed prompt records nothing", async () => {
+  const fx = fakeWorks();
+  const f = await start({ works: fx.w });
+  const c = await wsOpen(f);
+  f.hubF.promptGateResult = { ok: false, code: "not_found", why: "gone" };
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: "Answer to t1 (aaaaaaaa): yes" });
+  await c.waitFor((x) => x.t === "error" && typeof x.ref === "string" && x.ref.startsWith("prompt"));
+  assert.equal(fx.calls.decisions.length, 0, "refused prompt records nothing");
+  f.hubF.promptGateResult = undefined;
+  f.clock.t += 2000;
+  for (const outcome of ["failed", "unconfirmed"] as const) {
+    f.hubF.promptOutcome = outcome;
+    c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p1", instance: "inst-1", gen: "0a1b2c3d", text: `Answer to t1 (aaaaaaaa): ${outcome}` });
+    await c.waitFor((x) => x.t === "error" && x.code === outcome);
+    assert.equal(fx.calls.decisions.length, 0, `${outcome} prompt records nothing`);
+    f.clock.t += 2000;
+  }
+  assert.equal(fx.calls.decisions.length, 0, "both questions stay open");
+});
+
+test("[lc113-a1] a prompt to a worker pane closes nothing", async () => {
+  const fx = fakeWorks({ leadPane: "w1:p1" });
+  const f = await start({ works: fx.w });
+  const c = await wsOpen(f);
+  c.send({ t: "pane.prompt", session: "webui-test-1", pane: "w1:p2", instance: "inst-1", gen: "0a1b2c3d", text: "Answer to t1 (aaaaaaaa): yes" });
+  await c.waitFor((x) => x.t === "prompt.result");
+  await until(() => fx.calls.decisions.length === 1, "recordDecision called with the worker pane");
+  assert.equal(fx.calls.decisions[0]!.pane, "w1:p2");
+  assert.equal(fx.calls.closed.length, 0, "the worker pane closes no question");
 });

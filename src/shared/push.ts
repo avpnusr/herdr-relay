@@ -5,6 +5,7 @@ import type { AgentStatus } from "./protocol.ts";
 // whose herdr agent name is empty, absent or exactly "lead" (rule A, widened).
 export type AlertKind = "blocked" | "finished";
 export type PushKind = AlertKind | "test";
+export type DecisionAlertKind = "asked" | "result";
 
 export function isLeadPane(p: { status?: AgentStatus; agentName?: string }): boolean {
   return (
@@ -73,4 +74,17 @@ export function buildUsagePayload(window: unknown, pct: unknown, seq?: number): 
   if (typeof pct !== "number" || !Number.isInteger(pct) || pct < 0 || pct > 100) return undefined;
   if (isSeq(seq)) return JSON.stringify({ v: 1, kind: "usage", window, pct, seq }); // seq is the LAST key
   return JSON.stringify({ v: 1, kind: "usage", window, pct });
+}
+
+
+// Decision alerts (lc113-a2): fixed vocabulary, never agent text or task names. `asked` carries only the
+// session; `result` adds the root assignment id (8 hex) for the landing page.
+export const DECISION_ALERT_KINDS = ["asked", "result"] as const;
+const DECISION_RESULT_ID_RE = /^[0-9a-f]{8}$/;
+export function buildDecisionPayload(kind: unknown, session: unknown, a?: unknown): string | undefined {
+  if (typeof kind !== "string" || !(DECISION_ALERT_KINDS as readonly string[]).includes(kind)) return undefined;
+  if (!isSessionName(session)) return undefined;
+  if (kind === "asked") return JSON.stringify({ v: 1, kind, session });
+  if (typeof a !== "string" || !DECISION_RESULT_ID_RE.test(a)) return undefined;
+  return JSON.stringify({ v: 1, kind: "result", session, a });
 }

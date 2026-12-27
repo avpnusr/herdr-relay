@@ -464,7 +464,30 @@ test("briefText: [lc98-x14] the lead's brief gives the full ask command with the
 test("briefText: [lc98-x14] a read-only member ends its message with the exact done line", () => {
   const task = "w3f9a2c1d-architect";
   const b = briefText(baseInput({ task, to: { key: "architect", readOnly: true } }));
-  assert.match(b, new RegExp(`End your message with this exact line[^\\n]*\\n\\n {4}herdr-queue done ${task} --for architect --report ${task}\\.md\\n`));
+  assert.match(b, new RegExp(`If you did not use \`hand_in\`, end your message with this exact line[^\\n]*\\n\\n {4}herdr-queue done ${task} --for architect --report ${task}\\.md\\n`));
   const r = briefText(baseInput({ kind: "review", task, rootTask: "w11111111", revision: 1, to: { key: "architect", readOnly: true } }));
-  assert.match(r, /End your message with the one line below that matches your verdict[^\n]*\n\n {4}herdr-queue done [^\n]*--verdict approved\n {4}herdr-queue done [^\n]*--verdict changes\n/);
+  assert.match(r, /If you did not use `hand_in`, end your message with the one line below that matches your verdict[^\n]*\n\n {4}herdr-queue done [^\n]*--verdict approved\n {4}herdr-queue done [^\n]*--verdict changes\n/);
+});
+
+
+test("[lc109] read-only hand-in texts: hand_in closes the task, then DONE; without it the lead closes; review carries the verdict", () => {
+  const task = "w3f9a2c1d-architect";
+  const b = briefText(baseInput({ task, to: { key: "architect", readOnly: true } }));
+  assert.match(b, /hand_in/);
+  assert.match(b, /close your own task/i);
+  assert.match(b, /then send DONE/i);
+  assert.match(b, /without.*hand_in/i);
+  assert.ok(b.includes(`herdr-queue done ${task} --for architect --report ${task}.md`), "lead fallback stays");
+  assert.ok(!b.includes(`herdr-queue deliver ${task}`));
+  const revTask = reviewName("w3f9a2c1d-backend", 1);
+  const rev = briefText(baseInput({
+    kind: "review", task: revTask, rootTask: "w3f9a2c1d-backend", revision: 1, data: { files: [] },
+    to: { key: "reviewer", readOnly: true },
+  }));
+  assert.match(rev, /hand_in/);
+  assert.match(rev, /verdict/);
+  assert.match(rev, /close your own/i);
+  assert.match(rev, /then send DONE/i);
+  assert.ok(rev.includes(`herdr-queue done ${revTask} --for reviewer --report ${revTask}.md --verdict approved`));
+  assert.ok(rev.includes(`herdr-queue done ${revTask} --for reviewer --report ${revTask}.md --verdict changes`));
 });

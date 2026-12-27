@@ -11,7 +11,7 @@ The panel has **five tabs** along the top:
 | Tab | Sections |
 |---|---|
 | **Appearance** | **Your profile** (your name and picture), **Color palette**, **Robot animation**, **Text size**, **Background**, **Agent drawer** (where the drawer opens, how much a tool call shows and whether long messages start expanded) |
-| **Alerts** | **Alerts for the lead agent**, **Snooze alerts**, **Wait before alerting**, **Quiet hours** |
+| **Alerts** | **Alerts for the lead agent**, **Snooze alerts**, **Alert when the lead asks a question**, **Alert when a result needs approval**, **Wait before alerting**, **Quiet hours** |
 | **Quota** | a link to **Usage & budget** (the quotas, today's spend and the monthly limits), **Alert when a usage limit is nearly used up**, **Pause agents near the quota limit** |
 | **Replies** | **Quick replies** |
 | **System health** | the verdict, the machine numbers and the versions (see [Diagnostics](Diagnostics.md)) |
@@ -67,9 +67,9 @@ The pictures below show the result behind the terminals, the three strengths sid
 
 The quick answer to "is this setting shared by my devices?":
 
-- **On the server, shared by all your devices:** your name and picture, the palette, the wait before alerting, the order of the sessions, the quick replies, the snooze, the quiet hours, the usage alert, the quota guard, the quota failover, the backgrounds and the monthly spend limits. A change reaches every open browser live, also after a dropped connection.
+- **On the server, shared by all your devices:** your name and picture, the palette, the wait before alerting, the order of the sessions, the quick replies, the snooze, the quiet hours, the usage alert, the two opt-in question and result alert switches, the quota guard, the quota failover, the backgrounds and the monthly spend limits. A change reaches every open browser live, also after a dropped connection.
 - **In your browser, per device:** the sidebar width (`hw.sidebar`), the text-size choices (`hw.uitext`, `hw.termtext`), the switch **Show backgrounds on this device** (`hw.bgoff`), the drawer and reading preferences (`hw.drawertab`, `hw.readmode`, `hw.longmessages`), **Robot animation** (`hw.anim`), the roster view and **Show models** choices (`hw.roster.view`, `hw.roster.models`), bookmarks and read markers, the two activity cursors (IndexedDB `hw-activity`) and the login cookie. The service worker's cache holds the rendered page, which carries the palette name (harmless).
-- The file on the server is `settings.json`, next to `config.json` in `~/.config/herdr-webui/`. A **missing** file is the normal first run (defaults: auto, 2 min). A corrupt, oversize, unreadable or unknown-valued file gives the defaults plus one [journal](Home.md#journal) line that never contains the content. The server writes the file about one second after a change. It is one JSON object with one key per setting: `owner`, `palette`, `alertDelay`, `sessionOrder`, `quickReplies`, `snooze`, `quietHours`, `usageAlert`, `quotaGuard`, `quotaFailover`, `backgrounds` and `budgets` (the monthly spend limits per session).
+- The file on the server is `settings.json`, next to `config.json` in `~/.config/herdr-webui/`. A **missing** file is the normal first run (defaults: auto, 2 min). A corrupt, oversize, unreadable or unknown-valued file gives the defaults plus one [journal](Home.md#journal) line that never contains the content. The server writes the file about one second after a change. It is one JSON object with one key per setting: `owner`, `palette`, `alertDelay`, `sessionOrder`, `quickReplies`, `snooze`, `quietHours`, `usageAlert`, `decisionAlerts`, `quotaGuard`, `quotaFailover`, `backgrounds` and `budgets` (the monthly spend limits per session).
 
 ## Text size
 
@@ -121,7 +121,7 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 
 **The other tabs**
 
-- **Alerts** (alerts for the lead agent, snooze, wait before alerting, quiet hours): see [Notifications and activity](Notifications-and-activity.md). Snooze sits right under the alerts switch, because it is the one you want quickly.
+- **Alerts** (alerts for the lead agent, snooze, **Alert when the lead asks a question**, **Alert when a result needs approval**, wait before alerting, quiet hours): see [Notifications and activity](Notifications-and-activity.md). Snooze sits right under the alerts switch, because it is the one you want quickly.
 - **Quota** (a link to **Usage & budget**, the usage alert and the quota guard): see [Usage and quota](Usage-and-quota.md).
 - **Replies** (quick replies): see [Replying to agents](Replying-to-agents.md).
 - **System health** (the verdict, the machine numbers and the versions): see [Diagnostics](Diagnostics.md).
@@ -139,6 +139,8 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 | Terminal text | Auto, 12, 14, 16, 18 px | Auto | browser, this device |
 | Robot animation | Off, Calm, Full | Full | browser, this device |
 | Long messages | Folded, Expanded | Folded | browser, this device |
+| Alert when the lead asks a question | On, Off | Off | server, all devices |
+| Alert when a result needs approval | On, Off | Off | server, all devices |
 
 ## Details for operators
 

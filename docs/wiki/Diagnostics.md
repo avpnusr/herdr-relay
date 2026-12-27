@@ -4,7 +4,7 @@
 
 ## What it is
 
-**Settings > System health** is advice, not a gate: it turns real readings of the machine, the running service, the code checkout and the web build into one
+**Settings > System health** is advice, not a gate: it turns real readings of the machine, the running service, the deployed release and the web build into one
 verdict line with reasons, plus a list of plain numbers. Nothing here blocks anything - the app keeps working while the page says Not ready.
 
 The page asks the server for a fresh snapshot as soon as it is opened, then every 15 seconds while it is visible; the **Refresh** button asks again at
@@ -56,14 +56,13 @@ money is left to spend (an Ollama credit purchase, or a Radius overflow allowanc
 
 ## The versions
 
-Four commit ids of the same codebase, each cut to 7 hex characters: **Server running** (read once when the service started), **Checked out here** (read
-at every ask), **Web build on disk** (written next to the web bundle at build time), **This browser** (baked into the app this browser loaded).
+Four commit ids of the same codebase, each cut to 7 hex characters: **Server running** (read once when the service started: the release's own `release.json`, or the checkout's `.git` before the first deploy), **Deployed** (the commit of the current release, `~/.local/share/herdr-webui/app/current/release.json`, falling back to the checkout's `.git` when no release is deployed), **Web build on disk** (written next to the web bundle at build time), **This browser** (baked into the app this browser loaded).
 
-The one-line summary compares them in a fixed order - an unreadable id first, then checkout against running, then build against running, then browser
+The one-line summary compares them in a fixed order - an unreadable id first, then Deployed against running, then build against running, then browser
 against build:
 
-- *Version could not be read:* one of the four ids is missing (for example the build was made outside git).
-- *Newer code is checked out, restart needed:* the checkout differs from the running server - you pulled, the service runs the old code.
+- *Version could not be read:* one of the four ids is missing (for example a release built from a tarball with no commit, or a build made outside git).
+- *A newer release is deployed but not running yet, restart needed:* Deployed differs from the running server - `deploy/setup.sh deploy --no-restart` (or an update where you skipped the restart) switched `app/current`, and the service still runs the old process; restart it.
 - *The web build is not from the running code, rebuild and restart:* the build on disk differs from the running server.
 - *Reload this app:* the browser bundle differs from the build on disk - reload the page (or reinstall the Home Screen app).
 - *Everything is the same version:* all four agree.

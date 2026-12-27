@@ -283,13 +283,13 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
             <span>{sanitizeLabel(name)}: {codeText(p.code)}</span> <button type="button" onClick={() => dismissProgress(name)}>Dismiss</button>
           </p>
         ))}
-        {resolved.kind === "room" ? <RoomPage session={resolved.session} view={resolved.view} item={resolved.item} onNewSession={() => setNewOpen(true)} dialogOpen={newOpen} />
+        {resolved.kind === "room" ? <RoomPage session={resolved.session} view={resolved.view} item={resolved.item} scope={resolved.scope} onNewSession={() => setNewOpen(true)} dialogOpen={newOpen} />
           : view ? <TerminalsPage session={view.session} tab={view.tab} pane={view.pane} tree={tree} sel={sel} drawerOpen={drawer} onDrawer={() => setDrawer(!drawer)} />
           : resolved.kind === "ideas" ? <IdeasView session={resolved.session} />
           : resolved.kind === "missions" ? <MissionsPage session={resolved.session} id={resolved.id} />
           : resolved.kind === "deliverables" ? <DeliverablesPage session={resolved.session} id={resolved.id} query={resolved.query} />
           : resolved.kind === "timeline" ? <ActivityPage activity={resolved.activity} query={resolved.query} />
-          : resolved.kind === "usage" ? <UsagePage />
+          : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} />
           : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}
       </div>

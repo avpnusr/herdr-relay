@@ -14,6 +14,7 @@ import {
   validPut,
   putEqual,
   auditPut,
+  DEFAULT_DECISION_ALERTS,
 } from "./settings.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds } from "./background.ts";
 import { STARTER_QUICK_REPLIES } from "./quickreplies.ts";
@@ -506,4 +507,41 @@ test("lc90-t3 owner: file parse keeps a valid owner, a bad one resets only owner
   const again = parseSettingsFile(JSON.stringify({ owner: r.settings.owner }));
   assert.equal(again.warning, undefined);
   assert.deepEqual(again.settings.owner, good.owner);
+});
+
+
+// --- decisionAlerts (lc113-a2): both switches default off, old files load silently ---
+
+test("[lc113-a2] decisionAlerts defaults to both switches off and validates exactly {ask, result} booleans", () => {
+  assert.deepEqual(DEFAULT_DECISION_ALERTS, { ask: false, result: false });
+  assert.deepEqual(DEFAULT_SETTINGS.decisionAlerts, { ask: false, result: false });
+  assert.throws(() => (DEFAULT_SETTINGS.decisionAlerts as { ask: boolean }).ask = true, "the default is frozen");
+  assert.deepEqual(validPut("decisionAlerts", { ask: true, result: false }, { nowMs: 0 }), { key: "decisionAlerts", value: { ask: true, result: false } });
+  assert.deepEqual(validPut("decisionAlerts", { ask: false, result: true }, { nowMs: 0 }), { key: "decisionAlerts", value: { ask: false, result: true } });
+  const ok = validPut("decisionAlerts", { ask: true, result: true }, { nowMs: 0 })!;
+  assert.throws(() => (ok.value as { ask: boolean }).ask = false, "validated value is frozen");
+  for (const bad of [{}, { ask: true }, { result: true }, { ask: true, result: false, x: 1 }, { ask: 1, result: false }, { ask: true, result: "no" }, [], true, null, "on"]) {
+    assert.equal(validPut("decisionAlerts", bad, { nowMs: 0 }), undefined, JSON.stringify(bad));
+  }
+  assert.deepEqual(auditPut("decisionAlerts", { ask: true, result: false }), { ask: 1, result: 0 });
+  assert.equal(putEqual("decisionAlerts", { ask: true, result: false }, { ask: true, result: false }), true);
+  assert.equal(putEqual("decisionAlerts", { ask: true, result: false }, { ask: false, result: false }), false);
+});
+
+test("[lc113-a2] parseSettingsFile: 0.4.0-style files load with decisionAlerts off and silently; an invalid value resets only this key", () => {
+  // an old file with the 0.4.0 keys still loads silently, new key at defaults
+  const old = parseSettingsFile('{"palette":"contrast","alertDelay":"5","usageAlert":{"on":false},"quickReplies":["Yes"]}');
+  assert.equal(old.warning, undefined);
+  assert.deepEqual(old.settings.decisionAlerts, { ask: false, result: false });
+  assert.equal(old.settings.palette, "contrast");
+  assert.equal(old.settings.usageAlert.on, false);
+  assert.deepEqual(parseSettingsFile('{"decisionAlerts":{"ask":true,"result":true}}').settings.decisionAlerts, { ask: true, result: true });
+  assert.equal(parseSettingsFile('{"decisionAlerts":{"ask":true,"result":false}}').warning, undefined);
+  const bad = parseSettingsFile('{"palette":"light","decisionAlerts":{"ask":"yes","result":false}}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "light" }, "the valid palette survives, only decisionAlerts resets");
+  assert.ok(bad.warning && bad.warning === parseSettingsFile('{"palette":"nope"}').warning, "one fixed warning without content");
+  assert.equal(bad.warning!.includes("yes"), false);
+  const extra = parseSettingsFile('{"decisionAlerts":{"ask":true,"result":false,"extra":1}}');
+  assert.deepEqual(extra.settings.decisionAlerts, DEFAULT_DECISION_ALERTS);
+  assert.ok(extra.warning);
 });

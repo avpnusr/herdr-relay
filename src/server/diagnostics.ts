@@ -4,7 +4,8 @@
 // and 7-hex commit ids reach the message - the Global Constraints rule).
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { readCheckoutCommit, readBuildCommit } from "./gitcommit.ts";
+import { join } from "node:path";
+import { readCheckoutCommit, readBuildCommit, readReleaseCommit } from "./gitcommit.ts";
 import type { Diag, DiskDiag } from "../shared/diag.ts";
 
 import { SESSION_NAME_RE, GIT_FLAGS_MAX } from "../shared/diag.ts";
@@ -153,9 +154,12 @@ export function gitFlagsOf(modes: Pick<SessionModes, "state" | "names" | "get">)
 /** The real seams (prod): freemem() is MemAvailable on Linux (what the verdict wants). */
 export function createDiag(
   o: {
-    running: string | undefined;
+    running?: string | undefined;
     repoRoot: string;
     buildFile: string;
+    /** [lc109 wire] the running release's own release.json and the current link's release.json */
+    releaseFile?: string;
+    currentFile?: string;
     /** [T3b] the clock, default Date.now (injected so the 1 s test is deterministic) */
     now?: () => number;
     /** [T3b] a seams override for tests; default = the real OS seams below */
@@ -177,9 +181,17 @@ export function createDiag(
     freemem: () => os.freemem(), // MemAvailable, not MemFree
     totmem: () => os.totalmem(),
     uptime: () => process.uptime(),
-    checkout: () => readCheckoutCommit(o.repoRoot),
+    checkout: () => {
+      const currentFile = o.currentFile ?? join(os.homedir(), ".local", "share", "herdr-webui", "app", "current", "release.json");
+      if (fs.existsSync(currentFile)) return readReleaseCommit(currentFile);
+      return readCheckoutCommit(o.repoRoot);
+    },
     build: () => readBuildCommit(o.buildFile),
-    running: o.running,
+    running: o.running !== undefined ? o.running : (() => {
+      const releaseFile = o.releaseFile ?? join(o.repoRoot, "release.json");
+      if (fs.existsSync(releaseFile)) return readReleaseCommit(releaseFile);
+      return readCheckoutCommit(o.repoRoot);
+    })(),
     ...(o.gitFlags !== undefined ? { gitFlags: o.gitFlags } : {}),
   };
   // [T3b] a server-wide 1 s cache: the ws limit gates the asks (4/s per connection), this

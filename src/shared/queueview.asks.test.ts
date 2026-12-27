@@ -1,9 +1,9 @@
-// lc67 p5 T2: liveAsks (clear rules) + AskView + strict parseQueueAnswer asks block.
+// lc113-a1: liveAsks (decided ids + 72 h), AskView and the strict parseQueueAnswer asks block.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TIME_MAX, type Ask } from "./queue.ts";
+import { ASKS_KEPT, TIME_MAX, type Ask } from "./queue.ts";
 import {
-  ASKS_MAX, ASK_GRACE_MS, ASK_MAX_AGE_MS, emptyAnswer, liveAsks, parseAsk, parseQueueAnswer,
+  ASKS_MAX, ASK_MAX_AGE_MS, emptyAnswer, liveAsks, parseAsk, parseQueueAnswer,
   type AskView, type QueueAnswer,
 } from "./queueview.ts";
 
@@ -21,11 +21,12 @@ const rawAsk = (over: Record<string, unknown> = {}): Record<string, unknown> => 
 const withAsks = (asks: unknown[], over: Record<string, unknown> = {}): Record<string, unknown> =>
   answer({ asks, ...over });
 const parsed = (o: unknown): QueueAnswer | undefined => parseQueueAnswer(o);
+const noDecision = { decided: new Set<string>() };
 
-test("constants and emptyAnswer: ASKS_MAX=4, grace 10 s, max age 24 h; asks absent from empty answers", () => {
-  assert.equal(ASKS_MAX, 4);
-  assert.equal(ASK_GRACE_MS, 10_000);
-  assert.equal(ASK_MAX_AGE_MS, 24 * 3_600_000);
+test("constants and emptyAnswer: ASKS_MAX=8 shown, ASKS_KEPT=32 kept, max age 72 h; asks absent from empty answers", () => {
+  assert.equal(ASKS_MAX, 8);
+  assert.equal(ASKS_KEPT, 32);
+  assert.equal(ASK_MAX_AGE_MS, 72 * 3_600_000);
   for (const s of ["ok", "none", "too_large", "unknown", "container"] as const) {
     const a = emptyAnswer(s);
     assert.equal(Object.hasOwn(a, "asks"), false);
@@ -36,62 +37,49 @@ test("constants and emptyAnswer: ASKS_MAX=4, grace 10 s, max age 24 h; asks abse
 test("liveAsks: no lead fact (undefined) -> no asks; an empty lead fact keeps asks", () => {
   const m = map(["", ask()]);
   assert.deepEqual(liveAsks(m, undefined, NOW), []);
-  assert.equal(liveAsks(m, {}, NOW).length, 1);
+  assert.equal(liveAsks(m, noDecision, NOW).length, 1);
 });
 
-test("liveAsks: inputAt clears strictly after ts (equal kept, +1 ms dropped); age/future boundaries", () => {
+test("liveAsks: owner input and lead work clear nothing; a decided id clears only its own question", () => {
+  const m = map(["t1", ask({ id: "aaaaaaaa", task: "t1" })], ["t2", ask({ id: "bbbbbbbb", task: "t2" })]);
+  const oldLead = { decided: new Set<string>(), inputAt: NOW + 10_000, workedAt: NOW + 10_000, trackedSince: NOW + 10_000 };
+  assert.deepEqual(liveAsks(m, oldLead as unknown as { decided: ReadonlySet<string> }, NOW).map((a) => a.id), ["aaaaaaaa", "bbbbbbbb"]);
+  assert.deepEqual(liveAsks(m, { decided: new Set(["aaaaaaaa"]) }, NOW).map((a) => a.id), ["bbbbbbbb"]);
+  assert.deepEqual(liveAsks(m, { decided: new Set(["bbbbbbbb"]) }, NOW).map((a) => a.id), ["aaaaaaaa"]);
+  assert.deepEqual(liveAsks(m, { decided: new Set(["cccccccc"]) }, NOW).map((a) => a.id), ["aaaaaaaa", "bbbbbbbb"]);
+});
+
+test("liveAsks: age 72 h edge and future ask slack", () => {
   const m = map(["", ask({ ts: NOW })]);
-  assert.equal(liveAsks(m, { inputAt: NOW }, NOW).length, 1, "inputAt == ts kept");
-  assert.equal(liveAsks(m, { inputAt: NOW + 1 }, NOW).length, 0, "inputAt > ts dropped");
-  assert.equal(liveAsks(m, { inputAt: NOW - 1 }, NOW).length, 1);
-  assert.equal(liveAsks(map(["", ask({ ts: NOW + 60_000 })]), {}, NOW).length, 1, "ts == now+60 s kept");
-  assert.equal(liveAsks(map(["", ask({ ts: NOW + 60_001 })]), {}, NOW).length, 0, "ts > now+60 s dropped");
+  assert.equal(liveAsks(map(["", ask({ ts: NOW + 60_000 })]), noDecision, NOW).length, 1, "ts == now+60 s kept");
+  assert.equal(liveAsks(map(["", ask({ ts: NOW + 60_001 })]), noDecision, NOW).length, 0, "ts > now+60 s dropped");
   const ageNow = NOW + ASK_MAX_AGE_MS;
-  assert.equal(liveAsks(map(["", ask({ ts: NOW })]), {}, ageNow).length, 1, "age == 24 h kept");
-  assert.equal(liveAsks(map(["", ask({ ts: NOW })]), {}, ageNow + 1).length, 0, "age 24 h + 1 ms dropped");
+  assert.equal(liveAsks(m, noDecision, ageNow).length, 1, "age == 72 h kept");
+  assert.equal(liveAsks(m, noDecision, ageNow + 1).length, 0, "age 72 h + 1 ms dropped");
 });
 
-test("liveAsks: workedAt clears strictly after ts + grace (ts+grace kept, +1 dropped)", () => {
-  const m = map(["", ask({ ts: NOW })]);
-  assert.equal(liveAsks(m, { workedAt: NOW + ASK_GRACE_MS }, NOW).length, 1, "workedAt == ts+10 s kept");
-  assert.equal(liveAsks(m, { workedAt: NOW + ASK_GRACE_MS + 1 }, NOW).length, 0, "workedAt > ts+10 s dropped");
-  assert.equal(liveAsks(m, { workedAt: NOW }, NOW).length, 1);
-  assert.equal(liveAsks(m, { workedAt: NOW - 1 }, NOW).length, 1);
-  assert.equal(liveAsks(m, { workedAt: NOW + 1, inputAt: NOW + 1 }, NOW).length, 0, "either fact clears");
-});
-
-test("liveAsks S2: workedAt only for asks older than trackedSince (strict a.ts < trackedSince)", () => {
-  const start = NOW;
-  const pre = map(["", ask({ ts: start - 1 })]);
-  const at = map(["", ask({ ts: start })]);
-  const post = map(["", ask({ ts: start + 100 })]);
-  assert.equal(liveAsks(pre, { workedAt: start + 11_000, trackedSince: start }, NOW).length, 0, "pre-start ask still clears");
-  assert.equal(liveAsks(at, { workedAt: start + 11_000, trackedSince: start }, NOW).length, 1, "ts == trackedSince kept (strict)");
-  assert.equal(liveAsks(post, { workedAt: start + 11_000, trackedSince: start }, NOW).length, 1, "post-start ask kept");
-  assert.equal(liveAsks(post, { workedAt: start + 100 + ASK_GRACE_MS + 1, trackedSince: start }, NOW).length, 1, "worker wake after grace keeps post-start ask");
-  assert.equal(liveAsks(at, { workedAt: start + 11_000 }, NOW).length, 0, "no trackedSince keeps old workedAt rule");
-});
-
-test("liveAsks: newest first, cap 4 after filtering; old expired asks do not take cap slots", () => {
-  const times = [5000, 1000, 3000, 4000, 2000];
+test("liveAsks: newest first, cap 8 after filtering; old expired asks do not take cap slots", () => {
+  const times = [9000, 1000, 5000, 3000, 7000, 4000, 2000, 8000, 6000];
   const asks = map(...times.map((d, i) => [`k${i}`, ask({ id: `0000000${i + 1}`, text: `q${i}`, ts: NOW - d })] as [string, Ask]));
-  assert.deepEqual(liveAsks(asks, {}, NOW).map((a) => a.since), [NOW - 1000, NOW - 2000, NOW - 3000, NOW - 4000]);
+  const got = liveAsks(asks, noDecision, NOW);
+  assert.equal(got.length, 8);
+  assert.deepEqual(got.map((a) => a.since), [NOW - 1000, NOW - 2000, NOW - 3000, NOW - 4000, NOW - 5000, NOW - 6000, NOW - 7000, NOW - 8000]);
   const liveTwo = [ask({ id: "00000001", text: "live1", ts: NOW - 10 }), ask({ id: "00000002", text: "live2", ts: NOW - 20 })];
-  const expired = [0, 1, 2, 3].map((i) => ask({ id: `0000001${i}`, text: `old${i}`, ts: NOW - ASK_MAX_AGE_MS - 1000 - i }));
+  const expired = Array.from({ length: 8 }, (_, i) => ask({ id: `0000001${i}`, text: `old${i}`, ts: NOW - ASK_MAX_AGE_MS - 1000 - i }));
   const mixed = map(...[...liveTwo, ...expired].map((a, i) => [`k${i}`, a] as [string, Ask]));
-  assert.deepEqual(liveAsks(mixed, {}, NOW).map((a) => a.text), ["live1", "live2"]);
+  assert.deepEqual(liveAsks(mixed, noDecision, NOW).map((a) => a.text), ["live1", "live2"]);
 });
 
 test("liveAsks: AskView maps fields (options copied, task optional, no dir), output is fresh", () => {
   const a = ask({ options: ["Take A", "Take B"], task: "lc67-x", ts: NOW - 50 });
-  const out = liveAsks(map(["lc67-x", a]), {}, NOW);
+  const out = liveAsks(map(["lc67-x", a]), noDecision, NOW);
   assert.deepEqual(out, [{
     id: "aaaaaa01", text: "Decisions needed?", options: ["Take A", "Take B"], task: "lc67-x", since: NOW - 50,
-  }]);
+  }] satisfies AskView[]);
   assert.equal(Object.hasOwn(out[0]!, "dir"), false);
   out[0]!.options!.push("X");
   assert.deepEqual(a.options, ["Take A", "Take B"], "options copied, input untouched");
-  const minimal = liveAsks(map(["", ask()]), {}, NOW)[0]!;
+  const minimal = liveAsks(map(["", ask()]), noDecision, NOW)[0]!;
   assert.deepEqual(minimal, { id: "aaaaaa01", text: "Decisions needed?", since: NOW });
   assert.equal(Object.hasOwn(minimal, "options"), false);
   assert.equal(Object.hasOwn(minimal, "task"), false);
@@ -167,7 +155,7 @@ test("parseQueueAnswer asks: answer-level and item-level refusals (shape, state,
   deny("since string", withAsks([rawAsk({ since: "1" })]));
   deny("since huge", withAsks([rawAsk({ since: TIME_MAX + 1 })]));
   deny("asks empty", withAsks([]));
-  deny("asks 5", withAsks(Array.from({ length: 5 }, (_, i) => rawAsk({ id: `0000000${i}` }))));
+  deny("asks 9", withAsks(Array.from({ length: 9 }, (_, i) => rawAsk({ id: `0000000${i}` }))));
   deny("duplicate ids", withAsks([rawAsk(), rawAsk({ text: "Q2" })]));
   deny("asks non-array", answer({ asks: "x" }));
   deny("asks null", answer({ asks: null }));
@@ -189,11 +177,24 @@ test("parseQueueAnswer asks: middle slash/bang and internal spaces remain valid 
   assert.deepEqual(got.asks![0]!.options, ["Take A/B", "Ship it!", "A  B"]);
 });
 
-test("parseQueueAnswer asks: accepts exactly 4 valid asks and TIME_MAX since", () => {
-  const four = Array.from({ length: 4 }, (_, i) => rawAsk({ id: `0000000${i}`, since: i === 0 ? TIME_MAX : NOW + i }));
-  const got = parsed(withAsks(four));
+test("parseQueueAnswer asks: accepts 8 valid asks and TIME_MAX since; 5 is no longer a refusal", () => {
+  const five = Array.from({ length: 5 }, (_, i) => rawAsk({ id: `0000000${i}` }));
+  assert.equal(parsed(withAsks(five))?.asks?.length, 5);
+  const eight = Array.from({ length: 8 }, (_, i) => rawAsk({ id: `0000000${i}`, since: i === 0 ? TIME_MAX : NOW + i }));
+  const got = parsed(withAsks(eight));
   assert.ok(got);
-  assert.equal(got.asks!.length, 4);
+  assert.equal(got.asks!.length, 8);
   assert.equal(got.asks![0]!.since, TIME_MAX);
-  assert.deepEqual(got.asks!.map((a) => a.id), ["00000000", "00000001", "00000002", "00000003"]);
+  assert.deepEqual(got.asks!.map((a) => a.id), ["00000000", "00000001", "00000002", "00000003", "00000004", "00000005", "00000006", "00000007"]);
+});
+
+test("[lc116-sfix] liveAsks skips a duplicate question id, keeping the newest entry", () => {
+  const m = map(
+    ["t1", ask({ id: "aaaaaaaa", task: "t1", text: "Old copy?", ts: NOW - 1_000 })],
+    ["t2", ask({ id: "aaaaaaaa", task: "t2", text: "New copy?", ts: NOW })],
+  );
+  const got = liveAsks(m, noDecision, NOW);
+  assert.equal(got.length, 1);
+  assert.equal(got[0]!.text, "New copy?");
+  assert.equal(got[0]!.task, "t2");
 });

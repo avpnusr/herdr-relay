@@ -129,7 +129,7 @@ test("install: five dirs, copies, modes, markers, baked default paths, no packag
     assert.match(readFileSync(join(ms, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/model-switch\/model-switch\.ts";/);
     const tm = join(s.ext, "team-member");
     for (const f of ["src/shared/members.ts", "src/shared/team.ts", "src/shared/teampresets.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "src/shared/modellink.ts", "deploy/lib/readbounded.ts", "deploy/team-member/member.ts"]) assert.equal(readFileSync(join(tm, f), "utf8"), readFileSync(join(REPO, f), "utf8"), `${f} is a byte copy`);
-    assert.ok(readFileSync(join(tm, "deploy/team-member/paths.ts"), "utf8").includes(`PATHS = { teams: "${join(s.home, ".local", "share", "herdr-webui", "teams")}" } as const;`));
+    assert.ok(readFileSync(join(tm, "deploy/team-member/paths.ts"), "utf8").includes(`PATHS = { teams: "${join(s.home, ".local", "share", "herdr-webui", "teams")}", queue: "${join(s.home, ".local", "bin", "herdr-queue")}" } as const;`), "[lc109] the CLI path of hand_in is baked");
     assert.match(readFileSync(join(tm, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/team-member\/member\.ts";/);
     assert.match(readFileSync(join(bg, "deploy/budget-guard/paths.ts"), "utf8"), new RegExp(`PATHS = \\{ state: "${join(s.home, ".cache", "herdr-webui", "budget-state.json")}" \\} as const;`));
     assert.match(readFileSync(join(bg, "index.ts"), "utf8"), /export \{ default \} from "\.\/deploy\/budget-guard\/budget-guard\.ts";/);

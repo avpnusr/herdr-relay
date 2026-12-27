@@ -244,3 +244,13 @@ test("[lc98-x1] 9: 32 KiB cap round-trips a maximal note and a maximal mission i
   assert.ok(Buffer.byteLength(tooBig) > WORK_LINE_MAX);
   assert.equal(parseWorkLine(tooBig), undefined, "over 32 KiB is still refused");
 });
+
+
+test("[lc109] the closed work event encodes and parses; the fold ignores it without skipping", () => {
+  const ev: WorkEvent = { t: "closed", ts: 500, op: "0123456789abcdef", a: "abcdef12" };
+  const line = encodeWorkEvent(ev);
+  assert.deepEqual(parseWorkLine(line), ev);
+  const f = foldWork(line);
+  assert.equal(f.skipped, 0);
+  assert.equal(f.decisions.length, 0);
+});

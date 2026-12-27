@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isLeadPane, buildPayload, buildUsagePayload, USAGE_WINDOWS, isEndpointShape, isP256dh, isAuth, MAX_ENDPOINT_CHARS } from "./push.ts";
+import { isLeadPane, buildPayload, buildUsagePayload, buildDecisionPayload, USAGE_WINDOWS, isEndpointShape, isP256dh, isAuth, MAX_ENDPOINT_CHARS } from "./push.ts";
 import type { AgentStatus } from "./protocol.ts";
 
 const lead = (status: AgentStatus | undefined, agentName?: string) =>
@@ -137,4 +137,29 @@ test("buildBudgetPayload: a state enum, a valid session and whole cents, nothing
   for (const state of ["", "warned", "__proto__", 1, null]) assert.equal(buildBudgetPayload(state, "alpha", 100), undefined, String(state));
   for (const s of ["../x", "a..b", "", "-a", "x".repeat(65), 5, undefined]) assert.equal(buildBudgetPayload("warn", s, 100), undefined, String(s));
   for (const c of [0, -1, 1.5, 10_000_001, NaN, "100", undefined]) assert.equal(buildBudgetPayload("warn", "alpha", c), undefined, String(c));
+});
+
+
+// --- decision alerts (lc113-a2): fixed vocabulary, no free text ---
+
+test("[lc113-a2] buildDecisionPayload: asked carries v/kind/session only; result adds an 8-hex assignment id", () => {
+  assert.equal(buildDecisionPayload("asked", "shop"), '{"v":1,"kind":"asked","session":"shop"}');
+  assert.equal(buildDecisionPayload("result", "shop", "abcdef12"), '{"v":1,"kind":"result","session":"shop","a":"abcdef12"}');
+  assert.equal(buildDecisionPayload("asked", "shop", "abcdef12"), '{"v":1,"kind":"asked","session":"shop"}', "asked never carries a");
+  assert.ok(buildDecisionPayload("asked", "s".repeat(64))!.length < 512);
+  assert.ok(buildDecisionPayload("result", "s".repeat(64), "abcdef12")!.length < 512);
+});
+
+test("[lc113-a2] buildDecisionPayload: hostile session, kind or a is refused", () => {
+  for (const s of ["../x", "a..b", "", "-a", "a b", "x".repeat(65), 5, null, undefined, {}]) {
+    assert.equal(buildDecisionPayload("asked", s), undefined, JSON.stringify(s));
+    assert.equal(buildDecisionPayload("result", s, "abcdef12"), undefined, JSON.stringify(s));
+  }
+  for (const k of ["blocked", "finished", "usage", "__proto__", "ASKED", "", 1, null, undefined]) {
+    assert.equal(buildDecisionPayload(k as never, "shop"), undefined, String(k));
+  }
+  for (const a of ["", "abcdef1", "ABCDEF12", "abcdef123", "zzzzzzzz", "../x", 5, null, undefined, {}]) {
+    assert.equal(buildDecisionPayload("result", "shop", a), undefined, JSON.stringify(a));
+  }
+  assert.equal(buildDecisionPayload("result", "shop"), undefined, "result needs a");
 });

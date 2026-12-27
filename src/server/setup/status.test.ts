@@ -189,3 +189,80 @@ test("[review 15] a changed unit template or lockfile makes core STALE", async (
   assert.ok(r.warnings.some((w) => /stale \(unit changed\)/.test(w)), `the template change reads stale (warnings: ${JSON.stringify(r.warnings)})`);
   assert.ok(!r.done.some((d) => /installed and up to date/.test(d)), "no false 'up to date'");
 });
+
+// --- lc109-release-wire r2 fixes -------------------------------------------------------
+
+const APP2 = "/home/u/.local/share/herdr-webui/app";
+const REL_A2 = "aaaaaaaaaaaa";
+const REL_B2 = "bbbbbbbbbbbb";
+const COMMIT_A2 = "a".repeat(40);
+const COMMIT_B2 = "b".repeat(40);
+const unitAt = (repo: string): FakeEntry => ({
+  kind: "file", mode: 0o644, uid: 1000,
+  content: `[Service]\nExecStart="/usr/bin/node" "${repo}/src/server/main.ts"\nEnvironment=HERDR_WEBUI_CONFIG=%h/.config/herdr-webui/config.json\n`,
+});
+const relInfo = (commit: string): string => JSON.stringify({ v: 1, commit, source: "/home/u/dev/herdr-webui", builtAt: "2026-12-26T10:00:00.000Z" }) + "\n";
+const appEntries = (withTemplate = false): Record<string, FakeEntry> => ({
+  [APP2]: { kind: "dir", mode: 0o700, uid: 1000 },
+  [`${APP2}/releases`]: { kind: "dir", mode: 0o700, uid: 1000 },
+  [`${APP2}/releases/${REL_A2}`]: { kind: "dir", mode: 0o700, uid: 1000 },
+  [`${APP2}/releases/${REL_A2}/release.json`]: { kind: "file", mode: 0o600, uid: 1000, content: relInfo(COMMIT_A2) },
+  [`${APP2}/releases/${REL_B2}`]: { kind: "dir", mode: 0o700, uid: 1000 },
+  [`${APP2}/releases/${REL_B2}/release.json`]: { kind: "file", mode: 0o600, uid: 1000, content: relInfo(COMMIT_B2) },
+  [`${APP2}/releases/${REL_B2}/deploy/herdr-webui.service`]: { kind: "file", mode: 0o644, uid: 1000, content: "[Service]\nExecStart=@@NODE@@ x\n" },
+  [`${APP2}/releases/${REL_B2}/package-lock.json`]: { kind: "file", mode: 0o644, uid: 1000, content: "RELEASE-LOCK" },
+  [`${APP2}/current`]: { kind: "symlink", mode: 0o777, uid: 1000, target: `releases/${REL_B2}` },
+  ...(withTemplate ? {} : {}),
+});
+
+test("[r2 #3] status says restart pending when the unit runs app/current but MainPID cwd is in another release", async () => {
+  const procOld: FakeEntry = { kind: "symlink", mode: 0o777, uid: 1000, target: `${APP2}/releases/${REL_A2}` };
+  const procNew: FakeEntry = { kind: "symlink", mode: 0o777, uid: 1000, target: `${APP2}/releases/${REL_B2}` };
+  const runner = (r: { opts: { argv: readonly string[] } }) => {
+    if (r.opts.argv.includes("show") && r.opts.argv.includes("MainPID")) return { code: 0, stdout: "MainPID=123\n" };
+    if (r.opts.argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+    return { code: 0, stdout: "" };
+  };
+  const { ctx } = mkCtx({
+    entries: { ...appEntries(), "/home/u/.config/systemd/user/herdr-webui.service": unitAt(`${APP2}/current`), "/proc/123/cwd": procOld },
+    runner,
+  });
+  const r = await runStatus(ctx);
+  assert.ok(r.warnings.some((w) => /restart pending/.test(w) && /running process/.test(w) && w.includes(REL_A2)), `restart pending for the old cwd (warnings: ${JSON.stringify(r.warnings)})`);
+  // cwd in the current release: no pending warning
+  const { ctx: c2 } = mkCtx({
+    entries: { ...appEntries(), "/home/u/.config/systemd/user/herdr-webui.service": unitAt(`${APP2}/current`), "/proc/123/cwd": procNew },
+    runner,
+  });
+  const r2 = await runStatus(c2);
+  assert.ok(!r2.warnings.some((w) => /restart pending/.test(w)), `no false restart pending (warnings: ${JSON.stringify(r2.warnings)})`);
+});
+
+test("[r2 #4] status ignores core unit/lockfile fingerprint pieces when the unit runs a valid release", async () => {
+  const { ctx } = mkCtx({
+    entries: {
+      ...appEntries(),
+      "/home/u/.config/systemd/user/herdr-webui.service": unitAt(`${APP2}/current`),
+      "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: "2026-12-11T19:00:00Z", fingerprint: { unit: "old-unit", lockfile: "old-lock" } } }),
+    },
+    runner: () => ({ code: 0, stdout: "" }),
+  });
+  const r = await runStatus(ctx);
+  assert.ok(!r.warnings.some((w) => /stale \(/.test(w)), `no false stale (warnings: ${JSON.stringify(r.warnings)})`);
+  assert.ok(r.done.some((d) => d.includes("installed and up to date")), `core reads up to date (done: ${JSON.stringify(r.done)})`);
+});
+
+test("[r3 A] status says restart pending when the unit runs app/current but the process cwd is the checkout", async () => {
+  const checkout = "/home/u/dev/herdr-webui";
+  const procCheckout: FakeEntry = { kind: "symlink", mode: 0o777, uid: 1000, target: checkout };
+  const { ctx } = mkCtx({
+    entries: { ...appEntries(), "/home/u/.config/systemd/user/herdr-webui.service": unitAt(`${APP2}/current`), "/proc/123/cwd": procCheckout },
+    runner: (r: { opts: { argv: readonly string[] } }) => {
+      if (r.opts.argv.includes("show") && r.opts.argv.includes("MainPID")) return { code: 0, stdout: "MainPID=123\n" };
+      if (r.opts.argv.includes("is-active")) return { code: 0, stdout: "active\n" };
+      return { code: 0, stdout: "" };
+    },
+  });
+  const r = await runStatus(ctx);
+  assert.ok(r.warnings.some((w) => /restart pending/.test(w) && w.includes(checkout)), `checkout cwd warning prints the folder (${JSON.stringify(r.warnings)})`);
+});

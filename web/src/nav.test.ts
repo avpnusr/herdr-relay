@@ -232,3 +232,9 @@ test("usage: #/usage is its own view like the timeline, NEVER a redirect to the 
   ] as const) assert.deepEqual(go("#/usage", t, [...s], order), { kind: "usage" }, name);
   assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects");
 });
+
+test("usage: the landing target of an alert tap is carried through, without a tree or a redirect [lc113-a9]", () => {
+  assert.deepEqual(resolveRoute({ name: "usage", limit: "shop" }, new Map(), [], undefined), { kind: "usage", limit: "shop" });
+  assert.deepEqual(resolveRoute({ name: "usage", meter: "ollama" }, new Map(), [], undefined), { kind: "usage", meter: "ollama" });
+  assert.deepEqual(resolveRoute({ name: "usage" }, new Map(), [], undefined), { kind: "usage" });
+});

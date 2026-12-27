@@ -8,7 +8,7 @@ const SENTENCES_MAX = 3;
 export interface BriefingInput {
   /** The lead's own done summary or progress text on the objective: shown apart, as the lead's words. */
   lead?: string;
-  results: readonly { who: string; title: string; summary?: string; ts: number }[]; // completed work
+  results: readonly { who: string; title: string; summary?: string; ts: number }[]; // completed work (owner closes are not in it)
   objectives: readonly { title: string }[]; // completed objectives
   ready: number; // results waiting for the owner's review
   questions: number; // open questions to the owner

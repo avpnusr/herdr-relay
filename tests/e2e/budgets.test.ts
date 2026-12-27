@@ -1,4 +1,4 @@
-// E2E for the monthly spend limits [lc55 E1]: the Quota tab's "Monthly limits" block (the limit per herdr session, the state word, the pause and "Continue this month").
+// E2E for the monthly spend limits [lc55 E1, lc115]: the Quota tab's "Monthly limits" block (the limit per herdr session, the state word, the pause, "Continue without limit this month", "Raise limit and resume" and "Re-enable limit").
 // The app runs with HOME=<h.home> (a TEMP dir), so the monthly scanner reads <h.home>/.pi/agent/sessions and NEVER the real ~/.pi: the pi files are PLANTED there (invented content only).
 // The planted file carries the `herdr-session` marker (the attribution: the marker name is the row's session) and one assistant reply with the invented cost.
 // The state file the pi extension obeys lives in the harness's own cache dir (<h.home>/.cache/herdr-webui/budget-state.json).
@@ -155,7 +155,7 @@ async function openQuota(phone = false): Promise<Pg> {
 
 /** The row of one session (the name is the full, unique attribution name). */
 const rowOf = (page: Page, name: string) => page.locator('[data-testid="budget-row"]').filter({ has: page.locator(".budget-name", { hasText: name }) });
-/** The state word of a row ("ok", "80 % used", "PAUSED", "continued until the 1st of next month", "no limit"). */
+/** The state word of a row ("ok", "80 % used", "PAUSED", "limit off until the 1st of next month", "no limit"). */
 const stateOf = async (page: Page, name: string): Promise<string> => (await rowOf(page, name).locator(".budget-state").innerText()).trim();
 
 // ---- the cases ---------------------------------------------------------------------------------
@@ -196,7 +196,7 @@ test("budget (b): 12.00 spent against a limit of 10: the row says PAUSED and the
   assert.deepEqual(problems.pageErrors, []);
 });
 
-test("budget (c): 'Continue this month' lifts the pause and the setting carries until = this month", async () => {
+test("budget (c): 'Continue without limit this month' lifts the pause and the setting carries until = this month", async () => {
   const name = caseName("c");
   plant(name, 12);
   await sleep(6500);
@@ -210,7 +210,7 @@ test("budget (c): 'Continue this month' lifts the pause and the setting carries 
   await waitUntil("the pause to be lifted in the state file", () => !(stateJson()?.paused ?? []).includes(name), 30_000);
   await page.reload();
   await openUsagePage(page); // [lc67 C2-T1b] the limits live on the Usage & budget page now
-  await waitUntil("the continued state", async () => (await stateOf(page, name)).includes("continued"), 30_000);
+  await waitUntil("the continued state", async () => (await stateOf(page, name)) === "limit off until the 1st of next month", 30_000);
   assert.deepEqual(problems.pageErrors, []);
 });
 
@@ -309,5 +309,98 @@ test("budget (h): the page shows no path, no file name and no prompt text", asyn
   assert.ok(!text.includes(caseCwd(name)), `no planted directory in the page: ${text}`);
   assert.ok(!text.includes(secret), "the planted prompt text never shows");
   assert.ok(!text.includes(file.split("/").at(-1)!), "the planted file name never shows");
+  assert.deepEqual(problems.pageErrors, []);
+});
+
+test("budget (i): a cold tap on a limit alert lands on that session's row, and a meter tap lands on its card", async () => {
+  const name = caseName("i");
+  plant(name, 8.5);
+  await sleep(6500);
+  await askBudget();
+  await putLimits({ [name]: { limit: 10 } });
+
+  // The service worker's cold openWindow target: a fresh page at the alert's hash.
+  const first = await openPageFor(false);
+  await first.page.goto(`${h.url}/#/usage?limit=${encodeURIComponent(name)}`);
+  await openUsagePage(first.page);
+  const row = rowOf(first.page, name);
+  await row.waitFor({ timeout: 30_000 });
+  await waitUntil("the limit row to be focused", () => first.page.evaluate((n) => {
+    const el = document.activeElement as HTMLElement | null;
+    return el?.getAttribute("data-testid") === "budget-row" && el.getAttribute("data-session") === n;
+  }, name), 20_000);
+  await waitUntil("the address to drop the query after landing", async () => (await first.page.evaluate(() => location.hash)) === "#/usage", 10_000);
+  assert.equal(await row.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight + 1;
+  }), true, "the landed limit row is in the viewport");
+  assert.deepEqual(first.problems.pageErrors, []);
+
+  // A meter alert's cold target lands on the provider's card.
+  const second = await openPageFor(false);
+  await second.page.goto(`${h.url}/#/usage?meter=claude`);
+  await openUsagePage(second.page);
+  const card = second.page.getByTestId("usage-panel-claude");
+  await card.waitFor({ state: "visible", timeout: 20_000 });
+  await waitUntil("the meter card to be focused", () => second.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "usage-panel-claude"), 20_000);
+  await waitUntil("the address to drop the meter query after landing", async () => (await second.page.evaluate(() => location.hash)) === "#/usage", 10_000);
+  assert.equal(await card.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight + 1;
+  }), true, "the landed meter card is in the viewport");
+  assert.deepEqual(second.problems.pageErrors, []);
+});
+
+test("budget (j): a paused row: Raise limit and resume lifts the pause, writes no until and says Resumed", async () => {
+  const name = caseName("j");
+  plant(name, 12);
+  await sleep(6500);
+  await askBudget();
+  await putLimits({ [name]: { limit: 10 } });
+  const { page, problems } = await openQuota();
+  const row = rowOf(page, name);
+  await waitUntil("the paused row", async () => (await stateOf(page, name)) === "PAUSED", 30_000);
+  await row.getByTestId("budget-raise").click();
+  const form = row.getByTestId("budget-form");
+  await form.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await row.getByTestId("budget-form-amount").inputValue(), "10", "the form starts with the current limit");
+  await waitUntil("the raise note", async () => (await row.getByTestId("budget-form-note").innerText()).includes("Spent this month: $12.00. Enter more than $12.00."), 15_000);
+  await row.getByTestId("budget-form-amount").fill("20");
+  assert.equal(await row.getByTestId("budget-form-save").isDisabled(), false, "an amount above the spend and the current limit can be saved");
+  await row.getByTestId("budget-form-save").click();
+  await waitUntil("the raised limit in the setting", () => stored().budgets?.sessions?.[name]?.limit === 20, 15_000);
+  assert.equal(stored().budgets?.sessions?.[name]?.until, undefined, "a raise stores no until");
+  await waitUntil("the pause to be lifted in the state file", () => !(stateJson()?.paused ?? []).includes(name), 30_000);
+  await waitUntil("the row to show ok", async () => (await stateOf(page, name)) === "ok", 20_000);
+  await waitUntil("the status line to say Resumed", async () => (await page.getByTestId("budget-status").innerText()).includes("Resumed. Waiting turns go on within 30 seconds."), 20_000);
+  assert.deepEqual(problems.pageErrors, []);
+});
+
+test("budget (k): a continued row: Re-enable limit below the spend warns before saving, then the session pauses again", async () => {
+  const name = caseName("k");
+  plant(name, 12);
+  await sleep(6500);
+  await askBudget();
+  await putLimits({ [name]: { limit: 10 } });
+  const { page, problems } = await openQuota();
+  await waitUntil("the paused row", async () => (await stateOf(page, name)) === "PAUSED", 30_000);
+  await rowOf(page, name).getByTestId("budget-continue").click();
+  await waitUntil("the until in the setting", () => stored().budgets?.sessions?.[name]?.until !== undefined, 15_000);
+  await page.reload();
+  await openUsagePage(page);
+  const row = rowOf(page, name);
+  await waitUntil("the continued row", async () => (await stateOf(page, name)) === "limit off until the 1st of next month", 30_000);
+  await row.getByTestId("budget-enable").click();
+  await row.getByTestId("budget-form").waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await row.getByTestId("budget-form-amount").inputValue(), "10", "the form starts with the saved limit");
+  const note = row.getByTestId("budget-form-note");
+  await waitUntil("the warning before saving", async () => (await note.innerText()).includes("Already spent: $12.00 of $10. The session pauses at each agent's next turn."), 15_000);
+  assert.match(await note.innerText(), /Enter more than \$12\.00 to keep it running\./, "the note says what would keep the session running");
+  assert.equal(await row.getByTestId("budget-form-save").innerText(), "Re-enable and pause", "the button names the consequence before saving");
+  await row.getByTestId("budget-form-save").click();
+  await waitUntil("the until to leave the setting", () => stored().budgets?.sessions?.[name]?.until === undefined && stored().budgets?.sessions?.[name]?.limit === 10, 15_000);
+  await waitUntil("the state file to list the paused name again", () => (stateJson()?.paused ?? []).includes(name), 30_000);
+  await waitUntil("the row to say PAUSED", async () => (await stateOf(page, name)) === "PAUSED", 20_000);
+  await waitUntil("the status line to say the session is paused", async () => (await page.getByTestId("budget-status").innerText()).includes("Limit is on again. The session is paused."), 20_000);
   assert.deepEqual(problems.pageErrors, []);
 });

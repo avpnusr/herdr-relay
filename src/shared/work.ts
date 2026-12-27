@@ -28,6 +28,7 @@ export type WorkEvent =
   | { t: "request"; ts: number; op: string; hash: string; planned: string[] }
   | { t: "brief"; ts: number; op: string; a: string; sha: string }
   | { t: "review"; ts: number; op: string; a: string; rev: number; digest: string; verdict: "approved" | "changes"; note?: string }
+  | { t: "closed"; ts: number; op: string; a: string }
   | { t: "decision"; ts: number; op: string; ask: string; task?: string; text: string };
 
 export interface MissionRecord {
@@ -160,6 +161,8 @@ export function encodeWorkEvent(e: WorkEvent): string {
   } else if (e.t === "review") {
     o.a = e.a; o.rev = e.rev; o.digest = e.digest; o.verdict = e.verdict;
     if (e.note !== undefined) o.note = e.note;
+  } else if (e.t === "closed") {
+    o.a = e.a;
   } else {
     o.ask = e.ask;
     if (e.task !== undefined) o.task = e.task;
@@ -235,6 +238,10 @@ export function parseWorkLine(line: string): WorkEvent | undefined {
     case "brief":
       if (!hasOnly(o, ["t", "ts", "op", "a", "sha"]) || !isId(o.a) || !isSha(o.sha)) return undefined;
       return { t: "brief", ts: o.ts, op: o.op, a: o.a, sha: o.sha };
+    case "closed": {
+      if (!hasOnly(o, ["t", "ts", "op", "a"]) || !isId(o.a)) return undefined;
+      return { t: "closed", ts: o.ts, op: o.op, a: o.a };
+    }
     case "review": {
       if (!hasOnly(o, ["t", "ts", "op", "a", "rev", "digest", "verdict", "note"]) || !isId(o.a) || !isRev(o.rev) || !isSha(o.digest)) return undefined;
       if (o.verdict !== "approved" && o.verdict !== "changes") return undefined;
@@ -298,6 +305,8 @@ export function foldWork(text: string): WorkFoldResult {
         out.briefs.push({ ts: e.ts, op: e.op, a: e.a, sha: e.sha });
       } else if (e.t === "review") {
         out.reviews.push({ ts: e.ts, op: e.op, a: e.a, rev: e.rev, digest: e.digest, verdict: e.verdict, ...(e.note !== undefined ? { note: e.note } : {}) });
+      } else if (e.t === "closed") {
+        // [lc109] the journal reads this line directly; the mission/review fold ignores it
       } else {
         out.decisions.push({ ts: e.ts, op: e.op, ask: e.ask, ...(e.task !== undefined ? { task: e.task } : {}), text: e.text });
       }

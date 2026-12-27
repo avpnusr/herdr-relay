@@ -1,10 +1,12 @@
 import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync as mkdirSyncLocal, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initToken, LoginLimiter, loadTokenHash, rotateToken, SessionStore, verifyToken } from "./auth.ts";
+import { createHash } from "node:crypto";
+import { initToken, LoginLimiter, loadTokenHash, rotateToken, SessionStore, tokenHashFingerprint, verifyToken } from "./auth.ts";
+import { collectState } from "./backup/collect.ts";
 
 const dirs: string[] = [];
 const tmp = () => { const d = tmpDir("cc-auth-"); dirs.push(d); return d; };
@@ -172,4 +174,258 @@ test("SessionStore: the cap drops expired sessions first, then the oldest", () =
   t = 1000; // all expired: no live session is evicted for a new one
   const e = s.create();
   assert.deepEqual([b, c, d, e].map((x) => s.valid(x)), [false, false, false, true]);
+});
+
+
+// ---------------------------------------------------------------- [lc109] persisted sessions
+
+const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
+const cookie = (i: number): string => `${String(i).padStart(6, "0")}${"A".repeat(37)}`;
+
+test("[lc109] SessionStore writes sessions.json (0600, sha256 keys) on login and restores the login on restart", () => {
+  const dir = tmp();
+  let t = 1000;
+  const fp = "a".repeat(64);
+  const logs: { e: string; f: Record<string, string> }[] = [];
+  const s = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, log: (e, f) => logs.push({ e, f }) });
+  const id = s.create();
+  const file = join(dir, "sessions.json");
+  assert.equal(mode(file), 0o600);
+  const raw = readFileSync(file, "utf8");
+  assert.ok(!raw.includes(id), "the cookie value is never in the file");
+  assert.deepEqual(JSON.parse(raw), { v: 1, fp, sessions: [[sha256(id), 2000]] });
+  assert.equal(logs.length, 0);
+  const again = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, log: (e, f) => logs.push({ e, f }) });
+  assert.equal(again.valid(id), true);
+  assert.equal(again.size(), 1);
+  t = 1999;
+  assert.equal(again.valid(id), true);
+  t = 2000;
+  assert.equal(again.valid(id), false, "absolute expiry survives the restart");
+});
+
+test("[lc109] sessions.json drops expired and beyond-TTL entries, caps at 50 and requires 64-hex keys", () => {
+  let t = 10_000;
+  const fp = "b".repeat(64);
+  const mk = (sessions: unknown): { dir: string; log: string[] } => {
+    const dir = tmp();
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({ v: 1, fp, sessions }), { mode: 0o600 });
+    return { dir, log: [] };
+  };
+  const a = mk([[sha256(cookie(1)), 11_000], [sha256(cookie(2)), 9_000], [sha256(cookie(3)), 11_001]]);
+  const s = new SessionStore({ ttlMs: 1000, now: () => t, dir: a.dir, fp, log: (e, f) => a.log.push(`${e}:${f.reason}`) });
+  assert.equal(s.valid(cookie(1)), true);
+  assert.equal(s.valid(cookie(2)), false, "expired dropped");
+  assert.equal(s.valid(cookie(3)), false, "later than now + TTL dropped");
+  assert.equal(s.size(), 1);
+  assert.deepEqual(a.log, []);
+  const many = mk(Array.from({ length: 60 }, (_, i) => [sha256(cookie(i)), 11_000]));
+  const s2 = new SessionStore({ ttlMs: 1000, now: () => t, dir: many.dir, fp, log: (e, f) => many.log.push(`${e}:${f.reason}`) });
+  assert.equal(s2.size(), 50);
+  // [lc109 fix 4] the newest logins are at the end of the file: those stay
+  assert.equal(s2.valid(cookie(9)), false);
+  assert.equal(s2.valid(cookie(10)), true);
+  assert.equal(s2.valid(cookie(59)), true);
+  // bad keys / bad expiry types make the whole file bad: no logins and one log line
+  for (const bad of [[[sha256(cookie(1)), 11_000], ["abc", 11_000]], [[sha256(cookie(1)), 11_000], [sha256(cookie(2)), "x"]], [[sha256(cookie(1))]], [42]]) {
+    const b = mk(bad);
+    const sb = new SessionStore({ ttlMs: 1000, now: () => t, dir: b.dir, fp, log: (e, f) => b.log.push(`${e}:${f.reason}`) });
+    assert.equal(sb.size(), 0);
+    assert.deepEqual(b.log, ["sessions_read_failed:corrupt"], JSON.stringify(bad));
+  }
+});
+
+test("[lc109] bad sessions.json (corrupt, symlink, wrong mode, oversized, token changed) loads no logins and one line", () => {
+  const t = 1000, fp = "c".repeat(64);
+  const base = (): { dir: string; log: { e: string; f: Record<string, string> }[] } => ({ dir: tmp(), log: [] });
+  const open = (dir: string, log: { e: string; f: Record<string, string> }[], useFp = fp) => new SessionStore({ ttlMs: 1000, now: () => t, dir, fp: useFp, log: (e, f) => log.push({ e, f }) });
+  // corrupt JSON
+  let x = base(); writeFileSync(join(x.dir, "sessions.json"), "{oops", { mode: 0o600 });
+  let s = open(x.dir, x.log); assert.equal(s.size(), 0); assert.deepEqual(x.log, [{ e: "sessions_read_failed", f: { reason: "corrupt" } }]);
+  // corrupt shape / wrong version / extra key / bad fp
+  for (const text of [JSON.stringify({ v: 1, fp, sessions: "x" }), JSON.stringify({ v: 2, fp, sessions: [] }), JSON.stringify({ v: 1, fp: "short", sessions: [] }), JSON.stringify({ v: 1, fp, sessions: [], extra: 1 })]) {
+    x = base(); writeFileSync(join(x.dir, "sessions.json"), text, { mode: 0o600 });
+    s = open(x.dir, x.log); assert.equal(s.size(), 0); assert.equal(x.log.length, 1); assert.equal(x.log[0]!.e, "sessions_read_failed");
+  }
+  // wrong mode
+  x = base(); writeFileSync(join(x.dir, "sessions.json"), JSON.stringify({ v: 1, fp, sessions: [] }), { mode: 0o644 });
+  s = open(x.dir, x.log); assert.equal(s.size(), 0); assert.deepEqual(x.log, [{ e: "sessions_read_failed", f: { reason: "wrong mode" } }]);
+  // symlink
+  x = base(); const real = join(tmp(), "real.json"); writeFileSync(real, JSON.stringify({ v: 1, fp, sessions: [[sha256(cookie(1)), 2000]] }), { mode: 0o600 });
+  symlinkSync(real, join(x.dir, "sessions.json"));
+  s = open(x.dir, x.log); assert.equal(s.size(), 0); assert.deepEqual(x.log, [{ e: "sessions_read_failed", f: { reason: "not a regular file" } }]);
+  // oversized
+  x = base(); writeFileSync(join(x.dir, "sessions.json"), " ".repeat(100_000), { mode: 0o600 });
+  s = open(x.dir, x.log); assert.equal(s.size(), 0); assert.deepEqual(x.log, [{ e: "sessions_read_failed", f: { reason: "too large" } }]);
+  // token changed: no logins, no log line
+  x = base(); writeFileSync(join(x.dir, "sessions.json"), JSON.stringify({ v: 1, fp, sessions: [[sha256(cookie(1)), 2000]] }), { mode: 0o600 });
+  s = open(x.dir, x.log, "d".repeat(64)); assert.equal(s.size(), 0); assert.deepEqual(x.log, []);
+});
+
+test("[lc109] SessionStore writes only on login/logout/logout-all, not on valid; logout falls back to deleting the file", () => {
+  const dir = tmp();
+  let t = 1000;
+  const fp = "e".repeat(64);
+  const writes: string[] = [];
+  const s = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, writer: (text) => writes.push(text) });
+  const a = s.create();
+  assert.equal(writes.length, 1);
+  assert.equal(s.valid(a), true);
+  assert.equal(writes.length, 1, "a request does not write");
+  const b = s.create();
+  assert.equal(writes.length, 2);
+  s.destroy(a);
+  assert.equal(writes.length, 3);
+  assert.deepEqual(JSON.parse(writes[2]!).sessions.map(([k]: string[]) => k), [sha256(b)]);
+  s.destroyAll();
+  assert.equal(writes.length, 4);
+  assert.deepEqual(JSON.parse(writes[3]!).sessions, []);
+  // a failing write on logout deletes the file instead, so a restart holds
+  const file = join(dir, "sessions.json");
+  const base = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp }); // no persistence write hook => real write
+  const id = base.create();
+  assert.ok(existsSync(file));
+  const logs: { e: string; f: Record<string, string> }[] = [];
+  const failing = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, writer: () => { throw new Error("disk full"); }, log: (e, f) => logs.push({ e, f }) });
+  assert.equal(failing.destroy(id), true, "delete fallback succeeded");
+  assert.equal(existsSync(file), false);
+  assert.equal(logs.some((l) => l.e === "sessions_write_failed" && l.f.reason === "write"), true);
+  assert.equal(new SessionStore({ ttlMs: 1000, now: () => t, dir, fp }).valid(id), false);
+  // both write and delete fail: false (the HTTP layer answers 500), both audited
+  const id2 = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp }).create();
+  const logs2: { e: string; f: Record<string, string> }[] = [];
+  const both = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, writer: () => { throw new Error("disk full"); }, remover: () => { throw new Error("no unlink"); }, log: (e, f) => logs2.push({ e, f }) });
+  assert.equal(both.destroy(id2), false);
+  assert.deepEqual(logs2.map((l) => `${l.e}:${l.f.reason}`), ["sessions_write_failed:write", "sessions_write_failed:delete"]);
+  assert.equal(existsSync(file), true);
+});
+
+test("[lc109] logout and logout-all persist, so a restart keeps the browser logged out", () => {
+  const dir = tmp();
+  const fp = "f".repeat(64);
+  const t = 1000;
+  const s = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp });
+  const a = s.create();
+  const b = s.create();
+  assert.equal(s.destroy(a), true);
+  const afterLogout = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp });
+  assert.equal(afterLogout.valid(a), false, "the logged-out browser stays out after a restart");
+  assert.equal(afterLogout.valid(b), true, "other browsers stay logged in");
+  assert.equal(afterLogout.destroyAll(), true);
+  const afterAll = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp });
+  assert.equal(afterAll.size(), 0, "logout-all holds after a restart");
+  assert.equal(afterAll.valid(b), false);
+});
+
+test("[lc109] destroyAll falls back to deleting the file when the write fails", () => {
+  const dir = tmp();
+  const fp = "1".repeat(64);
+  const t = 1000;
+  const id = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp }).create();
+  const logs: { e: string; f: Record<string, string> }[] = [];
+  const failing = new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, writer: () => { throw new Error("disk full"); }, log: (e, f) => logs.push({ e, f }) });
+  assert.equal(failing.destroyAll(), true);
+  assert.equal(existsSync(join(dir, "sessions.json")), false);
+  assert.equal(logs.some((l) => l.e === "sessions_write_failed" && l.f.reason === "write"), true);
+  assert.equal(new SessionStore({ ttlMs: 1000, now: () => t, dir, fp }).valid(id), false);
+});
+
+test("[lc109 fix 3] the fingerprint comes from the loaded hash: a later rotation on disk cannot change it", () => {
+  const dir = tmp();
+  const { plaintext } = initToken(dir);
+  const loaded = loadTokenHash(dir);
+  const fp = tokenHashFingerprint(loaded);
+  assert.equal(fp, sha256(JSON.stringify(loaded)));
+  assert.ok(!fp.includes(plaintext!));
+  assert.equal(tokenHashFingerprint(loadTokenHash(dir)), fp, "the same file gives the same fingerprint after a restart");
+  rotateToken(dir);
+  assert.equal(tokenHashFingerprint(loaded), fp);
+  assert.notEqual(tokenHashFingerprint(loadTokenHash(dir)), fp, "a rotated token drops the logins");
+});
+
+test("[lc109 fix 1] logging out an unknown cookie writes nothing, also while the disk fails", () => {
+  const dir = tmp();
+  const fp = "2".repeat(64);
+  const t = 1000;
+  const file = join(dir, "sessions.json");
+  const mk = (over: Partial<ConstructorParameters<typeof SessionStore>[0]> = {}) => new SessionStore({ ttlMs: 1000, now: () => t, dir, fp, ...over });
+  const id = mk().create();
+  const before = readFileSync(file, "utf8");
+  let writes = 0;
+  const logs: string[] = [];
+  const s = mk({ writer: () => { writes++; throw new Error("disk full"); }, remover: () => { writes++; throw new Error("no unlink"); }, log: (e, f) => logs.push(`${e}:${f.reason}`) });
+  assert.equal(s.destroy("nobody"), true);
+  assert.equal(writes, 0);
+  assert.deepEqual(logs, []);
+  assert.equal(readFileSync(file, "utf8"), before);
+  // a logout that failed stays failed when it is repeated: the file still holds it
+  assert.equal(s.destroy(id), false);
+  assert.equal(s.destroy(id), false, "the second try writes again instead of answering ok");
+  assert.equal(writes, 4);
+});
+
+test("[lc109 fix 1] a login that could not be saved, and no file: a logout of nobody is still fine", () => {
+  const dir = tmp();
+  const s = new SessionStore({ ttlMs: 1000, now: () => 1000, dir, fp: "3".repeat(64), writer: () => { throw new Error("disk full"); } });
+  s.create();
+  assert.equal(s.destroy("nobody"), true, "there is nothing on disk that could come back");
+});
+
+test("[lc109 fix 2] a logout that could neither be written nor deleted is retried until it holds", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tmp();
+  const fp = "4".repeat(64);
+  const file = join(dir, "sessions.json");
+  const mk = (over: Partial<ConstructorParameters<typeof SessionStore>[0]> = {}) => new SessionStore({ ttlMs: 1000, now: () => 1000, dir, fp, ...over });
+  const id = mk().create();
+  let writes = 0;
+  const logs: string[] = [];
+  const s = mk({
+    writer: (text) => { if (++writes <= 3) throw new Error("disk full"); writeFileSync(file, text, { mode: 0o600 }); },
+    remover: () => { throw new Error("no unlink"); },
+    log: (e, f) => logs.push(`${e}:${f.reason}`),
+  });
+  assert.equal(s.destroy(id), false);
+  assert.equal(mk().valid(id), true, "still on disk");
+  for (let i = 0; i < 3; i++) t.mock.timers.tick(5_000);
+  assert.equal(mk().valid(id), false, "the retry wrote it, without a new login");
+  t.mock.timers.tick(60_000);
+  assert.equal(writes, 4, "no more retries after it worked");
+  assert.equal(logs.length, 2, "the retries do not flood the log");
+  // a later save that works (here a login) also ends a pending retry
+  writes = 0;
+  const id2 = s.create();
+  assert.equal(s.destroy(id2), false);
+  s.create(); // fails like the two writes before it
+  s.create(); // works
+  assert.equal(writes, 4);
+  t.mock.timers.tick(60_000);
+  assert.equal(writes, 4, "nothing left to retry");
+});
+
+test("[lc109] a login that could not be saved owes no logout: an unknown cookie writes nothing and the file stays", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hw-owe-"));
+  chmodSync(dir, 0o700);
+  const fp = "4".repeat(64);
+  new SessionStore({ ttlMs: 1000, now: () => 1000, dir, fp }).create();
+  const file = join(dir, "sessions.json");
+  const before = readFileSync(file, "utf8");
+  const s = new SessionStore({ ttlMs: 1000, now: () => 1000, dir, fp, writer: () => { throw new Error("disk full"); } });
+  s.create();
+  assert.equal(s.destroy("nobody"), true);
+  assert.equal(readFileSync(file, "utf8"), before);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("[lc109] sessions.json is not collected in a backup", () => {
+  const home = tmp();
+  const configDir = join(home, ".config", "herdr-webui");
+  mkdirSyncLocal(configDir, { recursive: true, mode: 0o700 });
+  const configPath = join(configDir, "config.json");
+  writeFileSync(configPath, "{}", { mode: 0o600 });
+  writeFileSync(join(configDir, "token.hash"), "tok", { mode: 0o600 });
+  writeFileSync(join(configDir, "sessions.json"), JSON.stringify({ v: 1, fp: "a".repeat(64), sessions: [[sha256(cookie(1)), 2000]] }), { mode: 0o600 });
+  const p = collectState({ configPath, home, noSecrets: false });
+  assert.equal(p.files.some((f) => f.name.includes("sessions")), false, "not in files");
+  assert.equal(p.manifest.omitted.some((o) => String(o.name).includes("sessions")), false, "not even listed");
 });

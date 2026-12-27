@@ -1,6 +1,7 @@
 // [lc41] The ONE vocabulary of the setup wizard (decision 1): every later task imports
 // these types and nothing else defines them. Import rule: node:* + the allowlist only.
 import * as fsp from "node:fs/promises";
+import { relative, sep } from "node:path";
 import type { Flags } from "./args.ts";
 
 /** The feature catalogue (spec section 4; core first, the rest in spec order). */
@@ -29,6 +30,7 @@ export type Step = { id: string; feature: FeatureId; phase: Phase; label: string
   | { kind: "config"; patch: ConfigPatch }
   | { kind: "dir"; path: string; mode: number }
   | { kind: "file"; path: string; mode: number; source: "pi-auth-ollama" }
+  | { kind: "release" }
 );
 
 /** A per-piece content hash table: the hash of each input, null = adopted (reinstall once). */
@@ -111,6 +113,11 @@ export interface SetupFs {
   mkdir(p: string, mode?: number): Promise<void>;
   chmod(p: string, mode: number): Promise<void>;
   realpath(p: string): Promise<string>;
+  /** Symlink helpers (optional for custom test seams; realFs and memFs implement them). */
+  readlink?(p: string): Promise<string>;
+  symlink?(target: string, p: string): Promise<void>;
+  /** Copy a tree (skipping named top-level entries) - realFs uses fsp.cp; memFs clones its table. */
+  copyTree?(src: string, dst: string, o?: { skip?: readonly string[] }): Promise<void>;
   readdir(p: string): Promise<string[]>;
   unlink(p: string): Promise<void>;
   rmdir(p: string): Promise<void>;
@@ -194,6 +201,22 @@ export function realFs(): SetupFs {
     mkdir: async (p, mode) => { await fsp.mkdir(p, { recursive: true, ...(mode !== undefined ? { mode } : {}) }); },
     chmod: async (p, mode) => { await fsp.chmod(p, mode); },
     realpath: async (p) => fsp.realpath(p),
+    readlink: async (p) => fsp.readlink(p),
+    symlink: async (target, p) => { await fsp.symlink(target, p); },
+    copyTree: async (src, dst, o) => {
+      const skip = new Set(o?.skip ?? []);
+      await fsp.cp(src, dst, {
+        recursive: true,
+        force: true,
+        verbatimSymlinks: true,
+        filter: (s) => {
+          const rel = relative(src, s);
+          if (rel === "") return true;
+          const top = rel.split(sep)[0] ?? "";
+          return !skip.has(top);
+        },
+      });
+    },
     readdir: async (p) => (await fsp.readdir(p)) as string[],
     unlink: async (p) => { await fsp.unlink(p); },
     rmdir: async (p) => { await fsp.rmdir(p); },

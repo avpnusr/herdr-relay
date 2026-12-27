@@ -5,7 +5,7 @@
 import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type { Browser, Locator, Page } from "playwright-core";
-import { sleep, startHarness, waitUntil, type Harness } from "./harness.ts";
+import { rawClient, sleep, startHarness, waitUntil, type Harness } from "./harness.ts";
 import { createPiFixture, type PiFixture } from "./pifixture.ts";
 import { asstLine } from "./convlines.ts";
 import { openTechnicalDetails } from "./drawertabs.ts";
@@ -433,22 +433,38 @@ test("drawer behaviour (16): the Send button says that the message went and the 
 
 // ---- 17: two pending asks and a double click ------------------------------------------------------------------------------------
 
-test("drawer behaviour (17): with two pending asks a double click on an option sends exactly ONE prompt", async () => {
+test("drawer behaviour (17): with two pending asks a double click on an option sends exactly ONE prompt, closes only the answered question and the other stays", async () => {
   // a second ask, newer than the first: the drawer shows the newest one
   const now = Date.now();
-  plantQueue(h, askTeam1, [assignLine(askTeam1, "dr-done", "Write the report", now - 600_000), doneLine(askTeam1, "dr-done", "The report is in the repo", now - 120_000), askLine(askTeam1, "Which database should the release use?", ["Use Postgres", "Use SQLite"], "p5-db", now - 1000), askLine(askTeam1, "And the backup?", ["Yes", "No"], "p5-backup", now)]);
+  // fresh texts (new ids): test 15 already answered the ask planted in before() and its decision stays in the work log
+  const otherLine = askLine(askTeam1, "Which cache should the release use?", ["Redis", "Files"], "p5-cache", now - 1000);
+  const backupLine = askLine(askTeam1, "And the backup?", ["Yes", "No"], "p5-backup", now);
+  const backupId = (JSON.parse(backupLine) as { id: string }).id;
+  plantQueue(h, askTeam1, [assignLine(askTeam1, "dr-done", "Write the report", now - 600_000), doneLine(askTeam1, "dr-done", "The report is in the repo", now - 120_000), otherLine, backupLine]);
   const { page, log } = await openDrawerPage(browser, h, DESKTOP);
   await openAskDrawer(page, askTeam1);
   await needIt(page, "room-drawer-ask", "the pending ask in the drawer", 30_000);
   await needOne(page, "room-drawer-ask-option", "the options of the ask", 30_000);
   await sleep(700); // [lc74 fx6] the first 600 ms after the ask appears ignore a tap
   const before = promptFrames(log).length;
+  const confirmed = log.received.filter((m) => m.t === "prompt.result").length;
   await page.getByTestId("room-drawer-ask-option").first().dblclick();
   await sleep(2000); // a second frame would come late
   assert.equal(promptFrames(log).length, before + 1, `the double click sent ${promptFrames(log).length - before} prompt frames (it must send exactly one)`);
-  // the OTHER ask is still waiting: the double click did not answer it
+  assert.equal(String(promptFrames(log).at(-1)?.text ?? ""), `Answer to p5-backup (${backupId}): Yes`, "the answer names the question it answers");
+  await waitUntil("the confirmed prompt", () => log.received.filter((m) => m.t === "prompt.result").length > confirmed, 10_000);
+  const c = await rawClient(h);
+  try {
+    c.send({ t: "queue.get", session: askTeam1.s.name });
+    await waitUntil("the queue answer after the tap", () => c.msgs.some((m) => m.t === "queue"), 20_000);
+    const q = c.msgs.filter((m) => m.t === "queue").at(-1) as { asks?: { task?: string }[] };
+    assert.deepEqual((q.asks ?? []).map((a) => a.task), ["p5-cache"], "the server closed only the question that was answered");
+  } finally {
+    c.close();
+  }
+  // the OTHER ask is still waiting: the answer named only the one question
   const ask = await needIt(page, "room-drawer-ask", "the other pending ask in the drawer", 10_000);
-  assert.match(await ask.innerText(), /database/i, `the ask that is left is the other one: ${JSON.stringify(await ask.innerText())}`);
+  assert.match(await ask.innerText(), /cache/i, `the ask that is left is the other one: ${JSON.stringify(await ask.innerText())}`);
 });
 
 // ---- 18: the room with a done handoff -------------------------------------------------------------------------------------------

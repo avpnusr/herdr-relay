@@ -56,12 +56,18 @@
 .r-dask small { color: var(--muted); }
 .r-dask-opts { display: flex; flex-wrap: wrap; gap: 8px; }
 .r-dask-opts .r-btn { max-width: 100%; min-height: 44px; padding-block: 6px; line-height: 1.25; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.r-dask-opts .r-link { flex: none; align-self: center; white-space: nowrap; }
+.r-dask-opts .error { flex-basis: 100%; margin: 0; }
 /* the quick replies: one button, the list above it in two columns; 12 of them are 6 rows, so it never scrolls */
-.r-dquick { position: relative; display: flex; }
+.r-dquick { position: relative; display: flex; flex-wrap: wrap; column-gap: 16px; }
 .r-dquick-pop { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-width: 32rem; padding: 8px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-card); }
 .r-dquick-pop button { display: flex; align-items: center; min-width: 0; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--fg); text-align: left; }
 .r-dquick-pop button:hover { background: var(--hover); }
 .r-dquick-pop span { overflow: hidden; unicode-bidi: isolate; text-overflow: ellipsis; white-space: nowrap; }
+/* [lc115] the lead's draft as an assignment: in the quick-reply row, and under the hero's composer */
+.r-draft { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.r-draft-why { flex-basis: 100%; margin: 0; }
+.r-draft-why:empty { position: absolute; }
 .r-dsent { margin: 0; color: var(--muted); font-size: 0.875rem; }
 .r-dsent:empty { position: absolute; }
 .r-drawer .r-reply-text { max-height: min(10rem, 30dvh); }
@@ -82,7 +88,11 @@
 .r-drawer[data-short] .r-dask-opts .r-btn { flex: none; }
 .r-drawer[data-short] .r-dmsgbox { position: relative; flex-direction: row; align-items: flex-start; }
 .r-drawer[data-short] .r-composer { flex: 1; min-width: 0; }
-.r-drawer[data-short] .r-dquick { position: static; }
+.r-drawer[data-short] .r-dmsgbox { flex-wrap: wrap; }
+.r-drawer[data-short] .r-dquick { display: contents; }
+.r-drawer[data-short] .r-draft-why { order: 1; } /* below the composer's row */
+.r-drawer[data-short] .r-dquick > .r-link ~ .r-draft { margin-inline-start: -8px; } /* two icons side by side, no gap */
+.r-drawer[data-short] .r-dmsgbox:has(.r-draft) .r-bar .owner-av { display: none; } /* decorative; at 360 px the field needs the width */
 .r-drawer[data-short] .r-dquick > .r-link { justify-content: center; width: 44px; margin-top: 9px; font-size: 0; }
 .r-drawer[data-short] .r-dquick-pop { max-width: none; }
 .r-drawer[data-short] .r-dquick-pop:has(> :nth-child(9)) { grid-template-columns: repeat(3, minmax(0, 1fr)); } /* two columns of more than 8 leave the screen */

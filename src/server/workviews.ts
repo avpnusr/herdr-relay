@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { Assign, Ask } from "../shared/queue.ts";
 import { TASK_RE, TIME_MAX, isClosed, parseQueueLine } from "../shared/queue.ts";
+import { ASK_MAX_AGE_MS, liveAsks } from "../shared/queueview.ts";
 import { isMission, isOption, isAssignFrom, isDeliverFile, parseProgressBody, type DeliverFile } from "../shared/queueassign.ts";
 import {
   isValidAvatarId, isValidMemberKey, isValidMemberName, isValidRoleLabel, type AvatarId, type MemberAccess, type MemberState,
@@ -21,12 +22,12 @@ import {
   type WorkStateName, type WorkStateResult,
 } from "../shared/workstate.ts";
 import {
-  WORK_ANSWER_MAX_BYTES, WORK_ASSIGNMENTS_MAX, WORK_ASK_TEXT_MAX, WORK_DELIVERABLES_MAX, WORK_MEMBERS_MAX,
+  WORK_ANSWER_MAX_BYTES, WORK_ASSIGNMENTS_MAX, WORK_ASK_TEXT_MAX, WORK_DECISION_RESULTS_MAX, WORK_DELIVERABLES_MAX, WORK_MEMBERS_MAX,
   WORK_META_MAX, WORK_MISSIONS_MAX, WORK_OPTION_MAX, WORK_SENTENCE_MAX, WORK_BRIEFS_MAX, WORK_HREF_MAX,
   WORK_TEXT_MAX, type WorkAssignmentView, type WorkBlockerView, type WorkBriefVersion, type WorkChainItem,
   type WorkConversationLink, type WorkDecisionView, type WorkDeliverableFilter,
   type WorkDeliverableLink, type WorkDeliverableSummary, type WorkFileInfo, type WorkFileType, type WorkHistoryEntry,
-  type WorkMembersMsg, type WorkMessageView, type WorkMissionCard, type WorkMissionDetail, type WorkParticipant,
+  type WorkDecisionsOk, type WorkDecisionResult, type WorkMembersMsg, type WorkMessageView, type WorkMissionCard, type WorkMissionDetail, type WorkParticipant,
   type WorkPartView, type WorkPerson, type WorkReviewEntry, type WorkRevisionView, type WorkServerMsg,
 } from "../shared/workproto.ts";
 import type { FeedEntry } from "../shared/teamfeed.ts";
@@ -75,6 +76,8 @@ export interface WorkTeamInput {
   lead?: WorkLeadInput | null;
   members?: readonly WorkTeamMemberInput[];
   former?: readonly WorkTeamFormerInput[];
+  /** The team record's project dir: automatic reviews only start for this dir. */
+  dir?: string;
   container?: boolean;
 }
 export interface WorkQueueFold {
@@ -111,6 +114,8 @@ export interface WorkViewsInput {
   conversationHref?: (key: string) => string | undefined;
   /** [lc98-x7] role key for a pane id (team feed fromPane/toPane -> member). */
   paneKey?: (pane: string) => string | undefined;
+  /** [lc113-a2] false = the recorded lead pane did not match the tree (asks are not live). */
+  leadKnown?: boolean;
 }
 export interface WorkDeliverablesQuery {
   before?: number;
@@ -229,7 +234,7 @@ const personInfo = (key: string, team: WorkTeamInput | null | undefined): Person
   if (k === "lead") {
     const l = team?.lead;
     const name = lineText(l?.name, 64) ?? lineText(fixedPerson("lead")?.name, 64) ?? "Lead";
-    const avatar = validAvatar(l?.avatar);
+    const avatar = validAvatar(l?.avatar ?? fixedPerson("lead")?.avatar);
     return { person: { name, avatar }, role: "Team lead", former: false };
   }
   if (team !== undefined && team !== null) {
@@ -469,6 +474,7 @@ const asksForTasks = (ctx: Ctx, tasks: ReadonlySet<string>): { ask: Ask; view: W
     if (seen.has(ask.id)) continue;
     const view = decisionView(ctx, ask);
     if (view === undefined) continue;
+    if (view.answered === undefined && ctx.now - ask.ts > ASK_MAX_AGE_MS) continue; // [lc113-wholefix] same 72 h end as the Room
     seen.add(ask.id);
     out.push({ ask, view });
   }
@@ -731,7 +737,8 @@ const deliverableItems = (ctx: Ctx): DeliverableItem[] => {
       const workerName = lineText(info.person.name, 64);
       const workerRole = lineText(info.role, 60);
       if (workerName === undefined || workerRole === undefined) continue;
-      const lateIn = (rev.files as { late?: unknown }[]).some((f) => isTs(f.late));
+      // [lc114-late] only the copy itself is dated back: a file's late must be this revision's own hand-in time
+      const lateIn = (rev.files as { late?: unknown }[]).some((f) => isTs(f.late) && f.late === rev.at);
       const ts = tsOf(rev.doneAt ?? (lateIn ? maker.doneAt : undefined) ?? rev.at, assignTs(maker));
       const digest = ctx.digestOf(rev);
       const own = ctx.work.reviews
@@ -817,15 +824,19 @@ const reviewLines = (ctx: Ctx, ch: ChainInfo): string[] => {
     const reviewer = personInfo(r.worker, ctx.team).person.name;
     const st = workState({ assignment: r, chain: [r], now: ctx.now });
     let what: string;
+    const closedNoVerdict = r.verdict === undefined && r.doneBy === "lead" && r.doneAt !== undefined;
     if (r.verdict === "approved") what = "approved";
     else if (r.verdict === "changes") what = "requested changes";
+    else if (closedNoVerdict) what = "review was closed without a verdict";
     else if (r.doneAt !== undefined || st.state === "done") what = "finished the review";
     else if (st.state === "cancelled") what = "review was cancelled";
     else if (st.state === "queued") what = "review is queued";
     else if (st.state === "working" || st.state === "delivered" || st.state === "no_result") what = "is reviewing";
     else what = "is asked to review";
     const title = lineText(assignTitle(r), WORK_TITLE_MAX);
-    const text = lineText(`${reviewer} ${what}${title !== undefined ? `: ${title}` : ""}`, WORK_SENTENCE_MAX);
+    const text = lineText(closedNoVerdict
+      ? `${reviewer}: ${what}${title !== undefined ? `: ${title}` : ""}`
+      : `${reviewer} ${what}${title !== undefined ? `: ${title}` : ""}`, WORK_SENTENCE_MAX);
     if (text !== undefined && !out.includes(text)) out.push(text);
     if (out.length >= 50) break;
   }
@@ -851,6 +862,18 @@ const buildRow = (ctx: Ctx, group: ChainInfo[], detail = false, talkExtra: reado
     const bf = chainBriefFields(ctx, ch);
     const resp = bf.responsibility ?? (o?.responsibility !== undefined ? cleanBody(o.responsibility, 4000, false) : undefined);
     if (resp !== undefined) part.responsibility = resp;
+    if (cur.kind === "review") part.review = true; // [lc109] closing a review gives no verdict
+    // [lc109 r2] a chosen reviewer starts when this task is marked done (same rules as the auto-review tick)
+    if (cur.kind === "task" && cur.review !== undefined && cur.review !== cur.worker
+      && cur.dropped !== true && cur.doneAt === undefined && cur.cancelTs === undefined
+      && st.state !== "done" && st.state !== "cancelled" && st.state !== "queued" && st.state !== "stopping") {
+      const dirOk = ctx.input.incomplete !== true && ctx.team?.dir !== undefined && cur.dir === ctx.team.dir;
+      const owned = ctx.work.requests.some((r) => r.planned.includes(cur.entryId ?? cur.id));
+      const ownerKnown = ctx.input.workEvents !== undefined || ctx.work.requests.length > 0;
+      const member = ctx.team?.members?.find((m) => m.key === cur.review);
+      const memberOk = member === undefined || (member.state !== "leaving" && member.state !== "joining" && member.foreign !== true);
+      if (dirOk && memberOk && (!ownerKnown || owned)) part.reviewNext = true;
+    }
     if (notReviewedOf(ctx, ch)) part.notReviewed = true;
     // a lead waiting for its parts is not offered "Close without a result"
     const idle = o?.offline === true || (openPartsOf(ctx.assigns, cur) === 0 && (o?.idle === true || o?.status === "idle" || o?.status === "done"));
@@ -1367,12 +1390,16 @@ const historyEntryOf = (e: WorkHistoryEntry): WorkHistoryEntry | undefined => {
 /** [lc98-x7 R190/lc98-x8 r12-7/r12-10] progress events per worker+task, newest 500 kept, parsed once per baseOf. */
 export function buildProgressMap(texts: readonly string[]): Map<string, { ts: number; body: import("../shared/queueassign.ts").ProgressBody }[]> {
   const progressBy = new Map<string, { ts: number; body: import("../shared/queueassign.ts").ProgressBody }[]>();
+  const seen = new Set<string>();
   for (const raw of texts) {
     if (typeof raw !== "string") continue;
     for (const line of raw.split("\n")) {
       if (line === "") continue;
       const ev = parseQueueLine(line);
       if (ev === undefined || ev.t !== "progress") continue;
+      const copy = JSON.stringify(ev);
+      if (seen.has(copy)) continue; // rotation copies progress lines into the new live log
+      seen.add(copy);
       const { t: _t, task, worker, ts, ...body } = ev;
       if (!isTs(ts)) continue;
       const pb = parseProgressBody(body, worker);
@@ -1542,7 +1569,8 @@ export function workAssignment(input: WorkViewsInput, id: string, o: { brief?: s
     if (!isTs(r.at)) continue;
     const files = sanitizeFiles(ctx, r.files);
     const summary = bodyOk(r.doneSummary, 200, true) ?? cleanBody(r.doneSummary, 200, true) ?? "";
-    const lateIn = (r.files as { late?: unknown }[]).some((f) => isTs(f.late));
+    // [lc114-late] only the copy itself is dated back: a file's late must be this revision's own hand-in time
+    const lateIn = (r.files as { late?: unknown }[]).some((f) => isTs(f.late) && f.late === r.at);
     const maker = ch.tasks.find((a) => a.id === r.assignmentId);
     const at = r.doneAt ?? (lateIn && maker !== undefined && isTs(maker.doneAt) ? maker.doneAt : r.at);
     const view: WorkRevisionView = {
@@ -1739,5 +1767,128 @@ export function workMembers(input: WorkViewsInput): WorkMembersMsg {
     t: "work.members", session: ctx.input.session, members,
     ...(lead !== undefined ? { lead } : {}),
     ...(ctx.input.hasQueueCli === false ? { why: "no_cli" } : {}),
+  };
+}
+
+
+// --- decision alert candidates (lc113-a2) -------------------------------------------------------
+
+export interface DecisionAskCandidate { id: string; task?: string; text: string; at: number }
+export interface DecisionResultCandidate { root: string; assignment: string; at: number }
+export interface WorkDecisionCandidates {
+  questions: DecisionAskCandidate[];
+  results: DecisionResultCandidate[];
+}
+
+/** The open-question and ready-result list for the opt-in decision alerts, from the same stateOf the screens use. */
+const asksMapOf = (input: WorkViewsInput): Map<string, Ask> => {
+  const rawAsks = input.fold?.asks;
+  const map = new Map<string, Ask>();
+  if (rawAsks instanceof Map) {
+    for (const [k, a] of rawAsks) map.set(k, a);
+  } else if (Array.isArray(rawAsks)) {
+    for (const a of rawAsks) {
+      if (a !== null && typeof a === "object" && typeof a.id === "string") map.set(a.task ?? "", a);
+    }
+  }
+  return map;
+};
+
+const liveAskCount = (map: ReadonlyMap<string, Ask>, decided: ReadonlySet<string>, now: number): number => {
+  let n = 0;
+  const seen = new Set<string>();
+  for (const a of map.values()) {
+    if (a === null || typeof a !== "object") continue;
+    if (typeof a.id !== "string" || !WORK_ASSIGN_ID_RE.test(a.id) || !isTs(a.ts)) continue;
+    if (a.ts > now + 60_000) continue;
+    if (decided.has(a.id)) continue;
+    if (now - a.ts > ASK_MAX_AGE_MS) continue;
+    if (seen.has(a.id)) continue; // [lc116-sfix] a duplicate id is one question
+    seen.add(a.id);
+    n++;
+  }
+  return n;
+};
+
+const waitsForOwner = (s: WorkStateName): boolean => s === "ready_for_review" || s === "changes_requested";
+const waitingPartOf = (parts: readonly WorkPartView[]): WorkPartView | undefined =>
+  parts.find((p) => p.state === "ready_for_review") ?? parts.find((p) => p.state === "changes_requested");
+
+interface DecisionItems {
+  questions: ReturnType<typeof liveAsks>;
+  unpaired: number;
+  questionsCut: boolean;
+  alertResults: DecisionResultCandidate[];
+}
+
+/** Shared by the alert candidates and the cross-session inbox: live open questions and the chains that alert
+ *  (ready_for_review only). The waiting inbox rows are built separately, so the alert tick never builds them. */
+const decisionItems = (ctx: Ctx): DecisionItems => {
+  const map = asksMapOf(ctx.input);
+  const decided = new Set(ctx.work.decisions.map((d) => d.ask));
+  const leadKnown = ctx.input.leadKnown !== false;
+  const questions = leadKnown ? liveAsks(map, { decided }, ctx.now) : [];
+  const unpaired = leadKnown ? 0 : liveAskCount(map, decided, ctx.now);
+  const questionsCut = leadKnown && liveAskCount(map, decided, ctx.now) > questions.length;
+
+  const alertResults: DecisionResultCandidate[] = [];
+  for (const ch of ctx.chains) {
+    if (ch.reviewOnly || ch.tasks.length === 0) continue;
+    if (stateOf(ctx, ch).state !== "ready_for_review") continue;
+    const cur = ch.current;
+    if (!WORK_ASSIGN_ID_RE.test(ch.root) || !WORK_ASSIGN_ID_RE.test(cur.id)) continue;
+    if (cur.doneAt === undefined || !isTs(cur.doneAt)) continue;
+    alertResults.push({ root: ch.root, assignment: cur.id, at: cur.doneAt });
+  }
+  alertResults.sort((a, b) => a.at - b.at
+    || (a.root < b.root ? -1 : a.root > b.root ? 1 : 0)
+    || (a.assignment < b.assignment ? -1 : a.assignment > b.assignment ? 1 : 0));
+  return { questions, unpaired, questionsCut, alertResults };
+};
+
+/** The waiting inbox rows, matching the Room's reviewItems; built only by the inbox read, never by alerts. */
+const decisionResults = (ctx: Ctx): { results: WorkDecisionResult[]; cut: boolean } => {
+  const r = rowsFor(ctx, ctx.chains);
+  const all: WorkDecisionResult[] = [];
+  for (const row of r.rows) {
+    const part0 = waitingPartOf(row.parts);
+    const waits = row.parts.length === 1 ? waitsForOwner(row.state) : part0 !== undefined || waitsForOwner(row.state);
+    if (!waits) continue;
+    const part = part0 ?? row.parts[0]!;
+    const item: WorkDecisionResult = { id: row.parts.length > 1 && part0 !== undefined ? part0.id : row.id, title: row.title, member: { name: part.member.name, avatar: part.member.avatar } };
+    const ch = ctx.chainById.get(part.id);
+    if (ch?.current.doneAt !== undefined && isTs(ch.current.doneAt)) item.at = ch.current.doneAt;
+    if (part.state === "changes_requested") item.changes = true;
+    all.push(item);
+  }
+  all.sort((x, y) => {
+    const ax = x.at ?? Number.POSITIVE_INFINITY, ay = y.at ?? Number.POSITIVE_INFINITY;
+    return (ax < ay ? -1 : ax > ay ? 1 : 0) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+  });
+  return { results: all.slice(0, WORK_DECISION_RESULTS_MAX), cut: r.cut || all.length > WORK_DECISION_RESULTS_MAX };
+};
+
+/** The open-question and ready-result list for the opt-in decision alerts, from the same stateOf the screens use. */
+export function workDecisionCandidates(input: WorkViewsInput): WorkDecisionCandidates {
+  const ctx = buildCtx(input);
+  const items = decisionItems(ctx);
+  const questions: DecisionAskCandidate[] = items.questions.map((a) => ({
+    id: a.id, ...(a.task !== undefined ? { task: a.task } : {}), text: a.text, at: a.since,
+  }));
+  return { questions, results: items.alertResults };
+}
+
+/** The cross-session inbox read [lc116-s2]: open questions, waiting results and lead pane of one session. */
+export function workDecisions(input: WorkViewsInput, leadPane?: string): WorkDecisionsOk {
+  const ctx = buildCtx(input);
+  const items = decisionItems(ctx);
+  const rows = decisionResults(ctx);
+  return {
+    t: "work.decisions", session: ctx.input.session, state: "ok",
+    asks: items.questions, results: rows.results, lead: leadPerson(ctx),
+    ...(leadPane !== undefined && ctx.input.leadKnown !== false ? { leadPane } : {}),
+    ...(items.unpaired > 0 ? { unpaired: items.unpaired } : {}),
+    ...(items.questionsCut || rows.cut ? { more: true as const } : {}),
+    ...(ctx.input.incomplete === true ? { notice: NOTICE_INCOMPLETE } : {}),
   };
 }

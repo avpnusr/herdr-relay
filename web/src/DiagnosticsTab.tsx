@@ -18,7 +18,7 @@ import { sanitizeLabel } from "../../src/shared/text.ts";
 
 const LEVEL_TEXT: Record<Level, string> = { ready: "Ready", busy: "Busy", notready: "Not ready", unknown: "Unknown" };
 const SUMMARY_TEXT: Record<VersionSummary, string> = {
-  restart: "Newer code is checked out, restart needed",
+  restart: "A newer release is deployed but not running yet, restart needed",
   rebuild: "The web build is not from the running code, rebuild and restart",
   reload: "Reload this app",
   unreadable: "Version could not be read",
@@ -134,7 +134,7 @@ export function DiagnosticsTab() {
       <div class="diag-versions" data-testid="diag-versions">
         <dl class="diag-list">
           <Row label="Server running" value={versions.running ?? NA} />
-          <Row label="Checked out here" value={versions.checkout ?? NA} />
+          <Row label="Deployed" value={versions.checkout ?? NA} />
           <Row label="Web build on disk" value={versions.build ?? NA} />
           <Row label="This browser" value={versions.browser ?? NA} />
         </dl>

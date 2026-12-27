@@ -30,7 +30,9 @@ test("the age text comes from diag.ts ageText (not formatAsOf, which prints 0m f
 });
 
 test("the version summary sentences, exactly", () => {
-  assert.match(tab, /restart: "Newer code is checked out, restart needed"/);
+  assert.match(tab, /restart: "A newer release is deployed but not running yet, restart needed"/); // [lc109]
+  assert.match(tab, /<Row label="Deployed" value=\{versions\.checkout \?\? NA\} \/>/);
+  assert.doesNotMatch(tab, /checked out|Checkout"/i);
   assert.match(tab, /rebuild: "The web build is not from the running code, rebuild and restart"/);
   assert.match(tab, /reload: "Reload this app"/);
   assert.match(tab, /unreadable: "Version could not be read"/);

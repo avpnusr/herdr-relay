@@ -137,5 +137,5 @@ export function alertPreview(s: { snooze: Snooze; quietHours: QuietHours }, dela
     const what = why === "snoozed" ? "no alert, alerts are snoozed" : why === "quiet" ? "no alert, that is inside quiet hours" : `an alert ${minutes === 0 ? "right away" : `after ${minutes} min`}`;
     return `${when}: ${what}.`;
   };
-  return [line("Lead asks for input now", 0), line("Lead finishes now and no worker is working", Number(delay))];
+  return [line("Lead is blocked on an approval now", 0), line("Lead finishes now and no worker is working", Number(delay))];
 }

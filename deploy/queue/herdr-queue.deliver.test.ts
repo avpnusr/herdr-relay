@@ -207,7 +207,7 @@ test("[lc98-w3b] done --report: when the file cannot be stored the task still cl
   closes("t4", ["--report", "r4.md"], /report not stored: .*project folder/, { cwd: f.home });
   assert.deepEqual(f.events("deliver"), []);
   // a second done does not hand in again: `deliver` is the way
-  assert.equal(f.ok(BACK, ["done", "t4", "--report", "r4.md"]), "ok t4 already done\n");
+  assert.equal(f.ok(BACK, ["done", "t4", "--report", "r4.md"]), "ok t4 already done\nsummary, report and verdict not stored\n");
   assert.deepEqual(f.events("deliver"), []);
   // a report that fails the old checks still refuses, as before
   f.assign("t5");

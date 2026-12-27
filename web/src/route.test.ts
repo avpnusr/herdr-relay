@@ -159,3 +159,20 @@ test("lc85 F1: the decision inbox is a room view", () => {
   assert.equal(roomDecisionsHref("a"), "#/s/a/room/decisions");
   for (const h of ["#/s/a/room/decisions/", "#/s/a/room/Decisions"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
 });
+
+test("usage landing [lc113-a9]: exactly ?limit=<session> or ?meter=<claude|ollama>; any other query stays home", () => {
+  assert.deepEqual(parseRoute("#/usage?limit=shop"), { name: "usage", limit: "shop" });
+  assert.deepEqual(parseRoute("#/usage?limit=webui%2Dtest"), { name: "usage", limit: "webui-test" });
+  assert.deepEqual(parseRoute("#/usage?meter=claude"), { name: "usage", meter: "claude" });
+  assert.deepEqual(parseRoute("#/usage?meter=ollama"), { name: "usage", meter: "ollama" });
+  for (const q of ["", "x", "limit=", "meter=", "limit=a%2Fb", "limit=..", "limit=-x", "limit=%E0%A4%A", "limit=shop&meter=claude", "limit=shop&x=1", "meter=radius", "meter=Claude", "meter=cl%61ude", "Limit=shop", "limit=shop?", "limit=shop#x"]) {
+    assert.deepEqual(parseRoute(`#/usage?${q}`), { name: "home" }, q);
+  }
+});
+
+test("[lc116] the inbox scope is in the address: ?scope=all round trip, any other query goes home", () => {
+  assert.deepEqual(parseRoute("#/s/a/room/decisions?scope=all"), { name: "room", session: "a", view: "decisions", scope: "all" });
+  assert.equal(roomDecisionsHref("a", true), "#/s/a/room/decisions?scope=all");
+  assert.equal(roomDecisionsHref("a", false), "#/s/a/room/decisions");
+  for (const h of ["#/s/a/room/decisions?scope=x", "#/s/a/room/decisions?scope=all&x=1", "#/s/a/room/decisions?", "#/s/a/room/queue?scope=all", "#/s/a/room?scope=all"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
+});

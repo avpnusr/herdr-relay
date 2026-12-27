@@ -146,37 +146,39 @@ test("fold: askclear deletes its key (no task = ''), leaves other keys; unknown 
   assert.equal(s4.skipped, 0);
 });
 
-test("fold: cap ASKS_KEPT=8 evicts the OLDEST INSERTION, not min ts; same-key update moves it last", () => {
-  assert.equal(ASKS_KEPT, 8);
-  const times = [50, 10, 40, 20, 30, 60, 70, 80, 90];
+test("fold: cap ASKS_KEPT=32 evicts the OLDEST INSERTION, not min ts; same-key update moves it last", () => {
+  assert.equal(ASKS_KEPT, 32);
+  const times = [50, 10, 40, 20, 30, ...Array.from({ length: 28 }, (_, i) => 60 + i)]; // 33 inserts; first has a non-min ts
   const evs = times.map((ts, i) => ask({ id: id(i + 1), text: `q${i}`, task: `t${i}`, ts }));
   const s = foldQueue(log(...evs));
-  assert.equal(s.asks.size, 8);
+  assert.equal(s.asks.size, 32);
   assert.equal(s.asks.has("t0"), false, "first inserted evicted even though ts 50 is not min");
-  for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) assert.equal(s.asks.has(`t${i}`), true, `t${i} kept`);
-  const next = foldQueue(log(...evs, ask({ id: id(20), text: "newest", task: "t9", ts: 95 })));
-  assert.equal(next.asks.size, 8);
+  for (let i = 1; i <= 32; i++) assert.equal(s.asks.has(`t${i}`), true, `t${i} kept`);
+  const next = foldQueue(log(...evs, ask({ id: id(40), text: "newest", task: "t33", ts: 95 })));
+  assert.equal(next.asks.size, 32);
   assert.equal(next.asks.has("t1"), false, "next oldest insertion evicted");
-  assert.equal(next.asks.get("t9")!.text, "newest");
-  const base8 = evs.slice(0, 8); // t0..t7
-  const moved = foldQueue(log(...base8, ask({ id: id(30), text: "replaced", task: "t0", ts: 999 })));
-  assert.equal(moved.asks.size, 8);
-  assert.equal(moved.asks.get("t0")!.id, id(30));
+  assert.equal(next.asks.get("t33")!.text, "newest");
+  const base32 = evs.slice(0, 32); // t0..t31
+  const moved = foldQueue(log(...base32, ask({ id: id(50), text: "replaced", task: "t0", ts: 999 })));
+  assert.equal(moved.asks.size, 32);
+  assert.equal(moved.asks.get("t0")!.id, id(50));
   assert.equal(moved.asks.get("t0")!.text, "replaced");
-  assert.deepEqual([...moved.asks.keys()], ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t0"], "same-key update moves last");
-  const after = foldQueue(log(...base8, ask({ id: id(30), text: "replaced", task: "t0", ts: 999 }), ask({ id: id(31), text: "new", task: "t8", ts: 1000 })));
-  assert.equal(after.asks.size, 8);
+  assert.equal([...moved.asks.keys()].at(-1), "t0", "same-key update moves last");
+  const after = foldQueue(log(...base32, ask({ id: id(50), text: "replaced", task: "t0", ts: 999 }), ask({ id: id(51), text: "new", task: "t32", ts: 1000 })));
+  assert.equal(after.asks.size, 32);
   assert.equal(after.asks.has("t1"), false, "t1 now the oldest insertion; moved t0 survives");
   assert.equal(after.asks.has("t0"), true);
-  assert.equal(after.asks.has("t8"), true);
+  assert.equal(after.asks.has("t32"), true);
 });
 
-test("fold N3: 8 far-future asks then 3 real ones -> real ones survive, oldest insertion evicted", () => {
-  const far = Array.from({ length: 8 }, (_, i) => ask({ id: id(i + 1), text: `far${i}`, task: `f${i}`, ts: TIME_MAX - 10 + i }));
-  const real = [0, 1, 2].map((i) => ask({ id: id(10 + i), text: `real${i}`, task: `r${i}`, ts: 1_765_950_000_000 + i }));
+test("fold N3: 32 far-future asks then 3 real ones -> real ones survive, oldest insertion evicted", () => {
+  const far = Array.from({ length: 32 }, (_, i) => ask({ id: id(i + 1), text: `far${i}`, task: `f${i}`, ts: TIME_MAX - 100 + i }));
+  const real = [0, 1, 2].map((i) => ask({ id: id(40 + i), text: `real${i}`, task: `r${i}`, ts: 1_765_950_000_000 + i }));
   const s = foldQueue(log(...far, ...real));
   assert.equal(s.asks.size, ASKS_KEPT);
-  assert.deepEqual([...s.asks.keys()], ["f3", "f4", "f5", "f6", "f7", "r0", "r1", "r2"]);
+  assert.deepEqual([...s.asks.keys()], [
+    ...Array.from({ length: 29 }, (_, i) => `f${i + 3}`), "r0", "r1", "r2",
+  ]);
   for (const k of ["r0", "r1", "r2"]) assert.equal(s.asks.has(k), true, `${k} real survives`);
   for (const k of ["f0", "f1", "f2"]) assert.equal(s.asks.has(k), false, `${k} oldest insertion evicted`);
   assert.equal(s.asks.get("r0")!.text, "real0");

@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { WORK_STATES } from "../../../src/shared/workstate.ts";
 import { WORK_CRITERIA_MAX, WORK_CRITERION_MAX, WORK_OBJECTIVE_MAX, WORK_TITLE_MAX } from "../../../src/shared/work.ts";
+import { ASK_CLOSED_TEXT } from "../../../src/shared/askanswer.ts";
 import {
-  MISSION_FILTERS, STATE_TAGS, STATUS_TAGS, barTotal, blockerLine, confirmText, costText, editorDirty, editorDraft, editorForm, editorProblem,
-  REASON_TEXT, filterMissions, firstDecision, openWorkOf, ownersOf, progressText, reviewHrefOf, rowActions, showsMeta, assignPatch, briefSection,
+  ACTION_LABELS, MISSION_FILTERS, STATE_TAGS, STATUS_TAGS, barTotal, blockerLine, confirmText, costText, editorDirty, editorDraft, editorForm, editorProblem,
+  REASON_TEXT, filterMissions, firstDecision, openWorkOf, ownersOf, progressText, reviewHrefOf, rowActions, showsMeta, assignPatch, briefSection, answeredText,
 } from "./missionlogic.ts";
 import { briefText } from "../../../src/server/workbrief.ts";
 import type { AssignmentView, MissionCard, PartView } from "./types.ts";
@@ -62,9 +63,10 @@ test("every state and status has words and a tone", () => {
 test("row actions follow the state", () => {
   assert.deepEqual(rowActions(part({ state: "queued" })), ["edit", "reassign", "cancel"]);
   for (const state of ["open", "delivered", "working", "no_result"] as const) {
-    assert.deepEqual(rowActions(part({ state })), ["stop"], state);
-    assert.deepEqual(rowActions(part({ state, idle: true })), ["stop", "close"], state);
+    assert.deepEqual(rowActions(part({ state })), ["stop", "done"], state);
+    assert.deepEqual(rowActions(part({ state, idle: true })), ["stop", "close", "done"], state);
   }
+  assert.equal(ACTION_LABELS.done, "Mark as done");
   assert.deepEqual(rowActions(part({ state: "stopping" })), []);
   assert.deepEqual(rowActions(part({ state: "stopping", idle: true })), ["close"]);
   assert.deepEqual(rowActions(part({ state: "cancelled" })), ["again"]);
@@ -181,7 +183,7 @@ test("Stop on the lead's objective says what happens to its open parts [lc98-f13
   assert.equal(confirmText("stop", "Checkout", lead, 3), `Stop Milo's work on "Checkout" (checkout)? The files stay as they are. Milo is asked to stop its 3 open parts.`);
   assert.match(confirmText("stop", "Checkout", lead, 1), /Milo is asked to stop its 1 open part\.$/);
   for (const s of [confirmText("stop", "Checkout", lead), confirmText("stop", "Checkout", lead, 0), confirmText("close", "Checkout", lead, 2), confirmText("cancel", "Checkout", lead, 2)]) assert.doesNotMatch(s, /open part/);
-  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /confirmText\(confirm, title, part, openParts\)/);
+  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /confirmText\(confirm, title, part, openParts, part\.review\)/);
   assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /openParts=\{row\.openParts\}/);
   // [lc98-r18] a row with several parts: only the objective itself gets the sentence
   assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /openParts=\{\/\^w\[0-9a-f\]\{8\}\$\/\.test\(p\.task\) \? row\.openParts : undefined\}/);
@@ -190,4 +192,39 @@ test("Stop on the lead's objective says what happens to its open parts [lc98-f13
 test("a brief that waits for the input box says so, like the queue page [lc98-f13]", () => {
   assert.equal(REASON_TEXT.no_editor, "the agent's input box is not visible");
   assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /Waiting: \$\{REASON_TEXT\[row\.reason\]\}/);
+});
+
+test("Mark as done says when the agent is working and that a review gets no verdict [lc109]", () => {
+  assert.equal(confirmText("done", "Test mobile", part({ state: "open" })), 'Mark "Test mobile" (test-mobile) as done for Pip?');
+  assert.equal(confirmText("done", "Test mobile", part({ state: "working" })), 'Mark "Test mobile" (test-mobile) as done for Pip? Pip is working: the agent is not stopped. A summary or report it sends with done later is not stored.');
+  assert.doesNotMatch(confirmText("done", "Test mobile", part({ state: "working", idle: true })), /is working/);
+  assert.match(confirmText("done", "Test mobile", part({ state: "delivered" }), 0, true), /for Pip\? The review closes without a verdict\.$/);
+  assert.doesNotMatch(confirmText("done", "Test mobile", part({ state: "delivered" })), /verdict/);
+});
+
+test("Mark as done asks first, then sends assign.done for that record [lc109]", () => {
+  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /const CONFIRMED: readonly RowAction\[\] = \["cancel", "stop", "close", "done"\];/);
+  assert.match(readFileSync(new URL("./useRowActions.tsx", import.meta.url), "utf8"), /if \(action === "done"\) \{ submit\(`done:\$\{part\}`, \{ t: "assign\.done", session, id: part \}\); return; \}/);
+});
+
+test("Mark as done says that the chosen reviewer starts, and that a late report is lost [lc109]", () => {
+  assert.equal(confirmText("done", "Test mobile", part({ state: "open", reviewNext: true })), 'Mark "Test mobile" (test-mobile) as done for Pip? The chosen reviewer starts now.');
+  assert.match(confirmText("done", "Test mobile", part({ state: "working", reviewNext: true })), /not stored\. The chosen reviewer starts now\.$/);
+  assert.doesNotMatch(confirmText("done", "Test mobile", part({ state: "working", idle: true, reviewNext: true })), /not stored/);
+  assert.doesNotMatch(confirmText("done", "Test mobile", part({ state: "open" })), /reviewer|not stored/);
+});
+
+test("Mark as done is not offered while the part has open parts: the server always refuses it [lc109]", () => {
+  for (const state of ["open", "delivered", "working", "no_result"] as const) {
+    assert.deepEqual(rowActions(part({ state }), 2), ["stop"], state);
+    assert.deepEqual(rowActions(part({ state }), 0), ["stop", "done"], state);
+  }
+  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /const offered = rowActions\(part, openParts\);/);
+});
+
+test("an ask closed with \"Already answered\" is not shown as something the owner answered [lc113-a4]", () => {
+  assert.equal(answeredText("Use SQLite"), "You answered: Use SQLite");
+  assert.equal(answeredText(null), "Answer not recorded");
+  assert.equal(answeredText(ASK_CLOSED_TEXT), "Closed by the owner without a recorded answer");
+  assert.match(readFileSync(new URL("./AssignmentRow.tsx", import.meta.url), "utf8"), /\{answeredText\(d\.answered\)\}/);
 });

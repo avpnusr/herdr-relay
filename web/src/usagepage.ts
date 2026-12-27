@@ -77,3 +77,14 @@ export function usageCards(meters: readonly Meter[], now: number): UsageCardView
     };
   });
 }
+
+/** A section's request has its answer, or will not get one: its height is settled [lc113-a9fix]. */
+export const requestDone = (answered: boolean, state: "idle" | "waiting" | "noanswer"): boolean => answered || state === "noanswer";
+
+/** Where an alert tap lands [lc113-a9]: focus it (any element, made focusable) and bring it into view. */
+export function landOn(el: Pick<HTMLElement, "tabIndex" | "focus" | "scrollIntoView"> | null | undefined): void {
+  if (!el) return;
+  el.tabIndex = -1;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "center" });
+}

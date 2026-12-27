@@ -68,16 +68,19 @@ const STUBS: Record<string, string> = {
 case "$2 $3" in
   "is-system-running "*) echo running ;;
   "is-active herdr-webui") [ -e "$STUB_FLAGS/inactive" ] && echo inactive || echo active ;;
-  "show -p") echo "ActiveState=active"; echo "SubState=running" ;;
+  "show -p") echo "ActiveState=active"; echo "SubState=running"; [ -e "$STUB_FLAGS/mainpid" ] && echo "MainPID=$(cat "$STUB_FLAGS/mainpid")" ;;
 esac
 [ "$2" = restart ] && [ -e "$STUB_FLAGS/restart-fails" ] && exit 1
 exit 0`,
   loginctl: `echo "loginctl $*" >> "$STUB_LOG"; echo "Linger=no"`,
   journalctl: `echo "journalctl $*" >> "$STUB_LOG"`,
+  // `ci` gives the two runtime packages (the release's `main.ts check` loads them); `run build` writes where the real vite config does (dist/web)
   npm: `echo "npm $*" >> "$STUB_LOG"
 case "$1" in
-  ci) [ -e "$STUB_FLAGS/ci-fails" ] && exit 1; mkdir -p node_modules && : > node_modules/.stub ;;
-  run) [ -e "$STUB_FLAGS/build-fails" ] && exit 1; mkdir -p dist/web.next/assets; id="stub-$(date +%s%N)"; echo "console.log('$id');" > "dist/web.next/assets/index-$id.js"; echo "<html><head><script type=\\"module\\" src=\\"./assets/index-$id.js\\"></script></head><body>stub</body></html>" > dist/web.next/index.html ;;
+  ci) [ -e "$STUB_FLAGS/ci-fails" ] && exit 1; mkdir -p node_modules && : > node_modules/.stub
+    cp package-lock.json node_modules/.package-lock.json # npm's record of what it installed; the release compares it with the lock file
+    for p in ws web-push; do ln -sfn "${join(SRC, "node_modules")}/$p" "node_modules/$p"; done ;;
+  run) [ -e "$STUB_FLAGS/build-fails" ] && exit 1; mkdir -p dist/web/assets; id="stub-$(date +%s%N)"; echo "console.log('$id');" > "dist/web/assets/index-$id.js"; echo "<html><head><script type=\\"module\\" src=\\"./assets/index-$id.js\\"></script></head><body>stub</body></html>" > dist/web/index.html ;;
 esac`,
   podman: `echo "podman $*" >> "$STUB_LOG"
 case "$1 $2" in
@@ -187,10 +190,11 @@ export async function makeCheckout(opts: CheckoutOpts = {}): Promise<Checkout> {
       return new Promise((resolve, reject) => {
         const code = `
           const http = require("http"), fs = require("fs"), path = require("path");
-          const [web, body, rewrite] = process.argv.slice(1);
+          const [checkoutWeb, releaseWeb, body, rewrite] = process.argv.slice(1);
           http.createServer((req, res) => {
             try {
               const p = new URL(req.url || "/", "http://x").pathname;
+              const web = fs.existsSync(releaseWeb) ? releaseWeb : checkoutWeb; // what the installed unit would run: app/current once deployed
               if (body === "__HANG__") return; // accept, never answer
               if (body !== "") { res.end(body); return; }
               if (p === "/" || p === "/index.html") {
@@ -202,7 +206,7 @@ export async function makeCheckout(opts: CheckoutOpts = {}): Promise<Checkout> {
               res.end(fs.readFileSync(path.join(web, p)));
             } catch { res.statusCode = 404; res.end(); }
           }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`;
-        const child = spawn(process.execPath, ["-e", code, join(repo, "dist", "web"), opts?.hang === true ? "__HANG__" : (opts?.body ?? ""), opts?.rewrite === true ? "1" : "0"], { stdio: ["ignore", "pipe", "ignore"] });
+        const child = spawn(process.execPath, ["-e", code, join(repo, "dist", "web"), join(home, ".local", "share", "herdr-webui", "app", "current", "dist", "web"), opts?.hang === true ? "__HANG__" : (opts?.body ?? ""), opts?.rewrite === true ? "1" : "0"], { stdio: ["ignore", "pipe", "ignore"] });
         let out = "";
         child.stdout!.on("data", (d: Buffer) => {
           out += d.toString();

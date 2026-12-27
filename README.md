@@ -2,7 +2,7 @@
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when the lead agent needs you.
 
-![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the request that needs you with quick replies, the team summary and a card per agent, with the four usage rings in the top bar](docs/screenshots/team-room-themes.png)
+![The Team room, the home of a session, shown in the light theme on the left and the dark theme on the right: the Decision inbox (1) link in the header, the request that needs you with its answer options, Answer in your own words, Already answered, the reply field and Make this an assignment, the team summary and a card per agent, with the four usage rings in the top bar](docs/screenshots/team-room-themes.png)
 
 Every agent has a face that shows its state: idle, working, needs you, finished, or paused.
 
@@ -16,7 +16,7 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 
 | A mission: its assignments and their state | What an agent handed in |
 |---|---|
-| ![The mission page of Guest checkout: the header with Needs attention, Message Milo and the actions button; the briefing from Milo · Mission lead with the newest result and that one result is ready and one assignment is queued; Assignments 3 of 5 complete with rows for Define the guest flow, Allow orders without a login, Build the payment form, Test desktop checkout (Ready for your review) and Verify guest checkout on mobile with a declined card retry (Queued, Waiting: the agent is busy); New assignment and Review results; and the Objective with its success criteria](docs/screenshots/mission-page.png) | ![The Deliverables viewer for Test desktop checkout: Pip · Tester, Guest checkout, the time, Ready for your review and the expand button; the Report, Screenshot and Code tabs with Report selected; the file desktop-report.md; the report heading Guests can now pay without an account, its paragraph and three bullets; Copy and Download; and the buttons Mission, Assignment, Ask a question, Request changes and Approve](docs/screenshots/deliverable-viewer.png) |
+| ![The mission page of Guest checkout: the header with Needs attention, Message Milo and the actions button; the briefing from Milo · Mission lead with the newest result and that one result is ready and one assignment is queued; Assignments 3 of 5 complete with rows for Define the guest flow, Allow orders without a login, Build the payment form, Test desktop checkout (Ready for your review) and Verify guest checkout on mobile with a declined card retry (Queued, Waiting: the agent is busy); New assignment and Review results; and the Objective with its success criteria](docs/screenshots/mission-page.png) | ![The Deliverables viewer for Test desktop checkout: Pip · Tester, Guest checkout, the time, Ready for your review and the expand button; the Report, Screenshot and Code tabs with Report selected; the file desktop-report.md; the report heading Guests can now pay without an account, its paragraph and three bullets; Copy and Download; the Evidence section with Requested, Delivered and Independent review; and the buttons Mission, Assignment, Ask a question, Request changes and Approve](docs/screenshots/deliverable-viewer.png) |
 
 The app has one design (the Team look) in light, dark and high contrast.
 
@@ -67,8 +67,9 @@ Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard
 1. **Get it and build it:**
 
    ```bash
-   git clone https://github.com/avpnusr/herdr-relay && cd herdr-relay
-   npm ci --ignore-scripts && npm run build   # installs the packages, builds the client into dist/web
+    git clone https://github.com/avpnusr/herdr-relay && cd herdr-relay
+    npm ci --ignore-scripts                    # installs the packages
+    deploy/setup.sh deploy --no-restart        # builds HEAD into its own release folder under ~/.local/share/herdr-webui/app/
    ```
 
 2. **Create your login token** (printed once: put it into a password manager):
@@ -82,7 +83,7 @@ Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard
    ```bash
    mkdir -p ~/.config/herdr-webui
    echo '{ "cookieSecure": false }' > ~/.config/herdr-webui/config.json
-   node src/server/main.ts      # open http://127.0.0.1:8787 and sign in with the token. Stop it with Ctrl-C.
+   node ~/.local/share/herdr-webui/app/current/src/server/main.ts   # open http://127.0.0.1:8787 and sign in with the token. Stop it with Ctrl-C.
    ```
 
 4. **Run it as a service:**
@@ -93,6 +94,8 @@ Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard
    loginctl enable-linger $USER                # otherwise the service stops when you log out
    journalctl --user -u herdr-webui -f         # the log and the audit trail
    ```
+
+   The service runs a fixed copy of one commit, so editing or pulling the checkout changes nothing until you deploy. Update with `git pull && npm ci --ignore-scripts && deploy/setup.sh deploy`; `deploy/setup.sh back` returns to the previous release.
 
 5. **Use it from a phone:** put an HTTPS reverse proxy in front of the service, add its address to `allowedOrigins`, open it on the phone, sign in and add the app to the Home Screen. The walk-through (Caddy, nginx, firewall, Tailscale) is in [Install](docs/wiki/Install.md); the phone side is in [First login and the phone app](docs/wiki/First-login-and-phone.md).
 

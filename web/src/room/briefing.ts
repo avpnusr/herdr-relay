@@ -142,9 +142,10 @@ export function briefingOf(i: { cards: readonly BriefCard[]; /** open asks + blo
   const actions: BriefAction[] = [];
   if (lead !== undefined) actions.push({ key: "message", label: `Message ${lead}` });
   const blocker = blockers[0]?.c;
+  const toReview = i.resultsUnread !== true && (i.results ?? 0) > 0; // a result waits for the owner [lc114-b1]
   actions.push(blocker?.paneId !== undefined ? { key: "blocker", label: `View ${blocker.label}`, pane: blocker.paneId }
     : prog?.c.paneId !== undefined ? { key: "progress", label: "View progress", pane: prog.c.paneId }
-    : newest !== undefined ? { key: "results", label: "Review results" }
+    : newest !== undefined || toReview ? { key: "results", label: toReview ? "Review results" : "See completed work" }
     : unfinished === 0 && ownText === undefined && w.length === 0 ? { key: "ideas", label: "Browse ideas" }
     : { key: "progress", label: "Recent activity" });
 

@@ -67,20 +67,27 @@ test("roomask (1b): the ask is live whatever the lead's agent is called", async 
 
 // ---- 2: a tap sends the option to the lead --------------------------------------------------------------------------------------
 
-test("roomask (2): tapping an option sends 'Answer to <task>: <option>' to the lead pane and the item disappears", async () => {
+test("roomask (2): tapping an option sends 'Answer to <task> (<id>): <option>' to the lead pane and the second question stays", async () => {
   const t = await askTeam(h, fx);
-  plantQueue(h, t, [askLine(t, "Which database should the release use?", ["Use Postgres", "Use SQLite"], "p5-db", Date.now())]);
+  const now = Date.now();
+  const dbLine = askLine(t, "Which database should the release use?", ["Use Postgres", "Use SQLite"], "p5-db", now);
+  const uiLine = askLine(t, "Which UI should ship?", ["Light", "Dark"], "p5-ui", now - 1000);
+  const dbId = (JSON.parse(dbLine) as { id: string }).id;
+  plantQueue(h, t, [dbLine, uiLine]);
   const { page, problems, log } = await open(h);
   await openRoom(page, h, t.s);
   await waitAsk(page, "Which database should the release use?");
   // [lc74 fx6] a tap right after the big card switched to another item is ignored for 600 ms: the option is only tappable after that
   await sleep(700);
   await options(page).nth(1).click(); // "Use SQLite"
-  await waitUntil("the answer in the lead pane", () => paneScreen(t, t.lead.pane).includes("Answer to p5-db: Use SQLite"), 30_000);
+  const answer = `Answer to p5-db (${dbId}): Use SQLite`;
+  await waitUntil("the answer in the lead pane", () => paneScreen(t, t.lead.pane).includes(answer), 30_000);
   const screen = paneScreen(t, t.lead.pane);
-  assert.ok(screen.includes("Answer to p5-db: Use SQLite"), `the lead pane received the answer: ${JSON.stringify(screen.slice(-160))}`);
+  assert.ok(screen.includes(answer), `the lead pane received the answer: ${JSON.stringify(screen.slice(-160))}`);
   assert.ok(!screen.includes("Use Postgres"), "the lead pane received exactly the tapped option");
-  await waitNoAsk(page); // the answered ask is gone
+  assert.ok(!screen.includes("p5-ui"), "the other question was not answered");
+  await waitAsk(page, "Which UI should ship?"); // the answered ask is gone; the other question stays
+  assert.equal((await hero(page).innerText()).includes("Which database should the release use?"), false, "only the answered question left the hero");
   await clean(page, problems, log);
 });
 
@@ -155,19 +162,39 @@ test("roomask (7): the real CLI: a worker pane may not ask the owner, the lead m
   await clean(page, problems, log);
 });
 
-// ---- 11: the owner takes the ask away by answering or by the lead working ------------------------------------------------------
+// ---- 11: a plain reply closes nothing; an answer that names the question's id closes it ---------------------------------------------
 
-test("roomask (11): the owner's answer into the lead pane takes the ask away", async () => {
+test("roomask (11): a plain reply leaves the ask open; an answer that names its id closes it", async () => {
   const t = await askTeam(h, fx);
-  plantQueue(h, t, [askLine(t, "Which database should the release use?", ["Use Postgres"], "p5-db", Date.now())]);
+  const ask = askLine(t, "Which database should the release use?", ["Use Postgres"], "p5-db", Date.now());
+  const askId = (JSON.parse(ask) as { id: string }).id;
+  plantQueue(h, t, [ask]);
   const { page, problems, log } = await open(h);
   await openRoom(page, h, t.s);
   await waitAsk(page, "Which database should the release use?");
-  // the owner's own reply into the lead pane (the composer of the hero): the server counts it as the owner typed
+  // the owner's own reply into the lead pane (the composer of the hero): a plain message names no question, so it closes nothing
   const box = page.getByTestId("room-hero-reply");
   await box.waitFor({ state: "visible", timeout: 20_000 });
   await box.fill("Use Postgres");
   await page.getByTestId("room-hero-send").click();
+  await waitUntil("the plain reply in the lead pane", () => paneScreen(t, t.lead.pane).includes("Use Postgres"), 30_000);
+  const toast = page.getByTestId("room-toast");
+  await waitUntil("the toast to say how many questions are still open", async () => (await toast.count()) > 0 && (await toast.innerText()).includes("1 question is still open."), 20_000);
+  assert.match(await hero(page).innerText(), /Which database should the release use\?/, "the question stays visible after a plain reply");
+  const c = await rawClient(h);
+  try {
+    c.send({ t: "queue.get", session: t.s.name });
+    await waitUntil("the queue answer after the plain reply", () => c.msgs.some((m) => m.t === "queue"), 20_000);
+    const q = c.msgs.filter((m) => m.t === "queue").at(-1) as { asks?: { id: string }[] };
+    assert.deepEqual((q.asks ?? []).map((a) => a.id), [askId], "a plain reply closes nothing on the server");
+  } finally {
+    c.close();
+  }
+  // an answer that names the question by its id closes only that one
+  await sleep(1600); // one login may send one prompt per 1.5 s
+  await box.fill(`Answer to p5-db (${askId}): Use Postgres`);
+  await page.getByTestId("room-hero-send").click();
+  await waitUntil("the named answer in the lead pane", () => paneScreen(t, t.lead.pane).includes(`Answer to p5-db (${askId}): Use Postgres`), 30_000);
   await waitNoAsk(page);
   await clean(page, problems, log);
 });

@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import { transformSync } from "rolldown/utils";
+import { ASK_CLOSED_TEXT } from "../../../src/shared/askanswer.ts";
 import { parseWorkClientMsg, type WorkJournalEvent } from "../../../src/shared/workproto.ts";
 import {
   actFilters, actQuery, briefingOf, openWork, buildEntries, eventText, freeze, idleEntries, journalAsk, mergeEvents, outstanding, pagedAsks, rangeOf, reworkRoots, thenText,
@@ -220,4 +225,45 @@ test("activity: queued and open work are said, and \"in progress\" means what it
   const said = (more: { running?: number; queued?: number; open?: number }) => briefingOf({ events: [ev(1, "assigned", "You", { to: "Ada" })], since: 8, ready: 0, questions: 0, blockers: 0, running: 0, queued: 0, open: 0, missionsDone: [], ...more }).body;
   assert.equal(said({ queued: 1 }), "1 assignment is queued.");
   assert.equal(said({ open: 1 }), "1 assignment is open.");
+});
+
+test("a row the owner marked as done reads as You, with the role's face, never the lead's [lc109]", () => {
+  const closed = ev(at(24, 9), "closed", "You", { ...A, to: "Pip" });
+  assert.equal(eventText(closed, ctx), "You marked Checkout form as done");
+  const e = buildEntries([ev(at(24, 8), "started", "Pip", A), closed], ctx)[0]!;
+  assert.equal(e.head, "You marked Checkout form as done");
+  assert.equal(e.label, "results");
+  assert.equal(e.who, "Pip");
+  assert.equal(eventText(closed, ctx, {}), "You marked it as done");
+  assert.equal(buildEntries([ev(at(24, 9), "closed", "You", A)], ctx)[0]!.who, undefined, "no role named: no face, not the lead's");
+});
+
+test("the event filters know the owner's close: it is a result, and has a name of its own [lc109]", () => {
+  const page = readFileSync(new URL("./ActivityPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /closed: "Marked as done",/);
+  assert.match(page, /results: \["completed", "closed",/);
+});
+
+test("a question closed with \"Already answered\" is not told as an answer, and the fixed text is left out [lc113-a3fix]", () => {
+  const e = ev(at(24, 9), "decided", "You", { ...A, to: "Milo", text: ASK_CLOSED_TEXT });
+  const entry = buildEntries([e], ctx)[0]!;
+  assert.deepEqual([entry.head, entry.second, eventText(e, ctx), eventText(e, ctx, {})], ["You closed a question about Checkout form", undefined, "You closed a question about Checkout form", "You closed a question"]);
+});
+
+test("[lc116] the briefing's Answer and Review open the inbox for all sessions when more than one session has some; Blocked keeps the queue", async () => {
+  registerHooks({ load(url, context, next) {
+    if (url.endsWith(".css")) return { format: "module", source: "", shortCircuit: true };
+    if (!url.endsWith(".tsx")) return next(url, context);
+    return { format: "module", source: transformSync(fileURLToPath(url), readFileSync(new URL(url), "utf8"), { jsx: { runtime: "automatic", importSource: "preact" } }).code, shortCircuit: true };
+  } });
+  const { briefLinks } = await import("./ActivityPage.tsx");
+  const w = (session: string, questions = 0, blockers = 0, ready = 0) => ({ session, questions, blockers, ready });
+  const of = (l: ReturnType<typeof briefLinks>) => l.map((x) => `${x.k}|${x.text}|${x.href}`);
+  assert.deepEqual(of(briefLinks([w("shop", 1, 1, 2), w("docs")], "shop")), [
+    "ready|Review (2)|#/s/shop/deliverables?state=ready", "questions|Answer (1)|#/s/shop/room/decisions", "blockers|Blocked (1)|#/s/shop/room/queue",
+  ], "one session has some: its own places");
+  assert.deepEqual(of(briefLinks([w("shop"), w("docs", 2, 1, 1), w("web", 1, 2, 3)], "shop")), [
+    "ready|Review (4)|#/s/shop/room/decisions?scope=all", "questions|Answer (3)|#/s/shop/room/decisions?scope=all", "blockers|Blocked (3)|#/s/docs/room/queue",
+  ], "several: the inbox of all sessions, opened in a live one; queue blockers are not blocked agents");
+  assert.deepEqual(briefLinks([w("shop")], "shop"), []);
 });

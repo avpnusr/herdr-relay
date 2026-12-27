@@ -26,7 +26,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 **Always inside:**
 
 - `config.json`: the service configuration
-- `settings.json`: your settings (palettes, text size, order, backgrounds, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
+- `settings.json`: your settings (palettes, text size, order, backgrounds, the alert choices including the two opt-in question and result switches, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
 - the ideas files of every session
 - the activity log (the alerts behind the timeline markers)
 - the background pictures

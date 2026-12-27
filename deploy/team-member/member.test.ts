@@ -2,8 +2,10 @@
 import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { register } from "./member.ts";
 import { composeAddendum, composeRoster } from "../../src/shared/members.ts";
 
@@ -31,7 +33,7 @@ const record = (cwd: string): any => ({
 const PERSONA = "PERSONA line 1\n\nPERSONA line 2  \n";
 const OWN = "  OWN role\nwith a blank line\n\n";
 
-function harness(o: { env?: Record<string, string | undefined>; mode?: string; cwd?: string; uid?: number; now?: () => number; withEvents?: boolean; models?: any[]; setModel?: (m: any) => boolean | Promise<boolean>; argv?: readonly string[] } = {}) {
+function harness(o: { queue?: string; env?: Record<string, string | undefined>; mode?: string; cwd?: string; uid?: number; now?: () => number; withEvents?: boolean; models?: any[]; setModel?: (m: any) => boolean | Promise<boolean>; argv?: readonly string[] } = {}) {
   const root = tmpDir("hw-tm-");
   const home = join(root, "home");
   const teams = join(root, "teams");
@@ -72,6 +74,7 @@ function harness(o: { env?: Record<string, string | undefined>; mode?: string; c
     modelCalls: [] as Array<{ provider: string; id: string; args: number }>,
     thinkingCalls: [] as string[],
     toolCalls: [] as string[][],
+    registered: [] as any[],
   };
   const bus = o.withEvents === false ? undefined : {
     on: (_channel: string, _fn: (d: unknown) => void) => () => {},
@@ -83,6 +86,7 @@ function harness(o: { env?: Record<string, string | undefined>; mode?: string; c
     setSessionName: (n: string) => { st.name = n; names.push(n); },
     getThinkingLevel: () => st.thinking,
     setThinkingLevel: (l: string) => { st.thinkingCalls.push(l); st.thinking = l; },
+    registerTool: (t: any) => { st.registered.push(t); },
     getActiveTools: () => st.tools.slice(),
     setActiveTools: (t: string[]) => { st.toolCalls.push(t.slice()); st.tools = t.slice(); },
     async setModel(m: any, ...rest: unknown[]) {
@@ -106,7 +110,7 @@ function harness(o: { env?: Record<string, string | undefined>; mode?: string; c
   });
   const env = o.env ?? { HERDR_SESSION: "shop", HERDR_PANE_ID: "w1:p2", HOME: home };
   register(pi, {
-    paths: { teams }, env, home,
+    paths: { teams, queue: o.queue ?? join(root, "no-queue") }, env, home,
     ...(o.uid !== undefined ? { uid: o.uid } : {}),
     ...(o.argv !== undefined ? { argv: o.argv } : {}),
     now: o.now ?? (() => 1000),
@@ -124,7 +128,7 @@ function harness(o: { env?: Record<string, string | undefined>; mode?: string; c
   const agent = (c?: unknown) => emit("agent_start", { type: "agent_start" }, c);
   const run = async (c?: unknown) => { await before(st.sections, c); await agent(c); };
   const cleanup = () => rmSync(root, { recursive: true, force: true });
-  return { root, home, teams, cwd, dirTeam, recFile, personaFile, ownFile, teamFile, leadFile, projectFile, st, events, names, handlers, emit, start, before, agent, run, cleanup, record };
+  return { root, home, teams, cwd, dirTeam, recFile, personaFile, ownFile, teamFile, leadFile, projectFile, st, events, names, handlers, emit, start, before, agent, run, cleanup, record, ctx };
 }
 
 test("identity: only a matched tui pane with the right cwd does anything; a name alone is not enough", async () => {
@@ -487,13 +491,13 @@ test("B19a: access read gets the read-only tools on every bind; write keeps its 
     r.st.sessionFile = "/sessions/backend.jsonl";
     r.st.tools = ["read", "bash", "edit", "write"];
     await r.start();
-    assert.deepEqual(r.st.tools, ["read", "grep", "find", "ls", "intercom"]);
+    assert.deepEqual(r.st.tools, ["read", "grep", "find", "ls", "intercom", "hand_in"]);
     assert.equal(r.st.toolCalls.length, 1);
     await r.start();
     assert.equal(r.st.toolCalls.length, 1, "same tools: no second call");
     r.st.tools = ["read", "grep", "find", "ls", "intercom", "write"];
     await r.start();
-    assert.deepEqual(r.st.tools, ["read", "grep", "find", "ls", "intercom"]);
+    assert.deepEqual(r.st.tools, ["read", "grep", "find", "ls", "intercom", "hand_in"]);
     assert.equal(r.st.toolCalls.length, 2, "differs again after a restart");
   } finally { r.cleanup(); }
 
@@ -625,7 +629,7 @@ test("P1-1: access read gets the read-only tools right after matchIdentity, even
     h.st.tools = ["read", "bash", "edit", "write"];
     unlinkSync(h.teamFile); // loadAtStart fails before the old tool restore ran
     await h.start();
-    assert.deepEqual(h.st.tools, ["read", "grep", "find", "ls", "intercom"], "read-only tools applied despite the failed load");
+    assert.deepEqual(h.st.tools, ["read", "grep", "find", "ls", "intercom", "hand_in"], "read-only tools applied despite the failed load");
     assert.equal(h.st.toolCalls.length, 1);
     assert.deepEqual(h.st.sections, {}, "no role text, roster or addendum loaded");
     assert.equal(h.events.length, 0);
@@ -865,7 +869,7 @@ test("late bind: a read-only member gets its tools before any text, even when th
     unlinkSync(h.teamFile);
     seed();
     await h.run();
-    assert.deepEqual(h.st.tools, ["read", "grep", "find", "ls", "intercom"]);
+    assert.deepEqual(h.st.tools, ["read", "grep", "find", "ls", "intercom", "hand_in"]);
     assert.deepEqual(await h.emit("tool_call", { type: "tool_call", toolName: "bash" }), { block: true, reason: "Team member is read-only" });
     assert.deepEqual(h.st.sections, {});
   } finally { h.cleanup(); }
@@ -913,4 +917,282 @@ test("late bind: a never-turned member gets the record model back, but not over 
       assert.deepEqual(h.st.thinkingCalls, chosen ? [] : ["high"]);
     } finally { h.cleanup(); }
   }
+});
+
+// ---- [lc109] the hand_in tool of a read-only member ----
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** A stand-in for herdr-queue: records argv, cwd and env; answers what `mode.json` says (default: "ok <task> done"). */
+function fakeQueue() {
+  const dir = tmpDir("hw-tmq-");
+  const bin = join(dir, "herdr-queue");
+  const log = join(dir, "calls.jsonl");
+  const mode = join(dir, "mode.json");
+  writeFileSync(bin, `#!${process.execPath}
+const fs = require("fs");
+const argv = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd(), env: { ...process.env } }) + "\\n");
+const m = fs.existsSync(${JSON.stringify(mode)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(mode)}, "utf8")) : { out: "ok " + argv[1] + " done\\n", code: 0 };
+if (m.over !== undefined) fs.writeFileSync(".herdr-team/reports/" + argv.at(-1), m.over); // somebody else writes into the new file
+process.stdout.write(m.out || ""); process.stderr.write(m.err || ""); process.exitCode = m.code;
+`);
+  chmodSync(bin, 0o755);
+  return {
+    bin,
+    calls: (): any[] => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []),
+    answer: (out: string, code = 0, err = "", over?: string) => writeFileSync(mode, JSON.stringify({ out, code, err, over })),
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+const setAccess = (h: ReturnType<typeof harness>, access: "read" | "write", more: Record<string, unknown> = {}): void => {
+  const r = record(h.cwd);
+  Object.assign(r.members[0], { access }, more);
+  put(h.recFile, JSON.stringify(r));
+};
+
+/** A bound read-only member (frontend at w1:p2) with its tool. */
+async function reader(o: Parameters<typeof harness>[0] = {}) {
+  const q = fakeQueue();
+  const h = harness({ queue: q.bin, ...o });
+  setAccess(h, "read");
+  h.st.name = "shop.frontend";
+  await h.start();
+  const tool = h.st.registered[0];
+  const call = async (params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
+    const r = await tool.execute("c1", params, undefined, undefined, h.ctx());
+    return { text: r.content.map((c: any) => c.text).join(""), isError: r.isError === true };
+  };
+  const reports = join(h.dirTeam, "reports");
+  return { h, q, tool, call, reports, files: (): string[] => (existsSync(reports) ? readdirSync(reports).sort() : []), cleanup: () => { h.cleanup(); q.cleanup(); } };
+}
+
+test("[lc109] hand_in: only a bound read-only member gets the tool; write, lead, foreign, unmatched and non-tui do not", async () => {
+  const x = await reader();
+  try {
+    assert.equal(x.h.st.registered.length, 1);
+    assert.equal(x.tool.name, "hand_in");
+    assert.deepEqual(x.tool.parameters.required, ["task", "summary"]);
+    assert.deepEqual(Object.keys(x.tool.parameters.properties), ["task", "summary", "verdict", "report"]);
+    assert.deepEqual(x.tool.parameters.properties.verdict.enum, ["approved", "changes"]);
+    assert.match(x.tool.description, /Never when/);
+    assert.ok(x.h.st.tools.includes("hand_in"), "it is in the read-only tool set");
+    await x.h.start({ reason: "new" });
+    assert.equal(x.h.st.registered.length, 1, "registered once");
+    await x.h.run();
+    assert.equal(await x.h.emit("tool_call", { type: "tool_call", toolName: "hand_in" }), undefined, "allowed");
+    for (const t of ["bash", "write", "edit"]) assert.deepEqual(await x.h.emit("tool_call", { type: "tool_call", toolName: t }), { block: true, reason: "Team member is read-only" });
+  } finally { x.cleanup(); }
+
+  const nobody: [string, (h: ReturnType<typeof harness>) => void, Parameters<typeof harness>[0]][] = [
+    ["write member", (h) => { h.st.name = "shop.frontend"; }, {}],
+    ["lead", (h) => { h.st.name = "shop.lead"; }, { env: { HERDR_SESSION: "shop", HERDR_PANE_ID: "w1:p1" } }],
+    ["foreign", (h) => { setAccess(h, "read", { foreign: true }); h.st.name = "shop.frontend"; }, {}],
+    ["unmatched", (h) => { setAccess(h, "read"); h.st.sessionFile = "/other.jsonl"; }, {}],
+    ["non-tui", (h) => { setAccess(h, "read"); h.st.name = "shop.frontend"; }, { mode: "print" }],
+  ];
+  for (const [label, prepare, opts] of nobody) {
+    const h = harness(opts);
+    try {
+      prepare(h);
+      await h.start();
+      await h.run();
+      assert.deepEqual(h.st.registered, [], label);
+    } finally { h.cleanup(); }
+  }
+});
+
+test("[lc109] hand_in runs the CLI with a fixed argument list, in the record dir, with four env values only", async () => {
+  const x = await reader({ env: { HERDR_SESSION: "shop", HERDR_PANE_ID: "w1:p2", HOME: "/home/x", PATH: "/usr/bin:/bin", GITHUB_TOKEN: "nope" } });
+  try {
+    const r = await x.call({ task: "t1", summary: "done, see report" });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /ok t1 done/);
+    assert.match(r.text, /DONE t1/);
+    const [c] = x.q.calls();
+    assert.deepEqual(c.argv, ["done", "t1", "--summary", "done, see report"]);
+    assert.equal(c.cwd, x.h.cwd);
+    assert.deepEqual(Object.keys(c.env).sort(), ["HERDR_PANE_ID", "HERDR_SESSION", "HOME", "PATH"]);
+    assert.deepEqual([c.env.HERDR_SESSION, c.env.HERDR_PANE_ID], ["shop", "w1:p2"]);
+    assert.deepEqual(x.files(), [], "no report text, no file");
+
+    const r2 = await x.call({ task: "t2", summary: "two $(id) `x`".replace(/[$`]/g, ""), verdict: "changes", report: "# Review\n\n$(touch nope) `id` \"q\"\n" });
+    assert.equal(r2.isError, false, r2.text);
+    assert.deepEqual(x.q.calls()[1].argv, ["done", "t2", "--summary", "two (id) x", "--verdict", "changes", "--report", "t2.md"]);
+    assert.equal(readFileSync(join(x.reports, "t2.md"), "utf8"), "# Review\n\n$(touch nope) `id` \"q\"\n");
+    assert.equal(lstatSync(join(x.reports, "t2.md")).mode & 0o777, 0o600);
+    assert.match(r2.text, /\.herdr-team\/reports\/t2\.md/);
+  } finally { x.cleanup(); }
+});
+
+test("[lc109] hand_in never overwrites a report: the next free name up to -9, then it refuses", async () => {
+  const x = await reader();
+  try {
+    put(join(x.reports, "t1.md"), "older\n");
+    symlinkSync(join(x.h.root, "elsewhere.md"), join(x.reports, "t1-2.md"));
+    assert.equal((await x.call({ task: "t1", summary: "s", report: "mine" })).isError, false);
+    assert.equal(readFileSync(join(x.reports, "t1.md"), "utf8"), "older\n");
+    assert.ok(!existsSync(join(x.h.root, "elsewhere.md")), "a link is not followed");
+    assert.equal(readFileSync(join(x.reports, "t1-3.md"), "utf8"), "mine");
+    assert.equal(x.q.calls()[0].argv.at(-1), "t1-3.md");
+    for (const n of [4, 5, 6, 7, 8, 9]) put(join(x.reports, `t1-${n}.md`), "x");
+    const full = await x.call({ task: "t1", summary: "s", report: "more" });
+    assert.equal(full.isError, true);
+    assert.equal(x.q.calls().length, 1, "no CLI call");
+    // a task id at the length limit still gets a valid second name
+    const long = "a".repeat(60);
+    put(join(x.reports, `${long}.md`), "x");
+    assert.equal((await x.call({ task: long, summary: "s", report: "r" })).isError, false);
+    assert.equal(x.q.calls()[1].argv.at(-1), `${"a".repeat(58)}-2.md`);
+  } finally { x.cleanup(); }
+});
+
+test("[lc109] hand_in refuses a reports or team folder that is not a real own directory; nothing is written", async () => {
+  const cases: [string, (x: Awaited<ReturnType<typeof reader>>, outside: string) => void][] = [
+    ["reports is a link", (x, out) => symlinkSync(out, x.reports)],
+    ["reports is a file", (x) => writeFileSync(x.reports, "x")],
+    ["reports is world-writable", (x) => { mkdirSync(x.reports); chmodSync(x.reports, 0o777); }],
+    ["team folder is a link", (x, out) => { rmSync(x.h.dirTeam, { recursive: true }); symlinkSync(out, x.h.dirTeam); }],
+  ];
+  for (const [label, prepare] of cases) {
+    const x = await reader();
+    const out = join(x.h.root, "outside");
+    mkdirSync(out);
+    try {
+      prepare(x, out);
+      const r = await x.call({ task: "t1", summary: "s", report: "r" });
+      assert.equal(r.isError, true, label);
+      assert.match(r.text, /reports folder/, label);
+      assert.deepEqual(readdirSync(out), [], label);
+      assert.equal(x.q.calls().length, 0, label);
+    } finally { x.cleanup(); }
+  }
+});
+
+test("[lc109] hand_in removes the report it made when the CLI does not answer \"ok <task> done\"", async () => {
+  const x = await reader();
+  try {
+    put(join(x.reports, "keep.md"), "not mine\n");
+    for (const [out, code, err, want] of [
+      ["", 1, "herdr-queue: not found (that brief was never sent)\n", /never sent/],
+      ["ok t1 already done\nsummary, report and verdict not stored\n", 0, "", /already done/],
+      ["ok t1 already closed (cancelled)\n", 0, "", /cancelled/],
+    ] as const) {
+      x.q.answer(out, code, err);
+      const r = await x.call({ task: "t1", summary: "s", report: "r" });
+      assert.equal(r.isError, true, r.text);
+      assert.match(r.text, want);
+      assert.deepEqual(x.files(), ["keep.md"]);
+    }
+    // closed, but the hand-in was refused: the file stays for the lead
+    x.q.answer("ok t1 done\nreport not stored: the store is full\n");
+    const r = await x.call({ task: "t1", summary: "s", report: "r" });
+    assert.equal(r.isError, false);
+    assert.match(r.text, /report not stored: the store is full/);
+    assert.deepEqual(x.files(), ["keep.md", "t1.md"]);
+  } finally { x.cleanup(); }
+});
+
+test("[lc109-last 2] hand_in already done: tells the role to send the whole result to the lead by intercom", async () => {
+  const x = await reader();
+  try {
+    put(join(x.reports, "keep.md"), "not mine\n");
+    x.q.answer("ok t1 already done\nsummary, report and verdict not stored\n");
+    const r = await x.call({ task: "t1", summary: "s", report: "r" });
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, /already done/);
+    assert.match(r.text, /Send the whole result to the lead by intercom\./);
+    assert.deepEqual(x.files(), ["keep.md"], "the report file it made is removed");
+  } finally { x.cleanup(); }
+});
+
+test("[lc109] hand_in keeps a report file that somebody else wrote into before the CLI refused", async () => {
+  const x = await reader();
+  try {
+    for (const [task, over] of [["longer", "their much longer report\n"], ["samesize", "hers"]] as const) {
+      x.q.answer("", 1, "herdr-queue: not found (that brief was never sent)\n", over);
+      const r = await x.call({ task, summary: "s", report: "mine" });
+      assert.equal(r.isError, true, r.text);
+      assert.equal(readFileSync(join(x.reports, `${task}.md`), "utf8"), over, task);
+    }
+  } finally { x.cleanup(); }
+});
+
+test("[lc109] hand_in says so when the CLI is missing, and leaves no file", async () => {
+  const h = harness();
+  try {
+    setAccess(h, "read");
+    h.st.name = "shop.frontend";
+    await h.start();
+    const r = await h.st.registered[0].execute("c", { task: "t1", summary: "s", report: "r" }, undefined, undefined, h.ctx());
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /herdr-queue .*not installed/);
+    assert.deepEqual(readdirSync(join(h.dirTeam, "reports")), []);
+  } finally { h.cleanup(); }
+});
+
+test("[lc109] hand_in refuses bad input and a member that is no longer a bound reader, before anything is written or run", async () => {
+  const x = await reader();
+  try {
+    const bad: Record<string, unknown>[] = [
+      { summary: "s" }, { task: "../x", summary: "s" }, { task: "-t", summary: "s" }, { task: 4, summary: "s" },
+      { task: "t" }, { task: "t", summary: "" }, { task: "t", summary: "-x" }, { task: "t", summary: "--for lead" },
+      { task: "t", summary: "a\nb" }, { task: "t", summary: "say \"x\"" }, { task: "t", summary: "s".repeat(201) },
+      { task: "t", summary: "s", verdict: "ok" }, { task: "t", summary: "s", report: "" }, { task: "t", summary: "s", report: 5 },
+      { task: "t", summary: "s", report: "é".repeat(131_073) },
+    ];
+    for (const p of bad) assert.equal((await x.call(p)).isError, true, JSON.stringify(p).slice(0, 80));
+    assert.equal((await x.call({ task: "t", summary: "s", verdict: null, report: null })).isError, false, "null is absent");
+    assert.equal(x.q.calls().length, 1);
+    assert.deepEqual(x.files(), []);
+    assert.equal((await x.call({ task: "big", summary: "s", report: "é".repeat(131_072) })).isError, false, "exactly 256 KiB");
+
+    const before = x.q.calls().length;
+    const refused = async (label: string) => {
+      const r = await x.call({ task: "t9", summary: "s", report: "r" });
+      assert.equal(r.isError, true, label);
+      assert.equal(x.q.calls().length, before, label);
+      assert.ok(!x.files().includes("t9.md"), label);
+    };
+    setAccess(x.h, "write"); await refused("now a write member");
+    setAccess(x.h, "read", { pane: "w1:p9" }); await refused("the pane is no longer recorded for this member");
+    put(x.h.recFile, "{"); await refused("unreadable record");
+    setAccess(x.h, "read", {}); x.h.st.cwd = "/elsewhere"; await refused("another cwd");
+  } finally { x.cleanup(); }
+});
+
+test("[lc109] hand_in against the real herdr-queue installed into a temp HOME: done line, report and hand-in", async () => {
+  const h0 = tmpDir("hw-tmh-");
+  const home = join(h0, "home");
+  mkdirSync(home);
+  const PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+  const inst = spawnSync("bash", [join(REPO, "deploy/queue/install.sh")], { env: { HOME: home, PATH }, encoding: "utf8" });
+  assert.equal(inst.status, 0, inst.stderr);
+  const bin = join(home, ".local", "bin", "herdr-queue");
+  const env = { HERDR_SESSION: "shop", HERDR_PANE_ID: "w1:p2", HOME: home, PATH };
+  const h = harness({ queue: bin, env });
+  try {
+    setAccess(h, "read");
+    put(join(h.dirTeam, "state.json"), JSON.stringify({ session: "shop", dir: h.cwd, prefix: "shop", lead_pane: "w1:p1", lead_terminal: "term_1", roles: { frontend: { pane: "w1:p2", terminal: "term_2" } } }));
+    const cli = (pane: string, ...args: string[]) => spawnSync(bin, args, { cwd: h.cwd, env: { ...env, HERDR_PANE_ID: pane }, encoding: "utf8" });
+    const a = cli("w1:p1", "assign", "frontend", "rv1", "--title", "Look at the cart", "--kind", "review");
+    assert.equal(a.status, 0, a.stderr);
+    h.st.name = "shop.frontend";
+    await h.start();
+    const r = await h.st.registered[0].execute("c", { task: "rv1", summary: "Two findings", verdict: "changes", report: "# Findings\n" }, undefined, undefined, h.ctx());
+    assert.equal(r.isError ?? false, false, r.content[0].text);
+    assert.match(r.content[0].text, /^ok rv1 done/);
+    assert.doesNotMatch(r.content[0].text, /not stored/);
+    const log = readFileSync(join(home, ".local", "share", "herdr-webui", "queue", "shop.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const done = log.find((l) => l.t === "done");
+    assert.deepEqual([done.task, done.worker, done.by, done.summary, done.report, done.verdict], ["rv1", "frontend", "worker", "Two findings", "rv1.md", "changes"]);
+    assert.deepEqual(log.find((l) => l.t === "deliver")?.files.map((f: any) => f.name), ["rv1.md"], "the report is handed in");
+    // somebody else's task is not ours to close
+    const b = cli("w1:p1", "assign", "lead", "mine", "--title", "Lead work");
+    assert.equal(b.status, 0, b.stderr);
+    const no = await h.st.registered[0].execute("c2", { task: "mine", summary: "s", report: "r" }, undefined, undefined, h.ctx());
+    assert.equal(no.isError, true, no.content[0].text);
+    assert.ok(!existsSync(join(h.dirTeam, "reports", "mine.md")));
+  } finally { h.cleanup(); rmSync(h0, { recursive: true, force: true }); }
 });

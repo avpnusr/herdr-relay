@@ -1,52 +1,31 @@
-// [lc41] T7: the update command, steps 4-11 of the spec (the door did 1-3: lock, pull,
-// exec). In the NEW process: npm ci --ignore-scripts; clear dist/web.next + the build
-// with --emptyOutDir; validate the CURRENT config with the NEW build's code BEFORE any
-// install step (a rejected key names the key, dist/web and the service untouched);
-// per selected feature diffFingerprint -> ONLY changed pieces re-run with the printed
-// reason; the copied-extension diff list printed before re-copying; bash
-// deploy/install.sh; swapDist (keepPrev: dist/web.prev kept) right before the restart
-// and NOT with --no-restart (status then says staged); the restart question default
-// yes AFTER printing which processes in the app's own cgroup are host team starts;
-// verifyService + the installed features' own verify hooks; writeState LAST. On a
-// failure: the rollback commands - a core failure DURING the apply exits 1, a failed
-// verification or a non-core failure exits 3.
+// [lc41] T7 + [lc109]: the update command, steps 4-11 of the spec (the door did 1-3:
+// lock, pull, exec). In the NEW process: validate the CURRENT config with the NEW
+// build's code BEFORE any install step; npm ci --ignore-scripts; fixed-copy release
+// build + switch (--no-restart: switched, waiting for restart); per selected feature
+// diffFingerprint -> ONLY changed pieces re-run with the printed reason; bash
+// deploy/install.sh; restart question default yes AFTER printing which processes in
+// the app's own cgroup are host team starts; reset-failed + restart; verifyService +
+// the installed features' own verify hooks (token checked without a restart too);
+// writeState LAST. On a failure: the rollback commands - a core failure DURING the
+// apply exits 1, a failed verification or a non-core failure exits 3.
 import { join } from "node:path";
 import { readState, writeState, type InstallState } from "./state.ts";
 import { FEATURES, orderFor } from "./features.ts";
 import { diffFingerprint } from "./fingerprint.ts";
 import { applyConfig } from "./configmerge.ts";
 import { runPreflight } from "./preflight.ts";
-import { swapDist, clearStaging } from "./orchestrator.ts";
-import { verifyService, assetRefsOf } from "./verify.ts";
+import { clearStaging } from "./orchestrator.ts";
+import { verifyService, assetRefsOf, tokenFingerprintOf } from "./verify.ts";
+import { releaseDeploy, currentReleaseRepo, releaseLayout, hostTeamStarts } from "./release.ts";
 import { exitFor } from "./report.ts";
 import type { Ctx, FeatureId, Step } from "./types.ts";
 import type { Report } from "./report.ts";
 import { emptyReport } from "./orchestrator.ts";
 import { TIMEOUTS } from "./runner.ts";
 
+export { hostTeamStarts };
+
 const GIT_ARGS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
-
-/** The processes in the app's own cgroup that are HOST TEAM STARTS (bounded;
- *  unreadable = the generic warning). */
-export async function hostTeamStarts(ctx: Ctx): Promise<string[] | undefined> {
-  const systemctl = ctx.bins.systemctl ?? "/usr/bin/systemctl";
-  try {
-    const show = await ctx.runner.probe({ argv: [systemctl, "--user", "show", "-p", "ControlGroup", "herdr-webui"], timeoutMs: 10_000 });
-    const cg = /^ControlGroup=(.*)$/m.exec(show.stdout)?.[1]?.trim();
-    if (cg === undefined || cg === "") return undefined;
-    const procs = await ctx.fs.readFile(`/sys/fs/cgroup${cg}/cgroup.procs`).catch(() => undefined);
-    if (procs === undefined) return undefined;
-    const out: string[] = [];
-    for (const pid of procs.split(/\s+/).filter((p) => /^\d+$/.test(p)).slice(0, 256)) {
-      const cmd = await ctx.fs.readFile(`/proc/${pid}/cmdline`).catch(() => undefined);
-      if (cmd !== undefined && cmd.includes("herdr-team-full.sh")) out.push(`pid ${pid}`);
-    }
-    return out;
-  } catch {
-    return undefined;
-  }
-}
-
 
 /** [secrev r5] The URL for a REPORT line: control characters stripped and the userinfo
  *  dropped up to the LAST @ of the authority (the door's redaction) - a URL with
@@ -104,18 +83,23 @@ export async function applyRemotePin(
   return { pin: stored, lines: [] };
 }
 
-/** [live check run 2] The rollback commands printed on any failure - only the steps
- *  that ACTUALLY happened: before the swap nothing was swapped or restarted (the
- *  staged dist/web.next is simply removed); after the swap the swap-back + restart. */
-const rollbackText = (prev: string | undefined, repo: string, swapped: boolean): string[] => {
-  const back = prev !== undefined && prev !== "none" ? [`git -C ${repo} checkout ${prev}`] : [];
-  return [
-    ...back,
-    `cd ${repo} && npm ci --ignore-scripts && npm run build -- --outDir ../dist/web --emptyOutDir`,
-    ...(swapped
-      ? ["swap dist/web.prev back into dist/web (`mv dist/web dist/web.bad && mv dist/web.prev dist/web`)", "systemctl --user restart herdr-webui"]
-      : ["remove the staged dist/web.next (nothing was swapped - the live dist/web is untouched)"]),
-  ];
+/** [lc109 wire] The rollback commands printed on any failure - only the steps
+ *  that ACTUALLY happened. After the switch, `setup.sh back` works only when
+ *  app/previous exists (a first upgrade has none); without it print the real
+ *  manual steps. Before the switch nothing was swapped. */
+const rollbackText = (prev: string | undefined, repo: string, currentLink: string, swapped: boolean, hasPrevious: boolean): string[] => {
+  if (!swapped) return ["nothing was swapped - the live release is untouched", "deploy/setup.sh back (only if a previous release exists)"];
+  if (hasPrevious) return ["deploy/setup.sh back"];
+  const out = [`rm -f ${currentLink} (remove the link app/current)`];
+  if (prev !== undefined) out.push(`git -C ${repo} checkout ${prev}`);
+  else out.push(`the old source is needed: restore the previous checkout into ${repo} (no previous commit is known)`);
+  out.push(
+    "npm ci --ignore-scripts",
+    "bash deploy/install.sh",
+    "systemctl --user reset-failed herdr-webui",
+    "systemctl --user restart herdr-webui",
+  );
+  return out;
 };
 
 export async function runUpdate(ctx: Ctx): Promise<Report> {
@@ -143,12 +127,20 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
     return report;
   }
   const prev = ctx.flags.prevCommit ?? state.repoCommit ?? "none";
+  const layout = releaseLayout(ctx);
   // [live check run 2] the rollback reflects what ACTUALLY happened so far
   let swapped = false;
-  const rollback = (): string[] => rollbackText(prev !== "none" ? prev : undefined, ctx.repo, swapped);
-  const fail = (why: string): Report => {
+  const rollback = async (): Promise<string[]> => {
+    let hasPrevious = false;
+    if (swapped) {
+      const st = await ctx.fs.lstat(layout.previousLink).catch(() => undefined);
+      hasPrevious = st !== undefined && st.isSymbolicLink();
+    }
+    return rollbackText(prev !== "none" ? prev : undefined, ctx.repo, layout.currentLink, swapped, hasPrevious);
+  };
+  const fail = async (why: string): Promise<Report> => {
     report.failed.push({ feature: "core", why });
-    report.manual.push(...rollback().map((r) => `rollback: ${r}`));
+    report.manual.push(...(await rollback()).map((r) => `rollback: ${r}`));
     return report;
   };
 
@@ -172,23 +164,27 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
     report.done.push("the current config passes the new build's validator");
   }
 
-  // 4) npm ci + the staged build ([N3b] clearStaging first: vite's emptyOutDir follows
-  // a planted dist/web.next SYMLINK and empties its target - clearStaging removes the
-  // link itself, never following)
+  // 4) npm ci in the checkout + [lc109] the fixed-copy release build and switch
+  // (--no-restart: the switch is the release link, the service restarts later)
   if (!ctx.dryRun) {
     await clearStaging(ctx.fs, ctx.repo);
     const ci = await ctx.runner.apply({ argv: [ctx.bins.npm ?? "npm", "ci", "--ignore-scripts"], timeoutMs: TIMEOUTS.npm, network: true, cwd: ctx.repo });
     if (ci.code !== 0) return fail(`npm ci failed (exit ${ci.code})`);
-    const build = await ctx.runner.apply({ argv: [ctx.bins.npm ?? "npm", "run", "build", "--", "--outDir", "../dist/web.next", "--emptyOutDir"], timeoutMs: TIMEOUTS.build, network: false, cwd: ctx.repo });
-    if (build.code !== 0) return fail(`the build failed (exit ${build.code}) - the live dist/web is untouched`);
-    // [live check, bug 8] the sanity check of the FRESH build runs right after the build,
-    // BEFORE the swap and the restart: a build with no asset references never reaches
-    // the live dir
-    {
-      const idx = await ctx.fs.readFile(join(ctx.repo, "dist", "web.next", "index.html")).catch(() => undefined);
-      if (idx === undefined || assetRefsOf(idx).length === 0) return fail("the fresh build has no assets/ reference in dist/web.next/index.html - the build looks broken, the live dist/web is untouched");
+    const rel = await releaseDeploy(ctx, { noRestart: true });
+    for (const w of rel.warnings) report.warnings.push(w);
+    if (rel.code !== 0) {
+      return fail(`the release build failed: ${rel.failed.join("; ") || "unknown error"} - the live release is untouched`);
     }
-    report.done.push("dependencies installed, the web client built into dist/web.next");
+    swapped = true; // [lc109] the current release link now points at the new build
+    for (const d of rel.done) report.done.push(d);
+    // [live check, bug 8] the sanity check of the FRESH release build: a build with no
+    // asset references never reaches a restart
+    {
+      const freshRepo = await currentReleaseRepo(ctx);
+      const idx = await ctx.fs.readFile(join(freshRepo, "dist", "web", "index.html")).catch(() => undefined);
+      if (idx === undefined || assetRefsOf(idx).length === 0) return fail("the fresh build has no assets/ reference in dist/web/index.html - the build looks broken and current was switched to it; the service still runs the old release - see the rollback steps below");
+    }
+    report.done.push("dependencies installed, the web client built and switched as a release");
   }
 
   // 6) per feature: ONLY the changed pieces re-run (the state is NEVER consent: a
@@ -267,21 +263,22 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
     }
     const go = await ctx.prompt.ask({ id: "update.restart", text: "restart the herdr-webui service now?", kind: "confirm", default: true, validate: (v) => (typeof v === "boolean" ? undefined : "answer y or n") });
     restart = go === true;
-    if (!restart) report.warnings.push("the restart was declined: the new build stays staged in dist/web.next and the service still runs the old code (status reports 'staged')");
+    if (!restart) report.warnings.push("the restart was declined: the new release is current and goes live at the next restart (status reports 'restart pending')");
   }
-  // 8) the swap right before the restart - NOT with --no-restart (status then says staged)
+  // 8) [lc109] the release is already current (switched at step 4); the restart activates it
+  let restarted = false;
   if (restart && !ctx.dryRun) {
-    const sw = await swapDist(ctx.fs, ctx.repo, { keepPrev: true, now: ctx.now });
-    if (!sw.ok) return fail(sw.why);
-    swapped = true; // [live check run 2] from here on the rollback includes the swap-back
-    report.done.push(sw.keptPrev !== undefined ? "dist/web swapped into place (the previous build kept in dist/web.prev)" : "dist/web swapped into place");
-    const r = await ctx.runner.apply({ argv: [ctx.bins.systemctl ?? "systemctl", "--user", "restart", "herdr-webui"], timeoutMs: 60_000, network: false });
-    if (r.code !== 0) return fail(`the restart failed (exit ${r.code}) - the rollback swaps dist/web back`);
+    const sysctl = ctx.bins.systemctl ?? "systemctl";
+    // [lc109 wire r2 #6] clear a start-limit state before the restart (ignore the result)
+    await ctx.runner.apply({ argv: [sysctl, "--user", "reset-failed", "herdr-webui"], timeoutMs: 30_000, network: false }).catch(() => undefined);
+    const r = await ctx.runner.apply({ argv: [sysctl, "--user", "restart", "herdr-webui"], timeoutMs: 60_000, network: false });
+    if (r.code !== 0) return fail(`the restart failed (exit ${r.code}) - see the rollback steps below`);
+    restarted = true;
     report.done.push("the service restarted");
   } else if (!ctx.flags.noRestart && ctx.dryRun) {
-    report.warnings.push("dry run: the swap and the restart were not applied");
+    report.warnings.push("dry run: the release switch and the restart were not applied");
   } else {
-    report.warnings.push("the restart was skipped: the staged build in dist/web.next goes live at the next restart (status reports 'staged')");
+    report.warnings.push("the restart was skipped: the new release is current and goes live at the next restart (status reports 'restart pending')");
   }
 
   // 10) the verification
@@ -289,8 +286,9 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
   // token stays a LOUD block (with the hint) unless the user accepted it; with the flag
   // the update proceeds and records the NEW tokenFp
   let tokenAccepted = false;
-  if (!ctx.dryRun) {
-    const v = await verifyService(ctx);
+  if (!ctx.dryRun && restarted) {
+    const verifyRepo = await currentReleaseRepo(ctx);
+    const v = await verifyService({ ...ctx, repo: verifyRepo });
     // [secrev o4] an ACCEPTED token change is not a failure: everything else still blocks
     const acceptTok = ctx.flags.acceptTokenChange === true;
     const bad = v.filter((c) => !c.ok && c.level === "block" && !(c.id === "verify.token" && acceptTok));
@@ -303,7 +301,7 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
       else report.warnings.push(c.text);
     }
     if (bad.length > 0) {
-      report.manual.push(...rollback().map((r) => `rollback: ${r}`));
+      report.manual.push(...(await rollback()).map((r) => `rollback: ${r}`));
       return report;
     }
     // [reviewer M2] the INSTALLED features' own verify hooks (spec 7.10: the app's
@@ -322,8 +320,28 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
       }
     }
     if (report.failed.some((x) => x.verify === true)) {
-      report.manual.push(...rollback().map((r) => `rollback: ${r}`));
+      report.manual.push(...(await rollback()).map((r) => `rollback: ${r}`));
       return report;
+    }
+  } else if (!ctx.dryRun) {
+    // [lc109 wire r2 #2] no restart (--no-restart or declined): still check the token
+    // against the recorded fingerprint; a changed token without the accept flag is
+    // the same loud blocking check, never silently accepted.
+    const liveTok = await ctx.fs.readBytes(join(ctx.configDir, "token.hash"), 4096).catch(() => undefined);
+    const storedFp = state.features.core?.fingerprint?.tokenFp;
+    if (liveTok !== undefined && typeof storedFp === "string" && storedFp !== tokenFingerprintOf(liveTok)) {
+      if (ctx.flags.acceptTokenChange === true) {
+        tokenAccepted = true;
+        report.done.push("the login token change was ACCEPTED (--accept-token-change): the new token fingerprint is recorded");
+      } else {
+        report.failed.push({
+          feature: "core",
+          why: "the login token CHANGED since the install (token.hash differs from the recorded fingerprint): if you did not run `node src/server/main.ts rotate`, investigate before trusting the service - if you ran rotate, run update --accept-token-change",
+          verify: true,
+        });
+        report.manual.push(...(await rollback()).map((r) => `rollback: ${r}`));
+        return report;
+      }
     }
   }
 
@@ -340,16 +358,23 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
       prevCommit: prev === "none" ? (state.prevCommit ?? null) : prev,
       features: { ...state.features },
     };
-    // [secrev o4] the accepted token change: core's stored fingerprint is refreshed with
-    // the CURRENT one (the new tokenFp) so the next update sees it unchanged
-    if (tokenAccepted) {
+    // [lc109 wire] after install.sh the unit may point at app/current: refresh core's
+    // stored fingerprint (unit/lockfile/token), but [r2 #2] keep the stored tokenFp
+    // unless the token change was explicitly accepted.
+    if (state.features.core !== undefined) {
       const cur = await FEATURES.core!.fingerprint(ctx).catch(() => undefined);
-      if (cur !== undefined) next.features.core = { installedAt: now, fingerprint: { ...(next.features.core?.fingerprint ?? {}), ...cur } };
+      if (cur !== undefined) {
+        const storedFp = state.features.core.fingerprint ?? {};
+        const fp: Record<string, string | null> = { ...cur };
+        if (!tokenAccepted && typeof storedFp.tokenFp === "string") fp.tokenFp = storedFp.tokenFp;
+        next.features.core = { installedAt: next.features.core?.installedAt ?? now, fingerprint: fp };
+      }
     }
     // [m7] the CURRENT fingerprint of each feature that re-ran successfully - so the
     // next update sees it unchanged (never the stale stored one)
     for (const id of toRun) {
       if (report.failed.some((f) => f.feature === id)) continue;
+      if (id === "core") continue; // [r3 C] core's fingerprint is refreshed by the guarded block above
       const f = FEATURES[id];
       if (f === undefined) continue;
       const cur = await f.fingerprint(ctx).catch(() => undefined);

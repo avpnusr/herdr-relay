@@ -3,7 +3,7 @@ import preact from "@preact/preset-vite";
 import { fileURLToPath } from "node:url";
 import { buildCommit, buildCommitPlugin } from "./buildcommit.ts";
 
-const commit = buildCommit(); // HEAD at build time, 7 hex; undefined when git fails
+const commit = buildCommit(undefined, process.env); // [lc109] HERDR_BUILD_COMMIT (release copy, no .git) or HEAD; 7 hex, undefined when neither is valid
 
 // The built client lands in ../dist/web, which the Node server serves as its static root.
 export default defineConfig({

@@ -58,3 +58,12 @@ test("barmatch: a moved assignment ends where its replacement starts; one that n
   const headless = spansOf([ev(5, "started", "Kit", { assignment: "aaaaaaaa" }), ev(30, "assigned", "You", { to: "Ada", assignment: "bbbbbbbb", replaces: "aaaaaaaa" })]);
   assert.deepEqual(headless[0], { id: "aaaaaaaa", worker: "Kit", from: 0, headless: true, to: 30 });
 });
+
+test("barmatch: the owner's close ends the span like a result, and names the role, not You [lc109]", () => {
+  const spans = spansOf([ev(10, "assigned", "Milo", { to: "Ada", assignment: "aaaaaaaa" }), ev(50, "closed", "You", { to: "Ada", assignment: "aaaaaaaa" })]);
+  assert.equal(matchBar(spans, "Ada", { s: 60, e: 70 }, 100), "none", "after the close");
+  assert.deepEqual(matchBar(spans, "Ada", { s: 20, e: 40 }, 100), { id: "aaaaaaaa" });
+  const headless = spansOf([ev(50, "closed", "You", { to: "Ada", assignment: "aaaaaaaa" })]);
+  assert.equal(matchBar(headless, "Ada", { s: 20, e: 40 }, 100), "unknown", "its start is not loaded");
+  assert.deepEqual(spansOf([ev(50, "closed", "You", { assignment: "aaaaaaaa" })]), [], "no role named: no span");
+});

@@ -14,7 +14,7 @@ import { Icon } from "./Icon.tsx";
 import { canMessage, type Card } from "./roomview.ts";
 import { useLeadFresh } from "./useLeadFresh.ts";
 
-export function Briefing({ session, cards, leadCard, heroCount, heroPanes, results = 0, resultsUnread = false, assignments, asksKnown, now, narrow, running, onMessage, onOpen, children }: { session: string; cards: Card[]; leadCard?: Card; heroCount: number; /** the panes the banner holds an item of */ heroPanes: ReadonlySet<string>; /** results in the banner that wait for the owner */ results?: number; resultsUnread?: boolean; assignments: readonly AssignmentView[]; asksKnown: boolean; now: number; narrow: boolean; running: boolean; onMessage?: (c: Card) => void; onOpen?: (c: Card, tab: DrawerTab) => void; children?: ComponentChildren }) {
+export function Briefing({ session, cards, leadCard, heroCount, heroPanes, results = 0, resultsUnread = false, resultHref, assignments, asksKnown, now, narrow, running, onMessage, onOpen, children }: { session: string; cards: Card[]; leadCard?: Card; heroCount: number; /** the panes the banner holds an item of */ heroPanes: ReadonlySet<string>; /** results in the banner that wait for the owner */ results?: number; resultsUnread?: boolean; /** the first result that waits for the owner */ resultHref?: string | undefined; assignments: readonly AssignmentView[]; asksKnown: boolean; now: number; narrow: boolean; running: boolean; onMessage?: (c: Card) => void; onOpen?: (c: Card, tab: DrawerTab) => void; children?: ComponentChildren }) {
   const [open, setOpen] = useState(false);
   const last = useSignal(lastMessages);
   const lead = briefLead(cards, leadCard);
@@ -46,7 +46,7 @@ export function Briefing({ session, cards, leadCard, heroCount, heroPanes, resul
             const card = cards.find((c) => c.paneId === a.pane);
             return card === undefined ? null : <button key={a.key} type="button" class="r-btn" data-testid={`briefing-${a.key}`} onClick={() => onOpen?.(card, a.key === "progress" ? "overview" : "conversation")}>{a.label}</button>;
           }
-          return <a key={a.key} class="r-btn" data-testid={`briefing-${a.key}`} href={a.key === "ideas" ? ideasHref(session) : a.key === "results" ? roomMessagesHref(session) : timelineHref}>{a.label}</a>;
+          return <a key={a.key} class="r-btn" data-testid={`briefing-${a.key}`} href={a.key === "results" && resultHref !== undefined ? resultHref : a.key === "ideas" ? ideasHref(session) : a.key === "results" ? roomMessagesHref(session) : timelineHref}>{a.label}</a>;
         })}
       </div>}
       {folds && <button type="button" class="r-brief-more" data-testid="briefing-more" aria-expanded={open} aria-label="More of the summary" onClick={() => setOpen(!open)}><Icon name="chevron-down" /></button>}

@@ -56,15 +56,23 @@ interface SessionState {
   timers: Map<string, unknown>; // "paneId|class" -> handle, at most one pending per (key, class)
   cooldown: Map<string, number>; // "paneId|class" -> expiry (ms)
   workersWorking: number; // worker panes (agent, !isLeadPane) currently in status "working"
+  lastStopAt?: number; // [lc113-a2] when the lead last stopped (working/blocked -> done/idle)
 }
 
 /**
  * Watches every session tree and turns lead-pane status transitions into Alerts,
  * debounced, cooled down, budgeted and suppressed while the owner is viewing.
  */
-export function createNotifier(d: NotifierDeps): { close(): void } {
+export interface Notifier {
+  close(): void;
+  /** [lc113-a2] a question alert was pushed for this session; the newest asked time decides Finished suppression. */
+  questionPushed(session: string, askedAt: number): void;
+}
+
+export function createNotifier(d: NotifierDeps): Notifier {
   const subs = new Map<string, () => void>();
   const states = new Map<string, SessionState>();
+  const questionPushedAt = new Map<string, number>(); // session -> newest askedAt covered by a pushed question alert
   let lastBudgetAudit = -Infinity;
   // the quiet drop audit rate limit (per NotifierDeps instance), one per why per minute
   const quietDroppedAt = new Map<string, number>();
@@ -82,6 +90,7 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
   };
 
   const forget = (name: string): void => {
+    questionPushedAt.delete(name);
     const s = states.get(name);
     if (s === undefined) return;
     for (const h of s.timers.values()) d.clearTimer(h);
@@ -97,6 +106,13 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
     const inClass = cls === "blocked" ? st.status === "blocked" : st.status === "done" || st.status === "idle";
     if (!inClass) return; // the class was left again inside the wait
     if (cls === "finished") st.awaiting = false; // the alert attempt happened: no longer awaiting
+    if (cls === "finished") {
+      const askedAt = questionPushedAt.get(name);
+      if (askedAt !== undefined && s.lastStopAt !== undefined && askedAt >= s.lastStopAt - 60_000) {
+        d.audit("push_dropped", { why: "asked" }); // a pushed question alert already covers this finish
+        return;
+      }
+    }
     if (d.views.fresh(name, st.tab)) { d.audit("push_dropped", { why: "viewing" }); return; }
     const q = d.quietReason();
     if (q !== undefined) {
@@ -176,9 +192,13 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
         prev.awaiting = false;
         schedule(name, s, paneId, "blocked"); // immediate: a blocked lead waits for an approval, workers are irrelevant
       } else if (status === "done" || status === "idle") {
-        if (from === "working" || from === "blocked") prev.awaiting = true; // a fresh finish starts waiting (armed below)
+        if (from === "working" || from === "blocked") {
+          prev.awaiting = true; // a fresh finish starts waiting (armed below)
+          s.lastStopAt = d.now(); // [lc113-a2] record when the lead stopped
+        }
       } else {
         prev.awaiting = false; // answered/working again: the wait is over
+        questionPushedAt.delete(name); // [lc113-a2fix] a new finish after the lead worked again must alert
       }
     }
     // team-quiet pass: while any worker works, every pending finished wait is cancelled;
@@ -213,6 +233,12 @@ export function createNotifier(d: NotifierDeps): { close(): void } {
       subs.clear();
       for (const s of states.values()) for (const h of s.timers.values()) d.clearTimer(h);
       states.clear();
+      questionPushedAt.clear();
+    },
+    questionPushed(session: string, askedAt: number): void {
+      if (typeof session !== "string" || typeof askedAt !== "number" || !Number.isFinite(askedAt)) return;
+      const prev = questionPushedAt.get(session);
+      if (prev === undefined || askedAt > prev) questionPushedAt.set(session, askedAt);
     },
   };
 }

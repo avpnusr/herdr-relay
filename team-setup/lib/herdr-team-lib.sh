@@ -21,7 +21,7 @@ HT_THINK_RE='^(off|minimal|low|medium|high|xhigh)$'
 HT_TOOLS_RE='^[a-z0-9_,-]*$'
 HT_TERM_RE='^[A-Za-z0-9_]{1,64}$'          # herdr terminal id (term_<hex>): identifies one pane's terminal, never reused
 HT_PATH_RE='^/[A-Za-z0-9._/@+:=,-]*$'      # absolute; no whitespace or shell-special characters (herdr types the command into a shell)
-HT_RO_TOOLS='read,grep,find,ls,intercom'    # read-only allowlist (same as RO in the scripts)
+HT_RO_TOOLS='read,grep,find,ls,intercom,hand_in'    # read-only allowlist (same as RO in the scripts)
 HT_RECORD_MAX_BYTES=262144                  # record.json cap (RECORD_MAX_BYTES in src/shared/members.ts)
 # lc94-p3a: record-backed roles, adopt and lock state
 HT_TEAMS_DIR=""; REC_FILE=""; REC_PRESENT=0; REC_LEAD_SESSION_FILE=""; REC_LEAD_PANE=""

@@ -480,3 +480,44 @@ test("deliverBudget: a throwing or failed sender returns false (the alert retrie
   e2.addDevices(1);
   assert.equal(await e2.service.deliverBudget({ kind: "reached", session: "s1", limit: 12 }), false);
 });
+
+
+// --- lc113-a2: decision alerts (asked / result) ----------------------------------------------
+
+test("[lc113-a2] deliverDecision: asked high urgency, result normal, both 12 h TTL and fixed payloads", async () => {
+  const e = makeEnv();
+  e.addDevices(1);
+  await e.service.deliverDecision({ kind: "asked", session: "shop" });
+  assert.deepEqual(JSON.parse(e.calls[0]!.payload), { v: 1, kind: "asked", session: "shop" });
+  assert.equal(e.calls[0]!.options.urgency, "high");
+  assert.equal(e.calls[0]!.options.ttl, 43_200);
+  assert.deepEqual(e.audits.at(-1), { event: "push_sent", fields: { kind: "asked", devices: 1, ok: 1, gone: 0, failed: 0 } });
+  await e.service.deliverDecision({ kind: "result", session: "shop", a: "abcdef12" });
+  assert.deepEqual(JSON.parse(e.calls[1]!.payload), { v: 1, kind: "result", session: "shop", a: "abcdef12" });
+  assert.equal(e.calls[1]!.options.urgency, "normal");
+  assert.equal(e.calls[1]!.options.ttl, 43_200);
+  assert.deepEqual(e.audits.at(-1), { event: "push_sent", fields: { kind: "result", devices: 1, ok: 1, gone: 0, failed: 0 } });
+});
+
+test("[lc113-a2] deliverDecision: bad payload is dropped, no device or unavailable is silent, sender throws never escapes", async () => {
+  const e = makeEnv();
+  e.addDevices(1);
+  await e.service.deliverDecision({ kind: "result", session: "shop", a: "BAD" });
+  assert.equal(e.calls.length, 0);
+  assert.deepEqual(e.audits, [{ event: "push_dropped", fields: { why: "bad_payload" } }]);
+
+  const none = makeEnv();
+  await none.service.deliverDecision({ kind: "asked", session: "shop" });
+  assert.equal(none.calls.length, 0);
+  assert.equal(none.audits.length, 0);
+
+  const off = makeEnv({ unavailable: true });
+  off.addDevices(1);
+  await off.service.deliverDecision({ kind: "asked", session: "shop" });
+  assert.equal(off.audits.length, 0);
+
+  const boom = makeEnv({ throwOn: EP(0) });
+  boom.addDevices(1);
+  await boom.service.deliverDecision({ kind: "asked", session: "shop" });
+  assert.deepEqual(boom.audits, [{ event: "push_sent", fields: { kind: "asked", devices: 1, ok: 0, gone: 0, failed: 1 } }]);
+});

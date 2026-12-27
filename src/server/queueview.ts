@@ -9,7 +9,7 @@ import {
 import { ROLE_RE } from "../shared/queueassign.ts";
 import { buildAssignments } from "../shared/assignview.ts";
 import { isSessionName } from "./ids.ts";
-import { queueWorkers, readQueue, readRecord, readTeam } from "./queuefile.ts";
+import { queueWorkers, readQueue, readRecord, readTeam, teamDirOf } from "./queuefile.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
 
 export interface QueueViewDeps {
@@ -20,9 +20,8 @@ export interface QueueViewDeps {
     workedAt?(name: string, paneId: string): number | undefined;
   };
   isContainer: (session: string) => boolean;
-  inputAt?: (name: string, paneId: string) => number | undefined; // owner input fact for asks
+  decided?: (session: string) => ReadonlySet<string>; // [lc113-a1] recorded decision ask ids
   waitingOf?: (name: string, worker: string) => QueueWaiting | undefined; // [lc94-b29a] delivery service's waiting map
-  startedAt?: number; // S2: server start time for the workedAt ask fallback; defaults to Date.now() at creation
   uid?: number; // test seam for readTeam
   now?: () => number; // clock seam; defaults to Date.now
 }
@@ -45,7 +44,6 @@ const queueDirOk = (dir: string, uid: number): boolean => {
 };
 
 export function createQueueView(d: QueueViewDeps): (session: string) => QueueAnswer {
-  const startedAt = d.startedAt ?? Date.now(); // captured once at creation (S2)
   return (session: string): QueueAnswer => {
     try {
       if (!isSessionName(session) || !d.hub.sessions().some((s) => s.name === session && s.state === "running")) {
@@ -64,29 +62,8 @@ export function createQueueView(d: QueueViewDeps): (session: string) => QueueAns
       if (q.entries.length === 0 && q.holds.size === 0 && !q.holdAll && q.waits.size === 0 && q.assigns.length === 0 && q.asks.size === 0) {
         return { state: "none", holdAll: false, skipped: Math.min(q.skipped, SKIPPED_MAX), workers: [] };
       }
-      // [lc62/d2] the team dir: newest of the LATEST add (same rule as the delivery
-      // service), the wait with the highest ts, and the last assign; ties keep add, then wait
-      let teamDir: string | undefined;
-      let teamTs: number | undefined;
-      const last = q.entries[q.entries.length - 1];
-      if (last !== undefined) { teamDir = last.dir; teamTs = last.ts; }
-      let waitTs: number | undefined;
-      let waitDir: string | undefined;
-      for (const w of q.waits.values()) {
-        if (waitTs === undefined || w.ts > waitTs) { waitTs = w.ts; waitDir = w.dir; }
-      }
-      if (waitDir !== undefined && (teamTs === undefined || waitTs! > teamTs)) { teamDir = waitDir; teamTs = waitTs; }
-      const lastAssign = q.assigns[q.assigns.length - 1];
-      if (lastAssign !== undefined && (teamTs === undefined || lastAssign.ts > teamTs)) {
-        teamDir = lastAssign.dir; teamTs = lastAssign.ts;
-      }
-      let askTs: number | undefined;
-      let askDir: string | undefined;
-      for (const a of q.asks.values()) {
-        if (a.ts > now + 60_000) continue; // N3: a future-dated ask must not pick the team dir
-        if (askTs === undefined || a.ts > askTs) { askTs = a.ts; askDir = a.dir; }
-      }
-      if (askDir !== undefined && (teamTs === undefined || askTs! > teamTs)) { teamDir = askDir; teamTs = askTs; }
+      // [lc62/d2] the team dir (helper shared with the decision alerts)
+      const teamDir = teamDirOf(q, now);
       const team = teamDir !== undefined ? readTeam(teamDir, session, { uid: d.uid }) : undefined;
       const factOf = (w: string): WorkerPaneFacts => {
         if (team === undefined || !team.ok) return { pane: "unknown" };
@@ -123,13 +100,15 @@ export function createQueueView(d: QueueViewDeps): (session: string) => QueueAns
       const facts: Record<string, WorkerPaneFacts> = {};
       for (const w of rolesToFact) facts[w] = factOf(w);
       const waits = liveWaits(q.waits, facts, now); // [lc62 W1.R] 6 h server bound
-      const leadFact = (): { workedAt?: number; inputAt?: number; trackedSince?: number } | undefined => {
+      const leadFact = (): { decided: ReadonlySet<string> } | undefined => {
         if (team === undefined || !team.ok) return undefined;
         const lm = matchLead(tree, { pane: team.leadPane, terminal: team.leadTerminal });
         if (!lm.matches) return undefined;
-        const workedAt = clampTime(d.hub.workedAt?.(session, team.leadPane));
-        const inputAt = clampTime(d.inputAt?.(session, team.leadPane));
-        return { ...(workedAt !== undefined ? { workedAt } : {}), ...(inputAt !== undefined ? { inputAt } : {}), trackedSince: startedAt };
+        try {
+          return { decided: d.decided?.(session) ?? new Set<string>() };
+        } catch {
+          return { decided: new Set<string>() }; // unreadable work log: questions stay visible
+        }
       };
       const asks = q.asks.size === 0 ? [] : liveAsks(q.asks, leadFact(), now);
       if (q.entries.length === 0 && q.holds.size === 0 && !q.holdAll && waits.length === 0 && q.assigns.length === 0 && asks.length === 0) {

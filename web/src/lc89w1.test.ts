@@ -16,15 +16,15 @@ const NOW = Date.UTC(2026, 0, 15, 12, 0);
 const awake = { snooze: { until: 0 }, quietHours: DEFAULT_QUIET };
 
 test("alert preview: right away without quiet, the finish waits the delay", () => {
-  assert.deepEqual(alertPreview(awake, "0", NOW), ["Lead asks for input now: an alert right away.", "Lead finishes now and no worker is working: an alert right away."]);
+  assert.deepEqual(alertPreview(awake, "0", NOW), ["Lead is blocked on an approval now: an alert right away.", "Lead finishes now and no worker is working: an alert right away."]);
   assert.equal(alertPreview(awake, "5", NOW)[1], "Lead finishes now and no worker is working: an alert after 5 min.");
 });
 
 test("alert preview: a snooze and quiet hours drop the alert, judged at the time it would be sent", () => {
   const snoozed = { ...awake, snooze: { until: NOW + 3 * 60_000 } };
-  assert.deepEqual(alertPreview(snoozed, "5", NOW), ["Lead asks for input now: no alert, alerts are snoozed.", "Lead finishes now and no worker is working: an alert after 5 min."]);
+  assert.deepEqual(alertPreview(snoozed, "5", NOW), ["Lead is blocked on an approval now: no alert, alerts are snoozed.", "Lead finishes now and no worker is working: an alert after 5 min."]);
   const soon = { snooze: { until: 0 }, quietHours: { on: true, from: 12 * 60 + 2, to: 13 * 60, tz: "UTC" } };
-  assert.deepEqual(alertPreview(soon, "5", NOW), ["Lead asks for input now: an alert right away.", "Lead finishes now and no worker is working: no alert, that is inside quiet hours."]);
+  assert.deepEqual(alertPreview(soon, "5", NOW), ["Lead is blocked on an approval now: an alert right away.", "Lead finishes now and no worker is working: no alert, that is inside quiet hours."]);
 });
 
 test("device preferences: animation Off / Calm / Full, long messages folded or expanded; junk is the default", () => {

@@ -16,7 +16,8 @@ export const QUEUE_WORKERS_MAX = 24; // [lc94] queueable workers of one session 
 export const QUEUE_PER_WORKER = 20;
 export const QUEUE_PER_SESSION = 200;
 export const QUEUE_LINE_MAX = 4096;
-export const ASKS_KEPT = 8;
+export const ASKS_KEPT = 32; // [lc113-wholefix] keep enough that old unanswered questions survive newer ones
+export const ASKS_MAX = 8; // the Room and queue answer show at most 8
 export const BRIEF_MAX_BYTES = 256 * 1024;
 export const TASK_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/; // the first char is not '-' or '.' (secrev P2-3)
 export const PROJECT_DIR_RE = /^\/[A-Za-z0-9._/@+:=,-]*$/; // the team script's HT_PATH_RE
@@ -691,9 +692,9 @@ export function goLeadText(a: { task: string; brief: string }): string {
   return `GO ${a.task}: the owner gave you an objective. Read ${a.brief} and coordinate it.`;
 }
 
-/** [lc98-w3a] The delivery text for a read-only member: no shell, so it reports by intercom and the
- *  lead records the result with `done <task> --for <role> --report <task>.md`. */
+/** [lc98-w3a] The delivery text for a read-only member: no shell, so it reports by intercom; with the
+ *  `hand_in` tool it closes its own task first, otherwise the lead closes it with `done <task> --for <role>`. */
 export function goReadOnlyText(a: { task: string; brief: string; prefix: string }): string {
   if (!isTask(a.task) || !isRole(a.prefix) || !isBrief(a.brief) || !GO_BRIEF_RE.test(a.brief)) throw new Error("bad goReadOnlyText input");
-  return `GO ${a.task}: read ${a.brief} and follow it. You have no shell. Send your result with intercom to ${a.prefix}.lead, first line \`DONE ${a.task} |\`.`;
+  return `GO ${a.task}: read ${a.brief} and follow it. You have no shell. Send your result with intercom to ${a.prefix}.lead, first line \`DONE ${a.task} |\`. With the hand_in tool, call it once when the result is complete to close your own task, then send DONE; without hand_in the lead closes the task.`;
 }

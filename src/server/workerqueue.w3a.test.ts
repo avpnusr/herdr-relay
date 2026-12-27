@@ -372,3 +372,15 @@ test("[lc98-x4 r7-6] automatic reviews are not owner notices; an owner entry alr
   assert.equal(g.prompts.length, 0, "no repeated owner notice after restart");
   assert.equal(ns.isListed("s1", `backend|owner:${id}`), true, "the already-sent owner entry was seeded");
 });
+
+
+test("[lc109] goReadOnlyText tells a read-only role to call hand_in then send DONE; without the tool the lead closes", () => {
+  const t = goReadOnlyText({ task: "wdocs", brief: "/x/.herdr-team/briefs/wdocs.md", prefix: "team" });
+  assert.match(t, /You have no shell/);
+  assert.match(t, /hand_in/);
+  assert.match(t, /close your own task/i);
+  assert.match(t, /then send DONE/);
+  assert.match(t, /without hand_in/i);
+  assert.match(t, /DONE wdocs \|/);
+  assert.match(t, /team\.lead/);
+});

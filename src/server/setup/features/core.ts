@@ -1,12 +1,12 @@
-// [lc41] T4: the core feature - the web UI as a user service. Plan (phase order): the
-// data + config dirs 0700; npm ci --ignore-scripts; the build into the STAGED
-// dist/web.next (never the live dist/web - a failed build leaves the service as it
-// was); the swapDist step (first install); the token (the orchestrator's token phase);
-// ONE config patch ({herdrBin, cookieSecure: false} only without an https origin; the
-// configWarnings text is printed); the optional sessionPath patch (the dirs where
-// pi/jq/claude were found, appended to the effective path); bash deploy/install.sh
-// (the unit); the optional enable/start (skipped by --no-start); the optional linger
-// (the consent risk line; a loginctl failure is reported, never retried).
+// [lc41] T4 + [lc109]: the core feature - the web UI as a user service. Plan (phase
+// order): the data + config dirs 0700; npm ci --ignore-scripts; the fixed-copy
+// release build and switch (releaseDeploy --no-restart; a failed build leaves the
+// old release running); the token (the orchestrator's token phase); ONE config patch
+// ({herdrBin, cookieSecure: false} only without an https origin; the configWarnings
+// text is printed); the optional sessionPath patch (the dirs where pi/jq/claude were
+// found, appended to the effective path); bash deploy/install.sh (the unit); the
+// optional enable/start (skipped by --no-start); the optional linger (the consent
+// risk line; a loginctl failure is reported, never retried).
 import { join } from "node:path";
 import { effectiveSessionPath, probeHerdr, probeNode, probePort, probeSystemd, probeTool } from "../checks.ts";
 import { TIMEOUTS } from "../runner.ts";
@@ -109,9 +109,8 @@ export const feature: Feature = {
     steps.push({ ...base, phase: "dirs", kind: "dir", label: "create the data directory", path: ctx.dataDir, mode: 0o700 });
     steps.push({ ...base, phase: "dirs", kind: "dir", label: "create the config directory", path: ctx.configDir, mode: 0o700 });
     steps.push({ ...base, phase: "build", kind: "run", label: "install the dependencies", argv: [ctx.bins.npm!, "ci", "--ignore-scripts"], timeoutMs: TIMEOUTS.npm, network: true, optional: false });
-    steps.push({ ...base, phase: "build", kind: "dir", label: "clear the staging directory", path: "core.clear-staging", mode: 0 });
-    steps.push({ ...base, phase: "build", kind: "run", label: "build the web client (staged)", argv: [ctx.bins.npm!, "run", "build", "--", "--outDir", "../dist/web.next", "--emptyOutDir"], timeoutMs: TIMEOUTS.build, network: false });
-    steps.push({ ...base, phase: "build", kind: "dir", label: "swap the staged build into place", path: "core.swap-dist", mode: 0 });
+    // [lc109] build + switchDist became the fixed-copy release build + switch (no restart here)
+    steps.push({ ...base, phase: "build", kind: "release", label: "build and switch the release" });
     // config: {herdrBin, cookieSecure} - cookieSecure false ONLY without an https origin
     const selected = ((ctx.state as Record<string, unknown>).selected as string[] | undefined) ?? [];
     const httpsOrigin = selected.includes("origin");
@@ -165,14 +164,20 @@ export const feature: Feature = {
     } catch { /* no token yet */ }
     try {
       const node = ctx.bins.node ?? process.execPath;
-      const tmpl = await ctx.fs.readFile(join(ctx.repo, "deploy", "herdr-webui.service"));
-      const rendered = `${tmpl.replaceAll("@@NODE@@", node).replaceAll("@@NODEDIR@@", (await import("node:path")).dirname(node)).replaceAll("@@REPO@@", ctx.repo)}\n`;
+      // [lc109 wire] follow the repo path baked into the installed unit (app/current
+      // on a release install), falling back to the checkout when there is no unit yet.
+      const { unitRepoOrCheckout } = await import("../unitpath.ts");
+      const repoPath = await unitRepoOrCheckout(ctx);
+      const tmpl = await ctx.fs.readFile(join(repoPath, "deploy", "herdr-webui.service"));
+      const rendered = `${tmpl.replaceAll("@@NODE@@", node).replaceAll("@@NODEDIR@@", (await import("node:path")).dirname(node)).replaceAll("@@REPO@@", repoPath)}\n`;
       out.unit = (await import("node:crypto")).createHash("sha256").update(rendered).digest("hex");
     } catch {
       out.unit = null;
     }
     try {
-      out.lockfile = (await import("node:crypto")).createHash("sha256").update(await ctx.fs.readFile(join(ctx.repo, "package-lock.json"))).digest("hex");
+      const { unitRepoOrCheckout } = await import("../unitpath.ts");
+      const repoPath = await unitRepoOrCheckout(ctx);
+      out.lockfile = (await import("node:crypto")).createHash("sha256").update(await ctx.fs.readFile(join(repoPath, "package-lock.json"))).digest("hex");
     } catch {
       out.lockfile = null;
     }

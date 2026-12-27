@@ -4,28 +4,47 @@ import { AgentSpendCard } from "./AgentSpendCard.tsx";
 import { Chip } from "./ui/Chip.tsx";
 import { Card } from "./ui/Card.tsx";
 import { ProviderMark } from "./ui/ProviderMark.tsx";
+import { useEffect, useRef } from "preact/hooks";
+import { usageHref } from "./route.ts";
 import { BudgetLimitsControl } from "./BudgetLimits.tsx";
 import { budgetAnswer, budgetState, budgetsValue } from "./budgets.ts";
 import { metersOf } from "./meteradapters.ts";
-import { usage } from "./store.ts";
+import { UNKNOWN_USAGE, usage } from "./store.ts";
 import { QuotaSummaryLine } from "./QuotaGuardControl.tsx";
 import { TodayUsageControl } from "./TodayUsage.tsx";
 import { UsageBar } from "./UsageBar.tsx";
-import { NO_DATA, summaryStats, usageCards } from "./usagepage.ts";
+import { landOn, NO_DATA, requestDone, summaryStats, usageCards } from "./usagepage.ts";
 import { settingsLoaded } from "./sessionorder.ts";
 import { daySnapshot, dayState } from "./usagetoday.ts";
+import { timelineRange, timelineSnapshot, timelineState } from "./timeline.ts";
 import { useNow } from "./useNow.ts";
 import { useSignal } from "./useSignal.ts";
 
-export function UsagePage() {
+// one shot: the query leaves the address, so a second tap on the same alert is a new hash again
+const landed = (): void => location.replace(usageHref());
+
+export function UsagePage({ limit, meter }: { limit?: string | undefined; meter?: string | undefined }) {
+  const root = useRef<HTMLDivElement>(null);
   const u = useSignal(usage);
   const [now] = useNow(30_000); // a countdown, an "as of" and a reset flip while the page stays open
   // read only: TodayUsageControl and BudgetLimitsControl below run the ask loops
   const limits = useSignal(budgetsValue);
   const loaded = useSignal(settingsLoaded); // before the first `settings` message there is no limit to report, not "none"
-  const stats = summaryStats(useSignal(daySnapshot)?.day, useSignal(budgetAnswer)?.a, loaded ? limits : undefined, useSignal(dayState) === "noanswer", useSignal(budgetState) === "noanswer");
+  const day = useSignal(daySnapshot)?.day;
+  const dayAsk = useSignal(dayState);
+  const stats = summaryStats(day, useSignal(budgetAnswer)?.a, loaded ? limits : undefined, dayAsk === "noanswer", useSignal(budgetState) === "noanswer");
+  // the two sections above the limits grow when their answers arrive: a limit is landed on only after that
+  const timeline = useSignal(timelineSnapshot);
+  const range = useSignal(timelineRange);
+  const timelineAsk = useSignal(timelineState);
+  const settled = requestDone(day !== undefined, dayAsk) && requestDone(timeline?.range === range, timelineAsk);
+  useEffect(() => {
+    if (meter === undefined || u === UNKNOWN_USAGE) return;
+    landOn(root.current?.querySelector<HTMLElement>(`[data-testid="usage-panel-${meter}"]`));
+    landed();
+  }, [meter, u === UNKNOWN_USAGE]);
   return (
-    <div class="main-area usage-page" data-testid="usage-page">
+    <div ref={root} class="main-area usage-page" data-testid="usage-page">
       <div class="usage-head"><h2>Usage &amp; budget</h2></div>
       <dl class="usage-summary" data-testid="usage-summary">
         {stats.map((t) => (
@@ -70,7 +89,7 @@ export function UsagePage() {
       <AgentSpendCard />
       <section class="usage-sec" aria-labelledby="usage-h-limits">
         <h3 id="usage-h-limits">Monthly limits</h3>
-        <BudgetLimitsControl />
+        <BudgetLimitsControl land={settled ? limit : undefined} onLanded={landed} />
       </section>
     </div>
   );

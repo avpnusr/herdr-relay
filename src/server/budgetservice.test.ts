@@ -657,3 +657,139 @@ test("[lc105 s1] the floor in memory is capped like the file, not only the file"
   await svc.get();
   assert.deepEqual([...svc.pausedSessions()!], [], "a name that was cut is not kept in memory either");
 }));
+
+// ---- [lc115] F1: alert marks after a raised or cleared limit --------------------------------
+
+test("[lc115] F1: a raised limit alerts again at the new limit, exactly once", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 10 }, budgets: { sessions: { a: { limit: 10 } } } });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(w.delivered, [{ kind: "reached", session: "a", limit: 10 }]);
+  w.budgets = { sessions: { a: { limit: 20 } } };
+  await svc.get();
+  w.spend = { a: 20 };
+  await svc.get();
+  assert.deepEqual(w.delivered.slice(1), [{ kind: "reached", session: "a", limit: 20 }], "one new reached event");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: true } });
+  await svc.get();
+  assert.equal(w.delivered.length, 2, "and no repeat");
+}));
+
+test("[lc115] F1: a limit still below the spend keeps the pause and sends no new event", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 150 }, budgets: { sessions: { a: { limit: 100 } } } });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.equal(w.delivered.length, 1);
+  w.budgets = { sessions: { a: { limit: 120 } } };
+  await svc.get();
+  assert.deepEqual(w.delivered.length, 1, "no new event");
+  assert.deepEqual([...svc.pausedSessions()!], ["a"], "still paused");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: true } }, "marks stay");
+}));
+
+test("[lc115] F1: a raise past 80% sends no warn at once, then alerts at the new limit", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 17 }, budgets: { sessions: { a: { limit: 10 } } } });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(w.delivered, [{ kind: "reached", session: "a", limit: 10 }]);
+  w.budgets = { sessions: { a: { limit: 20 } } }; // 80% is 16: already passed
+  await svc.get();
+  assert.equal(w.delivered.length, 1, "no warn at once");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: false } });
+  w.spend = { a: 20 };
+  await svc.get();
+  assert.deepEqual(w.delivered.slice(1), [{ kind: "reached", session: "a", limit: 20 }]);
+  assert.equal(w.delivered.length, 2);
+}));
+
+test("[lc115] F1: cleared and set again alerts again, and the old backoff goes with it", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 150 }, budgets: { sessions: { a: { limit: 100 } } }, deliverOk: false });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.equal(w.delivered.length, 1, "the first attempt failed");
+  w.budgets = { sessions: {} };
+  await svc.get();
+  assert.deepEqual(stateOf(dir)?.notified, {});
+  w.deliverOk = true;
+  w.budgets = { sessions: { a: { limit: 100 } } };
+  await svc.get();
+  assert.equal(w.delivered.length, 2, "alerts again within the backoff window");
+  assert.equal(w.delivered[1].kind, "reached");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: true } });
+}));
+
+test("[lc115] F1: a restart with a lower cold spend and unchanged limit does not repeat the alert", () => inDir(async (dir) => {
+  await mkSvc(mkWorld({ spend: { a: 150 } }), dir).get(); // reached at 100, floor written
+  rmSync(join(dir, FLOOR_FILE), { force: true });
+  const w = mkWorld({ spend: { a: 50 }, reading: true }); // cold read below the limit, no floor
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(w.delivered, [], "the persisted mark survives the cold read");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: true } });
+  w.reading = false;
+  w.spend = { a: 150 };
+  await svc.get();
+  assert.deepEqual(w.delivered, [], "no second alert after the full spend");
+  assert.deepEqual([...svc.pausedSessions()!], ["a"], "still paused");
+}));
+
+test("[lc115] F1: a raise after a failed reached at the old limit resets the marks even with no alert delivered yet", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 17 }, budgets: { sessions: { a: { limit: 10 } } }, deliverOk: false });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(w.delivered, [{ kind: "reached", session: "a", limit: 10 }], "the reached attempt failed");
+  assert.deepEqual(stateOf(dir)?.notified, {}, "no alert delivered yet, no mark");
+  w.deliverOk = true;
+  w.budgets = { sessions: { a: { limit: 20 } } }; // 80% is 16: already passed at 17
+  await svc.get();
+  assert.equal(w.delivered.length, 1, "no warn right after the raise");
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: false } });
+  w.spend = { a: 20 };
+  await svc.get();
+  assert.deepEqual(w.delivered.slice(1), [{ kind: "reached", session: "a", limit: 20 }], "reached at the new limit goes at once");
+  assert.equal(w.delivered.length, 2);
+}));
+
+test("[lc115] F1: a raise above 80% clears the old reached backoff even when the warn mark stays", () => inDir(async (dir) => {
+  const w = mkWorld({ spend: { a: 8 }, budgets: { sessions: { a: { limit: 10 } } }, deliverOk: true });
+  const svc = mkSvc(w, dir);
+  await svc.get(); // warn sent and marked
+  assert.deepEqual(stateOf(dir)?.notified, { a: { month: M, warn: true, reached: false } });
+  w.deliverOk = false;
+  w.spend = { a: 17 };
+  await svc.get(); // reached at 10 fails: backoff key set
+  assert.deepEqual(w.delivered.slice(1), [{ kind: "reached", session: "a", limit: 10 }]);
+  w.deliverOk = true;
+  w.budgets = { sessions: { a: { limit: 20 } } };
+  await svc.get();
+  assert.equal(w.delivered.length, 2, "no new event at the raise");
+  w.spend = { a: 20 };
+  await svc.get();
+  assert.deepEqual(w.delivered.slice(2), [{ kind: "reached", session: "a", limit: 20 }], "not delayed by the old backoff");
+  assert.equal(w.delivered.length, 3);
+}));
+
+test("[lc115] P2-3: re-enabling a continued limit above the spend pauses and lists the session at once", () => inDir(async (dir) => {
+  writeFileSync(join(dir, STATE_FILE), JSON.stringify({ v: 1, at: 1, month: M, paused: ["a"], notified: {} }), { mode: 0o600 });
+  const w = mkWorld({ spend: { a: 150 }, budgets: { sessions: { a: { limit: 100, until: M } } }, deliverOk: false });
+  const svc = mkSvc(w, dir);
+  const c = await svc.get();
+  assert.deepEqual(c.rows[0], { session: "a", spent: 150, limit: 100, state: "continued" });
+  assert.deepEqual(stateOf(dir)?.paused, [], "until lifted the old pause");
+  w.budgets = { sessions: { a: { limit: 100 } } };
+  const r = await svc.get();
+  assert.deepEqual(r.rows[0], { session: "a", spent: 150, limit: 100, state: "paused" });
+  assert.deepEqual(stateOf(dir)?.paused, ["a"], "listed at once");
+}));
+
+test("[lc115] P2-3: re-enabled under a partial read below the limit is not paused", () => inDir(async (dir) => {
+  writeFileSync(join(dir, STATE_FILE), JSON.stringify({ v: 1, at: 1, month: M, paused: ["a"], notified: {} }), { mode: 0o600 });
+  const w = mkWorld({ spend: { a: 50 }, partial: true, budgets: { sessions: { a: { limit: 100, until: M } } }, deliverOk: false });
+  const svc = mkSvc(w, dir);
+  await svc.get();
+  assert.deepEqual(stateOf(dir)?.paused, [], "until lifted the old pause even under a partial read");
+  w.budgets = { sessions: { a: { limit: 100 } } };
+  const r = await svc.get();
+  assert.deepEqual(r.rows[0], { session: "a", spent: 50, limit: 100, state: "ok" });
+  assert.deepEqual(stateOf(dir)?.paused, [], "a partial read below the limit does not pause again after continue");
+}));

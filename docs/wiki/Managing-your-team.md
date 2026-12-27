@@ -16,9 +16,9 @@ This needs the same setup as [starting a team](New-sessions-and-teams.md) (`team
 
 1. After you install or update Relay: run `bash deploy/queue/install.sh` first (an older `herdr-queue` can lose a line when the new server rotates the queue log), then `scripts/deploy-team-setup.sh`, restart the Relay service, then run `bash deploy/quota-guard/install.sh`.
 2. Open the **⋯** menu of **My team** and tap **Activate for this team**. Relay types `/reload` into the agents that are free and tells you who got it.
-3. An agent listed as **Waiting** is busy, has unsent text in its terminal or is not running. When it is free, activate again or type `/reload` in its terminal.
+3. An agent listed as **Waiting** is busy, has unsent text in its terminal or is not running. When it is free, activate again or type `/reload` in its terminal. **Read-only agents** need a relaunch for the `hand_in` tool: `/reload` keeps their old `--tools` list. Relaunch the agent with the team script (or start the team again); in a container team the tool is not available and the lead closes their tasks ([Worker queue](Worker-queue.md#assignments)).
 
-Run step 2 again after every update of the extension.
+Run step 2 again after every update of the extension; read-only agents need a relaunch as noted in step 3.
 
 **Add a member**
 

@@ -3,7 +3,7 @@ import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -193,5 +193,102 @@ test("a node that resolves to a relative path (relative PATH entry) is refused",
     assert.equal(r.status, 1);
     assert.match(r.stderr, /not an absolute path/);
     assert.equal(existsSync(s.unit), false);
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+// ---- [lc109] the fixed-copy release: app/current, and the saved old unit ---------------------------------------------------------------
+
+/** A release folder <home>/.local/share/herdr-webui/app/releases/<id> (what deploy builds) and the `current` link to it. */
+function release(s: ReturnType<typeof setup>, id = "0123456789ab") {
+  const app = join(s.home, ".local", "share", "herdr-webui", "app");
+  const dir = join(app, "releases", id);
+  mkdirSync(join(dir, "deploy"), { recursive: true });
+  mkdirSync(join(dir, "src", "server"), { recursive: true });
+  mkdirSync(join(dir, "dist", "web"), { recursive: true });
+  cpSync(join(REPO, "deploy", "install.sh"), join(dir, "deploy", "install.sh"));
+  cpSync(join(REPO, "deploy", "herdr-webui.service"), join(dir, "deploy", "herdr-webui.service"));
+  writeFileSync(join(dir, "src", "server", "main.ts"), "");
+  writeFileSync(join(dir, "dist", "web", "index.html"), "<html></html>");
+  const current = join(app, "current");
+  rmSync(current, { force: true });
+  symlinkSync(join("releases", id), current);
+  return { app, dir, current };
+}
+const runsFrom = (unit: string, dir: string): void => {
+  assert.ok(unit.includes(`ExecStart="${process.execPath}" "${dir}/src/server/main.ts"`), unit);
+  assert.match(unit, new RegExp(`^WorkingDirectory=${dir}$`, "m"));
+};
+
+test("[lc109] with app/current the unit runs app/current, from the checkout (no dist/web needed there) and from a release folder", () => {
+  const s = setup();
+  try {
+    const rel = release(s);
+    rmSync(join(s.repo, "dist"), { recursive: true });
+    for (const script of [join(s.repo, "deploy", "install.sh"), join(rel.dir, "deploy", "install.sh"), join(rel.current, "deploy", "install.sh")]) {
+      rmSync(s.unit, { force: true });
+      const r = spawnSync("bash", [script], { env: { PATH: `${s.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: s.home }, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      runsFrom(readFileSync(s.unit, "utf8"), rel.current); // the LINK path: the next deploy moves it, not the unit
+      assert.ok(r.stdout.includes(rel.current), "says what the unit runs");
+    }
+    assert.deepEqual([...new Set(readFileSync(join(s.home, "systemctl.log"), "utf8").trim().split("\n"))], ["--user daemon-reload"], "starts nothing");
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+test("[lc109] a current link that is not a usable release stops: the unit stays, nothing falls back to the checkout", () => {
+  // `back` and `deploy` refuse a dangling or non-link current, so only "remove it" gets the user out; `back` is the way out of a release that lacks files
+  const remove = /is not a release link: remove \S+\/app\/current, then run \S+\/deploy\/setup\.sh deploy \(or install\.sh again to run from the checkout\)/;
+  const back = /is not a usable release: run '\S+\/deploy\/setup\.sh back'/;
+  const cases: [string, RegExp, (rel: ReturnType<typeof release>) => void][] = [
+    ["dangling link", remove, (rel) => rmSync(rel.dir, { recursive: true })],
+    ["no main.ts", back, (rel) => rmSync(join(rel.dir, "src"), { recursive: true })],
+    ["no dist/web", back, (rel) => rmSync(join(rel.dir, "dist"), { recursive: true })],
+    ["not a link", remove, (rel) => { rmSync(rel.current); cpSync(rel.dir, rel.current, { recursive: true }); }],
+  ];
+  for (const [label, says, breakIt] of cases) {
+    const s = setup();
+    try {
+      const rel = release(s);
+      mkdirSync(dirname(s.unit), { recursive: true });
+      writeFileSync(s.unit, "# existing unit\n");
+      breakIt(rel);
+      const r = s.run();
+      assert.equal(r.status, 1, label);
+      assert.match(r.stderr, says, label);
+      assert.equal(readFileSync(s.unit, "utf8"), "# existing unit\n", label);
+      assert.equal(existsSync(`${s.unit}.prev`), false, label);
+      assert.equal(existsSync(join(s.home, "systemctl.log")), false, label);
+    } finally { rmSync(s.root, { recursive: true, force: true }); }
+  }
+});
+
+test("[lc109] the old unit is saved byte for byte as .prev; a first install has none", () => {
+  const s = setup();
+  try {
+    assert.equal(s.run().status, 0);
+    assert.equal(existsSync(`${s.unit}.prev`), false, "nothing to save");
+    const old = "# hand-edited unit\n[Service]\nExecStart=/bin/true\n";
+    writeFileSync(s.unit, old);
+    release(s);
+    assert.equal(s.run().status, 0);
+    assert.equal(readFileSync(`${s.unit}.prev`, "utf8"), old);
+    assert.notEqual(readFileSync(s.unit, "utf8"), old);
+    assert.equal(existsSync(`${s.unit}.prev.tmp`), false);
+    // a second run writes the same unit: .prev must still hold the hand-edited one, not a copy of ours
+    assert.equal(s.run().status, 0);
+    assert.equal(readFileSync(`${s.unit}.prev`, "utf8"), old);
+    assert.equal(existsSync(`${s.unit}.tmp`), false);
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+test("[lc109] a release under a HOME with a character the unit cannot hold is refused", () => {
+  const s = setup();
+  try {
+    const odd = join(s.root, "ho me");
+    cpSync(s.home, odd, { recursive: true });
+    release({ ...s, home: odd });
+    const r = spawnSync("bash", [join(s.repo, "deploy", "install.sh")], { env: { PATH: `${s.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: odd }, encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /refusing path/);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });

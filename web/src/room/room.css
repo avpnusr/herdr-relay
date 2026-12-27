@@ -361,6 +361,14 @@
 .r-hdr-tools .r-dec-link { text-decoration: none; }
 .r-dec { max-width: 48rem; }
 .r-dec-note { margin: 0 0 12px; font-weight: 600; }
+.r-dec > .w-choices { margin-bottom: 12px; }
+.r-dec-group > h2 { margin: 16px 0 8px; font-size: 1rem; overflow-wrap: anywhere; }
+.r-dec-group > .r-btn { margin-bottom: 12px; }
+.r-dec-group:has(+ .r-dec-group) { margin-bottom: 12px; }
+.r-dec-gaps p, .r-dec-gaps li { overflow-wrap: anywhere; }
+.r-dec-gaps ul { margin: 0 0 12px; padding-left: 1.25rem; }
+.r-dec-note .r-link, .r-dec-gaps .r-link { min-height: var(--tap); }
+.r-dec-kind { color: var(--muted); font-size: 0.8125rem; font-weight: 650; }
 .r-dec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .r-dec-item { display: flex; align-items: flex-start; gap: 12px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-ctl); }
 .r-dec-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -369,6 +377,7 @@
 .r-dec-q { margin: 4px 0; }
 .r-dec-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
 .r-dec-act .r-link { min-height: 44px; }
+.r-dec-act .r-btn { text-decoration: none; } /* [lc115] the terminal link looks like a button */
 .r-away-foot .r-link { min-height: 2.75rem; }
 .r-main[data-focus] .r-hdr { position: sticky; top: 0; z-index: 5; margin: 0 0 12px; padding: 4px 0; background: var(--bg); }
 .r-focus-mission { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; unicode-bidi: isolate; }

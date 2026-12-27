@@ -1,4 +1,7 @@
 // The rules of the New assignment form [lc98-f1a]: pure. The dialog holds an AssignForm and asks these.
+import type { WorkResultMsg } from "../../../src/shared/workproto.ts";
+import type { QueueReason, WorkStateName } from "../../../src/shared/workstate.ts";
+import { REASON_TEXT, STATE_TAGS } from "./missionlogic.ts";
 import { safeTitle, type AssignmentDraft, type AssignmentInitial, type LeadChoice, type MemberChoice, type MissionChoice, type Priority, type Start } from "./types.ts";
 
 export const TEXT_TOTAL_MAX = 16_000; // design 6.1: the server's cap over all free text
@@ -111,6 +114,30 @@ export function draftOf(f: AssignForm, members: readonly MemberChoice[], lead: L
 
 /** Design 2.4: "Immediately" into a running turn of the lead is only done when the owner says so. */
 export const needsSteer = (f: AssignForm, lead: LeadChoice): boolean => f.method === "lead" && f.start === "now" && lead.working;
+
+/** The two answers to "send it into the running turn?": the same draft, with `steerLead` or without (then the queue delivers it after the turn). */
+export const steerDraft = (f: AssignForm, members: readonly MemberChoice[], lead: LeadChoice, steer: boolean): AssignmentDraft => ({ ...draftOf(f, members, lead), ...(steer ? { steerLead: true as const } : {}) });
+
+/** What an ok `assign.create` recorded [lc114-b2]; `name` and `id` are those of the first recipient. */
+export interface Receipt { session: string; id: string; name: string; count: number }
+
+export function receiptOf(session: string, perMember: WorkResultMsg["perMember"], members: readonly MemberChoice[], lead: LeadChoice): Receipt | undefined {
+  const first = perMember?.[0];
+  if (first?.id === undefined || !perMember!.every((p) => p.ok)) return undefined;
+  const name = first.key === "lead" ? lead.name : members.find((m) => m.key === first.key)?.name ?? first.key;
+  return { session, id: first.id, name, count: perMember!.length };
+}
+
+export const recordedText = (r: Receipt): string => `Recorded for ${r.count > 1 ? `${r.count} teammates` : r.name}`;
+
+/** The recorded state of that one assignment in words; undefined: no answer yet, so no line. */
+export function receiptLine(a: { state: WorkStateName; reason?: QueueReason } | undefined, name: string): string | undefined {
+  if (a === undefined) return undefined;
+  if (a.state === "queued") return a.reason === undefined ? "In the queue" : `Waiting: ${REASON_TEXT[a.reason]}`;
+  if (a.state === "delivered") return `Delivered to ${name}`;
+  if (a.state === "working") return `${name.charAt(0).toUpperCase()}${name.slice(1)} is working on it`;
+  return STATE_TAGS[a.state].label;
+}
 
 export function receivesLine(f: AssignForm, members: readonly MemberChoice[], lead: LeadChoice): string {
   if (f.method === "lead") return `${lead.name.charAt(0).toUpperCase()}${lead.name.slice(1)} receives it and decides who does what.`; // "the lead" before the team is read

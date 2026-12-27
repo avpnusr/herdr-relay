@@ -2,8 +2,11 @@
 // Memory only: no browser storage of any kind; everything is cleared in resetOnLogout. The prompt text lives here and goes out in exactly one message (`pane.prompt`);
 // it is never logged, never put in an error and never resent by itself: every doubt about delivery ends in `unconfirmed`, and only the next tap sends again.
 import { speaksWork } from "./work/workclient.ts";
+import type { AttachLine } from "./attach.ts";
 import type { AgentStatus } from "../../src/shared/protocol.ts";
+import { answersIn } from "../../src/shared/askanswer.ts";
 import { normalizePrompt, promptAllowed, promptRef } from "../../src/shared/prompt.ts";
+import { pokeQueue } from "./queueview.ts";
 import { paneKey } from "./panes.ts";
 import { settingsLoaded } from "./sessionorder.ts";
 import { renameField } from "./tabrename.ts";
@@ -13,7 +16,7 @@ import { noteSent, resetEchoes } from "./sentecho.ts";
 export type ComposerStatus = "idle" | "sending" | "sent" | "failed" | "unconfirmed";
 /** `key` = the paneKey of the prompt this state belongs to (the dialog of another pane must not show it). */
 /** `source: "chip"` + `chip` (the sent text): the state of a quick-reply tap, which is a flight of its own (it never touches a draft). */
-export interface ComposerState { status: ComposerStatus; reason?: string; key?: string; source?: "chip"; chip?: string }
+export interface ComposerState { status: ComposerStatus; reason?: string; key?: string; source?: "chip"; chip?: string; named?: boolean /* on `sent`: the message named a question */ }
 
 export const PROMPT_TIMEOUT_MS = 15_000;
 export const UNCONFIRMED_TEXT = "Not confirmed: it may have been delivered. Check the pane before you send it again.";
@@ -26,7 +29,7 @@ export const composerState: Signal<ComposerState> = signal<ComposerState>({ stat
 export const draftVersion: Signal<number> = signal(0);
 
 /** `rebound`: the owner reopened an unbound draft and it was bound to the pane as it is now; the dialog asks for a re-read until the next edit. */
-interface Draft { text: string; bound?: { instance: string; gen: string }; unbound: boolean; rebound?: boolean }
+interface Draft { text: string; bound?: { instance: string; gen: string }; unbound: boolean; rebound?: boolean; note?: string }
 const drafts = new Map<string, Draft>();
 const bump = (): void => draftVersion.set(draftVersion.get() + 1);
 
@@ -81,9 +84,9 @@ export function closeComposerFor(session: string, pane: string): void {
   if (s !== undefined && s.session === session && s.pane === pane) composerSlot.set(undefined);
 }
 
-export function draftOf(session: string, pane: string): { text: string; unbound: boolean; rebound?: true } {
+export function draftOf(session: string, pane: string): { text: string; unbound: boolean; rebound?: true; note?: string } {
   const d = drafts.get(paneKey(session, pane));
-  return d === undefined ? { text: "", unbound: false } : { text: d.text, unbound: d.unbound, ...(d.rebound ? { rebound: true as const } : {}) };
+  return d === undefined ? { text: "", unbound: false } : { text: d.text, unbound: d.unbound, ...(d.rebound ? { rebound: true as const } : {}), ...(d.note !== undefined ? { note: d.note } : {}) };
 }
 
 /** Whether any pane has unsent text, shown or not: drafts live in memory only, a reload would lose them [lc77]. */
@@ -97,10 +100,48 @@ export const hasDraft = (): boolean => [...drafts].some(([key, d]) => {
 export function setDraft(session: string, pane: string, text: string): void {
   const key = paneKey(session, pane);
   const d = drafts.get(key);
-  if (d !== undefined) { d.text = text; delete d.rebound; bump(); return; } // an edit means the owner re-read it
+  if (d !== undefined) { d.text = text; delete d.rebound; if (text.trim() === "") delete d.note; bump(); return; } // an edit means the owner re-read it; a note goes with the text it is about
   const now = current(session, pane);
   drafts.set(key, { text, ...(now ? { bound: { instance: now.instance, gen: now.gen } } : {}), unbound: now === undefined });
   bump();
+}
+
+/** [lc115] The draft became an assignment: it goes only if it is still that very text, and with it its note; an old refusal of it goes too. */
+export function clearDraftIf(session: string, pane: string, text: string): boolean {
+  const key = paneKey(session, pane);
+  if (drafts.get(key)?.text !== text) return false;
+  drafts.delete(key);
+  const st = composerState.get();
+  if (st.key === key && (st.status === "idle" || st.status === "failed")) composerState.set({ status: "idle" });
+  bump();
+  return true;
+}
+
+/** [lc115] A line under the pane's composer about this draft. It is kept with the draft, so no prompt to any pane can drop or replace it, and it goes when the text does. */
+export function noteDraft(session: string, pane: string, note: string): void {
+  const d = drafts.get(paneKey(session, pane));
+  if (d === undefined || d.text.trim() === "") return;
+  d.note = note;
+  bump();
+}
+
+const MAYBE_SENT = "This text may already have been sent. Check the conversation first.";
+
+/** [lc116] One flight client-wide: a prompt to another pane drops a draft's doubt with its flight, so the warning moves to that draft first. Call it before `flight` is replaced. */
+function keepDoubt(next: string): void {
+  if (composerState.get().status !== "unconfirmed" || flight === undefined || flight.source === "chip") return;
+  if (paneKey(flight.session, flight.pane) !== next) noteDraft(flight.session, flight.pane, MAYBE_SENT);
+}
+
+/** [lc115] May this draft be turned into an assignment? `mine` is the composer state of its pane. A chip's flight is not the draft's. */
+export function draftAssignBlock(text: string, picture: AttachLine | undefined, mine: ComposerState): { off: boolean; why?: string } {
+  const flight = mine.source === "chip" ? "idle" : mine.status;
+  if (flight === "sending") return { off: true };
+  if (flight === "unconfirmed") return { off: true, why: MAYBE_SENT };
+  // an assignment closes no question: the answer would sit inside a task. The server's own parser, per line; the `x` stands for an answer still to be typed
+  if (text.split("\n").some((l) => answersIn(`${l} x`).length > 0)) return { off: true, why: "This draft answers a question. Send it first, or take the answer line out." };
+  if (picture !== undefined && picture.kind !== "added" && picture.kind !== "error") return { off: true, why: "Wait until the picture is added." };
+  return { off: text.trim() === "" };
 }
 
 /** A quick reply put into a draft [lc74 T9a]: on a new line after what is written, nothing is sent. */
@@ -153,6 +194,7 @@ export function sendPrompt(session: string, pane: string): void {
   if (now === undefined || now.instance !== d.bound.instance || now.gen !== d.bound.gen) { d.unbound = true; delete d.rebound; bump(); return; } // the pane changed since the draft was bound
   if (promptBlock(now.status, now.agent) !== undefined || !normalizePrompt(d.text).ok) return;
   stopTimer();
+  keepDoubt(key);
   flight = { session, pane, text: d.text };
   composerState.set({ status: "sending", key });
   if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text: d.text, ...askOf(d.text) })) { // the raw draft: the server normalises with the same module
@@ -179,6 +221,7 @@ export function sendQuick(session: string, pane: string, text: string): void {
   if (now === undefined || promptBlock(now.status, now.agent) !== undefined || !normalizePrompt(text).ok) return;
   stopTimer();
   const key = paneKey(session, pane);
+  keepDoubt(key);
   flight = { session, pane, text, source: "chip" };
   composerState.set({ status: "sending", key, source: "chip", chip: text });
   if (!send({ t: "pane.prompt", session, pane, instance: now.instance, gen: now.gen, text, ...askOf(text) })) {
@@ -211,11 +254,13 @@ function delivered(): void {
   stopTimer();
   const key = paneKey(f.session, f.pane);
   noteSent(f.session, f.pane, f.text, current(f.session, f.pane)?.status === "working");
-  if (f.source === "chip") { composerState.set({ status: "sent", key, ...chipOf(f) }); return; } // a chip never touches the draft: not compared, not cleared
+  pokeQueue(); // it may have answered a question [lc113-a3fix]: the server recorded that before it answered
+  const named: { named?: true } = answersIn(f.text).length > 0 ? { named: true } : {};
+  if (f.source === "chip") { composerState.set({ status: "sent", key, ...chipOf(f), ...named }); return; } // a chip never touches the draft: not compared, not cleared
   const d = drafts.get(key);
   if (d === undefined || d.text === f.text) {
     drafts.delete(key);
-    composerState.set({ status: "sent", key });
+    composerState.set({ status: "sent", key, ...named });
   } else {
     composerState.set({ status: "idle", reason: "Sent; your newer edit is kept", key });
   }

@@ -15,6 +15,12 @@ export interface NoticeState {
   seed(session: string, keys: string[]): boolean;
   lastAttempt(session: string): number | undefined;
   setAttempt(session: string, now: number): void;
+  /** [lc109] reminder repeats: due now? (no record = first send due; after 5 sends stopped until key changes). */
+  remindDue(session: string, key: string, now: number): boolean;
+  /** [lc109] record one sent reminder for this key. */
+  remindSent(session: string, key: string, now: number): void;
+  /** [lc109] how many reminders have been sent for this key (0 = never sent). */
+  remindCount(session: string, key: string): number;
   /** the lead pane's activity: a call with a different pane/gen replaces the record; `active=true` while it was not active sets the period start to `now`; `active=false` ends the period but KEEPS its start. */
   leadActive(session: string, pane: string, gen: string, active: boolean, now: number): void;
   /** when the lead's last active (not idle/done) period began, only when pane and gen match; undefined = never observed active. */
@@ -27,6 +33,8 @@ interface Sess {
   absent: Map<string, number>; // worker -> start
   blocked: Map<string, { head: string; start: number }>; // worker -> start of the current head
   listed: Set<string>;
+  remind: Map<string, { count: number; last: number }>;
+  lastRemind?: number; // [lc109 r2 c] session-wide last reminder send time: repeats wait 30 min after it
   seeded: boolean;
   attempt?: number;
   lead?: { pane: string; gen: string; from?: number; on: boolean };
@@ -36,7 +44,7 @@ export function createNoticeState(): NoticeState {
   const all = new Map<string, Sess>();
   const of = (s: string): Sess => {
     let v = all.get(s);
-    if (v === undefined) all.set(s, (v = { absent: new Map(), blocked: new Map(), listed: new Set(), seeded: false }));
+    if (v === undefined) all.set(s, (v = { absent: new Map(), blocked: new Map(), listed: new Set(), remind: new Map(), seeded: false }));
     return v;
   };
   return {
@@ -76,8 +84,10 @@ export function createNoticeState(): NoticeState {
       if (l !== undefined) for (const k of keys) l.delete(k);
     },
     forget(session, relevant) {
-      const l = all.get(session)?.listed;
-      if (l !== undefined) for (const k of [...l]) if (!relevant.has(k)) l.delete(k);
+      const s = all.get(session);
+      if (s === undefined) return;
+      for (const k of [...s.listed]) if (!relevant.has(k)) s.listed.delete(k);
+      for (const k of [...s.remind.keys()]) if (!relevant.has(k)) s.remind.delete(k);
     },
     seed(session, keys) {
       const s = of(session);
@@ -100,6 +110,23 @@ export function createNoticeState(): NoticeState {
     setAttempt(session, now) {
       of(session).attempt = now;
     },
+    remindDue(session, key, now) {
+      const s = all.get(session);
+      const cur = s?.remind.get(key);
+      if (cur === undefined) return true;
+      // [lc109 r2 c] repeats wait for the session's last reminder to be 30 min old, so due repeats share a line
+      if (s?.lastRemind !== undefined && now - s.lastRemind < 30 * 60_000) return false;
+      const wait = [30, 60, 120, 240][cur.count - 1];
+      if (wait === undefined) return false;
+      return now - cur.last >= wait * 60_000;
+    },
+    remindSent(session, key, now) {
+      const s = of(session);
+      const cur = s.remind.get(key);
+      s.remind.set(key, { count: (cur?.count ?? 0) + 1, last: now });
+      s.lastRemind = now;
+    },
+    remindCount: (session, key) => all.get(session)?.remind.get(key)?.count ?? 0,
     prune(known, now) {
       for (const [name, s] of all) {
         if (!known.has(name)) all.delete(name);

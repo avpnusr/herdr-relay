@@ -3,6 +3,7 @@ import type {
   WorkAssignmentView, WorkDecisionView, WorkHistoryEntry, WorkMembersMsg, WorkMissionDetail, WorkResultCode, WorkServerMsg,
 } from "../../../src/shared/workproto.ts";
 import type { WorkStateName } from "../../../src/shared/workstate.ts";
+import { answersIn } from "../../../src/shared/askanswer.ts";
 import { appendDraft } from "../composer.ts";
 import { roleLabel } from "../room/rolelabel.ts";
 import { deliverablesHref, missionsHref } from "../route.ts";
@@ -56,6 +57,8 @@ export function assignmentView(w: WorkAssignmentView, now: number, session: stri
       ...(p.responsibility !== undefined ? { responsibility: p.responsibility } : {}),
       ...(p.idle === true ? { idle: true } : {}),
       ...(p.notReviewed === true ? { notReviewed: true as const } : {}),
+      ...(p.review === true ? { review: true as const } : {}),
+      ...(p.reviewNext === true ? { reviewNext: true as const } : {}),
     })),
     ...(w.meta !== undefined ? { meta: w.meta } : {}),
     ...(w.text !== undefined ? { text: w.text } : {}),
@@ -180,6 +183,40 @@ export function deliverableOf(m: Msg<"work.assignment">, rev: number | undefined
   };
 }
 
+export interface ReviewEvidence { name: string; verdict?: "approved" | "changes"; summary?: string; /** when it was answered */ at?: number; open?: true }
+/** What is recorded about one version, shown beside Approve [lc114-b1]. */
+export interface Evidence { request?: string; /** the owner's last change request before this version */ asked?: string; summary?: string; files: number; /** files arrived after the work was finished */ late?: true; reviews: ReviewEvidence[]; /** the server cut or could not read records: nothing missing may be claimed */ incomplete?: true }
+
+export function evidenceOf(m: Msg<"work.assignment">, rev: number, members: WorkMembersMsg | undefined): Evidence | undefined {
+  const shown = m.revisions.find((r) => r.rev === rev);
+  if (shown === undefined) return undefined;
+  // File times count only for the copy revision itself, which the server dates back to its task's done time; a finished
+  // version is dated by its done time and a normal hand-in by `at`, also when they carry an earlier copy.
+  const handedIn = (r: (typeof m.revisions)[number]): number => r.doneAt
+    ?? (m.chain.some((c) => c.id === r.assignmentId && c.doneAt === r.at) ? Math.max(r.at, ...r.files.map((f) => f.late ?? 0)) : r.at);
+  // the smallest of all later ones: a copy can arrive after the rework was finished
+  const from = handedIn(shown), until = Math.min(...m.revisions.filter((r) => r.rev > rev).map(handedIn)); // Infinity: none
+  const nameOf = (key: string): string => (key === "lead" ? members?.lead?.name : members?.members.find((x) => x.key === key)?.name) ?? roleLabel(key);
+  const reviews = m.chain
+    .filter((c) => c.kind === "review" && c.ts >= from && c.ts < until)
+    .flatMap((c): ReviewEvidence[] => {
+      if (c.doneAt === undefined) return c.cancelTs !== undefined || c.dropped === true ? [] : [{ name: nameOf(c.worker), open: true }];
+      return [{ name: nameOf(c.worker), ...(c.verdict !== undefined ? { verdict: c.verdict } : {}), ...(c.doneSummary !== undefined && c.doneSummary !== "" ? { summary: c.doneSummary } : {}), at: c.doneAt }];
+    });
+  const request = m.assignment.expect ?? m.assignment.text;
+  const asked = m.reviews.filter((r) => r.verdict === "changes" && r.rev < rev).sort((a, b) => a.ts - b.ts).at(-1)?.note;
+  const late = shown.doneAt === undefined && m.chain.some((c) => c.id === shown.assignmentId && c.doneAt !== undefined);
+  return {
+    ...(request !== undefined ? { request } : {}),
+    ...(asked !== undefined ? { asked } : {}),
+    ...(shown.doneSummary !== "" ? { summary: shown.doneSummary } : {}),
+    files: shown.files.length,
+    ...(late ? { late: true as const } : {}),
+    reviews,
+    ...(m.more === true || m.notice !== undefined ? { incomplete: true as const } : {}),
+  };
+}
+
 /** One record of an assignment's history, as the queue log has it. */
 export function historyLine(h: WorkHistoryEntry, nameOf: (key: string) => string | undefined, now: number): string {
   const who = h.worker ?? h.from;
@@ -212,10 +249,20 @@ export function reviewerChoices(m: WorkMembersMsg, author: string): { key: strin
   return [...lead, ...m.members.filter((x) => x.disabled === undefined)].filter((x) => x.name !== author).map((x) => ({ key: x.key, name: x.name }));
 }
 
-/** The lead's draft with a line that names the question (composer.ts sends its id along). */
-export function answerDraft(have: string, ask: string): string {
-  const line = `Answer to ${ask}: `;
-  return have.includes(line) ? have : appendDraft(have, line);
+/**
+ * The lead's draft with a line that names the question; `ask` is its `askRef` or bare id. One line per id in either form: the server reads only the first, so a second, filled one would be lost.
+ * A line that is there moves to the end with the text under it [lc113-a3fix], so that what the owner types next is not read as another question's answer; `keep` leaves it where it is.
+ */
+export function answerDraft(have: string, ask: string, keep = false): string {
+  const id = ask.endsWith(")") ? ask.slice(-9, -1) : ask;
+  const lines = have.split("\n");
+  const idOf = (l: string): string | undefined => answersIn(`${l} x`)[0]?.id; // the server's own parser; the `x` stands for an answer
+  const at = lines.findIndex((l) => idOf(l) === id);
+  if (at < 0) return appendDraft(have, `Answer to ${ask}: `);
+  let end = at + 1;
+  while (end < lines.length && idOf(lines[end]!) === undefined) end++;
+  if (keep || end === lines.length) return have;
+  return appendDraft([...lines.slice(0, at), ...lines.slice(end)].join("\n"), lines.slice(at, end).join("\n"));
 }
 
 // --- fixed texts ---------------------------------------------------------------------------------
@@ -245,6 +292,7 @@ const RESULT_TEXT: Record<WorkResultCode, string> = {
 export function resultText(code: WorkResultCode, type: string): string {
   if (type === "review.request" && code === "member") return "Choose who reviews: nobody is set for this work, or that teammate cannot review it.";
   if (type === "review.request" && code === "changed") return "Something changed: a review may already be asked for, or a newer version exists.";
+  if (code === "open_work" && type === "assign.done") return "It still has open parts. Those must be finished, closed or cancelled first.";
   if (code === "busy" && type === "assign.cancel") return "Stop not delivered yet. Try again in a moment.";
   if (code === "changed" && type.startsWith("review.")) return "A newer version exists. Review that one.";
   return RESULT_TEXT[code];

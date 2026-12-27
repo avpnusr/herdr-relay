@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readCheckoutCommit, readBuildCommit } from "./gitcommit.ts";
+import { readCheckoutCommit, readBuildCommit, readReleaseCommit, readReleaseSource } from "./gitcommit.ts";
 
 const dirs: string[] = [];
 const root = (): string => {
@@ -148,4 +148,21 @@ test("readBuildCommit: good file, and every refusal", () => {
   rmSync(file);
   assert.equal(readBuildCommit(file), undefined, "a missing file");
   assert.equal(readBuildCommit(join(r, "no-such-dir", "build.json")), undefined, "a missing dir");
+});
+
+test("[lc109 wire] readReleaseCommit/readReleaseSource: a valid release.json yields 7 hex and the source; commit null (tarball) or invalid is undefined", () => {
+  const r = root();
+  const ok = join(r, "release.json");
+  writeFileSync(ok, JSON.stringify({ v: 1, commit: SHA, source: "/home/u/dev/herdr-webui", builtAt: "2026-12-26T10:00:00.000Z" }) + "\n");
+  assert.equal(readReleaseCommit(ok), SHORT);
+  assert.equal(readReleaseSource(ok), "/home/u/dev/herdr-webui");
+  const tar = join(r, "tarball.json");
+  writeFileSync(tar, JSON.stringify({ v: 1, commit: null, source: "/home/u/dev/herdr-webui", builtAt: "2026-12-26T10:00:00.000Z" }) + "\n");
+  assert.equal(readReleaseCommit(tar), undefined, "a tarball release reports unreadable");
+  assert.equal(readReleaseSource(tar), "/home/u/dev/herdr-webui", "its source still parses");
+  const bad = join(r, "bad.json");
+  writeFileSync(bad, JSON.stringify({ v: 1, commit: "abc", source: "relative", builtAt: "x" }));
+  assert.equal(readReleaseCommit(bad), undefined);
+  assert.equal(readReleaseSource(bad), undefined);
+  assert.equal(readReleaseCommit(join(r, "missing.json")), undefined);
 });

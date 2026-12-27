@@ -4,7 +4,7 @@
 set -euo pipefail
 HT_VARIANT=full
 HT_LEAD_MODEL="claude-bridge/claude-sonnet-5-6"; HT_LEAD_THINKING=high
-RO="read,grep,find,ls,intercom"   # read-only workers: builtins + intercom (an allowlist hides extension tools, so intercom must be listed)
+RO="read,grep,find,ls,intercom,hand_in"   # read-only workers: builtins + the extension tools (an allowlist hides them unless listed)
 # role | persona (file in ~/.pi/agent/agents, without .md) | model | thinking | tools allowlist ("" = all) | tab | lane (shown in the who-is-who table)
 # The tab column drives the layout: tabs in order of first appearance, panes in table order (3 = left tall + right stacked, 4 = 2x2; max 4 per tab).
 HT_ROLES=(
