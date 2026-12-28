@@ -105,6 +105,7 @@ function fixture(o: { withState?: boolean; rename?: Record<string, string>; crea
     setTree: (t: SessionTree) => { current = t; },
     emitTree: () => { for (const fn of treeCbs.get("shop") ?? []) fn(current); },
     setInstance: (v: string) => { instance = v; },
+    treeSubs: () => (treeCbs.get("shop") ?? []).length,
     setSessions: (s: SessionSummary[]) => { sessions = s; },
     emitList: () => { for (const fn of listCbs) fn(sessions); },
     store, storeRead,
@@ -497,5 +498,16 @@ test("[lc94-p5b E] lead adopt signature includes whether its session file is kno
   f.emitTree();
   await wait(() => calls === 4);
   assert.equal(calls, 4, "learning the file changes the signature and resets the tries");
+  stop();
+});
+
+test("[af2] session delete lets go of the tree subscription", async () => {
+  const f = fixture({ rename: { backend: "server" } });
+  const w = f.wiring();
+  const stop = w.start();
+  await wait(() => f.storeRead() !== undefined);
+  assert.equal(f.treeSubs(), 1);
+  w.sessionDeleted("shop");
+  assert.equal(f.treeSubs(), 0);
   stop();
 });

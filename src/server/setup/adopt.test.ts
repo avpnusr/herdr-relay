@@ -76,12 +76,20 @@ test("risky feature adoption asks with the risk text; --yes without the token ex
 });
 
 test("fingerprints stored as null (reinstall once)", async () => {
-  const { ctx, fs } = mkCtx({ entries: { "/home/u/.config/systemd/user/herdr-webui.service": UNIT } });
+  const { ctx, fs } = mkCtx({ entries: {
+    "/home/u/.config/systemd/user/herdr-webui.service": UNIT,
+    "/home/u/.pi/agent/extensions/quota-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.pi/agent/extensions/usage-export/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    "/home/u/.pi/agent/extensions/budget-guard/.herdr-webui-installed": { kind: "file", mode: 0o644, uid: 1000, content: "" },
+    ...Object.fromEntries(["src/shared/quotaguard.ts", "src/shared/usage.ts", "src/shared/budgets.ts", "deploy/lib/readbounded.ts", "deploy/quota-guard/quota-guard.ts", "deploy/pi-extension/usage-export.ts", "deploy/budget-guard/budget-guard.ts", "src/shared/modellink.ts", "deploy/model-switch/model-switch.ts", "src/shared/members.ts", "src/shared/team.ts", "src/shared/teampresets.ts", "src/shared/queue.ts", "src/shared/queueassign.ts", "deploy/team-member/member.ts", "deploy/team-member/paths.ts"].map((rel) => [`/home/u/dev/herdr-webui/${rel}`, { kind: "file", mode: 0o644, uid: 1000, content: "src" } as FakeEntry])),
+  } });
   const r = await runAdopt(ctx);
   assert.ok(r.done.some((d) => d.includes("fingerprints null")));
   const written = fs.dump()["/home/u/.config/herdr-webui/install.json"]?.content ?? "";
   const parsed = parseState(written); // [bug 9] the written file re-parses (the invariant)
   assert.ok(parsed.ok && parsed.state.features.core?.fingerprint !== undefined);
+  // [af2-host A3-6] each piece of a feature with inputs is stored as null (not a missing key)
+  assert.equal(parsed.ok ? parsed.state.features.quota?.fingerprint.sources : undefined, null, "quota's sources piece is stored null");
 });
 
 test("corrupt file: refused without --force; with --force a backup copy first", async () => {

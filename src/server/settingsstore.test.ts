@@ -214,9 +214,18 @@ test("set writes atomically with mode 0600 and no leftover temp files; unchanged
   assert.equal(statSync(fileOf(dir)).mtimeMs, mtime, "flush without pending changes writes nothing");
 });
 
-test("the temp file name pattern is .settings.<hex>.tmp (source pin, like the css pins)", () => {
+test("[af2-edge A1-7] settings writes go through writePrivateFile (fsync + atomic), cleaning its stale temp", () => {
+  const dir = tmp();
+  const { log } = logger();
+  writeFileSync(fileOf(dir), '{"palette":"light"}');
+  writeFileSync(join(dir, ".settings.json.abcdef.tmp"), "stale");
+  const s = createSettingsStore({ dir, log });
+  assert.equal(s.set("palette", "dark"), "ok");
+  assert.equal(existsSync(join(dir, ".settings.json.abcdef.tmp")), false, "writePrivateFile's leftover temp was cleaned");
+  assert.deepEqual(readdirSync(dir), ["settings.json"]);
+  assert.deepEqual(read(dir), { ...DEFAULT_SETTINGS, palette: "dark" });
   const src = readFileSync(new URL("./settingsstore.ts", import.meta.url), "utf8");
-  assert.match(src, /\.settings\.\$\{[^}]*hex[^}]*\}\.tmp/, "temp files are .settings.<hex>.tmp");
+  assert.match(src, /writePrivateFile\(o\.dir, FILE_NAME, json\)/, "the write uses privatefile.ts");
 });
 
 test("at most one write per second: three sets within 1 s -> one file write, the last value wins after flush", async () => {

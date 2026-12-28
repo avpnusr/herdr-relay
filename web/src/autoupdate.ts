@@ -67,6 +67,9 @@ export function startAutoUpdate(): void {
     checking = true;
     void checkForUpdate(deps, seen, back).then((s) => { seen = s; }).catch(() => {}).finally(() => { checking = false; }); // server away: the next tick tries again
   };
-  setInterval(() => check(false), CHECK_MS);
+  setInterval(() => {
+    for (const el of typed) if (!el.isConnected) typed.delete(el); // a form that is gone is let go: the login's field holds the token [af2 A6-2]
+    check(false);
+  }, CHECK_MS);
   connection.subscribe(() => { if (connection.get() === "up") check(true); }); // a restarted server is the usual sign of a deploy
 }

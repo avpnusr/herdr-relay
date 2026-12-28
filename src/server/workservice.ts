@@ -8,18 +8,20 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isSessionName } from "./ids.ts";
 import { matchLead, matchWorker } from "./workermatch.ts";
-import { readTeam, appendQueue, addEntry, checkDoc, readQueue, teamDirOf, type RecordRead, type Team } from "./queuefile.ts";
+import { readTeam, appendQueue, addEntry, checkDoc, readQueue, teamDirOf, queueWorkers, type RecordRead, type Team } from "./queuefile.ts";
 import { readPrivateFile } from "./privatefile.ts";
 import { BRIEF_MAX_BYTES } from "../shared/queue.ts";
-import { writeBrief, briefText, reviewName, safeTitle, type BriefTo } from "./workbrief.ts";
-import { readBlob, putBytes, ingestFile } from "./blobstore.ts";
+import { writeBrief, replaceBrief, briefText, reviewName, safeTitle, type BriefTo } from "./workbrief.ts";
+import { readBlob, readBlobHead, putBytes, ingestFile } from "./blobstore.ts";
 import { createWorkWrites, ownerBriefCheck, isWorkWriteMsg, type WorkWritesDeps, type WorkWriteMsg, type WorkWriteContext, type AssignHistory } from "./workwrites.ts";
-import type { QueueHistoryReader } from "./queuehistory.ts";
+import { FEED_WINDOW_MS } from "../shared/teamfeed.ts";
+import { ASK_MAX_AGE_MS } from "../shared/queueview.ts";
+import { bareHistory, chainLinks, createPick, withLive, type ChainLinks, type OldHistory, type ProgressMap, type QueueHistory, type QueueHistoryReader } from "./queuehistory.ts";
 import type { WorkStore } from "./workstore.ts";
 import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
 import {
   workMissions, workMission, workAssignment, workDeliverables, workMembers, workMissionCounts, workDecisions,
-  workDecisionCandidates, buildProgressMap, parseBriefFields,
+  workDecisionCandidates, parseBriefFields, workIndex,
   type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput, type WorkDecisionCandidates,
 } from "./workviews.ts";
 import type { DecisionAlerts, DecisionCandidates } from "./decisionalerts.ts";
@@ -37,7 +39,7 @@ import {
 import {
   normalizeWorkText, revisionDigestInput as digestInput,
 } from "../shared/work.ts";
-import { workState, NO_RESULT_MS } from "../shared/workstate.ts";
+import { workState, NO_RESULT_MS, STUCK_QUEUED_MS } from "../shared/workstate.ts";
 import type { SessionTree } from "../shared/protocol.ts";
 import type { TeamRecord, Member } from "../shared/members.ts";
 import type {
@@ -85,7 +87,7 @@ export interface WorkServiceDeps {
   /** Test seam: blob reader (counts/denies file classification reads). */
   blobRead?: (workDir: string, session: string, sha: string) => ReturnType<typeof readBlob>;
   /** [lc113-a2] opt-in decision alerts on the existing tick; absent = no decision alerts. */
-  decisionAlerts?: Pick<DecisionAlerts, "check">;
+  decisionAlerts?: Pick<DecisionAlerts, "check" | "forget">;
   /** [lc113-a2] test seam: candidate builder; default workDecisionCandidates (calls workviews stateOf). */
   decisionCandidates?: (input: WorkViewsInput) => WorkDecisionCandidates;
 }
@@ -107,9 +109,13 @@ export interface WorkService {
 }
 
 const SHA_RE = /^[0-9a-f]{64}$/;
+const REVIEW_RETRY_MS = 10 * 60_000;
 const LATE_MAX_AGE_MS = 60 * 60_000; // [lc98-x4] late report copies only for a done younger than 1 hour
 const FILE_META_MAX = 10_000;
+const TYPE_HEAD_BYTES = 8 * 1024; // as much as git looks at to call a file binary
 const BASE_CACHE_MAX = 64;
+const VIEW_CACHE_MAX = 32; // answers kept per state, each at most WORK_ANSWER_MAX_BYTES
+const VIEW_UNREAD_MS = 60_000; // an answer built without a brief it could not read: that brief may be gone for good
 const BRIEF_CACHE_MAX = 1024; // [lc98-x8 V8/r12-7] parsed sections + texts, larger than the old 256
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const EMPTY_WORK: WorkFoldResult = { missions: [], requests: [], briefs: [], reviews: [], decisions: [], skipped: 0 };
@@ -190,30 +196,37 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     try { return readTeam(rec.dir, session, { uid }); } catch { return { ok: false, why: "state unreadable" }; }
   };
 
-  const assignOrder = (history: Assign[], live: Assign[]): Assign[] => {
-    const order: string[] = [];
-    const map = new Map<string, Assign>();
-    for (const a of history) if (!map.has(a.id)) { map.set(a.id, a); order.push(a.id); }
-    for (const a of live) {
-      if (!map.has(a.id)) order.push(a.id);
-      map.set(a.id, a);
-    }
-    return order.map((id) => map.get(id)!);
-  };
-
   interface Base {
-    q: QueueState; assigns: Assign[]; incomplete: boolean; fold: WorkFoldResult; workText: string; workEvents: WorkEvent[]; workOk: boolean; texts: string[];
-    progressBy: ReturnType<typeof buildProgressMap>; digest: string; readFailed: boolean;
+    q: QueueState; assigns: Assign[]; incomplete: boolean; fold: WorkFoldResult; workText: string; workEvents: WorkEvent[]; workOk: boolean;
+    progressBy: ProgressMap; digest: string; readFailed: boolean; history: QueueHistory; workSha: string;
   }
   // [lc98-x5] Head change detection uses the folded state, not the file stats: rotation rewrites the live log
   // (and adds a segment) without changing any work fact, so work.head must stay put.
+  // [af1] the assignments go in as the sum of their hashes: what comes from the segments is summed once, and a line
+  // moving from the live log into a segment leaves the sum alone. Each object is hashed once; nobody changes one.
+  const assignHashes = new WeakMap<Assign, bigint>();
+  const oldSums = new WeakMap<OldHistory, bigint>();
+  const assignHash = (a: Assign): bigint => {
+    let h = assignHashes.get(a);
+    if (h === undefined) assignHashes.set(a, h = BigInt(`0x${sha256(JSON.stringify(a))}`));
+    return h;
+  };
+  const assignSum = ({ old, changed }: QueueHistory): bigint => {
+    let sum = oldSums.get(old);
+    if (sum === undefined) oldSums.set(old, sum = BigInt.asUintN(256, old.list.reduce((n, a) => n + assignHash(a), 0n)));
+    for (const a of changed.values()) {
+      const i = old.pos.get(a.id);
+      sum += assignHash(a) - (i === undefined ? 0n : assignHash(old.list[i]!));
+    }
+    return BigInt.asUintN(256, sum);
+  };
   const digestOf = (b: Omit<Base, "digest" | "readFailed">): string => {
     const q = b.q;
     return createHash("sha256").update(JSON.stringify([
-      b.assigns,
+      assignSum(b.history).toString(16),
       { holdAll: q.holdAll, holds: [...q.holds].sort(), waits: [...q.waits].sort(), asks: [...q.asks].sort(),
         entries: q.entries.map((e) => ({ id: e.id, sentAt: e.sentAt, doneAt: e.doneAt, dropped: e.dropped })) },
-      b.fold, b.workText, b.incomplete,
+      b.workSha, b.incomplete,
     ])).digest("hex");
   };
   const queuePathOf = (session: string): string => join(d.dir, `${session}.jsonl`);
@@ -232,6 +245,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   const READ_FAIL_HOLD_MS = 5_000;
   const failedBase = new Map<string, { key: string; value: Base; at: number }>();
 
+  const workSeen = new Map<string, { text: string; events: WorkEvent[]; sha: string }>();
   const baseOf = (session: string): Base => {
     const key = baseKey(session);
     const hit = baseCache.get(session);
@@ -239,9 +253,9 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     const failedHit = failedBase.get(session);
     if (failedHit !== undefined && failedHit.key === key && d.now() - failedHit.at < READ_FAIL_HOLD_MS) return failedHit.value;
     if (failedHit !== undefined && failedHit.key === key) failedBase.delete(session);
-    let h;
+    let h: QueueHistory;
     let readFailed = false;
-    try { h = d.history.readSync(session); } catch { h = { assigns: [], incomplete: true, skipped: 0, readFailed: true, texts: [] }; readFailed = true; }
+    try { h = d.history.readSync(session); } catch { h = bareHistory([], true); readFailed = true; }
     // [lc98-x6 r10-5 / lc98-x8 r12-8] the reader's own flag says a read failed; skipped invalid lines are cacheable
     if (h.readFailed === true || (h.readFailed === undefined && h.incomplete && h.skipped === 0)) readFailed = true;
     const live = readQueue(d.dir, session);
@@ -258,11 +272,16 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         workText = d.work.text(session) ?? "";
       } else { workOk = false; readFailed = true; }
     } catch { workOk = false; readFailed = true; }
-    const workEvents = parseWorkEvents(workText);
+    // [af2] the work log is read into events and hashed once per text, not again after every queue change
+    let parsed = workSeen.get(session);
+    if (parsed === undefined || parsed.text !== workText) {
+      if (workSeen.size >= BASE_CACHE_MAX) workSeen.delete(workSeen.keys().next().value as string);
+      workSeen.set(session, parsed = { text: workText, events: parseWorkEvents(workText), sha: sha256(workText) });
+    }
+    const workEvents = parsed.events;
     const incomplete = h.incomplete || liveBad || q.skipped > 0 || !workOk;
-    const texts = h.texts ?? [];
-    const progressBy = buildProgressMap(texts); // [lc98-x8 r12-7] parsed once per cached state
-    const body = { q, assigns: assignOrder(h.assigns, q.assigns), incomplete, fold, workText, workEvents, workOk, texts, progressBy };
+    const merged = withLive(h, q.assigns);
+    const body = { q, assigns: merged.assigns, incomplete, fold, workText, workEvents, workOk, progressBy: merged.progress, history: merged, workSha: parsed.sha };
     const value: Base = { ...body, digest: digestOf(body), readFailed };
     if (!readFailed) {
       failedBase.delete(session);
@@ -274,6 +293,19 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       failedBase.set(session, { key, value, at: d.now() });
     }
     return value;
+  };
+
+  // [af1] the journal of one cached state; it goes away with that state
+  const journals = new WeakMap<Base, { names: string; entries: JournalEntry[] }>();
+  const journalFor = (session: string, b: Base): JournalEntry[] => {
+    const record = recObj(recordOf(session));
+    const names = JSON.stringify([record?.lead?.name, record?.members.map((m) => [m.key, m.name]), record?.former.map((m) => [m.key, m.name])]);
+    const hit = journals.get(b);
+    if (hit !== undefined && hit.names === names) return hit.entries;
+    const r = d.history.textsSync(session);
+    const { entries } = journalOf({ queue: r.texts, work: b.workText, nameOf: nameOfPerson(record) });
+    if (!r.readFailed) journals.set(b, { names, entries });
+    return entries;
   };
 
   const assigns = (session: string): AssignHistory | undefined => {
@@ -424,6 +456,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
 
   // [lc98-x7/x8] brief text and parsed-section caches, bounded; a failed read is not cached
   const briefTextCache = new Map<string, string>();
+  let readMisses = 0; // a failed brief read is not cached, a view built without it only for VIEW_UNREAD_MS
   const briefFieldsCache = new Map<string, BriefFields>();
   const readBriefText = (session: string, sha: string): string | undefined => {
     if (typeof sha !== "string" || !SHA_RE.test(sha)) return undefined;
@@ -432,12 +465,12 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     if (hit !== undefined) return hit;
     try {
       const r = readBlob(d.workDir, session, sha);
-      if (!r.ok) return undefined;
+      if (!r.ok) { readMisses++; return undefined; }
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(r.data);
       if (briefTextCache.size >= BRIEF_CACHE_MAX) briefTextCache.delete(briefTextCache.keys().next().value as string);
       briefTextCache.set(key, text);
       return text;
-    } catch { return undefined; }
+    } catch { readMisses++; return undefined; }
   };
   const readBriefFields = (session: string, sha: string): BriefFields | undefined => {
     if (typeof sha !== "string" || !SHA_RE.test(sha)) return undefined;
@@ -454,10 +487,30 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
 
   // blob classification cache (bounded; content-addressed by sha)
   const fileMetaCache = new Map<string, { type?: WorkFileType; available?: boolean }>();
-  const fileMetaOf = (session: string) => (f: DeliverFile): { type?: WorkFileType; available?: boolean } => {
+  const typeCache = new Map<string, WorkFileType>(); // by the first bytes: what a type filter asks of every file
+  const headType = (session: string, f: DeliverFile, key: string): WorkFileType | undefined => {
+    const hit = typeCache.get(key);
+    if (hit !== undefined) return hit;
+    let data = readBlobHead(d.workDir, session, f.sha, f.size, TYPE_HEAD_BYTES);
+    if (data === undefined) return undefined;
+    if (data.length < f.size) { // a character cut in half is not what makes a file binary
+      let end = data.length - 1;
+      while (end > data.length - 4 && (data[end]! & 0xc0) === 0x80) end--;
+      if (data[end]! >= 0xc0) data = data.subarray(0, end);
+    }
+    const type = workFileType(f.name, data);
+    if (typeCache.size >= FILE_META_MAX) typeCache.delete(typeCache.keys().next().value as string);
+    typeCache.set(key, type);
+    return type;
+  };
+  const fileMetaOf = (session: string) => (f: DeliverFile, head?: true): { type?: WorkFileType; available?: boolean } => {
     const key = `${session}:${f.sha}:${f.name}`;
     const hit = fileMetaCache.get(key);
     if (hit !== undefined) return hit;
+    if (head) {
+      const type = headType(session, f, key);
+      return type === undefined ? {} : { type };
+    }
     let meta: { type?: WorkFileType; available?: boolean };
     try {
       const r = d.blobRead !== undefined ? d.blobRead(d.workDir, session, f.sha) : readBlob(d.workDir, session, f.sha);
@@ -470,14 +523,15 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   };
 
   const hasCli = (): boolean => d.hasQueueCli === undefined ? true : d.hasQueueCli();
-  const viewInput = (session: string, now = d.now(), feed?: readonly import("../shared/teamfeed.ts").FeedEntry[]): WorkViewsInput => {
+  const viewInput = (session: string, now = d.now(), feed?: readonly import("../shared/teamfeed.ts").FeedEntry[], only?: Assign[]): WorkViewsInput => {
     const b = baseOf(session);
+    const assigns = only ?? b.assigns;
     const record = recObj(recordOf(session));
     const state = teamState(session);
     const tree = d.hub.tree(session);
     const pausedSet = d.pausedSessions();
     const sessionState = d.hub.sessions().find((x) => x.name === session)?.state;
-    const observed = observedOf(session, b.q, b.assigns, tree, sessionState, state, now, pausedSet);
+    const observed = observedOf(session, b.q, assigns, tree, sessionState, state, now, pausedSet);
     const team = teamInput(session, record, tree, sessionState, state, now);
     const roles = state.ok ? state.roles : {};
     const prefix = state.ok ? state.prefix : record?.prefix;
@@ -520,7 +574,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       return sha !== undefined ? readBriefFields(session, sha) : undefined;
     };
     return {
-      session, ...(prefix !== undefined ? { prefix } : {}), fold: { assigns: b.assigns, asks: b.q.asks }, work: b.fold,
+      session, ...(prefix !== undefined ? { prefix } : {}), fold: { assigns, asks: b.q.asks }, work: b.fold,
       ...(team !== undefined ? { team } : {}), observed, incomplete: b.incomplete,
       now, hash, workEvents: b.workEvents, fileMeta: fileMetaOf(session),
       briefOf, briefFieldsOf, progressBy: b.progressBy, paneKey, conversationHref, hasQueueCli: hasCli(), leadKnown: paneFor("lead") !== undefined,
@@ -566,6 +620,17 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     }
     return out;
   };
+
+  // ---- [af2] what of history can still act ------------------------------------------------------
+  const delivered = (a: Assign, name: string): boolean =>
+    (a.deliveries ?? []).some((dl) => dl.files.some((f) => f.name === name)) || (a.files ?? []).some((f) => f.name === name);
+  const openPick = createPick((a) => a.doneAt === undefined && a.dropped !== true && a.cancelTs === undefined);
+  // a report that only the late copy can still fetch: done less than an hour ago, or later
+  const latePick = createPick((a) => a.doneAt !== undefined && typeof a.report === "string" && a.report.endsWith(".md")
+    && d.now() - a.doneAt <= LATE_MAX_AGE_MS && !delivered(a, a.report));
+  const reviewSettled = new WeakSet<Assign>(); // old assignments are the same objects from change to change
+  const reviewPick = createPick((a) => a.kind === "task" && a.doneAt !== undefined && a.review !== undefined && a.review !== a.worker
+    && a.cancelTs === undefined && a.dropped !== true && a.cancelFinal !== true && !reviewSettled.has(a));
 
   // ---- subscriptions / rev ------------------------------------------------------------------
 
@@ -659,6 +724,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       list.push(e.ts);
       closedAt.set(e.a, list);
     }
+    const facts = workIndex(input.work);
     const resultRows: { id: string; who: string; title: string; summary?: string; ts: number; worker: string }[] = [];
     for (const ch of related) {
       const curTasks = ch.assignments.filter((a) => a.kind !== "review").sort((a, b) => a.ts - b.ts);
@@ -671,7 +737,8 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       if (newestDone.doneAt === undefined) continue;
       // [lc109 r2] an owner close (closed at the assignment's own done time) is not "N completed"
       if (closedAt.get(newestDone.id)?.includes(newestDone.doneAt)) continue;
-      const state = workState({ assignment: newest, chain: [...curTasks, ...ch.assignments.filter((a) => a.kind === "review")], reviews: input.work.reviews, requests: input.work.requests, now: input.now, newestDigest: hash(revisionDigestInput(rev)) });
+      const members = [...curTasks, ...ch.assignments.filter((a) => a.kind === "review")];
+      const state = workState({ assignment: newest, chain: members, ...facts.factsOf(members, ch.root), now: input.now, newestDigest: hash(revisionDigestInput(rev)) });
       if (state.state === "cancelled") continue;
       const who = nameOfPerson(record)(newestDone.worker) ?? newestDone.worker;
       const title = safeTitle(newestDone.title || newestDone.task) || newestDone.task;
@@ -715,12 +782,61 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     });
   };
 
+  // [af2] A view is built once per state and handed out again until something it was built from changes: the cached
+  // queue/work state (Base), what is observed of the team, or the clock passing one of the limits a view looks at.
+  const views = new WeakMap<Base, Map<string, { seen: string; from: number; until: number; answer: WorkServerMsg }>>();
+  /** What is observed now, and the first later time at which the same facts would read differently. */
+  const viewState = (session: string, b: Base, now: number, feed: readonly import("../shared/teamfeed.ts").FeedEntry[]): { seen: string; until: number } => {
+    let until = Number.POSITIVE_INFINITY;
+    const turns = (at: number): void => { if (at > now && at < until) until = at; };
+    const state = teamState(session);
+    const tree = d.hub.tree(session);
+    const fact = workerFacts(session, tree, state, now);
+    const workers = ["lead", ...(state.ok ? Object.keys(state.roles) : [])].map((w) => {
+      const { idleMs: _age, ...f } = fact(w);
+      if (f.since !== undefined) { turns(f.since + 5_000); turns(f.since + 60_000); }
+      const p = tree !== undefined && f.pane !== undefined && Object.hasOwn(tree.panes, f.pane) ? tree.panes[f.pane] : undefined;
+      return [w, f, p?.tabId, f.pane !== undefined ? d.hub.workedAt?.(session, f.pane) : undefined, d.waitingOf?.(session, w)];
+    });
+    for (const a of openPick.of(b.history)) {
+      const since = fact(a.worker).since;
+      if (since !== undefined) turns(Math.max(since, a.sentAt ?? a.ts) + NO_RESULT_MS);
+      turns(a.ts + STUCK_QUEUED_MS + 1);
+    }
+    for (const a of b.q.asks.values()) { turns(a.ts - 60_000); turns(a.ts + ASK_MAX_AGE_MS + 1); }
+    for (const e of feed) { turns(e.at); turns(e.at + FEED_WINDOW_MS + 1); }
+    const pausedSet = d.pausedSessions();
+    return {
+      until,
+      // the messages by content: every scan of the feed makes new objects
+      seen: sha256(JSON.stringify([feed, recordOf(session), state, d.hub.sessions().find((x) => x.name === session)?.state,
+        tree !== undefined, pausedSet === undefined || pausedSet.has(session), d.isContainer(session), hasCli(), workers])),
+    };
+  };
+  const once = <T extends WorkServerMsg>(session: string, ask: string, build: () => T | WorkServiceError, feed: readonly import("../shared/teamfeed.ts").FeedEntry[] = []): T | WorkServiceError => {
+    const b = baseOf(session);
+    if (b.readFailed) return build();
+    const now = d.now();
+    const { seen, until } = viewState(session, b, now, feed);
+    let kept = views.get(b);
+    if (kept === undefined) views.set(b, kept = new Map());
+    const hit = kept.get(ask);
+    if (hit !== undefined && hit.seen === seen && now >= hit.from && now < hit.until) return hit.answer as T;
+    const missed = readMisses;
+    const answer = build();
+    if (!("error" in answer)) {
+      if (kept.size >= VIEW_CACHE_MAX) kept.delete(kept.keys().next().value as string);
+      kept.set(ask, { seen, from: now, until: readMisses === missed ? until : Math.min(until, now + VIEW_UNREAD_MS), answer });
+    }
+    return answer;
+  };
+
   const read = async (msg: Exclude<WorkClientMsg, WorkWriteMsg | { t: "work.sub" | "work.unsub" }>): Promise<WorkServerMsg | WorkServiceError> => {
     const session = msg.session;
     if (!known(session)) return { error: "not_found", ref: msg.t };
     try {
-      if (msg.t === "work.missions") return workMissions(viewInput(session, d.now()));
-      if (msg.t === "work.mission") {
+      if (msg.t === "work.missions") return once(session, msg.t, () => workMissions(viewInput(session, d.now())));
+      if (msg.t === "work.mission") return once(session, `${msg.t} ${msg.id}`, () => {
         const input = viewInput(session, d.now());
         const ans = workMission(input, msg.id);
         if (ans === undefined) return { error: "not_found", ref: msg.t };
@@ -732,17 +848,20 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
           } catch { /* briefing is optional, never fails the read */ }
         }
         return ans;
-      }
+      });
       if (msg.t === "work.assignment") {
-        const input = viewInput(session, d.now(), await feedOf(session));
-        const briefs = assignmentBriefVersions(session, msg.id);
-        const brief = assignmentBrief(session, msg.id) ?? briefs.at(-1)?.text;
-        const ans = workAssignment(input, msg.id, {
-          ...(brief !== undefined ? { brief } : {}),
-          ...(briefs.length > 0 ? { briefs } : {}),
-        });
-        if (ans === undefined) return { error: "not_found", ref: msg.t };
-        return ans;
+        const feed = await feedOf(session);
+        return once(session, `${msg.t} ${msg.id}`, () => {
+          const input = viewInput(session, d.now(), feed);
+          const briefs = assignmentBriefVersions(session, msg.id);
+          const brief = assignmentBrief(session, msg.id) ?? briefs.at(-1)?.text;
+          const ans = workAssignment(input, msg.id, {
+            ...(brief !== undefined ? { brief } : {}),
+            ...(briefs.length > 0 ? { briefs } : {}),
+          });
+          if (ans === undefined) return { error: "not_found", ref: msg.t };
+          return ans;
+        }, feed);
       }
       if (msg.t === "work.deliverables") {
         const q: Parameters<typeof workDeliverables>[1] = {};
@@ -753,13 +872,10 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         if (msg.state !== undefined) q.state = msg.state;
         if (msg.type !== undefined) q.type = msg.type;
         if (msg.q !== undefined) q.q = msg.q;
-        return workDeliverables(viewInput(session, d.now()), q);
+        return once(session, `${msg.t} ${JSON.stringify(q)}`, () => workDeliverables(viewInput(session, d.now()), q));
       }
       if (msg.t === "work.journal") {
-        const b = baseOf(session);
-        const record = recObj(recordOf(session));
-        const j = journalOf({ queue: b.texts, work: b.workText, nameOf: nameOfPerson(record) });
-        const filtered = filterJournal(j.entries, {
+        const filtered = filterJournal(journalFor(session, baseOf(session)), {
           from: msg.from, to: msg.to,
           ...(msg.before !== undefined ? { before: msg.before } : {}),
           ...(msg.mission !== undefined ? { mission: msg.mission } : {}),
@@ -772,7 +888,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         const page = journalPage(filtered);
         return { t: "work.journal", session, ...page };
       }
-      if (msg.t === "work.members") return workMembers(viewInput(session));
+      if (msg.t === "work.members") return once(session, msg.t, () => workMembers(viewInput(session)));
       if (msg.t === "work.decisions") {
         if (d.isContainer(session)) return { t: "work.decisions", session, state: "container" };
         const b = baseOf(session);
@@ -780,7 +896,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         // [lc116-sfix] a disconnected session keeps its old tree in the hub: only a running session confirms the lead
         const live = leadRunning(session) ? leadLive(session, b.q) : undefined;
         told.set(session, live?.pane ?? ""); // [lc116-wfix1] remember the lead pane this read showed the client
-        return workDecisions({ ...viewInput(session, d.now()), leadKnown: live !== undefined }, live?.pane);
+        return once(session, `${msg.t} ${live?.pane ?? ""}`, () => workDecisions({ ...viewInput(session, d.now()), leadKnown: live !== undefined }, live?.pane));
       }
       return { error: "not_found", ref: (msg as { t: string }).t };
     } catch {
@@ -812,6 +928,9 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   interface ObsTurn { changed: boolean; digestChanged: boolean; first: boolean }
   const obs = new Map<string, ObsSig>();
   const lateSeen = new Set<string>(); // session|assignment|report: missing/refused once, never retried every tick
+  // session|assignment -> when and on what state an automatic review was last tried: a failure stands until something
+  // changes, or for REVIEW_RETRY_MS (a failed write leaves the state as it was)
+  const reviewTried = new Map<string, { digest: string; at: number }>();
 
   const tickObserve = (session: string): ObsTurn => {
     let digest = "err";
@@ -823,10 +942,10 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       const tree = d.hub.tree(session);
       const now = d.now();
       const sessionState = d.hub.sessions().find((x) => x.name === session)?.state;
-      const obsMap = observedOf(session, b.q, b.assigns, tree, sessionState, state, now, d.pausedSessions());
+      const open = openPick.of(b.history);
+      const obsMap = observedOf(session, b.q, open, tree, sessionState, state, now, d.pausedSessions());
       const lines: unknown[] = [];
-      for (const a of b.assigns) {
-        if (a.doneAt !== undefined || a.dropped === true || a.cancelTs !== undefined) continue; // open assignments only
+      for (const a of open) {
         const o = obsMap.get(a.id);
         const since = o?.sent === true && a.sentAt !== undefined ? a.sentAt : a.ts;
         const idleFor = (o?.status === "idle" || o?.status === "done")
@@ -852,17 +971,15 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     const b = baseOf(session);
     let changed = false;
     const now = d.now();
-    for (const a of b.assigns) {
+    for (const a of latePick.of(b.history)) {
       if (limit.left <= 0) break;
       if (a.dir !== record.dir) continue; // [lc98-x4 r7-5] a reused session name must not pull another project's file
       if (a.doneAt === undefined || typeof a.report !== "string" || !TASK_RE.test(a.report.slice(0, -3)) || !a.report.endsWith(".md")) continue;
       const report = a.report;
-      const delivered = (a.deliveries ?? []).some((dl) => dl.files.some((f) => f.name === report))
-        || (a.files ?? []).some((f) => f.name === report);
-      if (delivered) continue;
+      if (delivered(a, report)) continue;
+      if (now - a.doneAt > LATE_MAX_AGE_MS) continue; // [lc98-x4] old done stays uncopied
       const key = `${session}|${a.id}|${report}`;
       if (lateSeen.has(key)) continue;
-      if (now - a.doneAt > LATE_MAX_AGE_MS) { lateSeen.add(key); continue; } // [lc98-x4] old done stays uncopied
       const path = `${record.dir}/.herdr-team/reports/${report}`;
       const doc = checkDoc(path, "reports", { uid, gid });
       if (!doc.ok || doc.dir !== record.dir || doc.task !== report.slice(0, -3)) { lateSeen.add(key); continue; }
@@ -894,15 +1011,13 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     if (!state.ok) return false;
     const b = baseOf(session);
     if (b.incomplete) return false; // refuse to guess a review from partial history
-    const chains = chainsOf(b.assigns);
+    let links: ChainLinks | undefined; // [af2] only when there is a candidate
     let changed = false;
     const now = d.now();
     const reportPending = (x: Assign): boolean => {
       if (x.dir !== record.dir || x.doneAt === undefined || typeof x.report !== "string" || !x.report.endsWith(".md")) return false;
       if (!TASK_RE.test(x.report.slice(0, -3))) return false;
-      const delivered = (x.deliveries ?? []).some((dl) => dl.files.some((f) => f.name === x.report))
-        || (x.files ?? []).some((f) => f.name === x.report);
-      if (delivered) return false;
+      if (delivered(x, x.report)) return false;
       if (now - x.doneAt > LATE_MAX_AGE_MS) return false;
       return !lateSeen.has(`${session}|${x.id}|${x.report}`);
     };
@@ -922,24 +1037,27 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       }
       return x.parent === rootTask && typeof x.ts === "number" && a.doneAt !== undefined && x.ts >= a.doneAt;
     };
-    for (const a of b.assigns) {
+    let settled = false;
+    for (const a of reviewPick.of(b.history)) {
+      if (reviewSettled.has(a)) continue;
       if (a.dir !== record.dir) continue; // [lc98-x4 r7-5]
       if (a.kind !== "task" || a.doneAt === undefined || a.review === undefined) continue;
       if (a.cancelTs !== undefined || a.dropped === true || a.cancelFinal === true) continue; // [T2] never review stopped work
-      if (!d.work.isOwnerEntry(session, a.entryId ?? a.id)) continue; // [T5] only an owner-proven assignment
       const reviewer = a.review;
       if (reviewer === a.worker) continue;
-      const ch = chains.find((c) => c.assignments.some((x) => x.id === a.id));
-      if (ch === undefined) continue;
-      const tasks = ch.assignments.filter((x) => x.kind === "task").sort((x, y) => x.ts - y.ts);
+      links ??= chainLinks(b.history);
+      const root = links.rootOf(a.id);
+      if (root === undefined) continue;
+      const tasks = links.members(root).filter((x) => x.kind === "task").sort((x, y) => x.ts - y.ts);
       const rootTaskAssign = tasks[0];
       if (rootTaskAssign === undefined) continue;
       const revs = revisionsOf(tasks);
       const newest = revs[revs.length - 1];
       if (newest === undefined) continue;
       // [lc98-x8 V4] never review decided work or while a rework is already open
-      if (tasks.at(-1)?.id !== a.id) continue;
-      if (b.fold.reviews.some((r) => r.a === ch.root && r.rev === newest.rev)) continue;
+      // a later task stays in the chain, and so does a review under the parent: neither is looked at again
+      if (tasks.at(-1)?.id !== a.id || links.reviewsOf(rootTaskAssign.task).some((x) => x.ts >= a.doneAt!)) { reviewSettled.add(a); settled = true; continue; }
+      if (b.fold.reviews.some((r) => r.a === root && r.rev === newest.rev)) continue;
       // the target assignment carrying the chosen reviewer is the newest task whose review is chosen
       const target = [...tasks].reverse().find((x) => x.review === reviewer && x.doneAt !== undefined) ?? a;
       if (target.dir !== record.dir || target.cancelTs !== undefined || target.dropped === true || target.cancelFinal === true) continue;
@@ -959,11 +1077,19 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       // [T1] at most one automatic review per done of this assignment (dropped reviews included)
       const revOwner = new Map<number, string>();
       for (const r of revs) revOwner.set(r.rev, r.assignmentId);
-      if (b.assigns.some(existingReview(rootTaskAssign.task, a, revOwner)) || b.q.entries.some(existingReview(rootTaskAssign.task, a, revOwner))) continue;
+      // the parent rule was asked above; the numbered one holds only while this assignment owns that revision
+      if (revs.some((r) => r.assignmentId === a.id && links!.hasNumbered(rootTaskAssign.task, r.rev)) || b.q.entries.some(existingReview(rootTaskAssign.task, a, revOwner))) continue;
+      if (!d.work.isOwnerEntry(session, a.entryId ?? a.id)) continue; // [T5] only an owner-proven assignment
       const existed = b.q.assigns.find((x) => x.id === target.id);
       if (existed === undefined) continue; // target archived/unreadable: do not guess
       const member = record.members.find((m) => m.key === reviewer);
       if (member?.state === "leaving" || member?.foreign === true || member?.state === "joining") continue;
+      // a reviewer who left takes no entry: refused before anything is written
+      if (reviewer !== "lead" && (!Object.hasOwn(state.roles, reviewer) || (member === undefined && !queueWorkers(record).includes(reviewer)))) continue;
+      const tried = `${session}|${a.id}`;
+      const last = reviewTried.get(tried);
+      if (last?.digest === b.digest && now - last.at < REVIEW_RETRY_MS) continue;
+      reviewTried.set(tried, { digest: b.digest, at: now });
       const readOnly = member?.access === "read";
       const to: BriefTo = reviewer === "lead" ? "lead" : { key: reviewer, ...(readOnly ? { readOnly: true } : {}) };
       const title = safeTitle(`Review ${target.title || rootTaskAssign.task}`) || `Review ${reviewTask}`;
@@ -979,10 +1105,15 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       let briefSha: string | undefined = wr.ok ? wr.sha256 : undefined;
       if (!wr.ok) {
         if (wr.why !== "brief already exists") continue;
-        // an earlier attempt left the file: only reuse it if it is exactly our text
+        // an earlier attempt left the file: reuse it if it is our text, replace it if the server wrote it for nothing
         const r = readPrivateFile(briefPath, BRIEF_MAX_BYTES, { requireUid: uid });
-        if (!r.ok || r.text !== text) continue;
-        briefSha = createHash("sha256").update(text).digest("hex");
+        if (!r.ok) continue;
+        if (r.text !== text) {
+          const found = sha256(r.text);
+          if (!b.fold.briefs.some((x) => x.sha === found) || b.q.entries.some((e) => e.brief === briefPath)) continue;
+          if (!replaceBrief(record.dir, reviewTask, text, uid).ok) continue;
+        }
+        briefSha = sha256(text);
       }
       // compute the entry id deterministically; write request + brief events before the add (owner proof)
       const entryId = hash(`review-entry:${session}:${reviewTask}`).slice(0, 8);
@@ -1009,10 +1140,12 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
         now, at: now, title: title, kind: "review", parent: rootTaskAssign.task, rand: () => entryId,
       } as never);
       if (ae.ok) {
+        reviewTried.delete(tried);
         changed = true;
         d.audit?.("work_auto", { session, kind: "review", ids: entryId });
       }
     }
+    if (settled) reviewPick.forget(b.history, (a) => reviewSettled.has(a));
     return changed;
   };
 
@@ -1044,6 +1177,35 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   // [lc113-a2] decision alerts: recompute candidates only when the record digest changed (first sight included),
   // then check every tick against the cached list so held/cooldown/budget items retry without stateOf.
   const decisionTab = new Map<string, string>(); // [lc113-a2fix] last lead tab used to build the session's candidates
+  // [af2] Alerts are about approval chains that wait for the owner. A chain of the segments that does not wait cannot
+  // start to without a change to one of its assignments (or a review of it): an owner verdict only ends a wait, and a
+  // change brings the chain back through `approvalNew`. So it is left out from then on.
+  const pending = new WeakMap<OldHistory, Set<string>>();
+  const alertScope = (b: Base): { assigns: Assign[]; done: (waiting: ReadonlySet<string>) => void } => {
+    const links = chainLinks(b.history);
+    let keep = pending.get(b.history.old);
+    if (keep === undefined) pending.set(b.history.old, keep = new Set(links.approvalOld));
+    const roots = new Set([...keep, ...links.approvalNew]);
+    // the views find a review's chain by the task it names: take every chain that shares a task name with these
+    for (const root of roots) {
+      for (const a of links.members(root)) {
+        const names = a.kind === "review" ? [a.parent] : [a.task, a.id, root];
+        for (const name of names) {
+          if (name === undefined) continue;
+          for (const other of links.taskRoots(name)) roots.add(other);
+          for (const review of links.reviewsOf(name)) roots.add(links.rootOf(review.id)!);
+        }
+      }
+    }
+    const assigns = [...roots].flatMap((root) => links.members(root)).sort(links.order);
+    return {
+      assigns,
+      done: (waiting) => {
+        if (b.incomplete) return;
+        for (const root of keep) if (!waiting.has(root)) keep.delete(root);
+      },
+    };
+  };
   const tickDecisionAlerts = (session: string, turn: ObsTurn): void => {
     if (d.decisionAlerts === undefined) return;
     const b = baseOf(session);
@@ -1056,8 +1218,10 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       return;
     }
     if (turn.first || turn.digestChanged || decisionTab.get(session) !== leadTab) {
-      const input = { ...viewInput(session, d.now()), leadKnown: true };
+      const scope = alertScope(b);
+      const input = { ...viewInput(session, d.now(), undefined, scope.assigns), leadKnown: true };
       const base = (d.decisionCandidates ?? workDecisionCandidates)(input);
+      scope.done(new Set(base.results.map((r) => r.root)));
       const candidates: DecisionCandidates = { ...base, leadTab };
       decisionTab.set(session, leadTab);
       d.decisionAlerts.check(session, candidates);
@@ -1066,7 +1230,26 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     }
   };
 
+  /** [af2] Lets go of everything kept for sessions that are no longer listed. What a subscribed page last saw stays:
+   *  a session listed again tells it what changed. */
+  const prune = (): void => {
+    const ofKey = (k: string): string => k.slice(0, k.indexOf("|"));
+    const gone = new Set([...baseCache.keys(), ...failedBase.keys(), ...workSeen.keys(), ...[...obs.keys()].filter((s) => !subs.has(s)), ...told.keys(), ...decisionTab.keys(),
+      ...[...lateSeen].map(ofKey), ...[...reviewTried.keys()].map(ofKey)].filter((s) => !known(s)));
+    if (gone.size === 0) return;
+    for (const s of gone) {
+      baseCache.delete(s); failedBase.delete(s); workSeen.delete(s); told.delete(s); decisionTab.delete(s);
+      if (!subs.has(s)) obs.delete(s);
+      d.work.forget(s);
+      d.decisionAlerts?.forget?.(s);
+    }
+    for (const k of lateSeen) if (gone.has(ofKey(k))) lateSeen.delete(k);
+    for (const k of reviewTried.keys()) if (gone.has(ofKey(k))) reviewTried.delete(k);
+  };
+
   const tick = (sessions: readonly string[]): void => {
+    prune();
+    try { d.history.keep(known); } catch { /* a cache */ }
     const limit = { left: d.lateMax ?? 5 };
     for (const session of sessions) {
       if (!isSessionName(session) || !known(session)) continue;

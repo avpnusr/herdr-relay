@@ -2,10 +2,10 @@
 import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { ensureQueueDir, appendQueue, queueCliInstalled, readQueue, type Team } from "./queuefile.ts";
-import { createQueueHistory } from "./queuehistory.ts";
+import { bareHistory, createQueueHistory } from "./queuehistory.ts";
 import { createWorkStore } from "./workstore.ts";
 import { putBytes, readBlob } from "./blobstore.ts";
 import { rotateQueue } from "./queuerotate.ts";
@@ -16,7 +16,11 @@ import { parseRecord, type Member, type TeamRecord } from "../shared/members.ts"
 import { paneGen } from "./hub.ts";
 import { parseWorkServerMsg } from "../shared/workproto.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
-import type { Assign } from "../shared/queue.ts";
+import { QUEUE_PER_WORKER, encodeQueueEvent, foldQueue, type Assign, type QueueEvent } from "../shared/queue.ts";
+import type { WorkEvent } from "../shared/work.ts";
+import { revisionDigestInput, revisionsOf } from "../shared/work.ts";
+import { ASK_MAX_AGE_MS } from "../shared/queueview.ts";
+import { journalOf, journalPage } from "../shared/journal.ts";
 
 const NOW = 1_766_000_000_000;
 const roots: string[] = [];
@@ -569,8 +573,8 @@ test("[lc98-x6 r10-5] a read failure is not cached: correcting access lets the r
   const fx2 = mkFx();
   let badHist = true;
   const real = fx2.history;
-  const history = Object.assign(async (s: string) => real(s), {
-    readSync: (s: string) => badHist ? { assigns: [], incomplete: true, skipped: 0, readFailed: true, texts: [] } : real.readSync(s),
+  const history = Object.assign(async (s: string) => real(s), real, {
+    readSync: (s: string) => badHist ? bareHistory([], true) : real.readSync(s),
   });
   const svc2 = createWorkService({ ...fx2.deps, history });
   addAssign(fx2, { id: "aaaa6022", task: "wrevx063", worker: "backend", owner: true, review: "frontend", done: true });
@@ -650,6 +654,7 @@ test("[lc98-x4 T6/r7-4] unknown sessions are never read; baseOf is cached per fi
     ...fx.deps,
     history: Object.assign(
       (s: string) => fx.history(s),
+      fx.history,
       { readSync: (s: string) => { hReads++; return baseHistory(s); } },
     ),
     work: { ...fx.work, read: (s: string) => { wReads++; return baseWorkRead(s); } },
@@ -702,6 +707,70 @@ test("[lc98-x4 T7] file classification runs only for files on the returned page;
   if (filtered.t !== "work.deliverables") throw new Error("type");
   assert.equal(filtered.items.length, 2);
   assert.equal(blobReads, 2, "the type filter hits the classification cache");
+});
+
+test("[af2] a type filter classifies the files it drops by their first bytes, without reading them whole", async () => {
+  const fx = mkFx();
+  let whole = 0;
+  const svc = createWorkService({ ...fx.deps, blobRead: (w, s, sha) => { whole++; return readBlob(w, s, sha); } });
+  const png = putBytes(fx.workDir, "shop", Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20_000)]));
+  assert.ok(png.ok);
+  const files = [
+    addFile(fx, "shop", "long.txt", `x${"é".repeat(9000)}`), // a two byte character sits across the 8 KiB line
+    addFile(fx, "shop", "data.txt", `\0${"y".repeat(100)}`),
+    { name: "shot.bin", sha: png.sha, size: png.size },
+  ];
+  addAssign(fx, { id: "aaaa0001", task: "whead001" });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "deliver", id: "dddd0001", task: "whead001", worker: "backend", a: "aaaa0001", files, by: "worker", dir: fx.proj, ts: NOW + 5 }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "done", task: "whead001", worker: "backend", by: "worker", ts: NOW + 10 }), "ok");
+  const count = async (type: "pdf" | "text" | "image" | "binary" | "markdown") => {
+    const m = wire(await svc.read({ t: "work.deliverables", session: "shop", type }));
+    if (m.t !== "work.deliverables") throw new Error("type");
+    return m.items.length;
+  };
+  assert.equal(await count("pdf"), 0);
+  assert.equal(await count("markdown"), 0);
+  assert.equal(whole, 0, "nothing on the page, nothing read whole");
+  assert.equal(await count("image"), 1);
+  assert.equal(await count("text"), 1);
+  assert.equal(await count("binary"), 1);
+  assert.equal(whole, 3, "the files of the returned page, once");
+});
+
+test("[af2] no automatic review is written for a reviewer who left the team", () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wgone001", owner: true, review: "frontend", sent: true, done: true, ts: NOW - 10_000 });
+  const state = join(fx.proj, ".herdr-team", "state.json");
+  const team = JSON.parse(readFileSync(state, "utf8"));
+  delete team.roles.frontend;
+  writeFileSync(state, JSON.stringify(team), { mode: 0o600 });
+  const rec = { ...fx.rec, order: ["backend", "docs"], members: fx.rec.members.filter((m) => m.key !== "frontend") };
+  const before = fx.work.text("shop");
+  createWorkService({ ...fx.deps, record: () => rec }).tick(["shop"]);
+  assert.equal(existsSync(join(fx.proj, ".herdr-team", "briefs", "wgone001-rev1.md")), false);
+  assert.equal(fx.work.text("shop"), before);
+});
+
+test("[af2] a refused automatic review is not written again until something changes, and is queued when it can be", () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wfull001", owner: true, review: "frontend", sent: true, done: true, ts: NOW - 10_000 });
+  for (let i = 0; i < QUEUE_PER_WORKER; i++) addAssign(fx, { id: `bbbb00${String(i).padStart(2, "0")}`, task: `wfill${String(i).padStart(2, "0")}`, worker: "frontend" });
+  let attempts = 0;
+  const svc = createWorkService({ ...fx.deps, work: { ...fx.work, briefSha: (s: string, id: string) => { attempts++; return fx.work.briefSha(s, id); } } });
+  const reviews = () => readFileSync(join(fx.qdir, "shop.jsonl"), "utf8").includes('"kind":"review"');
+  svc.tick(["shop"]);
+  svc.tick(["shop"]); // the first try wrote its records into the work log: one more look at the new state
+  attempts = 0;
+  svc.tick(["shop"]);
+  svc.tick(["shop"]);
+  assert.equal(attempts, 0);
+  assert.equal(reviews(), false);
+  // renamed meanwhile: the brief the first try left is the server's own, it is written anew
+  appendLive(fx, { t: "amend", id: "aaaa0001", ts: NOW, title: "Renamed" });
+  appendLive(fx, { t: "drop", id: "bbbb0000", ts: NOW });
+  svc.tick(["shop"]);
+  assert.equal(reviews(), true);
+  assert.match(readFileSync(join(fx.proj, ".herdr-team", "briefs", "wfull001-rev1.md"), "utf8"), /Review Renamed/);
 });
 
 test("[lc98-x4 T8/T9] auto review stores its brief blob and audits work_auto without text; its journal is not You and late deliver is skipped", async () => {
@@ -1075,7 +1144,7 @@ test("[lc98-x11 4] a mission with only an open assignment says it is open", asyn
   };
   const svc = createWorkService({
     ...fx.deps,
-    history: { ...fx.history, readSync: (s: string) => s === "shop" ? { assigns: [open], incomplete: false, skipped: 0, readFailed: false, texts: [] } : fx.history.readSync(s) } as unknown as typeof fx.history,
+    history: { ...fx.history, readSync: (s: string) => s === "shop" ? bareHistory([open], false) : fx.history.readSync(s) } as unknown as typeof fx.history,
   });
   const m = wire(await svc.read({ t: "work.mission", session: "shop", id: "m-2222bbbb" }));
   if (m.t !== "work.mission") throw new Error("type");
@@ -1312,7 +1381,7 @@ test("[lc113-a2] digest unchanged: the candidate builder (workviews stateOf) is 
 test("[lc113-a2] failed log read: the alert tick is skipped (nothing cleared or sent)", () => {
   const fx = mkFx();
   const calls: Array<{ session: string; candidates: unknown }> = [];
-  const failingHistory = Object.assign((session: string) => fx.history(session), {
+  const failingHistory = Object.assign((session: string) => fx.history(session), fx.history, {
     readSync: (): never => { throw new Error("read failed"); },
   });
   const svc = createWorkService({
@@ -1448,7 +1517,7 @@ test("[lc116-s2] work.decisions: results without a present lead, unpaired count,
   assert.deepEqual(cont, { t: "work.decisions", session: "shop", state: "container" });
 
   // failed history read -> unreadable, no items
-  const failing = Object.assign((s: string) => fx.history(s), { readSync: () => ({ assigns: [], incomplete: true, skipped: 0, readFailed: true, texts: [] }) });
+  const failing = Object.assign((s: string) => fx.history(s), fx.history, { readSync: () => bareHistory([], true) });
   const bad = await createWorkService({ ...fx.deps, history: failing as unknown as typeof fx.history }).read({ t: "work.decisions", session: "shop" });
   assert.deepEqual(bad, { t: "work.decisions", session: "shop", state: "unreadable" });
 
@@ -1577,4 +1646,423 @@ test("[lc116-wfix1] a read while disconnected is corrected when the session runs
   assert.equal(back.leadPane, "w1:p1", "the inbox read names the lead again");
   svc.tick(["shop"]);
   assert.equal(heads.length, base + 1, "the next tick does not bump again");
+});
+
+// ---- [af1] the cost of one change does not grow with old history (A2-1, A4-3) --------------------------------
+
+/** `n` archive segments of closed work (distinct ids) plus a short live log. */
+function oldHistory(fx: Fx, n: number): string[] {
+  const texts: string[] = [];
+  const folder = join(fx.qdir, "archive", "shop");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(join(fx.qdir, "archive"), 0o700);
+  for (let s = 1; s <= n + 1; s++) {
+    let text = "";
+    for (let i = 0; i < 20; i++) {
+      const id = (s * 1000 + i).toString(16).padStart(8, "0");
+      const task = `old${s}x${i}`, ts = NOW - 10_000_000 + s * 1000 + i * 10;
+      text += encodeQueueEvent({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "Old work", dir: fx.proj, ts });
+      text += encodeQueueEvent({ t: "progress", task, worker: "backend", label: "half way", done: 1, total: 2, ts: ts + 1 });
+      text += encodeQueueEvent({ t: "done", task, worker: "backend", by: "worker", ts: ts + 2, summary: "it works" });
+    }
+    texts.push(text);
+    writeFileSync(s <= n ? join(folder, `${String(s).padStart(6, "0")}.jsonl`) : join(fx.qdir, "shop.jsonl"), text, { mode: 0o600 });
+  }
+  return texts;
+}
+const appendLive = (fx: Fx, e: QueueEvent): void => { appendFileSync(join(fx.qdir, "shop.jsonl"), encodeQueueEvent(e)); };
+
+function counted<T>(f: () => T): { out: T; parsed: number; written: number } {
+  const { parse, stringify } = JSON;
+  let parsed = 0, written = 0;
+  JSON.parse = ((...a: Parameters<typeof parse>) => { parsed++; return parse(...a); }) as typeof parse;
+  JSON.stringify = ((...a: Parameters<typeof stringify>) => { written++; return stringify(...a); }) as typeof stringify;
+  try { return { out: f(), parsed, written }; } finally { JSON.parse = parse; JSON.stringify = stringify; }
+}
+
+test("[af1] after an append, the work parses and serialises nothing of the old segments again", () => {
+  const cost = (n: number) => {
+    const fx = mkFx();
+    oldHistory(fx, n);
+    const svc = createWorkService(fx.deps);
+    assert.equal(svc.assigns("shop")!.assigns.length, (n + 1) * 20);
+    appendLive(fx, { t: "progress", task: "old1x1", worker: "backend", label: "one more", ts: NOW });
+    const c = counted(() => svc.assigns("shop"));
+    return { parsed: c.parsed, written: c.written };
+  };
+  assert.deepEqual(cost(8), cost(1));
+});
+
+test("[af1] repeated work.journal asks read the history once; an append, even one the digest does not see, and a new name read again", async () => {
+  const fx = mkFx();
+  const texts = oldHistory(fx, 2);
+  let reads = 0;
+  const history = Object.assign((s: string) => fx.history(s), fx.history, {
+    textsSync: (s: string) => { reads++; return fx.history.textsSync(s); },
+  });
+  const svc = createWorkService({ ...fx.deps, history });
+  const ask = async () => {
+    const m = wire(await svc.read({ t: "work.journal", session: "shop", from: 0, to: NOW + 1 }));
+    if (m.t !== "work.journal") throw new Error("type");
+    return m.events;
+  };
+  const names = (k: string) => k === "owner" ? "You" : k === "lead" ? "Milo" : k === "backend" ? "N backend" : k;
+  const expected = (live: string) => journalPage(journalOf({ queue: [...texts.slice(0, 2), live], work: "", nameOf: names }).entries).events;
+  const first = await ask();
+  assert.deepEqual(first, expected(texts[2]!));
+  assert.deepEqual(await ask(), first);
+  assert.equal(reads, 1);
+  appendLive(fx, { t: "ask", id: "0000aaaa", text: "Which one?", dir: fx.proj, ts: NOW });
+  appendLive(fx, { t: "askclear" });
+  const next = await ask();
+  assert.equal(next[0]!.kind, "asked");
+  assert.deepEqual(next, expected(readFileSync(join(fx.qdir, "shop.jsonl"), "utf8")));
+  assert.equal(reads, 2);
+  (fx.rec.lead as { name: string }).name = "Mira";
+  assert.equal((await ask())[0]!.actor, "Mira");
+});
+
+test("[af1] the head moves on a change in the live log or in a segment, not when the same facts move into a segment", () => {
+  const fx = mkFx();
+  oldHistory(fx, 2);
+  const svc = createWorkService(fx.deps);
+  svc.tick(["shop"]);
+  let head = svc.rev("shop");
+  const moved = () => { svc.tick(["shop"]); const was = head; head = svc.rev("shop"); return head !== was; };
+  appendLive(fx, { t: "amend", id: (1000).toString(16).padStart(8, "0"), ts: NOW, title: "Renamed, long after" });
+  assert.equal(moved(), true, "an amend of an archived assignment");
+  assert.equal(rotateQueue(fx.qdir, "shop", { threshold: 1, minGain: -Infinity }).result, "rotated");
+  assert.equal(moved(), false, "rotation changes no fact");
+  writeFileSync(join(fx.qdir, "archive", "shop", "000009.jsonl"),
+    encodeQueueEvent({ t: "amend", id: (2000).toString(16).padStart(8, "0"), ts: NOW, title: "In a segment" }), { mode: 0o600 });
+  assert.equal(moved(), true, "a new segment that changes an old assignment");
+});
+
+test("[af1] the cached history of a session that is gone is dropped on the tick", () => {
+  const fx = mkFx();
+  oldHistory(fx, 2);
+  const svc = createWorkService(fx.deps);
+  svc.tick(["shop"]);
+  const before = fx.history.readSync("shop").old;
+  assert.equal(fx.history.readSync("shop").old, before, "unchanged segments are not merged again");
+  fx.sessions.length = 0;
+  svc.tick([]);
+  assert.notEqual(fx.history.readSync("shop").old, before);
+});
+
+// ---- [af2] the tick and the views do not grow with finished history --------------------------
+
+const segFile = (fx: Fx, s: number): string => join(fx.qdir, "archive", "shop", `${String(s).padStart(6, "0")}.jsonl`);
+const recorded = (fx: Fx, id: string, task: string, o: { approval?: true; review?: string; kind?: "review"; parent?: string; worker?: string; ts: number }): string => {
+  const worker = o.worker ?? "backend";
+  const { worker: _w, ts, kind, ...more } = o;
+  return encodeQueueEvent({ t: "assign", id, task, worker, from: "lead", by: "lead", kind: kind ?? "task", title: `Task ${task}`, dir: fx.proj, ts, ...more })
+    + encodeQueueEvent({ t: "done", task, worker, by: "worker", ts: ts + 1, ...(kind === "review" ? { verdict: "approved" as const } : {}) });
+};
+const ownerApproves = (fx: Fx, id: string, lines: string, n: number): void => {
+  const rev = revisionsOf(foldQueue(lines, null).assigns).at(-1)!;
+  assert.equal(fx.work.append("shop", { t: "review", ts: NOW - 1000, op: createSha(`r${n}`).slice(0, 16), a: id, rev: rev.rev, digest: createSha(revisionDigestInput(rev)), verdict: "approved" }), "ok");
+};
+
+test("[af2] the alert tick looks only at what can still alert: approved history costs it nothing and the list is the same", () => {
+  const run = (n: number) => {
+    const fx = mkFx();
+    oldHistory(fx, n);
+    for (let s = 1; s <= n; s++) {
+      const id = (500_000 + s).toString(16).padStart(8, "0");
+      const lines = recorded(fx, id, `ok${s}`, { approval: true, ts: NOW - 500_000 + s });
+      appendFileSync(segFile(fx, s), lines);
+      ownerApproves(fx, id, lines, s);
+    }
+    appendFileSync(segFile(fx, 1), recorded(fx, "0000beef", "waits", { approval: true, ts: NOW - 400_000 }));
+    const looked: string[][] = [];
+    let results: string[] = [];
+    const svc = createWorkService({
+      ...fx.deps,
+      decisionAlerts: { check: (_s, c) => { if (c) results = c.results.map((r) => r.assignment); } },
+      decisionCandidates: (input) => { looked.push(input.fold.assigns.map((a) => a.id)); return workDecisionCandidates(input); },
+    });
+    const tick = (): string[] => { svc.tick(["shop"]); return looked.at(-1)!; };
+    tick();
+    assert.deepEqual(results, ["0000beef"]);
+    appendLive(fx, { t: "amend", id: (1000).toString(16).padStart(8, "0"), ts: NOW, title: "Renamed" });
+    const after = tick();
+    assert.deepEqual(results, ["0000beef"]);
+    // a late hand-in to an approved one is a new version: it waits for the owner again
+    const file = addFile(fx, "shop", "more.md", "more\n");
+    appendLive(fx, { t: "deliver", id: "0000d001", task: "ok1", worker: "backend", a: (500_001).toString(16).padStart(8, "0"), files: [file], by: "worker", dir: fx.proj, ts: NOW, late: true });
+    tick();
+    assert.deepEqual(results, [(500_001).toString(16).padStart(8, "0"), "0000beef"]);
+    return after;
+  };
+  assert.deepEqual(run(1), ["0000beef"]);
+  assert.deepEqual(run(8), ["0000beef"]);
+});
+
+test("[af2] a chain left out of the alerts comes back when its review arrives", () => {
+  const fx = mkFx();
+  oldHistory(fx, 1);
+  appendFileSync(segFile(fx, 1), recorded(fx, "0000beef", "gated", { approval: true, review: "frontend", ts: NOW - 400_000 }));
+  let results: string[] = [];
+  const svc = createWorkService({ ...fx.deps, decisionAlerts: { check: (_s, c) => { if (c) results = c.results.map((r) => r.assignment); } } });
+  svc.tick(["shop"]);
+  appendLive(fx, { t: "amend", id: (1000).toString(16).padStart(8, "0"), ts: NOW, title: "Renamed" });
+  svc.tick(["shop"]);
+  assert.deepEqual(results, [], "in review: not waiting for the owner");
+  appendFileSync(join(fx.qdir, "shop.jsonl"), recorded(fx, "0000cafe", "gated-rev1", { kind: "review", parent: "gated", worker: "frontend", ts: NOW - 100 }));
+  svc.tick(["shop"]);
+  assert.deepEqual(results, ["0000beef"]);
+});
+
+test("[af2] reviewed history is not examined again on every tick", () => {
+  const fx = mkFx();
+  oldHistory(fx, 1);
+  let lines = "";
+  for (let i = 0; i < 30; i++) {
+    const id = (600_000 + i).toString(16).padStart(8, "0");
+    lines += recorded(fx, id, `rv${i}`, { review: "frontend", ts: NOW - 300_000 + i * 10 })
+      + recorded(fx, (700_000 + i).toString(16).padStart(8, "0"), `rv${i}-rev1`, { kind: "review", parent: `rv${i}`, worker: "frontend", ts: NOW - 300_000 + i * 10 + 5 });
+    assert.equal(fx.work.append("shop", { t: "request", ts: NOW - 300_000, op: createSha(`q${i}`).slice(0, 16), hash: createSha(`h${i}`), planned: [id] }), "ok");
+  }
+  appendFileSync(segFile(fx, 1), lines);
+  const svc = createWorkService(fx.deps);
+  svc.tick(["shop"]);
+  // the segment's assignments are the same objects from now on: count who reads their reviewer
+  let looked = 0;
+  for (const a of fx.history.readSync("shop").old.list) {
+    const review = a.review;
+    if (review !== undefined) Object.defineProperty(a, "review", { get: () => { looked++; return review; }, enumerable: true, configurable: true });
+  }
+  svc.tick(["shop"]);
+  appendLive(fx, { t: "amend", id: (1000).toString(16).padStart(8, "0"), ts: NOW, title: "Renamed" });
+  svc.tick(["shop"]);
+  assert.equal(looked, 0);
+  assert.equal(svc.assigns("shop")!.assigns.length, 40 + 60, "nothing was added");
+});
+
+test("[af2] a view is built once per state: asked again it is the same answer; a change, a status or the clock make a new one", async () => {
+  const fx = mkFx();
+  fx.work.append("shop", { t: "mission.create", ts: NOW, op: "1111222233334444", id: "m-1111aaaa", title: "Checkout", objective: "Make checkout work" });
+  addAssign(fx, { id: "aaaa0001", task: "wmemo001", sent: true, mission: "m-1111aaaa" });
+  const svc = createWorkService(fx.deps);
+  const asksOf = [
+    { t: "work.missions" }, { t: "work.mission", id: "m-1111aaaa" }, { t: "work.assignment", id: "aaaa0001" },
+    { t: "work.deliverables" }, { t: "work.members" }, { t: "work.decisions" },
+  ] as const;
+  for (const a of asksOf) {
+    const first = await svc.read({ ...a, session: "shop" });
+    fx.now += 7;
+    assert.equal(await svc.read({ ...a, session: "shop" }), first, a.t);
+  }
+  const missions = async () => {
+    const m = await svc.read({ t: "work.missions", session: "shop" });
+    if (!("t" in m) || m.t !== "work.missions") throw new Error("type");
+    return m;
+  };
+  const delivered = await missions();
+  assert.equal(delivered.assignments[0]!.state, "delivered");
+  // the clock: idle long enough after the send is "no result", with nothing written
+  const idle = fx.tree.panes["w1:p5"]!;
+  fx.now = NOW + 30 * 60_000;
+  const noResult = await missions();
+  assert.equal(noResult.assignments[0]!.state, "no_result");
+  assert.equal(await missions(), noResult);
+  idle.status = "working";
+  const working = await missions();
+  assert.equal(working.assignments[0]!.state, "working");
+  appendLive(fx, { t: "amend", id: "aaaa0001", ts: NOW, title: "Renamed" });
+  const renamed = await missions();
+  assert.equal(renamed.assignments[0]!.title, "Renamed");
+  assert.equal(await missions(), renamed);
+  // an old question leaves the list when its time is up
+  appendLive(fx, { t: "ask", id: "0000aaaa", text: "Which one?", task: "wmemo001", dir: fx.proj, ts: fx.now });
+  const inbox = async () => {
+    const m = await svc.read({ t: "work.decisions", session: "shop" });
+    if (!("t" in m) || m.t !== "work.decisions" || m.state !== "ok") throw new Error("type");
+    return m;
+  };
+  assert.equal((await inbox()).asks.length, 1);
+  fx.now += ASK_MAX_AGE_MS + 1;
+  assert.equal((await inbox()).asks.length, 0);
+  // a queued part counts as stuck after two minutes: the mission says so without anything written
+  addAssign(fx, { id: "aaaa0002", task: "wmemo002", worker: "frontend", mission: "m-1111aaaa", ts: fx.now });
+  appendLive(fx, { t: "cancel", id: "aaaa0001", ts: fx.now, final: true });
+  const status = async () => {
+    const m = await svc.read({ t: "work.mission", session: "shop", id: "m-1111aaaa" });
+    if (!("t" in m) || m.t !== "work.mission") throw new Error("type");
+    return m.mission.status;
+  };
+  const fresh = await status();
+  fx.now += 3 * 60_000;
+  assert.notEqual(await status(), fresh);
+});
+
+test("[af2] a view built while the session has no tree yet is not handed out once the tree is there", async () => {
+  const fx = mkFx();
+  let tree: SessionTree | undefined;
+  addAssign(fx, { id: "aaaa0001", task: "wtree001", sent: true, ts: NOW - 30 * 60_000 });
+  const svc = createWorkService({ ...fx.deps, record: () => null, hub: { ...fx.deps.hub, tree: () => tree } });
+  const state = async () => {
+    const m = wire(await svc.read({ t: "work.missions", session: "shop" }));
+    if (m.t !== "work.missions") throw new Error("type");
+    return m.assignments[0]!.state;
+  };
+  assert.equal(await state(), "delivered");
+  tree = fx.tree;
+  assert.equal(await state(), "no_result");
+});
+
+test("[af2] a view built without a brief it could not read is kept for a minute at most", async () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wbrief01", sent: true });
+  const text = "# Late\n\n## Objective\n\nArrives later.\n";
+  assert.equal(fx.work.append("shop", { t: "brief", ts: NOW, op: "aaaa111122223333", a: "aaaa0001", sha: createSha(text) }), "ok");
+  const svc = createWorkService(fx.deps);
+  const ask = async () => {
+    const m = await svc.read({ t: "work.assignment", session: "shop", id: "aaaa0001" });
+    if (!("t" in m) || m.t !== "work.assignment") throw new Error("type");
+    return m.brief;
+  };
+  assert.equal(await ask(), undefined);
+  const without = await svc.read({ t: "work.assignment", session: "shop", id: "aaaa0001" });
+  fx.now += 59_000;
+  assert.equal(await svc.read({ t: "work.assignment", session: "shop", id: "aaaa0001" }), without, "a brief that is gone does not switch the memo off");
+  putBytes(fx.workDir, "shop", Buffer.from(text));
+  fx.now += 1_000;
+  assert.match((await ask())!, /Arrives later/);
+});
+
+test("[af2] a kept view follows everything it was built from: each change reads as in a service that has kept nothing", async () => {
+  type Ask = { t: "work.missions" } | { t: "work.assignment"; id: string };
+  interface Row { name: string; ask?: Ask; setup?: (fx: Fx) => Partial<WorkServiceDeps> & { change: () => void } }
+  const missions: Ask = { t: "work.missions" };
+  const late = "# Late\n\n## Objective\n\nArrives later.\n";
+  const rows: Row[] = [
+    { name: "tree", setup: (fx) => {
+      let tree: SessionTree | undefined;
+      return { record: () => null, hub: { ...fx.deps.hub, tree: () => tree }, change: () => { tree = fx.tree; } };
+    } },
+    { name: "session state", setup: (fx) => ({ change: () => { fx.sessions[0]!.state = "stopped"; } }) },
+    { name: "record", setup: (fx) => {
+      let rec = fx.rec;
+      return { record: () => rec, change: () => { rec = { ...rec, members: rec.members.map((m) => ({ ...m, name: `New ${m.key}` })) }; } };
+    } },
+    { name: "team state", ask: { t: "work.assignment", id: "aaaa0001" }, setup: (fx) => (fx.now = NOW + 100, {
+      feed: { get: async () => ({ entries: [{ id: "m1", at: NOW + 50, from: "team.backend", to: "team.lead", text: "about wrow0001", state: "confirmed" as const }] }) },
+      change: () => {
+        const path = join(fx.proj, ".herdr-team", "state.json");
+        writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), prefix: "other" }), { mode: 0o600 });
+      },
+    }) },
+    { name: "pause", setup: (fx) => ({ change: () => { fx.pausedSet!.add("shop"); } }) },
+    { name: "waitingOf", setup: () => {
+      let waiting: "draft" | undefined;
+      return { waitingOf: () => waiting, change: () => { waiting = "draft"; } };
+    } },
+    { name: "tab id", ask: { t: "work.assignment", id: "aaaa0001" }, setup: (fx) => ({ change: () => { fx.tree.panes["w1:p5"]!.tabId = "t2"; } }) },
+    { name: "missing brief", ask: { t: "work.assignment", id: "aaaa0001" }, setup: (fx) => {
+      assert.equal(fx.work.append("shop", { t: "brief", ts: NOW, op: "aaaa111122223333", a: "aaaa0001", sha: createSha(late) }), "ok");
+      return { change: () => { putBytes(fx.workDir, "shop", Buffer.from(late)); fx.now += 60_000; } };
+    } },
+    { name: "unreadable log", setup: (fx) => {
+      let broken = true;
+      return {
+        work: { ...fx.work, read: (s: string) => broken ? { ok: false } as never : fx.work.read(s) },
+        change: () => { broken = false; fx.now += 6_000; }, // a failed read is held for 5 s
+      };
+    } },
+  ];
+  for (const row of rows) {
+    const fx = mkFx();
+    addAssign(fx, { id: "aaaa0001", task: "wrow0001", sent: true });
+    addAssign(fx, { id: "aaaa0002", task: "wrow0002", worker: "frontend" });
+    const { change, ...over } = row.setup!(fx);
+    const deps = { ...fx.deps, ...over };
+    const svc = createWorkService(deps);
+    const ask: Ask & { session: string } = { ...(row.ask ?? missions), session: "shop" };
+    const before = wire(await svc.read(ask));
+    change();
+    const fresh = wire(await createWorkService(deps).read(ask));
+    assert.notDeepEqual(fresh, before, `${row.name}: the change shows`);
+    assert.deepEqual(wire(await svc.read(ask)), fresh, row.name);
+  }
+});
+
+test("[af2] a new scan of the same messages does not build a view again; a changed message does", async () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wfeed001", sent: true });
+  const entry = { id: "m1", at: NOW - 100, from: "shop.backend", to: "shop.lead", text: "about wfeed001", state: "confirmed" as const };
+  const svc = createWorkService({ ...fx.deps, feed: { get: async () => ({ entries: [{ ...entry }] }) } });
+  const ask = () => svc.read({ t: "work.assignment", session: "shop", id: "aaaa0001" });
+  const first = await ask();
+  assert.equal(await ask(), first);
+  entry.text = "about wfeed001, again";
+  assert.notEqual(await ask(), first);
+});
+
+test("[af2] after a queue change the unchanged work log is not parsed again", () => {
+  const cost = (events: number) => {
+    const fx = mkFx();
+    oldHistory(fx, 1);
+    for (let i = 0; i < events; i++) fx.work.append("shop", { t: "request", ts: NOW, op: createSha(`o${i}`).slice(0, 16), hash: createSha(`h${i}`), planned: [(900_000 + i).toString(16).padStart(8, "0")] });
+    const svc = createWorkService(fx.deps);
+    svc.assigns("shop");
+    appendLive(fx, { t: "progress", task: "old1x1", worker: "backend", label: "one more", ts: NOW });
+    return counted(() => svc.assigns("shop")).parsed;
+  };
+  assert.equal(cost(40), cost(1));
+});
+
+test("[af2] what was kept for a session that is no longer listed is let go", () => {
+  const fx = mkFx();
+  const forgotten: string[] = [];
+  const svc = createWorkService({
+    ...fx.deps,
+    work: { ...fx.work, forget: (s: string) => { forgotten.push(`work ${s}`); } },
+    decisionAlerts: { check: () => {}, forget: (s) => { forgotten.push(`alerts ${s}`); } },
+  });
+  addAssign(fx, { id: "aaaa0001", task: "wprune01", done: true, report: "wprune01.md" });
+  svc.tick(["shop"]); // the report is missing: remembered, never retried
+  writeFileSync(join(fx.proj, ".herdr-team", "reports", "wprune01.md"), "# Here now\n", { mode: 0o600 });
+  const delivered = () => readFileSync(join(fx.qdir, "shop.jsonl"), "utf8").includes('"t":"deliver"');
+  svc.tick(["shop"]);
+  assert.equal(delivered(), false);
+  fx.sessions.length = 0;
+  svc.tick([]);
+  assert.deepEqual(forgotten, ["work shop", "alerts shop"]);
+  fx.sessions.push({ name: "shop", state: "running" });
+  svc.tick(["shop"]);
+  assert.equal(delivered(), true, "a new session of that name starts with nothing remembered");
+});
+
+test("[af2] an automatic review whose write failed is tried again after ten minutes, with nothing else changed", () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wfail901", owner: true, review: "frontend", sent: true, done: true, ts: NOW - 10_000 });
+  let failing = true;
+  const svc = createWorkService({ ...fx.deps, work: { ...fx.work, append: (s: string, ev: WorkEvent) => failing ? "failed" : fx.work.append(s, ev) } });
+  const reviewed = () => readFileSync(join(fx.qdir, "shop.jsonl"), "utf8").includes('"kind":"review"');
+  svc.tick(["shop"]);
+  failing = false;
+  fx.now += 10 * 60_000 - 1;
+  svc.tick(["shop"]);
+  assert.equal(reviewed(), false);
+  fx.now += 1;
+  svc.tick(["shop"]);
+  assert.equal(reviewed(), true);
+});
+
+test("[af2] a subscribed session that was off the list hears of the change at its first tick back", () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "aaaa0001", task: "wback001", sent: true });
+  const svc = createWorkService(fx.deps);
+  const heads: number[] = [];
+  svc.subscribe("shop", (m) => heads.push(m.rev));
+  svc.tick(["shop"]);
+  const before = heads.length;
+  fx.sessions.length = 0;
+  svc.tick([]);
+  appendLive(fx, { t: "amend", id: "aaaa0001", ts: NOW, title: "Renamed meanwhile" });
+  fx.sessions.push({ name: "shop", state: "running" });
+  svc.tick(["shop"]);
+  assert.equal(heads.length, before + 1);
 });

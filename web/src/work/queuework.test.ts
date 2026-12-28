@@ -11,7 +11,7 @@ const row = (id: string, task: string, state: WorkStateName, name = "Kit"): Assi
   buildsOn: [], handoffs: [], reviews: [], decisions: [], messages: [], conversations: [], deliverables: [],
 });
 const keyOf = (name: string): string => ({ Kit: "backend", Ada: "frontend" })[name] ?? name.toLowerCase();
-const old = (id: string, over: Partial<WorkGroup["rows"][number]> = {}) => ({ id, worker: "backend", name: "Kit", title: "t", ...over });
+const old = (id: string, over: Partial<WorkGroup["rows"][number]> = {}) => ({ id, task: id.replace(/^work-row-[a-z]+-/, "").replace(/-\d+$/, ""), worker: "backend", name: "Kit", title: "t", ...over });
 const shape = (g: ReturnType<typeof queueGroups>) => g.map((x) => [x.key, x.items.map((i) => i.testid)]);
 
 test("every state has one group, and the group comes from the record, not from the queue", () => {
@@ -29,7 +29,7 @@ test("every state has one group, and the group comes from the record, not from t
 test("the queue's note, source and age stay with the recorded row; rows without a record stay as they are", () => {
   const legacy: WorkGroup[] = [
     { key: "waiting", label: "Waiting", rows: [old("work-row-backend-a", { source: "Worker queue", note: "Waiting for Ada", verb: "queued", at: 5, pane: "p2" }), old("work-row-backend-wait", { note: "Waiting for Ada: x" })] },
-    { key: "done", label: "Recently completed", rows: [old("work-row-backend-b-7", { note: "Approved", verb: "finished", at: 7 }), old("work-row-backend-review-1")] },
+    { key: "done", label: "Recently completed", rows: [old("work-row-backend-b-7", { note: "Approved", verb: "finished", at: 7 }), old("work-row-backend-review-1", { task: "review-1" })] },
     { key: "unrecorded", label: "Working without a recorded assignment", rows: [old("work-row-frontend-unrecorded")] },
   ];
   const g = queueGroups(legacy, [row("aaaaaaaa", "a", "queued"), row("bbbbbbbb", "b", "done")], keyOf);
@@ -59,8 +59,8 @@ test("the newest 20 finished ones are listed; the one the address names is liste
 
 test("an agent that is gone: the queue row's key is named as the server names it, so the task is not listed twice", () => {
   const legacy: WorkGroup[] = [
-    { key: "idle", label: "Assigned, not working", rows: [{ id: "work-row-backend-a", worker: "backend", name: "Backend", title: "t" }] },
-    { key: "done", label: "Recently completed", rows: [{ id: "work-row-builder-b-7", worker: "builder", name: "Builder", title: "t" }, { id: "work-row-tests-a", worker: "tests", name: "Pip", title: "t" }] },
+    { key: "idle", label: "Assigned, not working", rows: [{ id: "work-row-backend-a", task: "a", worker: "backend", name: "Backend", title: "t" }] },
+    { key: "done", label: "Recently completed", rows: [{ id: "work-row-builder-b-7", task: "b", worker: "builder", name: "Builder", title: "t" }, { id: "work-row-tests-a", task: "a", worker: "tests", name: "Pip", title: "t" }] },
   ];
   const nameOf = (key: string): string => ({ backend: "Kit", builder: "Kit", tests: "Pip" })[key] ?? key;
   // no card and no team record: the name alone does not say the key ("kit")
@@ -85,4 +85,11 @@ test("drawer: open ones, the newest finished ones, and cancelled ones apart: a c
   const at: Record<string, number> = { cccccccc: 10, dddddddd: 30 };
   const s = drawerRows(rows, (r) => at[r.id], 2);
   assert.deepEqual([s.open, s.done, s.cancelled].map((x) => x.map((r) => r.id)), [["aaaaaaaa"], ["dddddddd", "cccccccc"], ["bbbbbbbb"]]);
+});
+
+test("[af2 A5-3] task `fix-2` is not the finished-twice row of task `fix`: its queue row stays its own", () => {
+  const legacy: WorkGroup[] = [{ key: "running", label: "Running", rows: [old("work-row-backend-fix", { note: "one", at: 1 }), old("work-row-backend-fix-2", { task: "fix-2", note: "two", at: 9 })] }];
+  const g = queueGroups(legacy, [row("aaaaaaaa", "fix", "working")], keyOf);
+  assert.deepEqual(shape(g), [["running", ["work-row-backend-fix", "work-row-backend-fix-2"]]]);
+  assert.equal(g[0]!.items[0]!.legacy?.note, "one");
 });

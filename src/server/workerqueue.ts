@@ -400,12 +400,14 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
       .filter((n) => isSessionName(n))
       .sort()
       .slice(0, QUEUE_SESSIONS_MAX);
-    // [lc98-x5] rotation first: running sessions with a team record, before the read and before the paused check.
-    // The record probe uses "" because a valid record (whose dir is a real absolute path) answers OTHER_PROJECT.
+    // [lc98-x5] rotation first, before the read and before the paused check: every running session whose team record
+    // is missing or usable (without one the log grows just the same). The probe uses "" because a valid record (whose
+    // dir is a real absolute path) answers OTHER_PROJECT.
     if (!closed) {
       for (const name of live) {
         try {
-          if (readRecord(d.dir, name, "") === OTHER_PROJECT_RECORD) maybeRotate(name);
+          const record = readRecord(d.dir, name, "");
+          if (record === null || record === OTHER_PROJECT_RECORD) maybeRotate(name);
         } catch { /* rotation never stops delivery */ }
       }
       for (const k of [...rotHold.keys()]) if (!live.includes(k)) rotHold.delete(k);

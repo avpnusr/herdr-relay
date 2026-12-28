@@ -437,3 +437,26 @@ test("[lc109 fix 7] an unmatched lead done line stays when no close of that work
   const work = w({ t: "closed", ts: 30, op: OP, a: A });
   assert.deepEqual(events([log], work).filter((x) => x.kind === "completed").map((x) => x.ts).sort(), [29, 30, 30, 30, 31]);
 });
+
+test("[af1] progress belongs to the newest matching assignment of its worker and task", () => {
+  // clocks out of order: both were running at ts 7, the later line is the newer assignment
+  const r = read([q(
+    assign("000000a1", "t", "backend", 5), done("t", "backend", 10),
+    assign("000000a2", "t", "backend", 6), progress("t", "backend", 7),
+  )]);
+  assert.equal(r.entries.find((e) => e.event.kind === "started")!.event.assignment, "000000a2");
+});
+
+test("[af1] the journal of a long history costs per line, not per line times assignments", () => {
+  let log = "";
+  for (let i = 0; i < 20_000; i++) {
+    const id = (i + 1).toString(16).padStart(8, "0"), task = `h${i}`;
+    log += encodeQueueEvent({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "One", dir: "/p", ts: i * 10 });
+    log += encodeQueueEvent({ t: "progress", task, worker: "backend", label: "half way", ts: i * 10 + 1 });
+    log += encodeQueueEvent({ t: "done", task, worker: "backend", by: "worker", ts: i * 10 + 2 });
+  }
+  const from = performance.now();
+  const { entries } = journalOf({ queue: [log], work: "", nameOf: (k) => k });
+  assert.equal(entries.length, 60_000);
+  assert.ok(performance.now() - from < 5000, `took ${Math.round(performance.now() - from)} ms`);
+});

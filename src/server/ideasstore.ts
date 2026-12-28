@@ -169,10 +169,12 @@ export function createIdeasStore(o: {
         gone = true;
         w!.count--;
         w!.cbs.delete(cb);
-        if (w!.count === 0 && w!.timer !== undefined) {
+        if (w!.count > 0) return;
+        if (w!.timer !== undefined) {
           clearTimer(w!.timer);
           w!.timer = undefined;
         }
+        watches.delete(session);
       };
     },
     poke(session: string): void {

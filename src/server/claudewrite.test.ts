@@ -145,11 +145,15 @@ test("an unsafe usage file is never written", () => {
   const d = join(dir, "dir.json");
   mkdirSync(d);
   assert.equal(writeClaudeUsage(d, reading, NOW_S), "skipped");
-  // (d) an oversize file (9 KiB > the 8 KiB read cap): bytes identical
+  // (d) [af2] an own oversize file (9 KiB > the 8 KiB read cap) is replaced, or it could never be written again
   const big = join(dir, "big.json");
   put(big, `${JSON.stringify({ updatedAt: NOW_S - 60, windows: {} })}${" ".repeat(9 * 1024)}`);
+  assert.equal(writeClaudeUsage(big, reading, NOW_S), "written");
+  assert.equal(readJson(big).updatedAt, NOW_S);
+  // a foreign oversize file stays refused
+  put(big, " ".repeat(9 * 1024));
   const bigSha = sha(big);
-  assert.equal(writeClaudeUsage(big, reading, NOW_S), "skipped");
+  assert.equal(writeClaudeUsage(big, reading, NOW_S, { uid: realUid + 1 }), "skipped");
   assert.equal(sha(big), bigSha, "bytes identical");
   // (e) a foreign owner: bytes identical
   const foreign = join(dir, "foreign.json");

@@ -18,16 +18,13 @@ const GROUP: Record<WorkStateName, WorkKey> = {
 };
 const ORDER: readonly WorkKey[] = ["running", "waiting", "idle", "done", "unrecorded"];
 
-/** The queue's row id adds the time when one task was finished twice: `work-row-<worker>-<task>-<at>`. */
-const sameTask = (rowId: string, id: string): boolean => rowId === id || (rowId.startsWith(`${id}-`) && /^\d+$/.test(rowId.slice(id.length + 1)));
-
 export const names = (row: AssignmentView, id: string | undefined): boolean => id !== undefined && (row.id === id || row.parts.some((p) => p.id === id));
 
 /** `open`: the assignment the address names, listed however old it is. `keyOf` gives a record row without a queue row its testid;
  *  `nameOf` names a queue row's worker as the server names it, so the two are matched even when its agent is gone. */
 export function queueGroups(legacy: readonly WorkGroup[], rows: readonly AssignmentView[], keyOf: (name: string) => string, open?: string, nameOf: (key: string) => string = (k) => k): QueueGroup[] {
   const known = legacy.flatMap((g) => g.rows.map((r) => ({ group: g.key, r })));
-  const of = (r: WorkRow, name: string, task: string): boolean => sameTask(r.id, `work-row-${r.worker}-${task}`) && (nameOf(r.worker) === name || r.name === name || keyOf(name) === r.worker);
+  const of = (r: WorkRow, name: string, task: string): boolean => r.task === task && (nameOf(r.worker) === name || r.name === name || keyOf(name) === r.worker);
   const taken = new Set<WorkRow>();
   const out: Record<WorkKey, QueueItem[]> = { running: [], waiting: [], idle: [], done: [], unrecorded: [] };
   const redone: { name: string; task: string }[] = []; // the tasks a rework replaced

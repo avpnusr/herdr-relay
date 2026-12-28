@@ -10,6 +10,7 @@ import { runUpdate, hostTeamStarts } from "./update.ts";
 import { parseState } from "./state.ts";
 import { mkCtx } from "./testkit.ts";
 import type { FakeEntry } from "./testkit.ts";
+import { SOURCES } from "./sources.ts";
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const NOW = "2026-12-11T21:00:00Z";
@@ -708,4 +709,37 @@ test("[r3 D] restart failure ends with 'see the rollback steps below', not the o
   const why = r.failed.map((f) => f.why).join("\n");
   assert.match(why, /restart failed \(exit 1\) - see the rollback steps below/);
   assert.doesNotMatch(why, /roll back with deploy\/setup\.sh back/);
+});
+
+
+test("[af2-host-r rev 6] update --force shows why deploy-team-setup failed (the reason), not only 'exit 1'", async () => {
+  const teamSources: Record<string, FakeEntry> = Object.fromEntries(
+    SOURCES.team.map((rel) => [`/home/u/dev/herdr-webui/team-setup/${rel}`, { kind: "file", mode: 0o644, uid: 1000, content: "v1" }]),
+  );
+  const entries: Record<string, FakeEntry> = {
+    ...coreFix,
+    ...teamSources,
+    "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ teamSetupDir: "/home/u/.local/share/herdr-team-setup" }) },
+    "/home/u/.local/share/herdr-team-setup/DEPLOYED_FROM": { kind: "file", mode: 0o644, uid: 1000, content: "from " + "0".repeat(40) + "\n" },
+    "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: {} }, team: { installedAt: NOW, fingerprint: { sources: "0".repeat(64) } } }),
+  };
+  const { ctx, log } = mkUpdate({
+    entries,
+    flags: { noRestart: true, force: true },
+    runner: (r) => {
+      const a = r.opts.argv;
+      if (a.some((x) => String(x).endsWith("deploy-team-setup.sh"))) {
+        return { code: 1, stdout: "noise line\n", stderr: "warning line\nteam-setup has uncommitted changes\u001b[0m\n" };
+      }
+      return { code: 0, stdout: "active\n" };
+    },
+  });
+  const r = await runUpdate(ctx);
+  const failed = r.failed.find((f) => f.feature === "team");
+  assert.ok(failed !== undefined, `the team feature failure is reported (${JSON.stringify(r.failed)})`);
+  assert.match(failed.why, /team-setup has uncommitted changes/, "the reason is shown");
+  assert.match(failed.why, /exit 1/, "and the exit code");
+  assert.ok(!failed.why.includes("\u001b"), "control characters are stripped");
+  assert.ok(!r.done.some((d) => d.includes("re-run the team scripts install")), "the failed step is not marked done");
+  assert.ok(log.runs.some((x) => x.opts.argv.some((a) => String(a).endsWith("deploy-team-setup.sh"))), "the team installer ran");
 });

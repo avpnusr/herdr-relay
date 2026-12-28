@@ -12,7 +12,7 @@ import { ideasDir } from "../ideasfile.ts";
 import { readPrivateBuffer } from "../privatefile.ts";
 import { segmentNames } from "../queuerotate.ts";
 import { BackupError, type Payload, type PayloadFile } from "./format.ts";
-import { isAllowedEntry, keyPathProblem, keyTargetProblem } from "./paths.ts";
+import { isAllowedEntry, keyPathProblem, keyTargetProblem, STATE_FILE_BASES } from "./paths.ts";
 import { componentProblem } from "./pathwalk.ts";
 
 const CAPS = {
@@ -35,8 +35,6 @@ const RECORDS_COUNT_MAX = 1000;
 
 const SECRET_OMITTED = "left out by --no-secrets";
 
-// The config-class and identity names, checked as absolute paths under configDir.
-const STATE_NAMES = ["config.json", "settings.json", "token.hash", "vapid.json", "push.json", "install.json", "session-backends.json", "container-claude-token"];
 
 const isDir = (p: string): boolean => {
   try { return statSync(p).isDirectory(); } catch { return false; }
@@ -244,7 +242,7 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
     }
   }
   const neverKeys: string[] = [
-    ...STATE_NAMES.map((s) => mapHome(join(configDir, s))),
+    ...STATE_FILE_BASES.map((s) => mapHome(join(configDir, s))),
     ...(cfg.claudeCredentialsFile !== undefined ? [mapHome(cfg.claudeCredentialsFile)] : []),
     ...(cfg.containers?.credentials.claudeTokenFile !== undefined ? [mapHome(cfg.containers.credentials.claudeTokenFile)] : []),
     ...(cfg.openaiAuthFile !== undefined ? [mapHome(cfg.openaiAuthFile)] : []), // [lc68] never collected, never a key target

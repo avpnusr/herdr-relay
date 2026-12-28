@@ -456,6 +456,9 @@ export function createMemberWiring(d: MemberWiringDeps): MemberWiring {
       adoptState.delete(name);
       lastAudit.delete(name);
       skipping.delete(name);
+      pending.delete(name);
+      try { treeUnsubs.get(name)?.(); } catch { /* already gone */ }
+      treeUnsubs.delete(name);
       try {
         const rootSt = lstatSync(teamsDir);
         if (!rootSt.isDirectory() || rootSt.isSymbolicLink() || rootSt.uid !== uid || (rootSt.mode & 0o077) !== 0 || realpathSync(teamsDir) !== teamsDir) return;

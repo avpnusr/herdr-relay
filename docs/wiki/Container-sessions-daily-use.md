@@ -35,8 +35,7 @@ Open the **⋯** menu of the session row:
 
 - **Stop *name*…** asks you to type the session name, then stops the herdr server and removes the container and its proxy. Your project files and
   the session's saved layout stay. At stop the app also runs the git check (below); it waits up to 30 seconds for the container to be really gone.
-- **Start *name*** creates a **new** container for the same session directory, so herdr restores your workspaces. A container session always starts as
-  a container, never on the host. A second Start while it runs answers that the session already exists.
+- **Start *name*** creates a **new** container for the same session directory, so herdr restores your workspaces. It rebuilds the private agent home but keeps pi's history (`.pi/agent/sessions`) and `.claude` by moving them from the old home into the new one, with no size or file limit. If they cannot be moved, the old home stays beside it under `~/.local/share/herdr-webui/container-agents/.old-<name>-*`, is never deleted, the audit log gets a `container_home_move_failed` line for that session, and the start still succeeds. Delete removes such a folder too. A container session always starts as a container, never on the host. A second Start while it runs answers that the session already exists.
 - **Delete *name*…** (only for a stopped session; type the name) removes the session directory, the private agent home, the token file and the proxy
   files. Your **project directory is not touched**.
 
@@ -60,7 +59,7 @@ A refused create or start shows one fixed sentence in the dialog:
 | Message | What to do |
 |---|---|
 | This folder is not allowed for container sessions. | the folder is outside `roots`, or one of the [forbidden folders](#which-folders-are-allowed); for a team also: `teamSetupDir` is unset, untrusted or not the exact deployed copy |
-| The project's .git/config changed since the last container run: review it, then remove and recreate the container session. | see [the git guard](#what-the-git-guard-does) |
+| The project's .git folder changed or redirects git, or the project tree holds a nested repository, a bare repository layout, a link into .git or the app data, an unreadable folder or a file name that is not valid UTF-8, or cannot be checked within the limits; check .git/config and .git/commondir as files, remove the nested or bare repository or link, fix the unreadable folder or invalid file name, without running git in that folder, then start the session again. Recreate the container session only if System health says it flagged a .git change, or if you changed .git/config yourself since the last start; for the other causes that does not help. | see [the git guard](#what-the-git-guard-does) |
 | The container session limit is reached. Delete one first. | `containers.maxSessions` (default 2) counts all container sessions, **stopped ones too**, so only deleting one frees a place (or raise `maxSessions`); team containers have their own cap `containers.maxTeamSessions` (default 1) |
 | The container mode file is unreadable. Check the server log. | see [the escape hatch](#the-escape-hatch) |
 | This session name is too long for a container session. | a shorter name |
@@ -79,8 +78,9 @@ The folder must be a real directory **inside one of `roots`**, after every link 
   `sessionPath` and the directories of the credentials above;
 - **another container session's project** (in either direction: no nesting).
 
-A `.git` **file** (a worktree or submodule pointer) and a `.git/modules` directory (submodules) are refused in version 1. A root may not equal or
-contain your home directory (a root *inside* your home, like `/home/<user>/projects`, is fine).
+A `.git` **file** at the project root, a `.git` file that does not point into the project's own `.git/worktrees` (a linked worktree created
+inside the project), and a `.git/modules` directory (submodules) are refused in version 1, at the project root and in nested repositories. A root may
+not equal or contain your home directory (a root *inside* your home, like `/home/<user>/projects`, is fine).
 
 ### What the git guard does
 
@@ -88,22 +88,31 @@ The project is writable from the container, so an agent can also edit `.git`. A 
 host** the next time *you* run git there. The guard works like this:
 
 - `.git/hooks` and `.git/config` are mounted **read-only**. That only stops the casual case, so the app does not trust it alone.
-- At **every start and every stop** the app scans `.git`: it must be a real directory, `hooks/` may hold only `*.sample` files, and the config may not
+- At **every start and every stop** the app scans `.git`: it must be a real directory with a valid `HEAD`, `objects` and `refs`, `hooks/` may hold only `*.sample` files, there may be no `commondir` entry (it would point git at another config), and the config may not
   contain keys that run code or redirect git (hook paths, `core.fsmonitor`, `core.sshCommand`, editors and pagers, `!`-aliases, filters, credential
   helpers, `url.*.insteadOf`, includes, custom diff and merge drivers and similar). A project that legitimately has such a hook or key is refused in
-  version 1.
+  version 1. A linked worktree under `.git/worktrees/<name>` must be a real directory whose `commondir` is a regular file containing `../..`, and its
+  `config.worktree` is checked against the strict allowlist. It also walks the project tree with `opendir` and `lstat` only (never following
+  symlinks; a symlink resolving into the app data directory or a folder inside `.git` refuses, and a link whose target cannot be resolved is refused unless the error is ENOENT, ENOTDIR or ELOOP) and compares names case-insensitively: a nested repository's real
+  `.git` passes the writable-config allowlist (an ordinary clone passes), and a nested `.git` file passes only when it is a regular file whose
+  `gitdir:` resolves on disk (links before `..`) to a real directory directly under this project's `.git/worktrees`, with no invalid UTF-8; a nested `.git` symlink, a nested `.git/modules`, a bare
+  repository layout (a folder holding `HEAD` and either `commondir` or both `objects` and `refs`, the project root included) or an invalid `.git`
+  layout is refused. The walk refuses when it reaches 1,000,000 entries or 20 seconds, so a very large tree is refused rather than half checked; a
+  name that vanished during the walk is skipped, a name that is not valid UTF-8 is refused, and a folder that cannot be listed is skipped only when it belongs to another user and
+  its `.git` cannot be reached either (an unreadable folder of your own is refused).
 - At the first start it records a **hash of `.git/config`** and the **identity of the `.git` directory**. Later it compares them.
 
 **git tamper.** The hash or the identity changed (or the scan found something). The next start is refused with the sentence in the table above, the
 audit log gets a line and **Settings > System health** lists the session under *Container projects to review* with the sentence *"Container session flagged a .git change: review the project before the next start"* (and the verdict says Not ready). Before you
-touch the project on the host: look at it. `ls .git/hooks` (anything that is not `*.sample`), `git config --local --list`, `ls -a` for a stray
-`.git.old`, then `git remote -v`. Remove the session and create a new one only when you are satisfied.
+touch the project on the host: look at it. `ls .git/hooks` (anything that is not `*.sample`), `ls -a` for a stray
+`.git.old`, and read `.git/config` and `.git/commondir` with `less`. Remove the session and create a new one only when you are satisfied.
 
 **git unverified.** At stop the app waits up to 30 seconds for the container to be gone before it scans. If it is still alive then (a hostile process
 that ignores the stop), the scan could not run. The session is marked **unverified**, **Settings > System health** lists it with the sentence *"Container session stopped without the .git
 review completing: review the project before the next start"*, and the mark survives a restart of the service. The scan then runs **first** at the next
-start (with the container down): clean clears the mark, anything else becomes a tamper. Treat an unverified project like a tampered one until it
-clears: do not run host tools in it.
+start (with the container down): clean clears the mark, a `.git` tamper becomes a permanent tamper verdict, and a project-tree finding keeps the
+session **unverified** rather than refusing it for good (fix the folder and the next start scans again). Treat an unverified project like a
+tampered one until it clears: do not run host tools in it.
 
 If the project had **no** `.git` when the session started (the agent runs `git init` or `git clone` in an empty folder), the new `.git` is checked
 against a strict allowlist instead: remote URLs only `https://`, `ssh://` or `user@host:path` (no `ext::`, `file:` or local paths), branch and fetch

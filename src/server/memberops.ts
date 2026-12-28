@@ -1826,6 +1826,12 @@ export function createMemberOps(d: MemberOpsDeps): MemberOps {
         const key = k.slice(session.length + 1);
         if (!leaving.some((m) => m.key === key)) leavingStopped.delete(k);
       }
+      // [af2] idle clocks of members no longer leaving, and of sessions that are gone
+      const listed = new Set(d.hub.sessions().map((s) => s.name));
+      for (const k of [...leavingSeen.keys()]) {
+        const [s, key] = k.split("\u0000") as [string, string];
+        if (s === session ? !leaving.some((m) => m.key === key) : !listed.has(s)) leavingSeen.delete(k);
+      }
       const runnable = leaving.filter((m) => !leavingStopped.has(`${session}\u0000${m.key}`));
       if (runnable.length === 0) return;
       // [lc94-r10fix N1] no catalogue / no trusted gate = no settle at all

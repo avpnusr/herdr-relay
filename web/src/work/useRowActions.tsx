@@ -54,7 +54,10 @@ export function useRowActions(session: string, o: {
   const people = team.data === undefined ? undefined : dialogMembers(team.data);
   const lead: LeadChoice = people?.lead ?? { name: "the lead", avatar: "milo", working: false };
   const members: MemberChoice[] | undefined = people?.members;
-  const leadPane = leadPaneOf(tree, session);
+  // [af1 A5-5] an answer goes only to the pane the server's record names as lead AND the tree still shows as it (as room/decisions.ts): a lone unnamed agent is no proof
+  const told = useRead(o.idle === true ? undefined : { t: "work.decisions", session }).data;
+  const named = leadPaneOf(tree, session);
+  const leadPane = told?.state === "ok" && told.leadPane === named ? named : undefined;
   const rowOf = (part: string) => o.rows.find((r) => r.parts.some((p) => p.id === part));
   const partOf = (part: string) => rowOf(part)?.parts.find((p) => p.id === part);
   const submit = (intent: string, msg: WriteMsg) => { setLast(intent); setAnswer(undefined); submitWork(intent, msg); };
@@ -89,8 +92,9 @@ export function useRowActions(session: string, o: {
     submit(`cancel:${part}:${action}`, { t: "assign.cancel", session, id: part, mode: CANCEL_MODE[action] });
   };
   const notRunning = `${lead.name} is not running in this session.`;
+  const noAnswer = told?.state === "ok" ? notRunning : "The lead could not be checked yet. Try again."; // only an `ok` read can say the lead is not there
   const onAnswer = (ask: string, option: string) => {
-    if (leadPane === undefined) { setAnswer({ refused: notRunning }); return; }
+    if (leadPane === undefined) { setAnswer({ refused: noAnswer }); return; }
     const text = `Answer to ${ask}: ${option}`;
     sendQuick(session, leadPane, text);
     const now = composerState.get();
@@ -98,9 +102,10 @@ export function useRowActions(session: string, o: {
     setAnswer(now.status === "sending" && now.chip === text ? { text } : { refused: `Not sent. ${promptBlock(node?.status, node?.agent) ?? "Open the message box and send it there."}` });
   };
   const onMessageLead = (ask?: string) => {
-    if (leadPane === undefined) { setAnswer({ refused: notRunning }); return; }
-    if (ask !== undefined) setDraft(session, leadPane, answerDraft(draftOf(session, leadPane).text, ask)); // a draft only: nothing is sent
-    goToAgent(session, leadPane, false, undefined, true);
+    const to = ask === undefined ? named : leadPane; // without a question it only opens the message box
+    if (to === undefined) { setAnswer({ refused: ask === undefined ? notRunning : noAnswer }); return; }
+    if (ask !== undefined) setDraft(session, to, answerDraft(draftOf(session, to).text, ask)); // a draft only: nothing is sent
+    goToAgent(session, to, false, undefined, true);
   };
   const note = answer === undefined ? undefined : "refused" in answer ? answer.refused
     : leadPane === undefined || composer.status === "idle" || composer.key !== paneKey(session, leadPane) || composer.chip !== answer.text ? undefined

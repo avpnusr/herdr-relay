@@ -33,7 +33,7 @@ export const WHY_TEXT: Record<ContainerWhy, string> = {
   cgroup: "The server's user may not limit container resources (cgroup delegation is missing).",
   uidmap: "The server is missing newuidmap, which rootless containers need.",
   root: "This folder is not allowed for container sessions.",
-  git: "The project's .git/config changed since the last container run: review it, then remove and recreate the container session.",
+  git: "The project's .git folder changed or redirects git, or the project tree holds a nested repository, a bare repository layout, a link into .git or the app data, an unreadable folder or a file name that is not valid UTF-8, or cannot be checked within the limits; check .git/config and .git/commondir as files, remove the nested or bare repository or link, fix the unreadable folder or invalid file name, without running git in that folder, then start the session again. Recreate the container session only if System health says it flagged a .git change, or if you changed .git/config yourself since the last start; for the other causes that does not help.",
   cap: "The container session limit is reached. Delete one first.",
   mode: "The container mode file is unreadable. Check the server log.",
   net: "The network proxy is not ready.",

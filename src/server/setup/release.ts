@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { configDirOf, refusedDirs } from "./checks.ts";
 import { EXIT } from "./exit.ts";
 import { lockHeld } from "./lock.ts";
-import { createRunner, TIMEOUTS } from "./runner.ts";
+import { createRunner, TIMEOUTS, killLiveGroups, setSignalKillIgnored } from "./runner.ts";
 import { resolveBinary, trustedPath } from "./resolve.ts";
 import { realFs } from "./types.ts";
 import { verifyService } from "./verify.ts";
@@ -71,6 +71,9 @@ const noopSignal = (): void => {};
 const onAbortSignal = (): void => {
   if (criticalDepth > 0 || aborting) return;
   aborting = true;
+  // [af2-host-r] the running step group gets SIGTERM (not SIGKILL) so its trap can
+  // clean up; the CLI also maps the signal to exit 130.
+  killLiveGroups();
   const cleanup = preSwitchCleanup;
   preSwitchCleanup = undefined;
   const done = (): void => { process.exit(EXIT.interrupted); };
@@ -87,15 +90,23 @@ function removeSignalHandlers(): void {
   if (signalHandlerRefs > 0) return;
   for (const s of SIGNALS) process.removeListener(s, onAbortSignal);
 }
+/** [af2-host A3-5] true from the release link switch until the result: signals are ignored. */
+export function inCriticalSection(): boolean { return criticalDepth > 0; }
 function enterCritical(): () => void {
   criticalDepth += 1;
-  if (criticalDepth === 1) for (const s of SIGNALS) process.on(s, noopSignal);
+  if (criticalDepth === 1) {
+    for (const s of SIGNALS) process.on(s, noopSignal);
+    setSignalKillIgnored(true); // a live step is left alone too, never killed under the switch
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
     criticalDepth = Math.max(0, criticalDepth - 1);
-    if (criticalDepth === 0) for (const s of SIGNALS) process.removeListener(s, noopSignal);
+    if (criticalDepth === 0) {
+      for (const s of SIGNALS) process.removeListener(s, noopSignal);
+      setSignalKillIgnored(false);
+    }
   };
 }
 

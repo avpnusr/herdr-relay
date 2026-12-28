@@ -56,12 +56,17 @@ export function openStream(opts: StreamOpts): TermStream {
     "--cols", String(cols), "--rows", String(rows),
   ];
   if (opts.mode === "control" && opts.takeover) args.push("--takeover");
-  const child: ChildProcess = spawn(opts.bin, args, {
-    env,
-    stdio: [opts.mode === "observe" ? "ignore" : "pipe", "pipe", "ignore"], // herdr stderr is never surfaced
-  });
+  let child: ChildProcess | undefined;
+  try {
+    child = spawn(opts.bin, args, {
+      env,
+      stdio: [opts.mode === "observe" ? "ignore" : "pipe", "pipe", "ignore"], // herdr stderr is never surfaced
+    });
+  } catch {
+    child = undefined; // [af2-edge A1-6] a synchronous spawn throw must become a closed stream, never an uncaught error
+  }
   // async EPIPE on a dead child's stdin must never crash the server (secrev Medium)
-  child.stdin?.on("error", () => finish("closed"));
+  child?.stdin?.on("error", () => finish("closed"));
 
   const frameCbs = new Set<(f: TermFrame) => void>();
   const closeCbs = new Set<(reason: string) => void>();
@@ -70,6 +75,7 @@ export function openStream(opts: StreamOpts): TermStream {
   let closeReason: string | null = null;
 
   const killChild = () => {
+    if (child === undefined) return;
     try {
       child.kill();
     } catch {
@@ -78,7 +84,7 @@ export function openStream(opts: StreamOpts): TermStream {
     // a hung child that ignores SIGTERM must not outlive its stream (fix r2:
     // finish() and kill() share this path)
     const t = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }, 2000);
     t.unref();
   };
@@ -125,27 +131,31 @@ export function openStream(opts: StreamOpts): TermStream {
     }
   };
 
-  child.stdout?.setEncoding("utf8"); // a multi-byte char split across chunks must not be mangled (M6)
-  child.stdout?.on("data", (chunk: string) => {
-    if (closed) return;
-    buf += chunk;
-    for (;;) {
-      const idx = buf.indexOf("\n");
-      if (idx < 0) break;
-      const line = buf.slice(0, idx);
-      buf = buf.slice(idx + 1);
-      handleLine(line);
+  if (child === undefined) {
+    queueMicrotask(() => finish("error")); // let the caller attach its onClose first
+  } else {
+    child.stdout?.setEncoding("utf8"); // a multi-byte char split across chunks must not be mangled (M6)
+    child.stdout?.on("data", (chunk: string) => {
       if (closed) return;
-    }
-    if (buf.length > (opts.reach !== undefined ? CONTAINER_MAX_LINE : MAX_LINE)) finish("line_too_long");
-  });
-  child.stdout?.on("error", () => finish("closed"));
-  child.on("error", () => finish("error"));
-  child.on("close", () => finish(closeReason ?? "closed"));
+      buf += chunk;
+      for (;;) {
+        const idx = buf.indexOf("\n");
+        if (idx < 0) break;
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        handleLine(line);
+        if (closed) return;
+      }
+      if (buf.length > (opts.reach !== undefined ? CONTAINER_MAX_LINE : MAX_LINE)) finish("line_too_long");
+    });
+    child.stdout?.on("error", () => finish("closed"));
+    child.on("error", () => finish("error"));
+    child.on("close", () => finish(closeReason ?? "closed"));
+  }
 
   const writeLine = (o: object) => {
     if (closed) return;
-    const stdin = child.stdin;
+    const stdin = child?.stdin;
     // M6: over-limit input is dropped, not queued; a child that stops reading stdin ends the stream
     if (!stdin || stdin.writableLength > MAX_STDIN_QUEUED) {
       finish("closed");

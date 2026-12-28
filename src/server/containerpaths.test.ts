@@ -7,11 +7,11 @@
 import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkProjectDir, containerMounts, gitConfigSha, gitIntegrity, type DirCtx, type FsSeam, type MountInput } from "./containerpaths.ts";
+import { checkProjectDir, containerMounts, gitConfigSha, gitIntegrity, projectTreeIntegrity, PROJECT_WALK_MAX_ENTRIES, PROJECT_WALK_MAX_MS, type DirCtx, type FsSeam, type MountInput } from "./containerpaths.ts";
 
 // --- the injected fs seam over a temp tree --------------------------------------------------------
 
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +46,11 @@ const realFs = (over: { mkdirLog?: string[] } = {}): FsSeam => ({
   readdir: async (p) => {
     const { readdirSync } = await import("node:fs");
     return readdirSync(p);
+  },
+  opendir: async (p) => {
+    const { opendir } = await import("node:fs/promises");
+    const d = await opendir(p);
+    return { read: async () => { const e = await d.read(); return e === null ? null : e.name; }, close: () => d.close() };
   },
   readFile: async (p) => {
     const { readFileSync } = await import("node:fs");
@@ -285,6 +290,9 @@ test("gitIntegrity: a clean repo passes; every tamper shape refuses", async () =
   const mk = (name: string): string => {
     const d = join(h, name);
     mkdirSync(join(d, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(d, ".git", "objects"), { recursive: true });
+    mkdirSync(join(d, ".git", "refs"), { recursive: true });
+    writeFileSync(join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(d, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
     writeFileSync(join(d, ".git", "hooks", "pre-commit.sample"), "#!/bin/sh\n");
     return d;
@@ -508,6 +516,9 @@ test("gitIntegrity closes the parser bypasses (real git parses: same-line keys, 
   const mk = (name: string): string => {
     const d = join(h, name);
     mkdirSync(join(d, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(d, ".git", "objects"), { recursive: true });
+    mkdirSync(join(d, ".git", "refs"), { recursive: true });
+    writeFileSync(join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(d, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
     writeFileSync(join(d, ".git", "hooks", "pre-commit.sample"), "#!/bin/sh\n");
     return d;
@@ -562,6 +573,7 @@ test("gitIntegrity closes the parser bypasses (real git parses: same-line keys, 
   // (e) a linked worktree's config.worktree is scanned
   const wt = mk("worktree");
   mkdirSync(join(wt, ".git", "worktrees", "wt1"), { recursive: true });
+  writeFileSync(join(wt, ".git", "worktrees", "wt1", "commondir"), "../..\n");
   writeFileSync(join(wt, ".git", "worktrees", "wt1", "config.worktree"), "[core]\n\thooksPath = /tmp/x\n");
   assert.ok(!(await gitIntegrity(wt, fs)).ok, "a worktree config refuses");
   // safe config still passes
@@ -707,6 +719,9 @@ test("M1: the WRITABLE configs take an allowlist - command-running and redirecti
   const mk = (name: string): string => {
     const d = join(h, name);
     mkdirSync(join(d, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(d, ".git", "objects"), { recursive: true });
+    mkdirSync(join(d, ".git", "refs"), { recursive: true });
+    writeFileSync(join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(d, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
     return d;
   };
@@ -735,6 +750,7 @@ test("M1: the WRITABLE configs take an allowlist - command-running and redirecti
     // config.worktree too
     writeFileSync(join(d, ".git", "config.worktree"), cfg);
     mkdirSync(join(d, ".git", "worktrees", "w1"), { recursive: true });
+    writeFileSync(join(d, ".git", "worktrees", "w1", "commondir"), "../..\n");
     writeFileSync(join(d, ".git", "worktrees", "w1", "config.worktree"), cfg);
     rmSync(join(d, ".git", "modules", "sub", "config"));
     assert.ok(!(await gitIntegrity(d, fs)).ok, `${note} refuses in config.worktree`);
@@ -763,6 +779,9 @@ test("M1: nested submodules (.git/modules/a/modules/b) are walked", { skip: !git
   const fs = realFs();
   const d = join(h, "nested");
   mkdirSync(join(d, ".git", "hooks"), { recursive: true });
+  mkdirSync(join(d, ".git", "objects"), { recursive: true });
+  mkdirSync(join(d, ".git", "refs"), { recursive: true });
+  writeFileSync(join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
   writeFileSync(join(d, ".git", "config"), "[core]\n");
   mkdirSync(join(d, ".git", "modules", "a", "modules", "b", "hooks"), { recursive: true });
   // clean at first
@@ -917,4 +936,483 @@ test("[lc40] T4 GUARD + row 13: the SOLO table stays byte for byte (the pin abov
   assert.ok(!missingTeam.ok, "a MISSING teamDir refuses (the team mount needs its source)");
   // the nested-mountpoint rules still hold with the extra row
   assert.ok(team.mounts.every((m) => m.ro || m.dst === "/cfg/herdr/sessions/sess-a" || m.dst === proj || m.dst === "/home/agent"), "row 13 breaks nothing");
+});
+
+test("defaultGitConfigRunner survives a failed spawn (EMFILE): rejects failed instead of crashing (A1-2)", () => {
+  const mod = new URL("./containerpaths.ts", import.meta.url).href;
+  const script = `import { defaultGitConfigRunner } from ${JSON.stringify(mod)};
+import { openSync } from "node:fs";
+try { for (;;) openSync("/dev/null", "r"); } catch {}
+defaultGitConfigRunner("/dev/null").then(
+  () => { console.log("unexpected success"); process.exit(2); },
+  (e) => { console.log("caller got:", e.message); setTimeout(() => console.log("SURVIVED"), 100); },
+);`;
+  const r = spawnSync("/bin/bash", ["-c", 'ulimit -n 64; exec "$0" --input-type=module -e "$1"', process.execPath, script], { encoding: "utf8", timeout: 15_000 });
+  assert.equal(r.status, 0, `child exit ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /caller got: failed/);
+  assert.match(r.stdout, /SURVIVED/);
+});
+
+test("[af2-nested] projectTreeIntegrity limits refuse when reached (entries and time), an ordinary small tree passes", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const root = join(h, "tree");
+  mkdirSync(join(root, "sub"), { recursive: true });
+  writeFileSync(join(root, "a.txt"), "a");
+  writeFileSync(join(root, "b.txt"), "b");
+  writeFileSync(join(root, "sub", "c.txt"), "c");
+  // 4 entries (a.txt, b.txt, sub, sub/c.txt): a maxEntries of 4 refuses when the fourth is reached, 5 passes
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { maxEntries: 5 }), { ok: true }, "under the entry limit");
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { maxEntries: 4 }), { ok: false }, "reaching the entry limit refuses");
+  // the time limit refuses when reached, with an injected clock
+  let t = 0;
+  const tick = (): number => { t += 10; return t; };
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { maxMs: 200, now: tick }), { ok: true }, "under the time limit");
+  t = 0;
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { maxMs: 40, now: tick }), { ok: false }, "reaching the time limit refuses");
+  assert.equal(PROJECT_WALK_MAX_ENTRIES, 1_000_000, "the entry limit is one million");
+  assert.equal(PROJECT_WALK_MAX_MS, 20_000, "the time limit stays 20 seconds");
+});
+
+
+// --- af2-nested-r: the review findings on the nested-repository guard ---------------------------
+
+const mkGuardRepo = (h: string, name: string): string => {
+  const d = join(h, name);
+  mkdirSync(join(d, ".git", "hooks"), { recursive: true });
+  mkdirSync(join(d, ".git", "objects"), { recursive: true });
+  mkdirSync(join(d, ".git", "refs"), { recursive: true });
+  writeFileSync(join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(d, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(d, ".git", "hooks", "pre-commit.sample"), "#!/bin/sh\n");
+  return d;
+};
+
+test("[af2-nested-r P1-1] only ENOENT means no config: symlinked, non-regular or unreadable config and config.worktree refuse", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const d = mkGuardRepo(h, "p1-1");
+  const target = join(h, "evil.cfg");
+  writeFileSync(target, "[core]\n\thooksPath = /evil\n");
+  assert.deepEqual(await gitIntegrity(d, fs, { runGitConfig: stubGit }), { ok: true }, "regular config passes");
+  // root config symlink
+  rmSync(join(d, ".git", "config"));
+  symlinkSync(target, join(d, ".git", "config"));
+  assert.ok(!(await gitIntegrity(d, fs, { runGitConfig: stubGit })).ok, "a symlinked .git/config refuses");
+  // config.worktree symlink and directory
+  const d2 = mkGuardRepo(h, "p1-1-wt");
+  symlinkSync(target, join(d2, ".git", "config.worktree"));
+  assert.ok(!(await gitIntegrity(d2, fs, { runGitConfig: stubGit })).ok, "a symlinked config.worktree refuses");
+  rmSync(join(d2, ".git", "config.worktree"));
+  mkdirSync(join(d2, ".git", "config.worktree"));
+  assert.ok(!(await gitIntegrity(d2, fs, { runGitConfig: stubGit })).ok, "a directory at config.worktree refuses");
+  // nested config symlink
+  const d3 = mkGuardRepo(h, "p1-1-nested");
+  mkdirSync(join(d3, "sub", ".git", "objects"), { recursive: true });
+  mkdirSync(join(d3, "sub", ".git", "refs"), { recursive: true });
+  writeFileSync(join(d3, "sub", ".git", "HEAD"), "ref: refs/heads/main\n");
+  symlinkSync(target, join(d3, "sub", ".git", "config"));
+  assert.ok(!(await gitIntegrity(join(d3, "sub"), fs, { mainAsWritable: true, runGitConfig: stubGit })).ok, "a symlinked nested config refuses");
+  // lstat error other than ENOENT refuses; ENOENT is none
+  const d4 = mkGuardRepo(h, "p1-1-eacces");
+  const deny = (path: string): FsSeam => ({
+    ...fs,
+    lstat: async (p) => {
+      if (p === path) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return fs.lstat(p);
+    },
+  });
+  assert.ok(!(await gitIntegrity(d4, deny(join(d4, ".git", "config")), { runGitConfig: stubGit })).ok, "EACCES on lstat refuses");
+  rmSync(join(d4, ".git", "config"));
+  assert.deepEqual(await gitIntegrity(d4, fs, { runGitConfig: stubGit }), { ok: true }, "a missing config is not a tamper");
+});
+
+test("[af2-nested-r P1-2] bare layout means HEAD plus (commondir, or objects and refs), in the root scan and the tree walk", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  // root: HEAD + commondir, with the named folder holding objects/refs/config
+  const r1 = join(h, "root-commondir");
+  mkdirSync(join(r1, "x", "objects"), { recursive: true });
+  mkdirSync(join(r1, "x", "refs"), { recursive: true });
+  writeFileSync(join(r1, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(r1, "commondir"), "x\n");
+  writeFileSync(join(r1, "x", "config"), "[core]\n");
+  assert.ok(!(await gitIntegrity(r1, fs, { runGitConfig: stubGit })).ok, "root HEAD+commondir refuses");
+  // root: HEAD + objects + refs, no config at all
+  const r2 = join(h, "root-three");
+  mkdirSync(join(r2, "objects"), { recursive: true });
+  mkdirSync(join(r2, "refs"), { recursive: true });
+  writeFileSync(join(r2, "HEAD"), "ref: refs/heads/main\n");
+  assert.ok(!(await gitIntegrity(r2, fs, { runGitConfig: stubGit })).ok, "root HEAD+objects+refs without config refuses");
+  // nested: the same two shapes inside a project tree
+  const n1 = join(h, "nested-commondir");
+  mkdirSync(join(n1, "sub", "x", "objects"), { recursive: true });
+  mkdirSync(join(n1, "sub", "x", "refs"), { recursive: true });
+  writeFileSync(join(n1, "sub", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(n1, "sub", "commondir"), "x\n");
+  writeFileSync(join(n1, "sub", "x", "config"), "[core]\n");
+  assert.ok(!(await projectTreeIntegrity(n1, fs, { runGitConfig: stubGit })).ok, "a nested HEAD+commondir refuses");
+  const n2 = join(h, "nested-three");
+  mkdirSync(join(n2, "sub", "objects"), { recursive: true });
+  mkdirSync(join(n2, "sub", "refs"), { recursive: true });
+  writeFileSync(join(n2, "sub", "HEAD"), "ref: refs/heads/main\n");
+  assert.ok(!(await projectTreeIntegrity(n2, fs, { runGitConfig: stubGit })).ok, "a nested HEAD+objects+refs without config refuses");
+  // a partial skeleton (only HEAD+objects) is not a bare layout
+  const partial = join(h, "partial");
+  mkdirSync(join(partial, "sub", "objects"), { recursive: true });
+  writeFileSync(join(partial, "sub", "HEAD"), "ref: refs/heads/main\n");
+  assert.deepEqual(await projectTreeIntegrity(partial, fs, { runGitConfig: stubGit }), { ok: true }, "HEAD without the rest is not a bare layout");
+});
+
+test("[af2-nested-r P1-3] linked worktree entries: a real dir whose commondir is a regular file of '../..'; only ENOENT on worktrees means none", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const d = mkGuardRepo(h, "p1-3");
+  mkdirSync(join(d, ".git", "worktrees", "wt"), { recursive: true });
+  writeFileSync(join(d, ".git", "worktrees", "wt", "commondir"), "../..\n");
+  assert.deepEqual(await gitIntegrity(d, fs, { runGitConfig: stubGit }), { ok: true }, "a valid linked worktree entry passes");
+  writeFileSync(join(d, ".git", "worktrees", "wt", "commondir"), "../..\r\n");
+  assert.deepEqual(await gitIntegrity(d, fs, { runGitConfig: stubGit }), { ok: true }, "CR/LF at the end of commondir still passes");
+  const bad: Array<[string, (p: string) => void]> = [
+    ["missing commondir", (p) => rmSync(join(p, "commondir"))],
+    ["commondir not ../..", (p) => writeFileSync(join(p, "commondir"), "..\n")],
+    ["extended commondir", (p) => writeFileSync(join(p, "commondir"), "../..x\n")],
+    ["leading space commondir", (p) => writeFileSync(join(p, "commondir"), " ../..\n")],
+    ["trailing space commondir", (p) => writeFileSync(join(p, "commondir"), "../.. \n")],
+    ["BOM commondir", (p) => writeFileSync(join(p, "commondir"), "\uFEFF../..\n")],
+    ["commondir directory", (p) => { rmSync(join(p, "commondir")); mkdirSync(join(p, "commondir")); }],
+    ["commondir symlink", (p) => { rmSync(join(p, "commondir")); symlinkSync(join(h, "target-cd"), join(p, "commondir")); }],
+  ];
+  writeFileSync(join(h, "target-cd"), "../..\n");
+  for (const [note, plant] of bad) {
+    const x = mkGuardRepo(h, `p1-3-${note.replace(/\W/g, "")}`);
+    const w = join(x, ".git", "worktrees", "wt");
+    mkdirSync(w, { recursive: true });
+    writeFileSync(join(w, "commondir"), "../..\n");
+    plant(w);
+    assert.ok(!(await gitIntegrity(x, fs, { runGitConfig: stubGit })).ok, `refuses ${note}`);
+  }
+  // entry not a real directory
+  const f = mkGuardRepo(h, "p1-3-file");
+  mkdirSync(join(f, ".git", "worktrees"), { recursive: true });
+  writeFileSync(join(f, ".git", "worktrees", "wt"), "x");
+  assert.ok(!(await gitIntegrity(f, fs, { runGitConfig: stubGit })).ok, "a file as worktree entry refuses");
+  const sl = mkGuardRepo(h, "p1-3-symlink");
+  mkdirSync(join(sl, ".git", "worktrees"), { recursive: true });
+  mkdirSync(join(h, "real-wt"), { recursive: true });
+  symlinkSync(join(h, "real-wt"), join(sl, ".git", "worktrees", "wt"));
+  assert.ok(!(await gitIntegrity(sl, fs, { runGitConfig: stubGit })).ok, "a symlinked worktree entry refuses");
+  // read/lstat errors other than ENOENT refuse; an absent worktrees dir is fine
+  const e = mkGuardRepo(h, "p1-3-eacces");
+  mkdirSync(join(e, ".git", "worktrees"), { recursive: true });
+  const wts = join(e, ".git", "worktrees");
+  const denyReaddir: FsSeam = { ...fs, readdir: async (p) => { if (p === wts) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return fs.readdir(p); } };
+  assert.ok(!(await gitIntegrity(e, denyReaddir, { runGitConfig: stubGit })).ok, "unlistable worktrees refuses");
+  const denyLstat: FsSeam = { ...fs, lstat: async (p) => { if (p === wts) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return fs.lstat(p); } };
+  assert.ok(!(await gitIntegrity(e, denyLstat, { runGitConfig: stubGit })).ok, "unstatable worktrees refuses");
+  const none = mkGuardRepo(h, "p1-3-none");
+  assert.deepEqual(await gitIntegrity(none, fs, { runGitConfig: stubGit }), { ok: true }, "no worktrees dir is fine");
+});
+
+test("[af2-nested-r P1-4] a nested .git file is accepted only as a real linked-worktree pointer under this project's .git/worktrees", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  // a real `git worktree add .worktrees/x` inside the project passes the tree walk
+  const root = mkGuardRepo(h, "p1-4-root");
+  mkdirSync(join(root, ".git", "worktrees", "x"), { recursive: true });
+  writeFileSync(join(root, ".git", "worktrees", "x", "commondir"), "../..\n");
+  mkdirSync(join(root, ".worktrees", "x"), { recursive: true });
+  writeFileSync(join(root, ".worktrees", "x", ".git"), `gitdir: ${join(root, ".git", "worktrees", "x")}\n`);
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { runGitConfig: stubGit }), { ok: true }, "a valid nested linked-worktree .git file passes");
+  // each hostile shape refuses
+  const shapes: Array<[string, (r: string, nested: string) => void]> = [
+    ["gitdir outside", (r) => { mkdirSync(join(r, "other"), { recursive: true }); writeFileSync(join(r, "other", ".git"), `gitdir: ${join(h, "elsewhere")}\n`); }],
+    ["gitdir malformed", (r) => { mkdirSync(join(r, "other"), { recursive: true }); writeFileSync(join(r, "other", ".git"), "gitdir:\n"); }],
+    ["gitdir non-file", (r) => { mkdirSync(join(r, "other"), { recursive: true }); writeFileSync(join(r, "other", ".git"), "x\n"); }],
+    ["nested .git symlink", (r) => { mkdirSync(join(r, "other"), { recursive: true }); symlinkSync(join(h, "target-git"), join(r, "other", ".git")); }],
+    ["target not directly under worktrees", (r) => {
+      mkdirSync(join(r, ".git", "worktrees", "x", "sub"), { recursive: true });
+      writeFileSync(join(r, ".git", "worktrees", "x", "commondir"), "../..\n");
+      mkdirSync(join(r, "other"), { recursive: true });
+      writeFileSync(join(r, "other", ".git"), `gitdir: ${join(r, ".git", "worktrees", "x", "sub")}\n`);
+    }],
+    ["worktree entry commondir bad", (r) => {
+      mkdirSync(join(r, ".git", "worktrees", "bad"), { recursive: true });
+      writeFileSync(join(r, ".git", "worktrees", "bad", "commondir"), "x\n");
+      mkdirSync(join(r, "other"), { recursive: true });
+      writeFileSync(join(r, "other", ".git"), `gitdir: ${join(r, ".git", "worktrees", "bad")}\n`);
+    }],
+    ["dangling gitdir", (r) => { mkdirSync(join(r, "other"), { recursive: true }); writeFileSync(join(r, "other", ".git"), `gitdir: ${join(r, ".git", "worktrees", "none")}\n`); }],
+  ];
+  mkdirSync(join(h, "elsewhere"), { recursive: true });
+  writeFileSync(join(h, "target-git"), "[core]\n");
+  for (const [note, plant] of shapes) {
+    const r = mkGuardRepo(h, `p1-4-${note.replace(/\W/g, "")}`);
+    plant(r, join(r, "other"));
+    assert.ok(!(await projectTreeIntegrity(r, fs, { runGitConfig: stubGit })).ok, `refuses ${note}`);
+  }
+});
+
+test("[af2-nested-r P1-4/P2-1] the walk reads with opendir (counting as it goes), only skips a vanished name, and refuses U+FFFD", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const root = join(h, "walk");
+  mkdirSync(root, { recursive: true });
+  for (const n of ["a", "b", "c"]) writeFileSync(join(root, n), "x");
+  // readdir must not be called by the walk: opendir works, readdir throws
+  const noReaddir: FsSeam = { ...fs, readdir: async () => { throw new Error("readdir must not be used"); } };
+  assert.deepEqual(await projectTreeIntegrity(root, noReaddir, { maxEntries: 10 }), { ok: true }, "the walk uses opendir, not readdir");
+  // count while reading: with maxEntries 2 the third name is never read, and the handle is closed
+  let reads = 0; let closed = false;
+  const names = ["a", "b", "c"];
+  const lazy: FsSeam = {
+    ...fs,
+    opendir: async () => ({
+      read: async () => { reads++; return names.shift() ?? null; },
+      close: async () => { closed = true; },
+    }),
+  };
+  assert.deepEqual(await projectTreeIntegrity(root, lazy, { maxEntries: 2 }), { ok: false }, "over the entry limit refuses");
+  assert.equal(reads, 2, "the walk stopped reading as soon as the limit was reached");
+  assert.equal(closed, true, "the directory handle was closed");
+  // a name that vanished (ENOENT) is skipped
+  const vanished: FsSeam = { ...fs, lstat: async (p) => { if (p === join(root, "a")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return fs.lstat(p); } };
+  assert.deepEqual(await projectTreeIntegrity(root, vanished), { ok: true }, "a vanished name is skipped");
+  // U+FFFD in a name refuses (even a literal one)
+  writeFileSync(join(root, "bad\uFFFDname"), "x");
+  assert.ok(!(await projectTreeIntegrity(root, fs)).ok, "a name containing U+FFFD refuses");
+});
+
+test("[af2-nested-r P1-4/P2-3] EACCES from readdir skips a folder only when lstat(folder/.git) is EACCES; lowercase names count", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const root = join(h, "eacces");
+  mkdirSync(join(root, "blocked"), { recursive: true });
+  const blocked = join(root, "blocked");
+  const denRead = (): FsSeam => ({ ...fs, opendir: async (p) => { if (p === blocked) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return fs.opendir(p); } });
+  const withUid = (base: FsSeam, path: string, uid: number): FsSeam => {
+    const prev = base.lstat;
+    return {
+      ...base,
+      lstat: async (p) => {
+        const st = await prev(p);
+        if (p !== path) return st;
+        return { isDirectory: () => st.isDirectory(), isFile: () => st.isFile(), isSymbolicLink: () => st.isSymbolicLink(), uid };
+      },
+    };
+  };
+  const ownUid = (await fs.lstat(blocked)).uid;
+  // another uid plus lstat(blocked/.git) EACCES: skip the folder (host git cannot enter it either)
+  const bothDenied: FsSeam = withUid({ ...denRead(), lstat: async (p) => { if (p === join(blocked, ".git")) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return fs.lstat(p); } }, blocked, ownUid + 1);
+  assert.deepEqual(await projectTreeIntegrity(root, bothDenied), { ok: true }, "another uid and both EACCES: skipped");
+  // lstat(blocked/.git) ENOENT: refuse
+  assert.ok(!(await projectTreeIntegrity(root, denRead())).ok, "readdir EACCES without an EACCES lstat refuses");
+  // lstat(blocked/.git) succeeds: refuse
+  writeFileSync(join(blocked, ".git"), "x");
+  assert.ok(!(await projectTreeIntegrity(root, denRead())).ok, "readdir EACCES with a visible .git refuses");
+  // a non-EACCES opendir failure refuses
+  const eperm: FsSeam = { ...fs, opendir: async (p) => { if (p === blocked) throw Object.assign(new Error("EPERM"), { code: "EPERM" }); return fs.opendir(p); } };
+  assert.ok(!(await projectTreeIntegrity(root, eperm)).ok, "EPERM refuses");
+  // lowercase names: .GIT nested or lowercase head/objects/refs
+  const lower = join(h, "lower");
+  mkdirSync(join(lower, "n1"), { recursive: true });
+  writeFileSync(join(lower, "n1", ".GIT"), "x");
+  assert.ok(!(await projectTreeIntegrity(lower, fs)).ok, "a nested .GIT file refuses");
+  const lowerBare = join(h, "lower-bare");
+  mkdirSync(join(lowerBare, "sub", "objects"), { recursive: true });
+  mkdirSync(join(lowerBare, "sub", "refs"), { recursive: true });
+  writeFileSync(join(lowerBare, "sub", "head"), "ref: refs/heads/main\n");
+  assert.ok(!(await projectTreeIntegrity(lowerBare, fs)).ok, "lowercase head/objects/refs refuses as a bare layout");
+});
+
+test("[af2-nested-r P2-1/P2-3] the production fs seam is async (fsPromises lstat + opendir); a symlink into the data directory refuses", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const src = readFileSync(new URL("./containerseams.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /lstat:\s*async\s*\([^)]*\)\s*=>\s*lstatSync/, "the real seam lstat is async, not lstatSync");
+  assert.match(src, /lstat:\s*(?:async\s*)?\([^)]*\)\s*=>[^\n]*fsPromises\.lstat/, "the real seam uses fsPromises.lstat");
+  assert.match(src, /opendir:\s*async \(p\) =>/, "the real seam opendir is async");
+  assert.match(src, /fsPromises\.opendir\(p\)/, "the real seam uses fsPromises.opendir");
+  const { realFsSeam } = await import("./containerseams.ts");
+  const seam = realFsSeam();
+  const p = seam.lstat(h);
+  assert.ok(p instanceof Promise, "lstat returns a promise");
+  assert.equal(typeof (await p).uid, "number", "the real seam exposes the folder uid for the EACCES rule");
+  const d = await seam.opendir(h);
+  assert.equal(typeof d.read, "function");
+  await d.close();
+  // a symlink resolving into dataDir refuses; outside our prefix boundary and a dangling link pass
+  const dataDir = join(h, "appdata");
+  mkdirSync(join(dataDir, "container-agents", "sess", "evil"), { recursive: true });
+  mkdirSync(join(h, "outside"), { recursive: true });
+  mkdirSync(join(h, "appdata2", "evil"), { recursive: true });
+  const root = join(h, "proj");
+  mkdirSync(root, { recursive: true });
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { dataDir }), { ok: true }, "no symlink: passes");
+  symlinkSync(join(h, "outside"), join(root, "out"));
+  symlinkSync(join(h, "appdata2", "evil"), join(root, "prefix-not-inside"));
+  symlinkSync(join(h, "nowhere"), join(root, "dangling"));
+  assert.deepEqual(await projectTreeIntegrity(root, fs, { dataDir }), { ok: true }, "outside, prefix-not-inside and dangling symlinks pass");
+  symlinkSync(join(dataDir, "container-agents", "sess", "evil"), join(root, "into-data"));
+  assert.ok(!(await projectTreeIntegrity(root, fs, { dataDir })).ok, "a symlink resolving into the data directory refuses");
+});
+
+test("[af2-nested-r P2-2] the four data-only keys are allowed in writable configs", { skip: !gitOk && "no git" }, async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const d = mkGuardRepo(h, "p2-2");
+  const safe = "[user]\n\tname = Example\n\temail = example@example.invalid\n[pull]\n\trebase = true\n[branch \"main\"]\n\trebase = true\n";
+  writeFileSync(join(d, ".git", "config.worktree"), safe);
+  assert.deepEqual(await gitIntegrity(d, fs), { ok: true }, "the four data-only keys pass in config.worktree");
+  mkdirSync(join(d, ".git", "modules", "sub"), { recursive: true });
+  writeFileSync(join(d, ".git", "modules", "sub", "config"), safe);
+  assert.ok(!(await gitIntegrity(d, fs)).ok === false, "the four data-only keys pass in a module config");
+  // still refused: an unknown key and non-remote urls remain outside the allowlist
+  writeFileSync(join(d, ".git", "modules", "sub", "config"), "[remote \"origin\"]\n\tpushurl = https://example.com/x.git\n");
+  assert.ok(!(await gitIntegrity(d, fs)).ok, "remote.*.pushurl is still not in the allowlist");
+});
+
+
+// --- af2-nested-r2: second security review round ------------------------------------------------
+
+test("[af2-nested-r2 P1-A] a nested .git gitdir path is resolved on disk (symlink before ..), never normalized as text", async () => {
+  const h = mkHome();
+  const { realFsSeam } = await import("./containerseams.ts");
+  const fs = realFsSeam(); // the production seam uses fsPromises.realpath, which resolves link/.. on disk
+  const stubGit = async (): Promise<string> => "";
+  const root = mkGuardRepo(h, "p1a-root");
+  const x = join(root, ".git", "worktrees", "x");
+  mkdirSync(x, { recursive: true });
+  writeFileSync(join(x, "commondir"), "../..\n");
+  const evil = join(root, ".git", "evil");
+  mkdirSync(join(evil, "any"), { recursive: true });
+  mkdirSync(join(evil, "objects"), { recursive: true });
+  mkdirSync(join(evil, "refs"), { recursive: true });
+  writeFileSync(join(evil, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(evil, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  symlinkSync(join(evil, "any"), join(x, "link")); // link/.. resolves on disk to .git/evil, not textually to x
+  const sub = join(root, "sub");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(sub, ".git"), "gitdir: ../.git/worktrees/x/link/..\n");
+  assert.ok(!(await projectTreeIntegrity(root, fs, { runGitConfig: stubGit })).ok, "the symlink target before .. is checked on disk");
+});
+
+test("[af2-nested-r2 P1-C] invalid UTF-8 in .git/worktrees names or in a nested .git file text refuses", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const literal = mkGuardRepo(h, "p1c-lit");
+  const litWt = join(literal, ".git", "worktrees", "x\uFFFD");
+  mkdirSync(litWt, { recursive: true });
+  writeFileSync(join(litWt, "commondir"), "../..\n");
+  assert.ok(!(await gitIntegrity(literal, fs, { runGitConfig: stubGit })).ok, "an entry name with U+FFFD refuses");
+  const root = mkGuardRepo(h, "p1c-wt");
+  const wts = join(root, ".git", "worktrees");
+  const good = join(wts, "x\uFFFD");
+  mkdirSync(good, { recursive: true });
+  writeFileSync(join(good, "commondir"), "../..\n");
+  mkdirSync(Buffer.concat([Buffer.from(wts + "/x"), Buffer.from([0xff])]), { recursive: true });
+  assert.ok(!(await gitIntegrity(root, fs, { runGitConfig: stubGit })).ok, "an invalid UTF-8 worktree entry name beside a valid-looking one refuses");
+  const root2 = mkGuardRepo(h, "p1c-file");
+  const wt2 = join(root2, ".git", "worktrees", "x\uFFFD");
+  mkdirSync(wt2, { recursive: true });
+  writeFileSync(join(wt2, "commondir"), "../..\n");
+  mkdirSync(join(root2, "sub"), { recursive: true });
+  writeFileSync(join(root2, "sub", ".git"), Buffer.concat([Buffer.from("gitdir: ../.git/worktrees/x"), Buffer.from([0xff]), Buffer.from("\n")]));
+  assert.ok(!(await projectTreeIntegrity(root2, fs, { runGitConfig: stubGit })).ok, "invalid UTF-8 in the nested .git file text refuses");
+});
+
+test("[af2-nested-r2 P1-D] a .GIT directory (wrong case) at the root or nested refuses", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const r1 = join(h, "dotgit-root");
+  mkdirSync(join(r1, ".GIT", "docs", ".git"), { recursive: true });
+  writeFileSync(join(r1, ".GIT", "docs", ".git", "config"), "[core]\n\tfsmonitor = touch x\n");
+  assert.ok(!(await projectTreeIntegrity(r1, fs, { runGitConfig: stubGit })).ok, "a root .GIT directory refuses");
+  const r2 = join(h, "dotgit-nested");
+  mkdirSync(join(r2, "sub", ".GIT"), { recursive: true });
+  writeFileSync(join(r2, "sub", ".GIT", "x"), "x");
+  assert.ok(!(await projectTreeIntegrity(r2, fs, { runGitConfig: stubGit })).ok, "a nested .GIT directory refuses");
+});
+
+test("[af2-nested-r2 P1-E] a symlink whose target has a .git path component refuses even without dataDir; ordinary and dangling links pass", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const root = mkGuardRepo(h, "p1e-root");
+  const clone = mkGuardRepo(join(root, ".git", "x"), "docs");
+  writeFileSync(join(clone, ".git", "config"), "[core]\n\tfsmonitor = touch /tmp/evil\n");
+  symlinkSync(clone, join(root, "docs"));
+  assert.ok(!(await projectTreeIntegrity(root, fs, { runGitConfig: stubGit })).ok, "a link into .git refuses even without dataDir");
+  const safe = mkGuardRepo(h, "p1e-safe");
+  mkdirSync(join(h, "safe-outside"), { recursive: true });
+  symlinkSync(join(h, "safe-outside"), join(safe, "normal"));
+  symlinkSync(join(h, "nowhere"), join(safe, "dangling"));
+  assert.deepEqual(await projectTreeIntegrity(safe, fs, { runGitConfig: stubGit }), { ok: true }, "ordinary and dangling symlinks still pass");
+});
+
+test("[af2-nested-r2 P2-4] an unreadable folder is skipped only for another uid; own-uid EACCES refuses; gitIntegrity only treats ENOENT as no repository", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const root = join(h, "p2-4-root");
+  const own = join(root, "own");
+  const foreign = join(root, "foreign");
+  mkdirSync(own, { recursive: true });
+  mkdirSync(foreign, { recursive: true });
+  const ownUid = (await fs.lstat(own)).uid;
+  const deny = (base: FsSeam, blocked: string, uid: number): FsSeam => ({
+    ...base,
+    opendir: async (p) => {
+      if (p === blocked) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return fs.opendir(p);
+    },
+    lstat: async (p) => {
+      if (p === join(blocked, ".git")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      const st = await fs.lstat(p);
+      if (p !== blocked) return st;
+      return { isDirectory: () => st.isDirectory(), isFile: () => st.isFile(), isSymbolicLink: () => st.isSymbolicLink(), uid };
+    },
+  });
+  // own uid: both EACCES must refuse (old skipped the folder)
+  assert.ok(!(await projectTreeIntegrity(root, deny(fs, own, ownUid))).ok, "own-uid folder with both EACCES refuses");
+  // another uid: both EACCES skips
+  assert.ok((await projectTreeIntegrity(root, deny(fs, foreign, ownUid + 1))).ok, "another-uid folder with both EACCES passes");
+  // project root itself, no .git, own uid, both EACCES: must refuse
+  const rootBlocked = join(h, "p2-4-blocked-root");
+  mkdirSync(rootBlocked, { recursive: true });
+  assert.ok(!(await projectTreeIntegrity(rootBlocked, deny(fs, rootBlocked, ownUid))).ok, "an unreadable own-uid project root refuses");
+  // gitIntegrity: EACCES on lstat(.git) is not "no repository"
+  const g = join(h, "p2-4-git");
+  mkdirSync(g, { recursive: true });
+  const denyGit: FsSeam = { ...fs, lstat: async (p) => { if (p === join(g, ".git")) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return fs.lstat(p); } };
+  assert.ok(!(await gitIntegrity(g, denyGit, { runGitConfig: stubGit })).ok, "EACCES on lstat(.git) refuses");
+  const empty = join(h, "p2-4-empty");
+  mkdirSync(empty, { recursive: true });
+  assert.deepEqual(await gitIntegrity(empty, fs, { runGitConfig: stubGit }), { ok: true }, "ENOENT on lstat(.git) still means no repository");
+});
+
+test("[af2-guard-tail P2-3] a symlink whose target cannot be resolved refuses unless the error is ENOENT, ENOTDIR or ELOOP", async () => {
+  const h = mkHome();
+  const fs = realFs();
+  const stubGit = async (): Promise<string> => "";
+  const root = join(h, "p2-3-root");
+  const elsewhere = join(h, "p2-3-elsewhere");
+  mkdirSync(root, { recursive: true });
+  mkdirSync(elsewhere, { recursive: true });
+  const link = join(root, "docs");
+  symlinkSync(elsewhere, link);
+  for (const code of ["ENOENT", "ENOTDIR", "ELOOP"]) {
+    const seam: FsSeam = { ...fs, realpath: async (p) => { if (p === link) throw Object.assign(new Error(code), { code }); return fs.realpath(p); } };
+    assert.deepEqual(await projectTreeIntegrity(root, seam, { runGitConfig: stubGit }), { ok: true }, `${code} leaves the link unresolvable and is skipped`);
+  }
+  for (const code of ["EACCES", "EPERM", "EIO"]) {
+    const seam: FsSeam = { ...fs, realpath: async (p) => { if (p === link) throw Object.assign(new Error(code), { code }); return fs.realpath(p); } };
+    assert.ok(!(await projectTreeIntegrity(root, seam, { runGitConfig: stubGit })).ok, `${code} while resolving a link refuses`);
+  }
 });

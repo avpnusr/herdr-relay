@@ -6,6 +6,7 @@ import { connection, replayHooks, send, signal, workHooks } from "../store.ts";
 import type { AssignmentInitial } from "./types.ts";
 
 export const ANSWER_MS = 15_000;
+const LATE_MS = 4 * ANSWER_MS; // see overdue()
 export const READS_PER_SEC = 8;
 
 export type ReadAsk =
@@ -46,7 +47,7 @@ export const openAssign = (session: string, initial: AssignmentInitial = {}, fro
 
 interface Held { ask: ReadAsk; refs: number; dirty: boolean }
 const held = new Map<string, Held>();
-const inflight = new Map<Kind, { key: string; timer: ReturnType<typeof setTimeout> }>();
+const inflight = new Map<Kind, { key: string; timer: ReturnType<typeof setTimeout>; late?: true }>();
 const revs = new Map<string, number>(); // session -> the last work.head
 const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let sentAt: number[] = [];
@@ -81,7 +82,7 @@ function pump(): void {
     h.dirty = false;
     sentAt.push(now);
     const kind = h.ask.t;
-    inflight.set(kind, { key, timer: after(() => fail(kind, answered ? "noanswer" : "unavailable"), ANSWER_MS) });
+    inflight.set(kind, { key, timer: after(() => overdue(kind), ANSWER_MS) });
     if (workReads.get().get(key)?.data === undefined) put(key, { phase: "loading" });
   }
 }
@@ -94,14 +95,27 @@ const take = (kind: Kind): string | undefined => {
   return f.key;
 };
 
+const showError = (key: string, error: ReadError): void => {
+  if (!held.has(key)) return;
+  const data = workReads.get().get(key)?.data;
+  put(key, data === undefined ? { phase: "error", error } : { phase: "ok", data, error });
+};
+
 /** The read in flight ended without an answer. */
 function fail(kind: Kind, error: ReadError): void {
   const key = take(kind);
-  if (key !== undefined && held.has(key)) {
-    const data = workReads.get().get(key)?.data;
-    put(key, data === undefined ? { phase: "error", error } : { phase: "ok", data, error });
-  }
+  if (key !== undefined) showError(key, error);
   pump();
+}
+
+/** ANSWER_MS without an answer. A journal or deliverables answer names no filter, so that read keeps its slot: the late answer is then its own, never the next read's [af2 A5-1]. */
+function overdue(kind: Kind): void {
+  const error = answered ? "noanswer" : "unavailable";
+  const f = inflight.get(kind)!;
+  if (kind !== "work.journal" && kind !== "work.deliverables") return fail(kind, error);
+  f.late = true;
+  f.timer = after(() => { take(kind); pump(); }, LATE_MS); // the kind is never blocked for good
+  showError(f.key, error);
 }
 
 /** Keeps one read on screen; the returned function releases it. */
@@ -125,7 +139,14 @@ export function holdRead(ask: ReadAsk): () => void {
 
 /** "Try again". */
 export function retryReads(session: string): void {
-  for (const h of held.values()) if (h.ask.session === session) h.dirty = true;
+  for (const [key, h] of held) {
+    if (h.ask.session !== session) continue;
+    h.dirty = true;
+    if (inflight.get(h.ask.t)?.late !== true) continue;
+    // a late read keeps its kind's slot, so nothing is sent yet: show it as being asked
+    const data = workReads.get().get(key)?.data;
+    put(key, data === undefined ? { phase: "loading" } : { phase: "loading", data });
+  }
   pump();
 }
 
@@ -169,6 +190,9 @@ function result(m: WorkResultMsg): void {
   }
 }
 
+/** The kinds whose read in flight is not overdue: what an answer without a `ref` can be about. */
+const waiting = (): Kind[] => [...inflight].flatMap(([kind, f]) => (f.late === true ? [] : [kind]));
+
 /** Ends the writes in flight that `pick` names. */
 function settleWrites(pick: (w: WriteState) => boolean, end: Pick<WriteState, "phase" | "code">): void {
   for (const [intent, w] of workWrites.get()) {
@@ -203,7 +227,8 @@ workHooks.msg = (raw) => {
   if (m.t === "work.head") return onHead(m.session, m.rev);
   if (m.t === "work.deliverables" || m.t === "work.journal") {
     // the answer names no filter: it belongs to the one read in flight (the server answers in order)
-    // shortcut: an answer later than ANSWER_MS would be taken for the next filter's; an echo on the wire would end that
+    // shortcut: an answer later than ANSWER_MS + LATE_MS would be taken for the next filter's; an echo on the wire would end that
+    // shortcut: a bare `limit` for another message (over 200 a second) frees this read's slot too; asked again, the second of its two answers is taken for the next read's
     const key = take(m.t);
     if (key !== undefined && held.get(key)?.ask.session === m.session) put(key, { phase: "ok", data: m });
   } else {
@@ -219,12 +244,12 @@ workHooks.error = (ref: string | undefined, code: ErrorCode) => {
   if (ref === undefined) { // a server older than work.* (or its message budget) names nothing
     if (owed > 0) owed--;
     if (code === "limit") {
-      for (const kind of [...inflight.keys()]) { const key = take(kind)!; const h = held.get(key); if (h !== undefined) h.dirty = true; }
+      for (const kind of waiting()) { const key = take(kind)!; const h = held.get(key); if (h !== undefined) h.dirty = true; }
       pumpLater(1000);
-      settleWrites(() => true, { phase: "refused", code: "rate" });
+      settleWrites(() => true, { phase: "noanswer" }); // [af2 A5-2] the dropped message need not be a write: the op stays, so a retry cannot write twice
       return;
     }
-    for (const kind of [...inflight.keys()]) fail(kind, answered ? "refused" : "unavailable");
+    for (const kind of waiting()) fail(kind, answered ? "refused" : "unavailable");
     settleWrites(() => true, { phase: "refused", code: "failed" });
     return;
   }
@@ -237,7 +262,7 @@ workHooks.error = (ref: string | undefined, code: ErrorCode) => {
   settleWrites((w) => w.type === ref, { phase: "refused", code: code === "limit" ? "rate" : "failed" });
 };
 
-workHooks.inFlight = () => owed > 0 || inflight.size > 0 || [...workWrites.get().values()].some((w) => w.phase === "sending");
+workHooks.inFlight = () => owed > 0 || waiting().length > 0 || [...workWrites.get().values()].some((w) => w.phase === "sending");
 
 const drop = (): void => {
   for (const kind of [...inflight.keys()]) take(kind);

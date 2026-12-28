@@ -78,6 +78,6 @@ export const feature: Feature = {
       return { present: false, markerOk: false };
     }
   },
-  fingerprint: async (): Promise<Fingerprint> => ({ claudeCredentialsFile: null }), // the config key IS the piece
+  fingerprint: async (): Promise<Fingerprint> => ({}), // [af2-host A3-6] no artifact file: an empty fingerprint is unchanged, never "adopted"
   verify: async (): Promise<Check[]> => [],
 };

@@ -365,6 +365,171 @@ test("resize is clamped and audited, and only from the lease holder", async () =
   assert.equal(entry.session, "webui-test-1");
 });
 
+test("[af2-edge A1-6] a throw while starting control answers failed and leaves the connection usable", async () => {
+  let reachCalls = 0;
+  const lines: string[] = [];
+  const mgr = createStreamManager({
+    bin: fakeBin, hub: fakeHub(), audit: createAudit((l) => lines.push(l)),
+    reachOf: () => {
+      reachCalls++;
+      return reachCalls === 2 ? { root: "/proc/4242/root/cfg", dataDir: join(dir, "appdata") } : undefined;
+    },
+  });
+  managers.push(mgr);
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "failed" && m.ref === "1"), 3000, "failed answered");
+  await until(() => a.msgs.some((m) => m.t === "term.closed" && m.sid === 1 && m.reason === "error"), 3000, "stream closed as error");
+  const internal = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "internal_error");
+  assert.equal(internal.length, 1, "one internal_error audit line");
+  assert.equal(internal[0].code, "stream");
+  assert.equal(internal[0].name, "Error");
+  assert.ok(!lines.join("\n").includes("bad_request"), "the error message is never logged");
+  a.conn.open(2, "webui-test-1", "w1:p2", "inst-1");
+  await until(() => framesOf(a.msgs, 2).length >= 1, 3000, "a later open still works");
+});
+
+test("[af2-edge-r rev2+3] a throw while opening answers failed, removes the stream, frees its slot and audits internal_error once per second", async () => {
+  let reachCalls = 0;
+  const lines: string[] = [];
+  const mgr = createStreamManager({
+    bin: fakeBin, hub: fakeHub(), audit: createAudit((l) => lines.push(l)),
+    reachOf: () => {
+      reachCalls++;
+      return reachCalls <= 2 ? { root: "/proc/4242/root/cfg", dataDir: join(dir, "appdata") } : undefined;
+    },
+  });
+  managers.push(mgr);
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "failed" && m.ref === "1"), 3000, "failed answered");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => a.msgs.filter((m) => m.t === "error" && m.code === "failed" && m.ref === "1").length === 2, 3000, "second failed answered");
+  const closed = a.msgs.filter((m) => m.t === "term.closed" && m.sid === 1 && m.reason === "error");
+  assert.equal(closed.length, 2, "each failed open sends term.closed error");
+  const internal = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "internal_error");
+  assert.equal(internal.length, 1, "two throws in one second audit once");
+  assert.equal(internal[0].code, "stream");
+  assert.ok(!lines.join("\n").includes("bad_request"), "the error message is never logged");
+  for (const sid of [2, 3, 4, 5]) a.conn.open(sid, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 5).length >= 1, 3000, "all four slots are free after the failed opens");
+});
+
+test("[af2-edge-r rev2+3] a throw while respawning after a drain ends the stream cleanly and audits internal_error", async () => {
+  const tick = `{"type":"terminal.frame","seq":1,"full":false,"width":100,"height":30,"encoding":"ansi","bytes":"${b64("tick")}"}\n`;
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 10, noInitialFrame: true, frames: Array(100).fill(tick) });
+  let reachCalls = 0;
+  const lines: string[] = [];
+  const mgr = createStreamManager({
+    bin: fakeBin, hub: fakeHub(), audit: createAudit((l) => lines.push(l)),
+    reachOf: () => {
+      reachCalls++;
+      return reachCalls === 2 ? { root: "/proc/4242/root/cfg", dataDir: join(dir, "appdata") } : undefined;
+    },
+  });
+  managers.push(mgr);
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "frames flowing");
+  a.setAmount(2 * 1024 * 1024);
+  await until(() => a.msgs.some((m) => m.t === "term.resync" && m.sid === 1), 3000, "resync");
+  a.setAmount(0);
+  await until(() => a.msgs.some((m) => m.t === "term.closed" && m.sid === 1 && m.reason === "error"), 3000, "closed with reason error");
+  const internal = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "internal_error");
+  assert.equal(internal.length, 1);
+  assert.equal(internal[0].code, "stream");
+  assert.equal(internal[0].name, "Error");
+  assert.ok(!lines.join("\n").includes("bad_request"), "the error message is never logged");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "not_found" && m.ref === "1"), 3000, "the stream is gone");
+});
+test("[af2-host P2-1] a throw while respawning observe after control ends fails the stream cleanly", async () => {
+  let reachCalls = 0;
+  const lines: string[] = [];
+  const mgr = createStreamManager({
+    bin: fakeBin, hub: fakeHub(), audit: createAudit((l) => lines.push(l)),
+    reachOf: () => {
+      reachCalls++;
+      return reachCalls >= 3 ? { root: "/proc/4242/root/cfg", dataDir: join(dir, "appdata") } : undefined;
+    },
+  });
+  managers.push(mgr);
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control" && m.sid === 1), 3000, "control confirmed");
+  a.conn.release(1);
+  await until(() => a.msgs.some((m) => m.t === "term.closed" && m.sid === 1 && m.reason === "error"), 3000, "closed with reason error");
+  const internal = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "internal_error");
+  assert.equal(internal.length, 1, "one internal_error audit line");
+  assert.equal(internal[0].code, "stream");
+  assert.equal(internal[0].name, "Error");
+  assert.ok(!lines.join("\n").includes("bad_request"), "the error message is never logged");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "error" && m.code === "not_found" && m.ref === "1"), 3000, "the stream is gone and its slot freed");
+});
+
+test("[af2-edge A1-5] input and resize on an unconfirmed control lease are dropped; first keys after confirmation pass", async () => {
+  const calls: Array<[string, string]> = [];
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 250 });
+  const mgr = newManager(fakeHub(), undefined, undefined, async () => ({ cols: 90, rows: 30 }), undefined, (s, p) => calls.push([s, p]));
+  const a = connect(mgr, "a");
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  writeState({ argvLog: join(dir, "argv.jsonl"), frameDelayMs: 250 }); // the control child reads this at spawn
+  a.conn.control(1, false);
+  await until(() => spawnsOf("control").length >= 1, 3000, "control child booted");
+  assert.ok(!a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), "the lease is not confirmed yet");
+  a.conn.input(1, 1, "EARLY\r");
+  a.conn.resize(1, 1, 120, 40);
+  await sleep(80);
+  assert.ok(!framesOf(a.msgs, 1).some((f) => f.bytes === b64("EARLY\r")), "input on an unconfirmed lease never reached the pane");
+  assert.deepEqual(calls, [], "an unconfirmed lease never counts as input");
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control confirmed");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  a.conn.input(1, lease, "first\r");
+  a.conn.resize(1, lease, 130, 45);
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("first\r")), 3000, "first keys after confirmation accepted");
+  await until(() => framesOf(a.msgs, 1).some((f) => f.bytes === b64("resize 130x45")), 3000, "resize after confirmation accepted");
+  assert.deepEqual(calls, [["webui-test-1", "w1:p1"]], "the accepted input counts exactly once");
+});
+
+test("[af2-edge-r rev1] a fast resize loop audits fit_resize at most five times per second per pane", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr);
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  for (let i = 0; i < 25; i++) a.conn.resize(1, lease, 120 + i, 40);
+  await sleep(100);
+  const entries = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "fit_resize");
+  assert.equal(entries.length, 5, "25 resizes in one second leave five fit_resize audit lines");
+  assert.deepEqual(entries.map((e) => [e.cols, e.rows]), [[120, 40], [121, 40], [122, 40], [123, 40], [124, 40]]);
+});
+
+test("[af2-edge-r rev1] every resize inside the audit budget is audited, also the same size again", async () => {
+  const lines: string[] = [];
+  const mgr = newManager(fakeHub(), createAudit((l) => lines.push(l)));
+  const a = connect(mgr);
+  a.conn.open(1, "webui-test-1", "w1:p1", "inst-1");
+  await until(() => framesOf(a.msgs, 1).length >= 1, 3000, "observe frames");
+  a.conn.control(1, false);
+  await until(() => a.msgs.some((m) => m.t === "term.mode" && m.mode === "control"), 3000, "control");
+  const lease = a.msgs.find((m): m is Extract<ServerMsg, { t: "term.mode" }> => m.t === "term.mode" && m.mode === "control")!.lease!;
+  a.conn.resize(1, lease, 120, 40);
+  a.conn.resize(1, lease, 120, 40);
+  a.conn.resize(1, lease, 121, 40);
+  await sleep(100);
+  const entries = lines.map((l) => JSON.parse(l)).filter((r) => r.event === "fit_resize");
+  assert.deepEqual(entries.map((e) => [e.cols, e.rows]), [[120, 40], [120, 40], [121, 40]]);
+});
+
 test("dispose kills every child of the connection", async () => {
   const mgr = newManager(fakeHub());
   const a = connect(mgr);

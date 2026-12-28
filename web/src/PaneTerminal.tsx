@@ -280,6 +280,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
         onTitle: setTitle,
         onDrop: () => setNotice("Input dropped: a single chunk was larger than 1 MB."),
         onSize: settle,
+        onMultiline: pasteText,
         onData: (d) => {
           if (!canType(L.mode, offscreenRef.current)) return; // off screen: nothing is sent, whatever a soft keyboard still delivers
           let data = d;
@@ -341,7 +342,7 @@ export function PaneTerminal({ session, pane, variant, focused, hidden: offscree
     const p = preparePaste(raw); // control characters first, then the cap and the multi-line check
     if (p === "too_large") { setNotice("Paste is larger than 1 MB: nothing was sent."); return; }
     if (p.multi && !confirm(`Paste ${p.lines} lines into this terminal?`)) return;
-    L.made.term.paste(p.text);
+    L.made.paste(p.text);
   }
 
   // 2. the stream: opens as observe whenever the socket is up and the pane exists in the current tree. Never replayed by ws.ts.

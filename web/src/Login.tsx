@@ -9,8 +9,8 @@ const LOGOUT_TEXT: Record<Exclude<LogoutResult, "saved">, string> = {
 };
 
 /** Token login: the token lives only in this form state, never in storage or the URL. */
-/** `after`: how the logout that led here went. */
-export function Login({ onLogin, after }: { onLogin(): void; after?: LogoutResult }) {
+/** `after`: how the logout that led here went. `alertsOff`: this device's alerts were turned off on the way here; said unless the owner's own logout went through. */
+export function Login({ onLogin, after, alertsOff }: { onLogin(): void; after?: LogoutResult; alertsOff?: boolean }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -40,6 +40,7 @@ export function Login({ onLogin, after }: { onLogin(): void; after?: LogoutResul
     <main class="login">
       <h1>herdr relay</h1>
       {after !== undefined && after !== "saved" && <p class="error" role="alert">{LOGOUT_TEXT[after]}</p>}
+      {alertsOff === true && after !== "saved" && <p class="error" role="alert">Alerts on this device were turned off. Turn them on again after signing in.</p>}
       <form onSubmit={submit}>
         <label for="token">Token</label>
         <input

@@ -134,6 +134,46 @@ test("SIGINT maps to 130", async () => {
   assert.equal(await main(["--help"], mkDeps()), 0);
 });
 
+test("[af2-host A3-5] SIGINT is ignored while the release critical section is active", async () => {
+  let critical = true;
+  let finished = false;
+  const deps = mkDeps({
+    isTty: true,
+    lockHeld: true,
+    handlers: { install: async () => { await new Promise((r) => setTimeout(r, 60)); finished = true; critical = false; return 0; } },
+  });
+  (deps as { inCritical?: () => boolean }).inCritical = () => critical;
+  const p = main(["install", "--yes", "--no-features"], deps);
+  setTimeout(() => process.emit("SIGINT", "SIGINT", process), 15);
+  assert.equal(await p, 0, "the SIGINT during the critical section did not resolve as 130");
+  assert.equal(finished, true, "the handler ran to completion");
+});
+
+test("[af2-host-r signals] SIGINT, SIGTERM and SIGHUP map to 130 and are ignored in the critical section", async () => {
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    const deps = mkDeps({
+      isTty: true,
+      lockHeld: true,
+      handlers: { install: () => new Promise<number>(() => { /* hangs */ }) },
+    });
+    const p = main(["install", "--yes", "--no-features"], deps);
+    setTimeout(() => process.emit(sig, sig, process), 20);
+    assert.equal(await p, 130, `${sig} maps to 130`);
+    let critical = true;
+    let finished = false;
+    const deps2 = mkDeps({
+      isTty: true,
+      lockHeld: true,
+      handlers: { install: async () => { await new Promise((r) => setTimeout(r, 60)); finished = true; critical = false; return 0; } },
+    });
+    (deps2 as { inCritical?: () => boolean }).inCritical = () => critical;
+    const p2 = main(["install", "--yes", "--no-features"], deps2);
+    setTimeout(() => process.emit(sig, sig, process), 15);
+    assert.equal(await p2, 0, `${sig} ignored in the critical section`);
+    assert.equal(finished, true, `${sig}: the handler ran to completion`);
+  }
+});
+
 test("status runs with no node_modules", { timeout: 30_000 }, () => {
   const home = tmpDir("hw-cli-status-home-");
   const tree = tmpDir("hw-cli-status-tree-");

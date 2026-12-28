@@ -75,13 +75,21 @@ specs=("pi-claude-bridge@$ver" "pi-intercom@$iver" "pi-ollama-cloud@$over")
 
 assets="$data/container-assets"
 dest="$assets/bridge"
-if [ -L "$assets" ] || [ -L "$dest" ]; then die "'$assets' or '$dest' is a symlink"; fi
+prev="$assets/bridge.prev"
+if [ -L "$assets" ] || [ -L "$dest" ] || [ -L "$prev" ]; then die "'$assets', '$dest' or '$prev' is a symlink"; fi
 (umask 077; mkdir -p -- "$assets")
 chmod 700 -- "$assets"
+# [af2-host A4-2 + af2-host-r rev 5 / sec P2-2] keep ONE old generation: running
+# containers hold a bind mount of the old tree's inode, so deleting it empties
+# /opt/hw/bridge/node_modules inside them. The previous tree is removed only in the
+# swap (after a successful install); bridge.prev also restores a missing bridge tree
+# after an interrupted swap. Restart container sessions BEFORE running bridge.sh again.
+if [ ! -e "$dest" ] && [ -e "$prev" ]; then
+  mv -- "$prev" "$dest" || die "could not restore the previous bridge tree from '$prev'"
+fi
 stage="$assets/.bridge-stage.$$"
-old="$assets/.bridge-old.$$"
 npmrc="$assets/.bridge-npmrc.$$"
-cleanup() { rm -rf -- "$stage" "$old" "$npmrc"; }
+cleanup() { rm -rf -- "$stage" "$npmrc"; }
 trap cleanup EXIT
 mkdir -m 700 -- "$stage" "$npmrc"
 # two DIFFERENT empty files (npm refuses the same file as user and global config): none of the owner's npm settings or tokens apply
@@ -116,13 +124,15 @@ sdkver="(not found)"
 bin="$stage/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"
 [ -f "$bin" ] || echo "bridge: warning: the SDK's linux-x64 claude binary is not in the tree (claudeCli must then be configured)" >&2
 
-# swap in: the old tree is moved aside first and only removed when the new one is in place
-if [ -e "$dest" ]; then mv -- "$dest" "$old"; fi
+# swap in: the old tree is moved aside to bridge.prev and kept for running containers;
+# the older bridge.prev is removed only here, after a successful install
+if [ -e "$prev" ]; then rm -rf -- "$prev"; fi
+if [ -e "$dest" ]; then mv -- "$dest" "$prev"; fi
 if ! mv -- "$stage" "$dest"; then
-  [ -e "$old" ] && mv -- "$old" "$dest"
+  [ -e "$prev" ] && mv -- "$prev" "$dest"
   die "could not move the new tree into place; the old tree was restored"
 fi
-rm -rf -- "$old" "$npmrc"
+rm -rf -- "$npmrc"
 trap - EXIT
 
 size="$(du -sk -- "$dest" | cut -f1)"
@@ -136,4 +146,5 @@ echo "claude-agent-sdk: $sdkver"
 echo "size            : $((size / 1024)) MiB"
 echo "install mode    : $mode$([ "$mode" = LOCKED ] && echo " (npm ci from your package-lock.json: your versions and integrity hashes)" || echo " (npm install of the exact version: dependency ranges were resolved just now)")"
 echo "tree sha256     : ${sha:-(no .package-lock.json)}   (node_modules/.package-lock.json: compare with the last run)"
+echo "note            : restart container sessions to use the new tree; restart them BEFORE running bridge.sh again (the next run removes the previous tree)"
 echo "Supply chain: from the public npm registry only (your npmrc is ignored), scripts disabled; review it, re-run to update."

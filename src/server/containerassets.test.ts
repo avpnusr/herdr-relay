@@ -4,7 +4,7 @@
 import { tmpDir } from "./testtmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
@@ -488,7 +488,7 @@ test("T8-compat: the exact tree listing of a fresh home - bin and extensions und
 // [T8-fix2 M1] a FIFO or a unix socket planted in the kept dirs must never wedge the
 // refresh (a plain open on a writer-less FIFO blocks for ever AND pins a libuv
 // threadpool thread - 4 of them hang every fs/crypto/dns call of the web UI)
-test("T8fix2 M1: a planted FIFO and a unix socket in .claude and sessions/ are SKIPPED: the refresh finishes within 1 s and the rest of the kept content survives", { timeout: 10_000 }, async () => {
+test("[af1 A3-1] T8fix2 M1: a FIFO, a unix socket and a symlink in .claude and sessions/ are MOVED with the tree, never opened: the refresh finishes within 1 s and the kept content survives", { timeout: 10_000 }, async () => {
   root = tmpDir("hw-t8f2m1-");
   try {
     const i = assetsIn();
@@ -498,23 +498,32 @@ test("T8fix2 M1: a planted FIFO and a unix socket in .claude and sessions/ are S
     mkdirSync(join(r.home, ".pi/agent/sessions"), { recursive: true });
     writeFileSync(join(r.home, ".pi/agent/sessions/hist.jsonl"), '{"v":1}\n');
     writeFileSync(join(r.home, ".claude", "settings.json"), '{"x":1}');
-    // the plants: a FIFO (no capability needed) and a real unix socket file
+    // the plants: FIFOs (no capability needed), a real unix socket file and a symlink to a decoy
+    writeFileSync(join(root, "decoy-keep"), "DECOY-KEEP");
+    symlinkSync(join(root, "decoy-keep"), join(r.home, ".claude", "link"));
     execFileSync("mkfifo", [join(r.home, ".claude", "x")]);
     execFileSync("mkfifo", [join(r.home, ".pi/agent/sessions", "x")]);
-    await new Promise<void>((res) => {
-      const srv = createServer(() => {});
-      srv.listen(join(r.home, ".claude", "sock"), () => { srv.close(() => res()); });
-    });
-    const t0 = Date.now();
-    const r2 = await ensureAgentHome(i, fs);
-    assert.ok(r2.ok, "the refresh completes over the planted FIFOs/socket");
-    assert.ok(Date.now() - t0 < 1000, "fast: nothing blocked");
-    // the plants are GONE (skipped, not copied), the legit content survived
-    assert.equal(existsSync(join(r2.home, ".claude/x")), false, "the FIFO is not copied");
-    assert.equal(existsSync(join(r2.home, ".pi/agent/sessions/x")), false);
-    assert.equal(existsSync(join(r2.home, ".claude/sock")), false, "the socket is not copied");
-    assert.equal(readFileSync(join(r2.home, ".pi/agent/sessions/hist.jsonl"), "utf8"), '{"v":1}\n');
-    assert.equal(readFileSync(join(r2.home, ".claude/settings.json"), "utf8"), '{"x":1}');
+    const srv = createServer(() => {});
+    await new Promise<void>((res) => srv.listen(join(r.home, ".claude", "sock"), () => res())); // keep it bound: Node's close unlinks the path
+    try {
+      const t0 = Date.now();
+      const r2 = await ensureAgentHome(i, fs);
+      assert.ok(r2.ok, "the refresh completes over the planted FIFOs/socket");
+      assert.ok(Date.now() - t0 < 1000, "fast: nothing blocked");
+      // the plants MOVED with the tree (rename, never opened), the legit content survived
+      assert.equal(lstatSync(join(r2.home, ".claude/x")).isFIFO(), true, "the FIFO moved with the tree, never opened");
+      assert.equal(lstatSync(join(r2.home, ".pi/agent/sessions/x")).isFIFO(), true, "the sessions FIFO moved with the tree");
+      assert.equal(lstatSync(join(r2.home, ".claude/sock")).isSocket(), true, "the socket moved with the tree");
+      assert.equal(lstatSync(join(r2.home, ".claude/link")).isSymbolicLink(), true, "the symlink moved, not followed");
+      assert.equal(readlinkSync(join(r2.home, ".claude/link")), join(root, "decoy-keep"));
+      assert.equal(readFileSync(join(r2.home, ".pi/agent/sessions/hist.jsonl"), "utf8"), '{"v":1}\n');
+      assert.equal(readFileSync(join(r2.home, ".claude/settings.json"), "utf8"), '{"x":1}');
+      // cleanup never follows the moved symlink either
+      assert.equal(await removeAgentHome(i.dataDir, i.name, fs), "ok");
+      assert.equal(readFileSync(join(root, "decoy-keep"), "utf8"), "DECOY-KEEP");
+    } finally {
+      await new Promise<void>((res) => srv.close(() => res()));
+    }
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -786,7 +795,7 @@ test("[secrev m1] a persona SWAPPED for a symlink after the dirent scan is skipp
     const swapped = join(i.creds.piAgentFrom, "agents", "backend-developer.md");
     const swapFs: FsAssets = {
       ...fs,
-      readPrivate: async (p: string, maxBytes: number, o?: { requireMode?: number; skipUid?: boolean }) =>
+      readPrivate: async (p: string, maxBytes: number, o?: { requireMode?: number }) =>
         p === swapped ? { ok: false as const, reason: "nofollow" } : fs.readPrivate(p, maxBytes, o),
     };
     const r = await ensureAgentHome(i, swapFs);
@@ -797,6 +806,227 @@ test("[secrev m1] a persona SWAPPED for a symlink after the dirent scan is skipp
     for (const f of walk(r.home)) {
       assert.ok(!readFileSync(f, "utf8").includes("TOP-SECRET-CONTENT"), `${f} never carries the target's bytes`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+// --- [af1 A3-1] the kept trees are MOVED (rename), never copied or read by the host ---
+
+test("[af1 A3-1] a kept tree with 5000 small files survives a rebuild (no 4096-file limit)", { timeout: 30_000 }, async () => {
+  root = tmpDir("hw-af1-count-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const sessions = join(r.home, ".pi", "agent", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    for (let n = 0; n < 5000; n++) writeFileSync(join(sessions, `s${n}.jsonl`), `{"n":${n}}\n`);
+    const r2 = await ensureAgentHome(i, fs);
+    assert.ok(r2.ok, "over 4096 kept files must not fail the start");
+    assert.equal(readdirSync(join(r2.home, ".pi", "agent", "sessions")).length, 5000);
+    assert.equal(readFileSync(join(r2.home, ".pi", "agent", "sessions", "s4999.jsonl"), "utf8"), '{"n":4999}\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 A3-1] a kept tree over 64 MiB survives a rebuild by rename (no size limit, no copy)", { timeout: 30_000 }, async () => {
+  root = tmpDir("hw-af1-big-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const big = join(r.home, ".claude", "big.bin");
+    writeFileSync(big, "", { mode: 0o600 });
+    truncateSync(big, 70 * 1024 * 1024); // sparse: 70 MiB, no real disk blocks
+    writeFileSync(join(r.home, ".claude", "settings.json"), '{"x":1}');
+    const ino = lstatSync(big).ino;
+    const r2 = await ensureAgentHome(i, fs);
+    assert.ok(r2.ok);
+    const keptBig = join(r2.home, ".claude", "big.bin");
+    assert.ok(existsSync(keptBig), "the >64 MiB file is kept");
+    assert.equal(statSync(keptBig).size, 70 * 1024 * 1024);
+    assert.equal(lstatSync(keptBig).ino, ino, "moved by rename, not copied");
+    assert.equal(readFileSync(join(r2.home, ".claude", "settings.json"), "utf8"), '{"x":1}');
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 A3-1] a failed kept-tree move keeps the old home aside, audits a fixed reason with the name, never removes it, and still starts", async () => {
+  root = tmpDir("hw-af1-movefail-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    mkdirSync(join(r.home, ".pi/agent/sessions"), { recursive: true });
+    writeFileSync(join(r.home, ".pi/agent/sessions/a.jsonl"), "A");
+    mkdirSync(join(r.home, ".claude"), { recursive: true });
+    writeFileSync(join(r.home, ".claude", "b.json"), "B");
+    const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+    const unshare: string[][] = [];
+    i.cleanup = {
+      audit: (event, fields) => { audits.push({ event, fields }); },
+      podmanUnshare: async (argv) => { unshare.push(argv); },
+    };
+    const real = realFsAssets();
+    const failing: FsAssets = {
+      ...real,
+      rename: async (a, b) => {
+        if (a.includes(`/.old-${i.name}-`) && a.endsWith(".claude")) throw new Error("EACCES: a foreign subuid dir");
+        await real.rename(a, b);
+      },
+    };
+    const r2 = await ensureAgentHome(i, failing);
+    assert.ok(r2.ok, "a move failure still starts");
+    assert.ok(audits.some((a) => a.event === "container_home_move_failed" && a.fields.name === i.name), "a fixed reason with the session name is audited");
+    assert.equal(unshare.length, 0, "the kept aside is never handed to podman unshare for removal");
+    const agentsDir = join(i.dataDir, "container-agents");
+    const asides = readdirSync(agentsDir).filter((n) => n.startsWith(`.old-${i.name}-`));
+    assert.equal(asides.length, 1, "the old home is kept aside");
+    assert.equal(readFileSync(join(agentsDir, asides[0]!, ".claude", "b.json"), "utf8"), "B", "the un-moved tree is still in the aside");
+    assert.equal(readFileSync(join(r2.home, ".pi/agent/sessions/a.jsonl"), "utf8"), "A", "the tree that did move is in the new home");
+    // a later refresh with the real fs must NOT remove the kept aside
+    const r3 = await ensureAgentHome(i, real);
+    assert.ok(r3.ok);
+    assert.ok(existsSync(join(agentsDir, asides[0]!, ".claude", "b.json")), "the kept aside survives later starts");
+    assert.ok(!audits.some((a) => a.event === "container_cleanup_failed"), "no cleanup tried to delete the kept aside");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 P2-1] a failed home swap puts the aside back instead of leaving an empty home", async () => {
+  root = tmpDir("hw-af1-swapfail-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    mkdirSync(join(r.home, ".pi/agent/sessions"), { recursive: true });
+    writeFileSync(join(r.home, ".pi/agent/sessions/a.jsonl"), "A");
+    writeFileSync(join(r.home, ".claude", "b.json"), "B");
+    const real = realFsAssets();
+    let failed = false;
+    const broken: FsAssets = {
+      ...real,
+      rename: async (a, b) => {
+        if (!failed && b === agentHomeDir(i.dataDir, i.name) && a.includes(`/.new-${i.name}`)) { failed = true; throw new Error("EIO"); }
+        await real.rename(a, b);
+      },
+    };
+    const r2 = await ensureAgentHome(i, broken);
+    assert.equal(r2.ok, false, "the failed swap reports failure");
+    const agentsDir = join(i.dataDir, "container-agents");
+    assert.equal(existsSync(join(agentsDir, `.new-${i.name}`)), false, "the temp dir is removed");
+    assert.equal(readdirSync(agentsDir).filter((n) => n.startsWith(`.old-${i.name}-`)).length, 0, "the aside was renamed back");
+    assert.equal(readFileSync(join(r.home, ".pi/agent/sessions/a.jsonl"), "utf8"), "A", "the old home is home again");
+    assert.equal(readFileSync(join(r.home, ".claude", "b.json"), "utf8"), "B");
+    const r3 = await ensureAgentHome(i, real);
+    assert.ok(r3.ok);
+    assert.equal(readFileSync(join(r3.home, ".pi/agent/sessions/a.jsonl"), "utf8"), "A", "the next start keeps the history");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 P2-1] the start sweep audits a kept aside it skips (fixed reason + session name) and ignores another session's prefix", async () => {
+  root = tmpDir("hw-af1-sweepaudit-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+    i.cleanup = { audit: (event, fields) => { audits.push({ event, fields }); } };
+    const agentsDir = join(i.dataDir, "container-agents");
+    const aside = join(agentsDir, `.old-${i.name}-1234-abc9`);
+    mkdirSync(join(aside, ".claude"), { recursive: true });
+    writeFileSync(join(aside, ".claude", "keep"), "KEEP");
+    const otherName = `${i.name}-b`;
+    const otherAside = join(agentsDir, `.old-${otherName}-1234-abc9`);
+    mkdirSync(join(otherAside, ".claude"), { recursive: true });
+    writeFileSync(join(otherAside, ".claude", "keep"), "OTHER");
+    const r2 = await ensureAgentHome(i, fs);
+    assert.ok(r2.ok);
+    assert.equal(audits.filter((a) => a.event === "container_home_move_failed" && a.fields.name === i.name).length, 1, "the kept aside is audited once with the name");
+    assert.equal(audits.some((a) => a.fields.name === otherName), false, "another session's aside is not blamed on this session");
+    assert.equal(readFileSync(join(aside, ".claude/keep"), "utf8"), "KEEP", "the kept aside is still there");
+    assert.equal(readFileSync(join(otherAside, ".claude/keep"), "utf8"), "OTHER", "the other session's aside is untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 P2-2] removeAgentHome removes this session's exact .old-<name>-* asides (no bare prefix, no-follow), never another session's", async () => {
+  root = tmpDir("hw-af1-rmasides-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const agentsDir = join(i.dataDir, "container-agents");
+    const mkAside = (n: string, text: string): string => {
+      const p = join(agentsDir, n);
+      mkdirSync(join(p, ".claude"), { recursive: true });
+      writeFileSync(join(p, ".claude", "keep"), text);
+      return p;
+    };
+    const own1 = mkAside(`.old-${i.name}-1234-abc9`, "1");
+    const own2 = mkAside(`.old-${i.name}-99-0`, "2");
+    const wrongUpper = mkAside(`.old-${i.name}-123-ABC`, "upper");
+    const wrongShape = mkAside(`.old-${i.name}-x`, "short");
+    const otherName = `${i.name}-b`;
+    const otherAside = mkAside(`.old-${otherName}-1234-abc9`, "other");
+    const decoy = join(root, "decoy-aside");
+    mkdirSync(decoy);
+    writeFileSync(join(decoy, "MARK"), "DECOY");
+    const linkAside = join(agentsDir, `.old-${i.name}-555-def`);
+    symlinkSync(decoy, linkAside);
+    assert.equal(await removeAgentHome(i.dataDir, i.name, fs), "ok");
+    assert.equal(existsSync(own1), false, "own aside 1 removed");
+    assert.equal(existsSync(own2), false, "own aside 2 removed");
+    assert.equal(existsSync(wrongUpper), true, "an aside not matching [0-9a-z]+ is left alone");
+    assert.equal(existsSync(wrongShape), true, "a malformed aside is left alone");
+    assert.equal(existsSync(otherAside), true, "session a-b's aside survives session a's Delete (no prefix match)");
+    assert.equal(existsSync(linkAside), false, "the symlink aside is unlinked");
+    assert.equal(readFileSync(join(decoy, "MARK"), "utf8"), "DECOY", "the symlink target is never followed");
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("[af1 P2-2] a failing aside removal returns 'failed', audits, and runs the unshare fallback only for a real aside dir", async () => {
+  root = tmpDir("hw-af1-rmasidefail-");
+  try {
+    const i = assetsIn();
+    const r = await ensureAgentHome(i, fs);
+    assert.ok(r.ok);
+    const agentsDir = join(i.dataDir, "container-agents");
+    const aside = join(agentsDir, `.old-${i.name}-1234-abc9`);
+    mkdirSync(join(aside, ".claude"), { recursive: true });
+    writeFileSync(join(aside, ".claude", "keep"), "KEEP");
+    const decoy = join(root, "decoy-aside2");
+    mkdirSync(decoy);
+    writeFileSync(join(decoy, "MARK"), "DECOY");
+    const linkAside = join(agentsDir, `.old-${i.name}-555-def`);
+    symlinkSync(decoy, linkAside);
+    const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+    const unshare: string[][] = [];
+    const real = realFsAssets();
+    const failing: FsAssets = {
+      ...real,
+      rm: async (p, o) => {
+        if (p === aside || p === linkAside) throw new Error("EACCES: foreign subuid entry");
+        await real.rm(p, o);
+      },
+    };
+    const status = await removeAgentHome(i.dataDir, i.name, failing, {
+      audit: (event, fields) => { audits.push({ event, fields }); },
+      podmanUnshare: async (argv) => { unshare.push(argv); },
+    });
+    assert.equal(status, "failed", "a leftover aside is never silent");
+    assert.ok(audits.some((a) => a.event === "container_cleanup_failed" && a.fields.name === i.name), "audited");
+    assert.deepEqual(unshare, [["rm", "-rf", aside]], "only the real aside dir reaches the unshare argv");
+    assert.equal(readFileSync(join(decoy, "MARK"), "utf8"), "DECOY", "the symlink target is intact");
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }

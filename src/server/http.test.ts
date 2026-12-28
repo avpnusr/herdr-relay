@@ -75,6 +75,37 @@ test("upgrade is refused on wrong Origin and without a session cookie", async ()
   assert.equal((await wsReject(f, { host: "evil.example" })).status, 421);
 });
 
+test("refused WebSocket upgrades are closed even when the client sends junk or stays half-open (A1-1)", async () => {
+  const f = await start();
+  const { connect } = await import("node:net");
+  const count = () => new Promise<number>((r) => f.server.getConnections((_e, n) => r(n)));
+  const attempt = async (junk: boolean): Promise<string> => {
+    const s = connect({ port: f.port, host: "127.0.0.1", allowHalfOpen: true }, () => {
+      s.write("GET /ws HTTP/1.1\r\nHost: evil.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+      if (junk) setTimeout(() => { if (!s.destroyed) s.write(Buffer.alloc(65536, 1)); }, 30);
+    });
+    let got = "";
+    s.on("data", (d) => { got += d.toString("latin1"); });
+    s.on("error", () => {});
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (): void => { if (done) return; done = true; resolve(); };
+      s.on("end", finish); s.on("close", finish); s.on("error", finish);
+      setTimeout(finish, 1200);
+    });
+    for (let i = 0; i < 50; i++) { if (await count() === 0) break; await new Promise((r) => setTimeout(r, 20)); }
+    const held = await count();
+    s.destroy();
+    assert.equal(held, 0, junk ? "server closed a refused socket after the client sent junk" : "server closed a refused half-open socket");
+    return got;
+  };
+  for (const junk of [true, false]) {
+    const got = await attempt(junk);
+    assert.match(got, /^HTTP\/1\.1 421 /, "client still receives the status line");
+    assert.ok(got.includes('{"error":"misdirected"}'), "client still receives the body");
+  }
+});
+
 test("logout destroys only that browser's session and closes its sockets", async () => {
   const f = await start();
   const cookieA = cookieOf(await login(f));
@@ -126,6 +157,43 @@ test("login failures are a generic 401; the limiter locks out with 429", async (
   assert.ok(f.auditLines.some((l) => l.includes('"login_failed"')));
   assert.ok(f.auditLines.some((l) => l.includes('"login_rate_limited"')));
   assert.ok(f.auditLines.some((l) => l.includes('"login_ok"')));
+});
+
+test("[af2-edge A1-4] refused websocket upgrades audit at most once per second", async () => {
+  const f = await start();
+  const { wsReject } = await import("./http-fixture.ts");
+  for (let i = 0; i < 4; i++) assert.equal((await wsReject(f, { cookie: "" })).status, 401);
+  const count = () => f.auditLines.filter((l) => l.includes('"ws_refused"')).length;
+  assert.equal(count(), 1, "four refusals in one second leave one audit line");
+  f.clock.t += 1001;
+  assert.equal((await wsReject(f, { cookie: "" })).status, 401);
+  assert.equal(count(), 2, "the next second audits again");
+});
+
+test("[af2-edge-r rev5] the ws_refused limiter code carries the refusal reason", async () => {
+  const f = await start();
+  const { wsReject } = await import("./http-fixture.ts");
+  assert.equal((await wsReject(f, { cookie: "" })).status, 401);
+  assert.equal((await wsReject(f, { cookie: "", origin: "https://evil.example" })).status, 403);
+  assert.equal((await wsReject(f, { cookie: "" })).status, 401);
+  assert.equal((await wsReject(f, { cookie: "", origin: "https://evil.example" })).status, 403);
+  const rows = f.auditLines.filter((l) => l.includes('"ws_refused"')).map((l) => JSON.parse(l));
+  assert.equal(rows.length, 2, "each reason has its own limiter code inside one second");
+  const noSession = rows.find((r) => r.why === "no session")!;
+  assert.equal(noSession.code, "no session");
+  const origin = rows.find((r) => r.why === "origin")!;
+  assert.equal(origin.code, "origin");
+});
+
+test("[af2-edge A1-4] login_rate_limited audits at most once per second", async () => {
+  const f = await start({ limits: { loginMax: 1, globalLoginMax: 100 } });
+  assert.equal((await login(f, "wrong")).status, 401);
+  for (let i = 0; i < 4; i++) assert.equal((await login(f, "wrong")).status, 429);
+  const count = () => f.auditLines.filter((l) => l.includes('"login_rate_limited"')).length;
+  assert.equal(count(), 1, "four limited attempts in one second leave one audit line");
+  f.clock.t += 1001;
+  assert.equal((await login(f, "wrong")).status, 429);
+  assert.equal(count(), 2, "the next second audits again");
 });
 
 test("every response carries the strict security headers", async () => {

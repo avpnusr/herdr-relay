@@ -308,3 +308,50 @@ test("[lc98-w3a] openEntries: now first, then high/normal/low, then file order (
   const old = foldQueue([add("0000000a"), add("0000000b"), add("0000000c")].join(""));
   assert.deepEqual(openEntries(old, "backend").map((e) => e.id), ["0000000a", "0000000b", "0000000c"]);
 });
+
+test("[af1] folding a long history costs per line, not per line times assignments", () => {
+  let log = "";
+  for (let i = 0; i < 60_000; i++) {
+    const id = (i + 1).toString(16).padStart(8, "0"), task = `h${i}`;
+    log += encodeQueueEvent({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "One", dir: "/p", ts: i * 10 });
+    if (i % 10 === 0) log += encodeQueueEvent({ t: "amend", id, ts: i * 10 + 1, title: "Two" });
+    log += encodeQueueEvent({ t: "done", task, worker: "backend", by: "worker", ts: i * 10 + 2 });
+  }
+  const from = performance.now();
+  const q = foldQueue(log, null);
+  assert.equal(q.assigns.length, 60_000);
+  assert.ok(performance.now() - from < 5000, `took ${Math.round(performance.now() - from)} ms`);
+});
+
+test("[af1] a line naming a merged add id finds its assignment; a capped-out assignment takes no deliver", () => {
+  const assign = (id: string, task: string, ts: number): string =>
+    encodeQueueEvent({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "Recorded", dir: "/p", ts });
+  const add = encodeQueueEvent({ t: "add", id: "000000a2", worker: "backend", task: "a", brief: "/p/.herdr-team/briefs/a.md", dir: "/p", by: "lead", ts: 2, title: "Queued" });
+  const merged = foldQueue(assign("000000a1", "a", 1) + add + encodeQueueEvent({ t: "sent", id: "000000a2", ts: 3 })
+    + encodeQueueEvent({ t: "amend", id: "000000a2", ts: 4, title: "Renamed" }), null);
+  assert.deepEqual(merged.assigns.map((a) => [a.id, a.entryId, a.sentAt, a.title]), [["000000a1", "000000a2", 3, "Renamed"]]);
+  const deliver = (a: string): string => encodeQueueEvent({
+    t: "deliver", id: "000000d1", task: "a", worker: "backend", a, files: [{ name: "r.md", sha: "a".repeat(64), size: 1 }], by: "worker", dir: "/p", ts: 9,
+  });
+  // the cap of 1 removes the closed first one; the same deliver id then still counts for the second
+  const capped = foldQueue(assign("000000b1", "a", 1) + encodeQueueEvent({ t: "done", task: "a", worker: "backend", by: "worker", ts: 2 })
+    + assign("000000b2", "b", 3) + deliver("000000b1") + deliver("000000b2"), 1);
+  assert.deepEqual(capped.assigns.map((a) => [a.id, a.files?.length]), [["000000b2", 1]]);
+});
+
+test("[af1] the same id from an assign and an add, and a repeated worker and task: every one the line names changes, the newest open one closes", () => {
+  const assign = (id: string, task: string, ts: number): string =>
+    encodeQueueEvent({ t: "assign", id, task, worker: "backend", from: "lead", by: "lead", kind: "task", title: "Recorded", dir: "/p", ts });
+  const add = (id: string, task: string, ts: number): string =>
+    encodeQueueEvent({ t: "add", id, worker: "backend", task, brief: `/p/.herdr-team/briefs/${task}.md`, dir: "/p", by: "lead", ts, title: "Queued" });
+  const done = (task: string, ts: number): string => encodeQueueEvent({ t: "done", task, worker: "backend", by: "worker", ts });
+  const q = foldQueue(assign("000000aa", "a", 1) + add("000000aa", "b", 2) + encodeQueueEvent({ t: "amend", id: "000000aa", ts: 3, title: "Both" })
+    + done("a", 4) + assign("000000bb", "a", 5) + add("000000cc", "a", 6) + done("a", 7)
+    + encodeQueueEvent({ t: "deliver", id: "000000d1", task: "a", worker: "backend", a: "000000aa", files: [{ name: "r.md", sha: "a".repeat(64), size: 1 }], by: "worker", dir: "/p", ts: 8 }), null);
+  assert.deepEqual(q.assigns.map((a) => a.files?.length), [1, 1, undefined], "a deliver reaches both of that id");
+  assert.deepEqual(q.assigns.map((a) => [a.id, a.task, a.title, a.entryId, a.doneAt]), [
+    ["000000aa", "a", "Both", undefined, 4],
+    ["000000aa", "b", "Both", "000000aa", undefined],
+    ["000000bb", "a", "Recorded", "000000cc", 7],
+  ]);
+});

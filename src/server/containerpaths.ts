@@ -8,17 +8,23 @@
 // the pure scan run at every START and every STOP before the dir is handed back: hooks
 // hold only *.sample, no module hooks, none of the dangerous config keys. Everything is
 // an injected fs seam: no real disk in a test.
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { isSessionName } from "./ids.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { MOUNT_PATH_RE } from "./sessionmodes.ts";
 
+export interface FsDirSeam {
+  read(): Promise<string | null>;
+  close(): Promise<void>;
+}
+
 export interface FsSeam {
   realpath(p: string): Promise<string>;
-  lstat(p: string): Promise<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean }>;
+  lstat(p: string): Promise<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean; uid: number }>; // [af2-nested-r2 P2-4] uid decides the EACCES skip
   mkdir(p: string, o: { mode: number }): Promise<void>;
   readdir(p: string): Promise<string[]>;
+  opendir(p: string): Promise<FsDirSeam>;
   readFile(p: string): Promise<string>;
 }
 
@@ -342,9 +348,9 @@ export const defaultGitConfigRunner: GitConfigRunner = (file: string) =>
     const timer = setTimeout(() => {
       if (!done) { done = true; killGroup(); reject(new Error("timeout")); }
     }, 5000);
-    child.stdout.on("data", (d: Buffer) => { if (out.length < 256 * 1024) out += d.toString("utf8"); });
-    child.stderr.on("data", (d: Buffer) => { if (err.length < 4096) err += d.toString("utf8"); });
     child.on("error", () => { if (!done) { done = true; clearTimeout(timer); reject(new Error("failed")); } });
+    child.stdout?.on("data", (d: Buffer) => { if (out.length < 256 * 1024) out += d.toString("utf8"); });
+    child.stderr?.on("data", (d: Buffer) => { if (err.length < 4096) err += d.toString("utf8"); });
     child.on("close", (code) => {
       if (done) return;
       done = true;
@@ -379,7 +385,9 @@ const DENY_SECTIONS = new Set(["filter", "pager", "include", "includeif"]);
 const WRITABLE_ALLOW = new Set([
   "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
   "core.ignorecase", "core.precomposeunicode", "core.symlinks",
-  // the pattern rows (remote.fetch, branch.remote/merge, submodule.url/active) are handled by the checks below;
+  // [af2-nested-r P2-2] the four data-only keys an ordinary nested clone carries
+  "user.name", "user.email", "pull.rebase",
+  // the pattern rows (remote.fetch, branch.remote/merge/rebase, submodule.url/active) are handled by the checks below;
   // the set holds the exact-key rows
   "extensions.worktreeconfig",
 ]);
@@ -393,7 +401,7 @@ function writableKeyOk(key: string, value: string): boolean {
     const u = value.trim().replace(/^"(.*)"$/, "$1");
     return /^(https:\/\/|ssh:\/\/)[^\s]*$/.test(u) && !u.startsWith("ssh://-") || /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]*$/.test(u); // ssh://- (the no-port form) is a gitcli invocation, not a remote
   }
-  if (parts[0] === "branch" && (parts[parts.length - 1] === "remote" || parts[parts.length - 1] === "merge") && parts.length >= 2) return true;
+  if (parts[0] === "branch" && (parts[parts.length - 1] === "remote" || parts[parts.length - 1] === "merge" || parts[parts.length - 1] === "rebase") && parts.length >= 2) return true;
   if (parts[0] === "submodule" && (parts[parts.length - 1] === "url" || parts[parts.length - 1] === "active") && parts.length >= 2) return true;
   if (k === "core.worktree") {
     const v = value.trim().replace(/^"(.*)"$/, "$1");
@@ -463,20 +471,133 @@ export async function gitConfigSha(dir: string, fs: FsSeam): Promise<string | un
   }
 }
 
+/** [af2-nested-r P1-2] A bare layout git accepts: HEAD and (commondir, or objects
+ *  and refs). `commondir` alone can name objects/refs/config elsewhere; objects and
+ *  refs alone are enough (no config). Every lstat error counts as absent here; that is
+ *  safe because the tree walk refuses an unreadable entry it reaches anyway. */
+async function hasBareLayout(dir: string, fs: FsSeam): Promise<boolean> {
+  const present = async (n: string): Promise<boolean> => {
+    try {
+      await fs.lstat(join(dir, n));
+      return true;
+    } catch {
+      return false; // an unreadable root is the tree walk's EACCES rule, not a bare layout
+    }
+  };
+  if (!(await present("HEAD"))) return false;
+  if (await present("commondir")) return true;
+  return (await present("objects")) && (await present("refs"));
+}
+
+/** [af2-nested-r P1-3] one `.git/worktrees/<name>` entry: a REAL directory whose
+ *  `commondir` is a regular file containing exactly "../.." (only line breaks stripped). */
+async function worktreeEntryOk(git: string, name: string, fs: FsSeam): Promise<boolean> {
+  const dir = join(git, "worktrees", name);
+  let st;
+  try {
+    st = await fs.lstat(dir);
+  } catch {
+    return false;
+  }
+  if (!st.isDirectory()) return false;
+  const c = join(dir, "commondir");
+  let cst;
+  try {
+    cst = await fs.lstat(c);
+  } catch {
+    return false;
+  }
+  if (!cst.isFile()) return false;
+  let text: string;
+  try {
+    text = await fs.readFile(c);
+  } catch {
+    return false;
+  }
+  return /^\.\.\/\.\.[\r\n]*$/.test(text); // [af2-nested-r2 P1-B] git strips only line breaks: spaces and a BOM are part of the path
+}
+
+/** [af2-nested-r P1-4] a nested `.git` FILE is accepted only when it is a regular
+ *  file whose `gitdir:` resolves to a real directory directly under this project's
+ *  `.git/worktrees`, with the P1-3 commondir rule in place. */
+async function nestedGitFileOk(root: string, cur: string, gitFile: string, fs: FsSeam): Promise<boolean> {
+  let text: string;
+  try {
+    text = await fs.readFile(gitFile);
+  } catch {
+    return false;
+  }
+  if (text.includes("\uFFFD")) return false; // [af2-nested-r2 P1-C] invalid UTF-8 in the .git file arrives as U+FFFD
+  const m = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text);
+  if (m === null) return false;
+  const gd = m[1]!;
+  if (gd === "" || gd.includes("\0")) return false;
+  const target = isAbsolute(gd) ? gd : `${cur}/${gd}`; // [af2-nested-r2 P1-A] realpath resolves the link on disk before ".."
+
+  let realTarget: string;
+  let realWtRoot: string;
+  try {
+    realTarget = await fs.realpath(target);
+    realWtRoot = await fs.realpath(join(root, ".git", "worktrees"));
+  } catch {
+    return false;
+  }
+  if (dirname(realTarget) !== realWtRoot) return false;
+  const wtName = basename(realTarget);
+  if (wtName === "" || wtName === "." || wtName === ".." || wtName.includes("/")) return false;
+  let tst;
+  try {
+    tst = await fs.lstat(realTarget);
+  } catch {
+    return false;
+  }
+  if (!tst.isDirectory()) return false;
+  return worktreeEntryOk(join(root, ".git"), wtName, fs);
+}
+
+/** `.git` must have a valid HEAD (a symbolic ref or an object id), and real objects/refs dirs. */
+async function gitLayoutOk(git: string, fs: FsSeam): Promise<boolean> {
+  try {
+    const hst = await fs.lstat(join(git, "HEAD"));
+    if (!hst.isFile()) return false;
+    const head = await fs.readFile(join(git, "HEAD"));
+    if (!/^(?:ref:[ \t]+refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})[ \t\r\n]*$/.test(head)) return false;
+    if (!(await fs.lstat(join(git, "objects"))).isDirectory()) return false;
+    if (!(await fs.lstat(join(git, "refs"))).isDirectory()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * The .git tamper scan. `.git` must be a real directory; `.git/hooks` and every
- * `.git/modules/<m>/hooks` must be real dirs holding only `*.sample`; the main, worktree,
- * module and linked-worktree config files are parsed BY GIT (an injected runner for the
- * unit rows; the real child by default) and every key checked against the denylist; any
- * include.* key and any parse error is a tamper. A mismatch refuses the next Start/Stop
- * with `why:"git"` (and audits container_git_tamper - the caller's job).
+ * The .git tamper scan. `dir` itself must not hold a bare layout; `.git` must be a real
+ * directory with a valid HEAD/objects/refs; `.git/hooks` and every `.git/modules/<m>/hooks`
+ * must be real dirs holding only `*.sample`; the main, worktree, module and
+ * linked-worktree config files are parsed BY GIT (an injected runner for the unit rows;
+ * the real child by default) and every key checked against the denylist; any include.* key
+ * and any parse error is a tamper. A mismatch refuses the next Start/Stop with `why:"git"`
+ * (and audits container_git_tamper - the caller's job).
  */
-export async function gitIntegrity(dir: string, fs: FsSeam, opts?: { runGitConfig?: GitConfigRunner; mainAsWritable?: boolean }): Promise<{ ok: true } | { ok: false }> {
+export async function gitIntegrity(dir: string, fs: FsSeam, opts?: { runGitConfig?: GitConfigRunner; mainAsWritable?: boolean }): Promise<{ ok: true } | { ok: false; layout?: true }> {
   const runGit = opts?.runGitConfig ?? defaultGitConfigRunner;
+  if (await hasBareLayout(dir, fs)) return { ok: false, layout: true }; // git would fall back to the project root as a bare repository
   const git = join(dir, ".git");
   let gst;
-  try { gst = await fs.lstat(git); } catch { return { ok: true }; } // not a git repo: fine
+  try {
+    gst = await fs.lstat(git);
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === "ENOENT") return { ok: true }; // not a git repo: fine
+    return { ok: false }; // [af2-nested-r2 P2-4] only ENOENT means no repository; EACCES and the rest refuse
+  }
   if (!gst.isDirectory()) return { ok: false };
+  if (!(await gitLayoutOk(git, fs))) return { ok: false }; // broken .git: git falls back to the root bare layout
+  // [af1-g P1] a main .git never has a commondir: if lstat finds anything (file, symlink,
+  // dir), git would read its config from another folder the agent can write. Refuse.
+  try {
+    await fs.lstat(join(git, "commondir"));
+    return { ok: false };
+  } catch { /* absent: a normal main .git */ }
   if (!(await hooksClean(join(git, "hooks"), fs))) return { ok: false };
   // [T4-fix M1] the configs split by trust: the MAIN config carries the denylist scan
   // (the owner's original config at the first START; the hash rule covers later changes);
@@ -517,19 +638,38 @@ export async function gitIntegrity(dir: string, fs: FsSeam, opts?: { runGitConfi
   // the readdir) and the entries are CAPPED (> 64 = a tamper).
   const wts = join(git, "worktrees");
   let wtNames: string[] = [];
+  let hasWts = false;
   try {
     if (!(await fs.lstat(wts)).isDirectory()) return { ok: false }; // a symlinked or odd worktrees dir is a tamper
-    wtNames = await fs.readdir(wts);
-    if (wtNames.length > MODULE_CAP) return { ok: false }; // [m2] the entry cap
-  } catch { /* none */ }
-  for (const wt of wtNames) writableConfigs.push(join(wts, wt, "config.worktree"));
+    hasWts = true;
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code !== "ENOENT") return { ok: false }; // [P1-3] only ENOENT means none
+  }
+  if (hasWts) {
+    try {
+      wtNames = await fs.readdir(wts);
+    } catch (e) {
+      const c = (e as { code?: string } | null)?.code;
+      if (c === "ENOENT") wtNames = [];
+      else return { ok: false }; // an unlistable worktrees dir can still be opened by name
+    }
+  }
+  if (wtNames.length > MODULE_CAP) return { ok: false }; // [m2] the entry cap
+  for (const wt of wtNames) {
+    if (wt.includes("\uFFFD")) return { ok: false }; // [af2-nested-r2 P1-C] invalid UTF-8 in a worktree name arrives as U+FFFD
+    if (!(await worktreeEntryOk(git, wt, fs))) return { ok: false }; // [P1-3] real dir, commondir exactly ../..
+    writableConfigs.push(join(wts, wt, "config.worktree"));
+  }
   const scanConfigs = async (configs: string[], ok: (key: string, value: string) => boolean): Promise<boolean> => {
     for (const c of configs) {
+      let cst;
       try {
-        if (!(await fs.lstat(c)).isFile()) continue; // a missing or non-file config is not a tamper
-      } catch {
-        continue;
+        cst = await fs.lstat(c);
+      } catch (e) {
+        if ((e as { code?: string } | null)?.code === "ENOENT") continue; // [af2-nested-r P1-1] only ENOENT means none
+        return false;
       }
+      if (!cst.isFile()) return false; // [af2-nested-r P1-1] a symlink or other non-regular config refuses
       let out: string;
       try {
         out = await runGit(c); // git parses: same-line keys, continuations, every legal syntax
@@ -553,6 +693,150 @@ export async function gitIntegrity(dir: string, fs: FsSeam, opts?: { runGitConfi
   } else {
     if (!(await scanConfigs(mainConfigs, (k, v) => !keyTampered(k, v)))) return { ok: false };
     if (!(await scanConfigs(writableConfigs, writableKeyOk))) return { ok: false };
+  }
+  return { ok: true };
+}
+
+/** Limits for the lstat-only project walk: a cut-off walk proves nothing, so reaching
+ *  either limit REFUSES. [af2-nested-r2 P2-3] Measured through realFsSeam on this host
+ *  (a temp tree of plain files): 99,099 entries took 7.7 s; 249,249 entries took 14.9 s.
+ *  So a clean 250k tree passes, with little room under the 20 s clock; the 1,000,000
+ *  entry cap is a backstop, very large trees hit the clock first. */
+export const PROJECT_WALK_MAX_ENTRIES = 1_000_000;
+export const PROJECT_WALK_MAX_MS = 20_000;
+
+export interface ProjectTreeOpts {
+  runGitConfig?: GitConfigRunner;
+  maxEntries?: number;
+  maxMs?: number;
+  now?: () => number;
+  dataDir?: string;
+}
+
+/**
+ * The START/STOP project walk: opendir + lstat only, never follows a symlink (except
+ * a symlink resolving into the data directory, which refuses), never runs the project's
+ * git. Refuses a nested `.git` that is not a real directory or an accepted linked-worktree
+ * file, a nested `.git/modules` entry (submodules are refused in v1), any bare repository
+ * layout (HEAD plus commondir, or objects and refs; the root included), and a nested real
+ * `.git` whose writable config/layout fails gitIntegrity. An ordinary nested clone passes.
+ * Reaching the entry or time limit refuses (a cut-off walk proves nothing). A folder
+ * whose opendir is EACCES is skipped only when it belongs to another uid and
+ * lstat(folder/.git) is also EACCES ([af2-nested-r2 P2-4]); an unreadable folder of our
+ * own uid refuses. A name that vanished (ENOENT) is skipped, a name containing U+FFFD
+ * refuses. A symlink whose target has a `.git` component refuses ([P1-E]).
+ */
+export async function projectTreeIntegrity(dir: string, fs: FsSeam, opts?: ProjectTreeOpts): Promise<{ ok: true } | { ok: false; submodule?: true }> {
+  const maxEntries = opts?.maxEntries ?? PROJECT_WALK_MAX_ENTRIES;
+  const maxMs = opts?.maxMs ?? PROJECT_WALK_MAX_MS;
+  const now = opts?.now ?? (() => Date.now());
+  const started = now();
+  const over = (): boolean => now() - started >= maxMs;
+  let realDataDir: string | undefined;
+  if (opts?.dataDir !== undefined) {
+    try { realDataDir = await fs.realpath(opts.dataDir); } catch { realDataDir = opts.dataDir; }
+  }
+  let entries = 0;
+  const stack: string[] = [dir];
+  while (stack.length > 0) {
+    if (over()) return { ok: false };
+    const cur = stack.pop()!;
+    let d: FsDirSeam;
+    try {
+      d = await fs.opendir(cur);
+    } catch (e) {
+      if ((e as { code?: string } | null)?.code === "EACCES") {
+        // [af2-nested-r2 P2-4] skip a folder only when it belongs to ANOTHER uid and
+        // lstat(<folder>/.git) also fails with EACCES: then host git under this user
+        // cannot enter it either. Our own unreadable folder refuses (the agent could lock it).
+        let st;
+        try {
+          st = await fs.lstat(cur);
+        } catch {
+          return { ok: false };
+        }
+        const ownUid = process.getuid?.();
+        if (ownUid !== undefined && st.uid !== ownUid) {
+          let alsoDenied = false;
+          try {
+            await fs.lstat(join(cur, ".git"));
+          } catch (e2) {
+            alsoDenied = (e2 as { code?: string } | null)?.code === "EACCES";
+          }
+          if (alsoDenied) continue;
+        }
+      }
+      return { ok: false };
+    }
+    try {
+      let hasHead = false, hasCommondir = false, hasObjects = false, hasRefs = false;
+      for (;;) {
+        let name: string | null;
+        try {
+          name = await d.read();
+        } catch {
+          return { ok: false };
+        }
+        if (name === null) break;
+        if (name.includes("\uFFFD")) return { ok: false }; // invalid UTF-8 arrives as U+FFFD: skipping it would be a bypass
+        const lname = name.toLowerCase(); // [P2-3] case-insensitive folders open .GIT/head as .git/HEAD
+        if (lname === ".git" && name !== ".git") return { ok: false }; // [af2-nested-r2 P1-D] .GIT/.Git is an ordinary folder on a case-sensitive disk
+        if (cur === dir && lname === ".git") continue; // the root .git is gitIntegrity's business
+        entries++;
+        if (entries >= maxEntries || over()) return { ok: false }; // reached the limit: refuse
+        if (lname === "head") hasHead = true;
+        else if (lname === "commondir") hasCommondir = true;
+        else if (lname === "objects") hasObjects = true;
+        else if (lname === "refs") hasRefs = true;
+        const p = join(cur, name);
+        let st;
+        try {
+          st = await fs.lstat(p);
+        } catch (e) {
+          if ((e as { code?: string } | null)?.code === "ENOENT") continue; // vanished mid-scan
+          return { ok: false };
+        }
+        if (st.isSymbolicLink()) {
+          if (lname === ".git") return { ok: false }; // [P1-4] a nested .git symlink refuses, whatever it points at
+          try {
+            const target = await fs.realpath(p);
+            if (target.toLowerCase().split("/").includes(".git")) return { ok: false }; // [af2-nested-r2 P1-E] a link into .git refuses even without dataDir
+            if (realDataDir !== undefined && inside(target, realDataDir)) return { ok: false }; // [P2-3] a symlink into the data directory refuses
+          } catch (e) {
+            // [af2-guard-tail P2-3] only an unresolvable link is skipped; an unreadable
+            // target could be inside .git or the data dir and must refuse
+            const code = (e as { code?: string } | null)?.code;
+            if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") return { ok: false };
+          }
+          continue;
+        }
+        if (lname === ".git") {
+          if (st.isFile()) {
+            if (!(await nestedGitFileOk(dir, cur, p, fs))) return { ok: false }; // [P1-4] only a linked-worktree pointer
+            continue;
+          }
+          if (!st.isDirectory()) return { ok: false }; // a nested .git of another kind refuses
+          // nested .git/modules = submodules in a nested repo: refused in v1
+          try {
+            await fs.lstat(join(p, "modules"));
+            return { ok: false, submodule: true };
+          } catch (e) {
+            if ((e as { code?: string } | null)?.code !== "ENOENT") return { ok: false };
+          }
+          const nested = await gitIntegrity(cur, fs, {
+            mainAsWritable: true,
+            ...(opts?.runGitConfig !== undefined ? { runGitConfig: opts.runGitConfig } : {}),
+          });
+          if (!nested.ok) return { ok: false };
+          if (over()) return { ok: false };
+        } else if (st.isDirectory()) {
+          stack.push(p);
+        }
+      }
+      if (hasHead && (hasCommondir || (hasObjects && hasRefs))) return { ok: false }; // a bare repository layout
+    } finally {
+      await d.close().catch(() => {});
+    }
   }
   return { ok: true };
 }

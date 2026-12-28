@@ -5,8 +5,11 @@
 // removal of the old) - [T8-fix C1] no per-leaf swap ever walks into the old tree, so a
 // symlinked INTERMEDIATE (.pi, .ssh, extensions, .local/...) can never drag the host into
 // deleting or overwriting anything outside the sandbox. The kept content (.pi/agent/
-// sessions, .claude) is copied from the old home with a per-component no-follow walk
-// (regular files/dirs only, symlinks skipped, size/count bounded). Secrets rule: only
+// sessions, .claude) is MOVED from the old home into the new one with rename after a
+// realDirChain check: no host open/copy of the trees, no size/count/depth limit; symlinks,
+// FIFOs and sockets travel inside the moved trees and are never opened by host code (only
+// lstat chains + rename; cleanup is no-follow). A failed kept-tree move keeps the old home
+// aside (audited with the session name, never removed) and the start still succeeds. Secrets rule: only
 // the allowlisted `ollama-cloud` entry of the source auth.json ever crosses; the claude
 // token only ever lands in the 0600 env file; secret files are read fd-based
 // (O_NOFOLLOW|O_NONBLOCK: a FIFO cannot hang a start, a foreign owner is refused).
@@ -63,10 +66,8 @@ export interface FsAssets {
   realpath(p: string): Promise<string>;
   readdir(p: string): Promise<DirentLike[]>;
   /** [T8-fix m2] the fd-based private read (O_NOFOLLOW|O_NONBLOCK, fstat regular+size,
-   *  uid+mode when required): what was checked is what is read; a FIFO never hangs.
-   *  [T8-fix2 M1] skipUid: the kept content is written by the container's agent (a
-   *  subuid on the host side), so the kept-copy read must not require OUR uid. */
-  readPrivate(p: string, maxBytes: number, o?: { requireMode?: number; skipUid?: boolean }): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
+   *  uid+mode when required): what was checked is what is read; a FIFO never hangs. */
+  readPrivate(p: string, maxBytes: number, o?: { requireMode?: number }): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
 }
 export interface StatsLike {
   size: number;
@@ -104,7 +105,7 @@ export const realFsAssets = (): FsAssets => {
     readdir: async (p) => (await f.readdir(p, { withFileTypes: true }) as unknown as DirentLike[]),
     readPrivate: (p, maxBytes, o) => {
       const r = readPrivateFile(p, maxBytes, {
-        requireUid: o?.skipUid === true ? undefined : process.getuid?.() ?? 0,
+        requireUid: process.getuid?.() ?? 0,
         ...(o?.requireMode !== undefined ? { requireMode: o.requireMode } : {}),
       });
       return r.ok ? Promise.resolve({ ok: true as const, text: r.text }) : Promise.resolve({ ok: false as const, reason: r.reason });
@@ -127,12 +128,6 @@ const AUTH_MAX_BYTES = 256 * 1024; // a source bigger than this is not an auth f
 const TOKEN_MAX_BYTES = 4096;
 const TOKEN_RE = /^[A-Za-z0-9._-]{8,2048}$/; // single line, no spaces, credential-shaped
 const KEY_RE = /^[!-~]{8,2048}$/; // the copied provider key: printable ASCII, no spaces, bounded
-// the kept-content budget (pi history + .claude): bounded so a hostile home cannot
-// wedge the refresh with a huge tree
-const KEEP_MAX_FILES = 4096;
-const KEEP_MAX_BYTES = 64 * 1024 * 1024;
-const KEEP_MAX_DEPTH = 24;
-
 // the in-container constants (the A3 mount table): the bridge tree and the claude ELF
 const BRIDGE_MOUNT = "/opt/hw/bridge/node_modules";
 const CLAUDE_MOUNT = "/opt/hw/claude/claude";
@@ -268,49 +263,27 @@ async function realDirChain(base: string, rel: string, fs: FsAssets): Promise<bo
   return true;
 }
 
-/** [T8-fix C1] the kept-content copy from the OLD home: REGULAR FILES and dirs only -
- *  [T8-fix2 M1] a dirent that is neither a dir nor a regular file (a symlink, a FIFO, a
- *  unix socket, a device) is SKIPPED: a FIFO would block a plain open for ever with no
- *  writer (the container is stopped), wedging the start AND pinning a libuv threadpool
- *  thread (4 planted FIFOs = every fs/crypto/dns call of the web UI hangs). Each file is
- *  read fd-based (O_NOFOLLOW|O_NONBLOCK, fstat must be a regular file, the budget checked
- *  on the fstat size, skipUid: the kept files are container subuid-owned); an unreadable
- *  file is SKIPPED, never a wedge. shortcut: kept files are read as utf8 text (pi history
- *  and .claude JSON); a binary kept file arrives mangled - visible, never silent. */
-async function copyKept(src: string, dst: string, fs: FsAssets): Promise<void> {
-  let files = 0;
-  let bytes = 0;
-  const walk = async (s: string, d: string, depth: number): Promise<void> => {
-    if (depth > KEEP_MAX_DEPTH) throw new Error("kept-depth");
-    await fs.mkdir(d, { recursive: true, mode: 0o700 });
-    for (const e of await fs.readdir(s)) {
-      if (e.isDirectory()) {
-        await walk(join(s, e.name), join(d, e.name), depth + 1);
-        continue;
-      }
-      if (!e.isFile()) continue; // symlink, FIFO, socket, device: skipped, never a wedge
-      const sp = join(s, e.name);
-      const dp = join(d, e.name);
-      if (++files > KEEP_MAX_FILES) throw new Error("kept-count");
-      const cap = KEEP_MAX_BYTES - bytes;
-      if (cap <= 0) throw new Error("kept-bytes");
-      const r = await fs.readPrivate(sp, cap, { skipUid: true });
-      if (!r.ok) continue; // too large / unreadable: skipped, the rest still copies
-      bytes += r.text.length;
-      await fs.mkdir(dirname(dp), { recursive: true, mode: 0o700 });
-      await fs.writeFile(dp, r.text, { mode: 0o600 });
-    }
-  };
-  await walk(src, dst, 0);
+/** [af1 A3-1] an old-home aside that still holds a kept tree (a failed move or an
+ *  interrupted swap) is NEVER removed by the startup sweep: nothing is deleted that was
+ *  not moved. lstat chains only, never an open of the tree's contents. */
+async function asideHasKept(aside: string, fs: FsAssets): Promise<boolean> {
+  const st = await fs.lstat(aside).catch(() => undefined);
+  if (st === undefined || st.isSymbolicLink() || !st.isDirectory()) return false;
+  return (await realDirChain(aside, ".pi/agent/sessions", fs)) || (await realDirChain(aside, ".claude", fs));
 }
+
+/** [af1 P2-2] the exact aside name of THIS session (the sweep and Delete must never match
+ *  another session's aside by a bare prefix: session `a` vs `a-b`). */
+const oldAsideRe = (name: string): RegExp => new RegExp(`^\\.old-${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+-[0-9a-z]+$`);
 
 /**
  * Creates (0700) once at `new`, REFRESHED at every start. [T8-fix C1] the WHOLE new
- * home is built in a sibling temp dir (same fs, host-created: no foreign components),
- * the kept content is copied out of the old home with the bounded no-follow walk, and
- * only the TOP-LEVEL home dir is swapped (old aside -> new into place -> no-follow
- * removal of the old). A planted symlink at ANY depth of the old home dies with the old
- * tree; nothing outside the sandbox is ever read through, deleted or overwritten.
+ * home is built in a sibling temp dir (same fs, host-created: no foreign components), and
+ * only the TOP-LEVEL home dir is swapped (old aside -> new into place -> kept trees moved
+ * out of the aside by rename -> removal of the aside unless a kept move failed). A planted
+ * symlink at ANY depth of the old home dies with the old tree; nothing outside the sandbox
+ * is ever read through, deleted or overwritten. A kept-move failure leaves the old home
+ * aside, audited and never removed, and still starts.
  */
 export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: true; home: string; envFile: string; token: boolean } | { ok: false }> {
   const home = agentHomeDir(i.dataDir, i.name);
@@ -337,9 +310,17 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
   // the sweep of old ones is best-effort
   const tmp = join(agentsDir, `.new-${i.name}`);
   await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+  const oldRe = oldAsideRe(i.name);
   for (const e of await fs.readdir(agentsDir).catch(() => [] as DirentLike[])) {
-    if (e.name.startsWith(`.old-${i.name}-`)) await fs.rm(join(agentsDir, e.name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+    if (!oldRe.test(e.name)) continue;
+    const old = join(agentsDir, e.name);
+    if (await asideHasKept(old, fs)) {
+      i.cleanup?.audit?.("container_home_move_failed", { name: i.name }); // [af1 P2-1] never skip a kept old home silently
+      continue; // [af1 A3-1] keep an old home whose kept trees were not moved
+    }
+    await fs.rm(old, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
   }
+  let aside: string | undefined;
   try {
     await fs.mkdir(tmp, { recursive: true, mode: 0o700 });
 
@@ -418,19 +399,15 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
       await fs.symlink(`${TEAM_MOUNT}/herdr-team-full.sh`, join(tmp, ".pi", "agent", "bin", "herdr-team"));
     }
 
-    // --- the kept content, copied OUT of the old home with the no-follow walk ---
+    // --- the kept content: only the real-directory check runs now; the swap MOVES the trees ---
     const hst = await fs.lstat(home).catch(() => undefined);
     const oldIsReal = hst !== undefined && !hst.isSymbolicLink() && hst.isDirectory();
+    const moveKept: string[] = [];
     if (oldIsReal) {
-      if (await realDirChain(home, ".pi/agent/sessions", fs)) {
-        await copyKept(join(home, ".pi/agent/sessions"), join(tmp, ".pi/agent/sessions"), fs).catch(() => { throw new Error("kept"); });
-      }
-      if (await realDirChain(home, ".claude", fs)) {
-        await copyKept(join(home, ".claude"), join(tmp, ".claude"), fs).catch(() => { throw new Error("kept"); });
+      for (const rel of [".pi/agent/sessions", ".claude"]) {
+        if (await realDirChain(home, rel, fs)) moveKept.push(rel);
       }
     }
-    // .claude exists in every home: kept when the old one was real, else fresh (A3)
-    await fs.mkdir(join(tmp, ".claude"), { mode: 0o700 }).catch(() => { /* kept already */ });
 
     // --- the env file: 0600, the token line or EMPTY - never a partial secret ---
     const est = await fs.lstat(envFile).catch(() => undefined);
@@ -438,7 +415,7 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
     await fs.writeFile(envFile, token !== undefined ? `CLAUDE_CODE_OAUTH_TOKEN=${token}\n` : "", { mode: 0o600 });
     await fs.chmod(envFile, 0o600); // a pre-existing file's mode never survives
 
-    // --- the TOP-LEVEL swap: old aside, new into place, old removed no-follow ---
+    // --- the TOP-LEVEL swap: old aside, new into place, kept trees MOVED, old removed no-follow ---
     if (hst === undefined) {
       await fs.rename(tmp, home);
     } else if (!oldIsReal) {
@@ -446,23 +423,48 @@ export async function ensureAgentHome(i: AssetsIn, fs: FsAssets): Promise<{ ok: 
       await fs.rm(home, { force: true });
       await fs.rename(tmp, home);
     } else {
-      const aside = join(agentsDir, `.old-${i.name}-${process.pid}-${Date.now().toString(36)}`);
+      aside = join(agentsDir, `.old-${i.name}-${process.pid}-${Date.now().toString(36)}`);
       await fs.rename(home, aside);
       await fs.rename(tmp, home);
-      // [T8-fix2 m2] the aside removal is BEST-EFFORT AFTER a successful swap: the new
-      // home is in place, a subuid leftover (A3.3) must never brick the session with
-      // ENOTEMPTY on every later start. Audited + the unshare fallback; ok either way.
-      try {
-        await fs.rm(aside, { recursive: true, force: true, maxRetries: 5 }); // node rm never follows a symlink
-      } catch {
-        i.cleanup?.audit?.("container_cleanup_failed", { name: i.name });
-        if (i.cleanup?.podmanUnshare !== undefined) {
-          try { await i.cleanup.podmanUnshare(["rm", "-rf", aside]); } catch { /* audited already */ }
+      // [af1 A3-1] MOVE the kept trees (rename, same fs): the host never opens their contents.
+      // If any move fails, the old home stays aside, untouched and never removed, and the start still succeeds.
+      let moveFailed = false;
+      for (const rel of moveKept) {
+        try {
+          await fs.rename(join(aside, rel), join(home, rel));
+        } catch {
+          moveFailed = true;
+          i.cleanup?.audit?.("container_home_move_failed", { name: i.name });
+        }
+      }
+      if (!moveFailed) {
+        // [T8-fix2 m2] the aside removal is BEST-EFFORT AFTER a successful swap and the kept moves: the new
+        // home is in place, a subuid leftover (A3.3) must never brick the session with
+        // ENOTEMPTY on every later start. Audited + the unshare fallback; ok either way.
+        try {
+          await fs.rm(aside, { recursive: true, force: true, maxRetries: 5 }); // node rm never follows a symlink
+        } catch {
+          i.cleanup?.audit?.("container_cleanup_failed", { name: i.name });
+          if (i.cleanup?.podmanUnshare !== undefined) {
+            try { await i.cleanup.podmanUnshare(["rm", "-rf", aside]); } catch { /* audited already */ }
+          }
         }
       }
     }
+    // .claude exists in every home: moved from the old one when it was real, else fresh (A3)
+    await fs.mkdir(join(home, ".claude"), { mode: 0o700 }).catch(() => { /* moved already */ });
     return { ok: true, home, envFile, token: token !== undefined };
   } catch {
+    // [af1 P2-1] a failed swap after home -> aside must not leave an empty home on the
+    // next start: put the old home back when the new one never reached `home`.
+    if (aside !== undefined) {
+      const now = await fs.lstat(home).catch(() => undefined);
+      if (now === undefined) {
+        await fs.rename(aside, home).catch(() => {
+          i.cleanup?.audit?.("container_home_move_failed", { name: i.name });
+        });
+      }
+    }
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
     return { ok: false };
   }
@@ -483,22 +485,44 @@ export async function removeAgentHome(
   if (!isSessionName(name)) return "failed"; // [T8-fix2 m1] never derive a path from an unvalidated name: join normalises '..'
   const home = agentHomeDir(dataDir, name);
   const envFile = envFileFor(dataDir, name);
+  const agentsDir = join(dataDir, "container-agents");
   let failed = false;
-  try {
-    await fs.rm(home, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    failed = true;
-    o?.audit?.("container_cleanup_failed", { name });
-    // [T8-fix2 m1] the fallback guards are REAL checks, not the name-joined tautology:
-    // the home's parent must BE <dataDir>/container-agents by realpath, and the home
-    // itself a real directory (a symlinked home never reaches the unshare argv)
-    if (o?.podmanUnshare !== undefined) {
-      const parent = await fs.realpath(dirname(home)).catch(() => undefined);
-      const expect = await fs.realpath(join(dataDir, "container-agents")).catch(() => undefined);
-      const hst = await fs.lstat(home).catch(() => undefined);
-      if (parent !== undefined && parent === expect && hst !== undefined && !hst.isSymbolicLink() && hst.isDirectory()) {
-        try { await o.podmanUnshare(["rm", "-rf", home]); } catch { /* already failed */ }
+  const rmPath = async (target: string): Promise<void> => {
+    try {
+      await fs.rm(target, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      failed = true;
+      o?.audit?.("container_cleanup_failed", { name });
+      // [T8-fix2 m1] the fallback guards are REAL checks, not the name-joined tautology:
+      // the target's parent must BE <dataDir>/container-agents by realpath, and the
+      // target itself a real directory (a symlinked path never reaches the unshare argv)
+      if (o?.podmanUnshare !== undefined) {
+        const parent = await fs.realpath(dirname(target)).catch(() => undefined);
+        const expect = await fs.realpath(agentsDir).catch(() => undefined);
+        const hst = await fs.lstat(target).catch(() => undefined);
+        if (parent !== undefined && parent === expect && hst !== undefined && !hst.isSymbolicLink() && hst.isDirectory()) {
+          try { await o.podmanUnshare(["rm", "-rf", target]); } catch { /* already failed */ }
+        }
       }
+    }
+  };
+  await rmPath(home);
+  // [af1 P2-2] Delete also removes THIS session's kept-old-home asides (exactly
+  // .old-<name>-<pid>-<base36>; never another session's by a bare prefix), no-follow
+  // through fs.rm and the same status/audit/unshare fallback as the home itself.
+  const ast = await fs.lstat(agentsDir).catch(() => undefined);
+  if (ast !== undefined) {
+    let entries: DirentLike[];
+    try {
+      entries = await fs.readdir(agentsDir);
+    } catch {
+      failed = true;
+      o?.audit?.("container_cleanup_failed", { name });
+      entries = [];
+    }
+    const own = oldAsideRe(name);
+    for (const e of entries) {
+      if (own.test(e.name)) await rmPath(join(agentsDir, e.name));
     }
   }
   try {

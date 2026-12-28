@@ -26,6 +26,8 @@ export interface TermLike {
   onData(cb: (data: string) => void): { dispose(): void };
   onTitleChange(cb: (title: string) => void): { dispose(): void };
   write(data: string | Uint8Array, cb?: () => void): void;
+  /** Only the screen's terminal has it; `@xterm/headless` does not. */
+  paste?(data: string): void;
   resize(cols: number, rows: number): void;
   reset(): void;
   dispose(): void;
@@ -41,6 +43,8 @@ export interface TermOpts {
   onTitle?(title: string): void;
   /** Input was refused (`too_large`: a chunk over 1 MB): the view tells the user. */
   onDrop?(reason: "too_large"): void;
+  /** Typed text with a line break inside: not sent. The view asks as for a paste; without a handler it is dropped. */
+  onMultiline?(text: string): void;
   /** The frame size changed (herdr resized the pane): the view refits the font. */
   onSize?(cols: number, rows: number): void;
 }
@@ -58,12 +62,14 @@ export const PASTE_CHUNK = 32 * 1024;
 
 /**
  * A paste is hostile text: controls go first (an ESC[201~ inside would end bracketed paste early and run the rest as commands),
- * then the cap and the multi-line check look at what will really be sent.
+ * then the cap and the multi-line check look at what will really be sent. A one-line paste loses its trailing line break: the terminal would run it unasked, so the owner presses Enter.
  */
 export function preparePaste(raw: string): { text: string; lines: number; multi: boolean } | "too_large" {
   const text = stripControls(raw);
   if (text.length > MAX_PASTE) return "too_large";
-  return { text, lines: text.split(/\r\n|\r|\n/).length, multi: text.replace(/\r?\n$/, "").search(/[\r\n]/) >= 0 };
+  const line = text.replace(/\r?\n$/, "");
+  const multi = line.search(/[\r\n]/) >= 0;
+  return { text: multi ? text : line, lines: text.split(/\r\n|\r|\n/).length, multi };
 }
 
 // exactly one key: ESC, ESC + char (Alt), SS3 (ESC O x) or one CSI sequence; anything longer that starts with ESC is text
@@ -80,6 +86,9 @@ export function sanitizeInput(d: string): string | undefined {
   if (d.length > MAX_PASTE) return undefined;
   return d.length === 1 || KEY_SEQUENCE.test(d) ? d : stripControls(d);
 }
+
+/** Typed text that is not one key (a phone keyboard's clipboard suggestion) loses its trailing line break, as a one-line paste does [af2 A6-5]. */
+const dropLineEnd = (d: string): string => d.replace(/(?<=[^\r\n])[\r\n]+$/, "");
 
 /** What "control ended" means for the client: no lease, nothing pending, buffered keystrokes gone. Returns whether control was active. */
 export interface ControlState { mode: "observe" | "control"; lease?: number; ctrlArmed: boolean; pendingControl: boolean }
@@ -126,6 +135,8 @@ export function decodeBase64(b64: string): Uint8Array | undefined {
 export function createTerminal<T extends TermLike>(opts: TermOpts, make: (o: ITerminalOptions) => T): {
   term: T;
   applyFrame(f: Frame): void;
+  /** The one way to paste: what comes out of it keeps its line breaks, the caller has asked already. */
+  paste(text: string): void;
   dispose(): void;
 } {
   const term = make({
@@ -138,12 +149,18 @@ export function createTerminal<T extends TermLike>(opts: TermOpts, make: (o: ITe
       activate: (_ev, text) => { const href = safeLinkHref(text); if (href !== undefined) opts.openLink(href); },
     },
   });
+  let pasting = false; // term.paste emits its data before it returns
   const subs = [
     term.onData((d) => {
       if (opts.mode() !== "control") return; // observe: nothing leaves the browser
       const out = sanitizeInput(d);
       if (out === undefined) opts.onDrop?.("too_large");
-      else opts.onData(out);
+      else if (pasting || KEY_SEQUENCE.test(out)) opts.onData(out);
+      else {
+        const typed = dropLineEnd(out);
+        if (/[\r\n]/.test(typed) && /[^\r\n]/.test(typed)) opts.onMultiline?.(out); // it would run a line unasked [af2 A6-5]
+        else opts.onData(typed);
+      }
     }),
     term.onTitleChange((t) => opts.onTitle?.(sanitizeLabel(t))),
     term.parser.registerOscHandler(52, () => true), // clipboard read/write from pane output: never
@@ -163,6 +180,10 @@ export function createTerminal<T extends TermLike>(opts: TermOpts, make: (o: ITe
       }
       if (f.full) term.reset(); // a full frame is a complete screen: drop what was there
       term.write(bytes);
+    },
+    paste(text) {
+      pasting = true;
+      try { term.paste?.(text); } finally { pasting = false; }
     },
     dispose() {
       for (const s of subs) s.dispose();

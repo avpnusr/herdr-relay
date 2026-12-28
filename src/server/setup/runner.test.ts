@@ -4,7 +4,7 @@
 import { tmpDir } from "../testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunner, DryRunWrite, dryRunner, buildEnv, TIMEOUTS } from "./runner.ts";
@@ -75,6 +75,73 @@ test("timeout kills the process group and reports timedOut", { timeout: 15_000 }
   // the grandchild is gone too: the WHOLE process group was killed
   const check = await runner.probe({ argv: [script("checkgroup.sh", "ps -eo args | grep -c '[s]leep 60' | tr -d ' '")], timeoutMs: 5_000 });
   assert.equal(check.stdout.trim(), "0", "no straggler sleep survives");
+});
+
+test("[af2-host A3-5] SIGINT kills the running step and its process group", { timeout: 15_000 }, async () => {
+  const pidFile = join(dir, "sigint-pids.txt");
+  const step = script("sigint-step.sh", `echo $$ > ${pidFile}\nsleep 60 &\necho $! >> ${pidFile}\nwait`);
+  const runner = createRunner({ env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir }, configPath: "/cfg/c.json", trustedPath: TRUSTED });
+  const p = runner.probe({ argv: [step], timeoutMs: 30_000 });
+  try {
+    const end = Date.now() + 3000;
+    while (Date.now() < end && !(existsSync(pidFile) && readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).length >= 2)) await sleep(20);
+    const pids = readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).map(Number);
+    assert.equal(pids.length, 2, "the step and its child are running");
+    const noop = (): void => {};
+    process.on("SIGINT", noop);
+    try {
+      process.emit("SIGINT", "SIGINT", process);
+    } finally {
+      process.removeListener("SIGINT", noop);
+    }
+    await sleep(400);
+    for (const pid of pids) assert.equal(alive(pid), false, `pid ${pid} is dead after SIGINT`);
+    assert.ok(!alive(pids[0]!), "the detached group leader is gone too");
+  } finally {
+    // never leave a straggler if the assertion failed on old code
+    try {
+      const pids = readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).map(Number);
+      for (const pid of pids) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+    } catch { /* no pid file */ }
+    await Promise.race([p, sleep(1500)]);
+  }
+});
+
+test("[af2-host-r signals] SIGINT, SIGTERM and SIGHUP send SIGTERM to the running step group so its trap cleans up (not SIGKILL)", { timeout: 20_000 }, async () => {
+  const runner = createRunner({ env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir }, configPath: "/cfg/c.json", trustedPath: TRUSTED });
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    const pidFile = join(dir, `${sig}-pids.txt`);
+    const marker = join(dir, `${sig}-cleaned.txt`);
+    const step = script(`${sig}-trap.sh`, `trap 'echo cleaned > "${marker}"; exit 0' TERM\necho $$ > "${pidFile}"\nsleep 60 &\necho $! >> "${pidFile}"\nwait`);
+    const p = runner.probe({ argv: [step], timeoutMs: 30_000 });
+    let pids: number[] = [];
+    try {
+      const end = Date.now() + 3000;
+      while (Date.now() < end && !(existsSync(pidFile) && readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).length >= 2)) await sleep(20);
+      pids = readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).map(Number);
+      assert.equal(pids.length, 2, `${sig}: the step and its child are running`);
+      const noop = (): void => {};
+      process.on(sig, noop);
+      try {
+        process.emit(sig, sig, process);
+      } finally {
+        process.removeListener(sig, noop);
+      }
+      const res = await Promise.race([p, sleep(3000).then(() => undefined)]);
+      assert.ok(res !== undefined, `${sig}: the step ended after SIGTERM (not SIGKILL)`);
+      assert.equal(existsSync(marker), true, `${sig}: the TERM trap ran`);
+      assert.equal(readFileSync(marker, "utf8").trim(), "cleaned");
+      for (const pid of pids) {
+        // the background child gets the signal with its parent but may be reaped a moment later
+        const until = Date.now() + 2000;
+        while (alive(pid) && Date.now() < until) await sleep(20);
+        assert.equal(alive(pid), false, `${sig}: pid ${pid} is dead`);
+      }
+    } finally {
+      for (const pid of pids) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+      await Promise.race([p, sleep(1500)]);
+    }
+  }
 });
 
 test("env is the allowlist: a planted SECRET_TOKEN and NODE_OPTIONS never reach the child", async () => {

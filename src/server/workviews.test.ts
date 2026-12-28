@@ -1239,3 +1239,35 @@ test("[lc116-sfix] alert candidates do not build inbox rows or read briefs", () 
   assert.equal(d.t, "work.decisions");
   assert.ok(reads > 0, "the inbox read itself builds rows and reads briefs");
 });
+
+test("[af2] a long history costs the views per assignment, not per assignment times history", () => {
+  const assigns: Assign[] = [];
+  const events: WorkEvent[] = [];
+  const id = (n: number): string => n.toString(16).padStart(8, "0");
+  for (let i = 0; i < 20_000; i++) {
+    const kind = i % 10;
+    const a = assign({
+      id: id(i + 1), task: `t${i}`, ts: NOW - 1_000_000 + i, doneAt: NOW - 500_000 + i, doneSummary: "done",
+      worker: kind === 0 ? "lead" : "backend",
+      ...(kind === 1 ? { parent: `t${i - 1}` } : {}),
+      ...(kind === 2 ? { dependsOn: [`t${i - 1}`] } : {}),
+      ...(kind === 3 ? { approval: true as const, files: [{ name: "r.md", sha: sha("a"), size: 1 }] } : {}),
+    });
+    assigns.push(a);
+    if (kind === 3) {
+      const rev = revisionsOf([a]).at(-1)!;
+      events.push({ t: "request", ts: NOW, op: op(i + 10), hash: sha("b"), planned: [a.id] });
+      events.push({ t: "review", ts: NOW, op: op(i + 20_000), a: a.id, rev: rev.rev, digest: hash(revisionDigestInput(rev)), verdict: "approved" });
+    }
+  }
+  const view = input({ ...fold(assigns, [], workLog(...events)) });
+  const start = performance.now();
+  const missions = workMissions(view);
+  const results = workDecisions(view);
+  const list = workDeliverables(view);
+  const ms = performance.now() - start;
+  assert.equal(missions.assignments.length > 0, true);
+  assert.equal(results.results.length, 0, "every approval task is approved");
+  assert.equal(list.items[0]!.state, "done");
+  assert.ok(ms < 8_000, `${ms.toFixed(0)} ms`);
+});

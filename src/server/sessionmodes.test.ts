@@ -366,3 +366,33 @@ test("[lc40] T3: a bad team value in the FILE is corrupt (fail closed, one line)
   assert.equal(m.get("hi")?.team, 17);
   assert.equal(m.get("old")?.team, undefined);
 });
+
+test("[af2-host-r P1-2] stopScanned round-trips, accepts false/true, rejects a non-boolean, and old entries still load", () => {
+  const h = home();
+  const { log } = logs();
+  const m = createSessionModes({ home: h, now: () => 1_000_000, log });
+  const base = { backend: "podman" as const, dir: "/r/p" };
+  assert.equal(m.set("s-new", { ...base, stopScanned: false }), "ok");
+  assert.deepEqual(m.get("s-new"), { ...base, stopScanned: false });
+  assert.equal(m.set("s-done", { ...base, stopScanned: true }), "ok");
+  assert.deepEqual(m.get("s-done"), { ...base, stopScanned: true });
+  const m2 = createSessionModes({ home: h, now: () => 1_000_000, log });
+  assert.deepEqual(m2.get("s-new"), { ...base, stopScanned: false }, "false reloads");
+  assert.deepEqual(m2.get("s-done"), { ...base, stopScanned: true }, "true reloads");
+  assert.equal(m2.set("bad", { ...base, stopScanned: "false" as never }), "failed", "a string refuses on set");
+  // a file value that is not boolean is corrupt
+  const hh = home();
+  mkdirSync(join(hh, ".local", "share", "herdr-webui"), { recursive: true, mode: 0o700 });
+  writeFileSync(fileOf(hh), JSON.stringify({ v: 1, sessions: { s: { ...base, stopScanned: 1 } } }), { mode: 0o600 });
+  const { lines, log: flog } = logs();
+  const fm = createSessionModes({ home: hh, now: () => 1_000_000, log: flog });
+  assert.equal(fm.state(), "corrupt");
+  assert.equal(lines.filter((l) => l.event === "container_modes_corrupt").length, 1);
+  // an old entry without the field (even with other keys) still loads unchanged
+  const ho = home();
+  mkdirSync(join(ho, ".local", "share", "herdr-webui"), { recursive: true, mode: 0o700 });
+  writeFileSync(fileOf(ho), JSON.stringify({ v: 1, sessions: { s: { ...base, unit: "herdr-webui-s-0123abcd.service" } } }), { mode: 0o600 });
+  const om = createSessionModes({ home: ho, now: () => 1_000_000, log: logs().log });
+  assert.equal(om.state(), "ok");
+  assert.deepEqual(om.get("s"), { ...base, unit: "herdr-webui-s-0123abcd.service" });
+});

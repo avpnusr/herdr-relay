@@ -102,7 +102,7 @@ The passphrase and the key derived from it live in the memory of the command onl
 
 ### Two hosts at once
 
-After a restore the **login token, the VAPID key and the push subscriptions are the same on both machines**. Every alert is then sent twice, and both hosts accept the same token.
+After a restore the **login token and the VAPID key are the same on both machines**, and both hosts accept the same token. Logins are not part of the backup: the restored machine drops the subscriptions that belonged to a login, so sign in there and turn alerts on again on each device. Subscriptions from an earlier version without a login are kept and are alerted by both machines.
 
 **Stop or disable the service on the old host**, or run `node src/server/main.ts rotate` on one of them so that the other one is locked out.
 

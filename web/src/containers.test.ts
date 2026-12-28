@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { CONTAINER_WHY, type ContainersStatus } from "../../src/shared/containers.ts";
 import { containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalText, containersStatus, isContainerSession, requestContainersStatus, teamContainerConfirmText, validContainersStatus, WHY_TEXT } from "./containers.ts";
-import { GIT_TAMPER_TEXT } from "../../src/server/gitguard.ts";
+import { GIT_TREE_TEXT } from "../../src/server/gitguard.ts";
 import { applyServerMsg, containersHooks, lastError, progress, resetOnLogout, sendNewSession, setTransport } from "./store.ts";
 
 const st = (over: Partial<ContainersStatus> = {}): ContainersStatus => ({ enabled: true, ok: true, containerSessions: [], ...over });
@@ -32,9 +32,20 @@ test("WHY_TEXT: a non-empty fixed text for EVERY token of CONTAINER_WHY and no o
     assert.ok(WHY_TEXT[why].length > 10, why);
     assert.doesNotMatch(WHY_TEXT[why], /\/home|\/etc|\/proc|\/run|\.sock|\\|[\r\n]/, why);
   }
-  assert.equal(WHY_TEXT.git, "The project's .git/config changed since the last container run: review it, then remove and recreate the container session.");
+  assert.equal(WHY_TEXT.git, "The project's .git folder changed or redirects git, or the project tree holds a nested repository, a bare repository layout, a link into .git or the app data, an unreadable folder or a file name that is not valid UTF-8, or cannot be checked within the limits; check .git/config and .git/commondir as files, remove the nested or bare repository or link, fix the unreadable folder or invalid file name, without running git in that folder, then start the session again. Recreate the container session only if System health says it flagged a .git change, or if you changed .git/config yourself since the last start; for the other causes that does not help.");
   assert.equal(WHY_TEXT.cap, "The container session limit is reached. Delete one first.", "a stopped container session still counts against the cap");
-  assert.equal(WHY_TEXT.git.replace(/^T/, "t").replace(/\.$/, ""), GIT_TAMPER_TEXT, "the dialog and the server say the same");
+  assert.match(WHY_TEXT.git, /nested repository/, "the dialog names nested repositories");
+  assert.match(WHY_TEXT.git, /bare repository layout/, "names bare layouts");
+  assert.match(WHY_TEXT.git, /link into \.git or the app data/, "names links into .git or the app data as a cause");
+  assert.match(WHY_TEXT.git, /unreadable folder/, "names unreadable folders as a cause");
+  assert.match(WHY_TEXT.git, /file name that is not valid UTF-8/, "names invalid UTF-8 file names as a cause");
+  assert.match(WHY_TEXT.git, /limits/, "names the limits");
+  assert.match(WHY_TEXT.git, /then start the session again\. Recreate the container session only if System health says it flagged a \.git change, or if you changed \.git\/config yourself since the last start; for the other causes that does not help\.$/, "only a flagged .git change invites recreating the session");
+  assert.doesNotMatch(WHY_TEXT.git, /Only if it is still refused|remove and recreate the container session/, "a tree finding never asks to recreate the session");
+  assert.doesNotMatch(WHY_TEXT.git, /review it|git status|git diff|git config|git remote/, "never invites a git command");
+  assert.match(GIT_TREE_TEXT, /nested repositor/i);
+  assert.match(GIT_TREE_TEXT, /bare repositor/i);
+  assert.match(GIT_TREE_TEXT, /limits/i);
   assert.match(WHY_TEXT.mode, /Check the server log\.$/, "an unreadable mode file names the next step");
   assert.equal(WHY_TEXT.root, "This folder is not allowed for container sessions.");
   assert.equal(WHY_TEXT.image, "The container image is missing or too old for this feature. Rebuild it on the server.");

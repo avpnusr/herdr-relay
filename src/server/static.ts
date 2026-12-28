@@ -65,7 +65,14 @@ export async function serveStatic(root: string, urlPath: string, headOnly: boole
   }
   res.writeHead(200, { "Content-Type": MIME[extname(r.file).toLowerCase()] ?? "application/octet-stream", "Content-Length": r.size, "Cache-Control": "no-cache" });
   if (headOnly) return void res.end();
+  const sock = res.req?.socket;
+  if (sock?.destroyed) return; // [af2-edge-r sec P1-1] the peer is gone before the file was opened
   const stream = createReadStream(r.file);
+  const onSocketClose = () => stream.destroy();
+  sock?.setMaxListeners(0); // [af2-host P2-2] many pipelined requests share the socket: no listener-limit warning
+  sock?.once("close", onSocketClose); // res "close" alone can lag behind a reset or a pipelined abort
+  stream.once("close", () => sock?.off("close", onSocketClose)); // no listener stays on a keep-alive socket
   stream.on("error", () => res.destroy());
+  res.on("close", () => stream.destroy()); // an aborted download must not leave the fd open
   stream.pipe(res);
 }

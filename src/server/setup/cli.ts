@@ -17,6 +17,7 @@ import { createPrompt, scriptedPrompt, ConsentRefused, NeedAnswer } from "./prom
 import { runPreflight } from "./preflight.ts";
 import { renderReport } from "./report.ts";
 import { createRunner } from "./runner.ts";
+import { inCriticalSection } from "./release.ts";
 import { resolveBinary } from "./resolve.ts";
 import { probeHerdr, refusedDirs, configDirOf } from "./checks.ts";
 import { trustedPath } from "./resolve.ts";
@@ -55,6 +56,8 @@ export interface Deps {
   repo?: string;
   /** injected in unit tests (decision 5); the default reads the inherited fd */
   lockHeld?: boolean;
+  /** injected in unit tests: default reads release.ts's critical-section getter */
+  inCritical?: () => boolean;
   /** injected handlers for tests; the built-ins live here until T4 registers the real ones */
   handlers?: Partial<Record<Command, Handler>>;
 }
@@ -143,13 +146,16 @@ export async function main(argv: readonly string[], deps?: Partial<Deps>): Promi
     }
   }
 
-  // SIGINT: the race - a handler is interruptible, the door's lock is released by the
-  // kernel when this process dies; 130 per the exit table
+  // SIGINT/SIGTERM/SIGHUP: the race - a handler is interruptible, the door's lock is
+  // released by the kernel when this process dies; 130 per the exit table. [af2-host
+  // A3-5 + af2-host-r] ignored while the release link switch / step 6 is critical.
+  const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   let interrupted: (() => void) | undefined;
-  const onSigint = (): void => { interrupted?.(); };
-  process.on("SIGINT", onSigint);
+  const critical = deps?.inCritical ?? inCriticalSection;
+  const onSignal = (): void => { if (critical()) return; interrupted?.(); };
+  for (const sig of SIGNALS) process.on(sig, onSignal);
   const interruptPromise = new Promise<number>((res) => { interrupted = () => res(EXIT.interrupted); });
-  const finallyAll = (): void => { process.removeListener("SIGINT", onSigint); };
+  const finallyAll = (): void => { for (const sig of SIGNALS) process.removeListener(sig, onSignal); };
 
   try {
     const parsed = parseArgs(argv);

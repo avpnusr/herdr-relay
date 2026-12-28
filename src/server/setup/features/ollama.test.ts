@@ -146,3 +146,8 @@ test("[secrev m1 / wizard bug 6] key targets refuse only CONTAINER-WRITABLE dirs
   const rSym = await createOllamaKeyFile(fsSym, { piAgentDir: "/home/u/.pi/agent", target: "/home/u/.config/herdr-webui/ollama.key", uid: UID });
   assert.ok(!rSym.ok && /exists already|refused/.test(rSym.why ?? ""), "a symlinked target is refused");
 });
+
+test("[af2-host A3-6] fingerprint is empty (no piece is null forever)", async () => {
+  const { ctx } = mkCtx();
+  assert.deepEqual(await feature.fingerprint(ctx), {});
+});

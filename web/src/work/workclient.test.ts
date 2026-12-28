@@ -3,7 +3,7 @@ import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { applyServerMsg, lastError, resetOnLogout, setConnection, setTransport, wantedSubs } from "../store.ts";
 import { isReplayable } from "../ws.ts";
-import { ANSWER_MS, assigning, forgetWrite, openAssign, holdRead, readOf, submitWork, workReads, workWrites } from "./workclient.ts";
+import { retryReads, ANSWER_MS, assigning, forgetWrite, openAssign, holdRead, readOf, submitWork, workReads, workWrites } from "./workclient.ts";
 import type { ClientMsg, ServerMsg } from "../../../src/shared/protocol.ts";
 
 let sent: ClientMsg[] = [];
@@ -271,4 +271,75 @@ test("[lc116] after a reconnect a held work.decisions read is loading until it i
   assert.equal(read(ask).phase, "loading");
   assert.equal(read(ask).data !== undefined, true);
   assert.equal(read(MISSIONS).phase, "ok", "other screens keep what they show");
+});
+
+const J = (category?: "decisions") => ({ t: "work.journal", session: "shop", from: 1, to: 2, ...(category !== undefined ? { category } : {}) }) as const;
+const journal = (ts: number, session = "shop"): void => msg({ t: "work.journal", session, events: [{ ts, kind: "asked", actor: "Milo" }] });
+const journalOf = (ask: ReturnType<typeof J>) => readOf<"work.journal">(workReads.get(), ask);
+const tsOf = (ask: ReturnType<typeof J>) => journalOf(ask).data?.events[0]?.ts;
+const journalAsks = () => sent.filter((m) => m.t === "work.journal").length;
+
+test("[af2 A5-1] a journal answer later than ANSWER_MS is still its own read's; the next read is not given it", () => {
+  holdRead(J());
+  holdRead(J("decisions"));
+  mock.timers.tick(ANSWER_MS);
+  assert.equal(journalOf(J()).phase, "error", "the screen says so after ANSWER_MS, with Try again");
+  journal(1); // the late answer of the first read
+  assert.deepEqual([journalOf(J()).phase, tsOf(J()), journalOf(J()).error], ["ok", 1, undefined]);
+  assert.equal(journalOf(J("decisions")).phase, "loading");
+  journal(2);
+  assert.equal(tsOf(J("decisions")), 2);
+});
+
+test("[af2 A5-1] a late answer of one session does not leave the next session's read loading for ever", () => {
+  const docs = { t: "work.deliverables", session: "docs" } as const;
+  holdRead({ t: "work.deliverables", session: "shop" });
+  holdRead(docs);
+  mock.timers.tick(ANSWER_MS);
+  msg({ t: "work.deliverables", session: "shop", items: [] });
+  msg({ t: "work.deliverables", session: "docs", items: [] });
+  assert.equal(read(docs).phase, "ok");
+});
+
+test("[af2 A5-1] a released read's late answer is dropped, and a bare limit meanwhile does not ask it twice", () => {
+  const release = holdRead(J());
+  holdRead(J("decisions"));
+  mock.timers.tick(ANSWER_MS);
+  msg({ t: "error", code: "limit" });
+  mock.timers.tick(1000);
+  assert.equal(journalAsks(), 1, "the late one was not dropped by the budget just now");
+  release();
+  journal(1);
+  assert.equal(journalOf(J("decisions")).phase, "loading");
+  journal(2);
+  assert.equal(tsOf(J("decisions")), 2);
+});
+
+test("[af2 A5-1] an answer that never comes does not block its kind for good", () => {
+  holdRead(J());
+  holdRead(J("decisions"));
+  mock.timers.tick(ANSWER_MS);
+  mock.timers.tick(4 * ANSWER_MS);
+  assert.equal(journalAsks(), 2);
+});
+
+test("[af2 A5-2] a bare limit does not say a write in flight was refused: the next try keeps its op", () => {
+  submitWork("i", CANCEL);
+  msg({ t: "error", code: "limit" }); // the message budget names nothing: the dropped message need not be the write
+  assert.equal(write("i")?.phase, "noanswer");
+  submitWork("i", CANCEL);
+  assert.equal(opOf(1), opOf(0));
+});
+
+test("[af2-web-r P2-3] Try again on a late read that keeps its slot shows loading again, and the old data stays", () => {
+  holdRead(J());
+  mock.timers.tick(ANSWER_MS);
+  retryReads("shop");
+  assert.deepEqual(journalOf(J()), { phase: "loading" });
+  journal(1);
+  assert.equal(journalAsks(), 2, "asked again once the slot is free");
+  mock.timers.tick(ANSWER_MS);
+  assert.equal(journalOf(J()).phase, "ok");
+  retryReads("shop");
+  assert.deepEqual([journalOf(J()).phase, tsOf(J()), journalOf(J()).error], ["loading", 1, undefined]);
 });

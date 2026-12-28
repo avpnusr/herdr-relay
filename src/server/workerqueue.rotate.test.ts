@@ -90,21 +90,23 @@ const depsOf = (fx: Fx, over: Partial<WorkerQueueDeps> = {}): WorkerQueueDeps =>
   ...over,
 });
 
-test("[lc98-x5] tick rotates only a running session with a team record; busy retries on the next tick with no audit", async () => {
+test("[lc98-x5][af2] tick rotates every running session whose record is missing or usable; busy retries on the next tick with no audit", async () => {
   const fx = mk();
   fx.mkRecord("stopped");
-  fx.sessions = [{ name: "shop", state: "running" }, { name: "other", state: "running" }, { name: "stopped", state: "stopped" }];
+  mkdirSync(join(fx.root, "teams", "broken"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(fx.root, "teams", "broken", "record.json"), "not a record", { mode: 0o600 });
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "other", state: "running" }, { name: "broken", state: "running" }, { name: "stopped", state: "stopped" }];
   let busy = true;
   fx.rotate = () => busy ? { result: "busy" } : { result: "below" };
   const q = createWorkerQueue(depsOf(fx));
   await q.tick();
-  assert.deepEqual(fx.rotateCalls, ["shop"], "only the running session with a record is rotated");
+  assert.deepEqual(fx.rotateCalls, ["other", "shop"], "a session without a team record grows a log too; an unusable record stops it");
   assert.equal(JSON.stringify(fx.audits).includes("queue_rotate"), false, "busy is normal, not audited");
   await q.tick();
-  assert.deepEqual(fx.rotateCalls, ["shop", "shop"], "busy is retried on the next tick");
+  assert.deepEqual(fx.rotateCalls, ["other", "shop", "other", "shop"], "busy is retried on the next tick");
   busy = false;
   await q.tick();
-  assert.deepEqual(fx.rotateCalls, ["shop", "shop", "shop"]);
+  assert.deepEqual(fx.rotateCalls, ["other", "shop", "other", "shop", "other", "shop"]);
   assert.equal(fx.audits.filter((a) => a.event === "queue_rotate").length, 0);
 });
 

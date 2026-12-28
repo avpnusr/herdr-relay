@@ -27,6 +27,18 @@ export { hostTeamStarts };
 
 const GIT_ARGS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
+/** [af2-host-r rev 6] A failed step reports WHY (the last non-empty stderr/stdout line -
+ *  the reason a script prints before exiting; ANSI/control characters stripped, bounded),
+ *  not only the exit code - e.g. deploy-team-setup's "team-setup has uncommitted changes". */
+function failedWhy(r: { code: number | null; stderr?: string; stdout?: string }): string {
+  const err = (r.stderr ?? "").trim();
+  const raw = (err !== "" ? r.stderr : r.stdout) ?? "";
+  const cleanRaw = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const line = cleanRaw.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).at(-1) ?? "";
+  const clean = line.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200);
+  return clean === "" ? `(exit ${r.code})` : `(exit ${r.code}): ${clean}`;
+}
+
 /** [secrev r5] The URL for a REPORT line: control characters stripped and the userinfo
  *  dropped up to the LAST @ of the authority (the door's redaction) - a URL with
  *  credentials is never printed. */
@@ -243,7 +255,7 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
       for (const step of reapplied as Array<{ label: string; argv: readonly string[]; timeoutMs: number; network: boolean; facts?: import("./types.ts").FactSpec[] }>) {
         const r = await ctx.runner.apply({ argv: step.argv, timeoutMs: step.timeoutMs, network: step.network, cwd: ctx.repo, ...(step.facts !== undefined ? { facts: step.facts } : {}) }).catch((err: Error) => ({ code: -1 as number, stdout: "", stderr: err.message, timedOut: false, truncated: false, facts: {} as Record<string, string> }));
         if (r.code !== 0) {
-          report.failed.push({ feature: id, why: `${step.label} failed (exit ${r.code})` });
+          report.failed.push({ feature: id, why: `${step.label} failed ${failedWhy(r)}` });
           break;
         }
         report.done.push(`${f.title}: ${step.label}`);

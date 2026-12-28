@@ -13,12 +13,12 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { realpath } from "node:fs/promises";
+import { opendir, realpath } from "node:fs/promises";
 import { createContainerRuntime, type RuntimeDeps } from "./containerruntime.ts";
 import { setReachDataDir } from "./herdr/cli.ts";
 import { createSessionModes, type SessionModes } from "./sessionmodes.ts";
 import { assertSafePodmanArgv } from "./podmanargv.ts";
-import { realFsAssets } from "./containerassets.ts";
+import { realFsAssets, type FsAssets } from "./containerassets.ts";
 import { reachDir } from "./containerreach.ts";
 import type { FsSeam } from "./containerpaths.ts";
 import type { NetUnits } from "./containerruntime.types.ts";
@@ -37,6 +37,10 @@ const realFsSeam: FsSeam = {
   lstat: async (p) => lstatSync(p) as never,
   mkdir: async (p, o) => mkdirSync(p, o),
   readdir: async (p) => readdirSync(p),
+  opendir: async (p) => {
+    const d = await opendir(p);
+    return { read: async () => { const e = await d.read(); return e === null ? null : e.name; }, close: () => d.close() };
+  },
   readFile: async (p) => readFileSync(p, "utf8"),
 };
 
@@ -151,7 +155,7 @@ interface Fixture {
   audits: Array<{ event: string; fields: Record<string, string | number> }>;
   servers: Server[];
   modesFile: string;
-  setUnitActive: (v: boolean | ((call: number) => boolean)) => void;
+  setUnitActive: (v: boolean | ((call: number) => boolean | Promise<boolean>)) => void;
   advanceClock: (ms: number) => void;
   setProcCgroup: (v: string) => void;
   poison: (dst: string, to?: string) => void;
@@ -172,6 +176,7 @@ const fixture = (name: string, o: {
   teamTrust?: () => Promise<boolean>; // [lc40] T5] execTeam's trust seam
   execEnv?: NodeJS.ProcessEnv; // [lc40] T5] the exec client's env
   execSpawn?: typeof nodeSpawn; // [lc40] T5] the exec client's spawn seam
+  fsAssets?: FsAssets; // [af1-home2] an asset-fs seam for the start path (e.g. a failing kept-tree move)
 } = {}): Fixture => {
   const cfg = cfgFor(o.cfg);
   // each fixture gets its OWN modes home: the set-once dataDir is shared, but the mode
@@ -239,7 +244,7 @@ const fixture = (name: string, o: {
   let unitCalls = 0;
   let clockT = 1_000_000;
   const deps: RuntimeDeps = {
-    cfg, modes, fs: realFsSeam, fsAssets: realFsAssets(), procFs: proc,
+    cfg, modes, fs: realFsSeam, fsAssets: o.fsAssets ?? realFsAssets(), procFs: proc,
     podman: podman.podman, net: net.net,
     preflight: async () => ({ ok: true }) as PreflightResult,
     // [T17-fix M1] the per-name factory: the OWN entry is excluded, the others in it
@@ -287,6 +292,14 @@ const bootSockets = async (f: Fixture): Promise<void> => {
 };
 const closeSockets = async (f: Fixture): Promise<void> => {
   await Promise.all(f.servers.map((s) => new Promise<void>((res) => s.close(() => res()))));
+};
+const untilCond = async (fn: () => boolean, ms = 3000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.fail("timeout waiting for condition");
 };
 
 test("T9b begin: the pinned order - the entry BEFORE the spec, the marker, the net unit, the agent home + env file; the spec passes the argv scan", async () => {
@@ -361,11 +374,11 @@ test("T17-fix M1/M3: the second new on the same dir refuses (the per-name otherC
   // the entry's unit is LIVE (independent of the in-memory state)
   const fc = fixture("s-m1c", { modes: modesA });
   const rt2 = fc.rt;
+  fc.setUnitActive(true); // the entry's unit is LIVE (so the list tick never treats it as self-stopped)
   assert.equal(rt2.list().find((x) => x.name === "s-m1a")?.running, false, "a fresh runtime sees no live session before adopt");
   rt2.adopt("s-m1a");
   assert.equal(rt2.list().find((x) => x.name === "s-m1a")?.running, true, "adopt marks the session live (list shows running)");
   assert.notEqual(rt2.reachOf("s-m1a"), undefined, "reachOf answers for the adopted session");
-  fc.setUnitActive(true); // the entry's unit is LIVE
   await assert.rejects(fc.rt.begin({ kind: "start", name: "s-m1a", unit: fc.unit, fp: "fp-1" }), /exists/, "[M3] START of a live container session answers exists (no second container on the dir)");
   assert.equal(fc.podman.calls.length, 0, "no podman call ever happened (begin refused before any work)");
 });
@@ -1136,4 +1149,230 @@ test("reviewer 1: a deploy RENAME-SWAP of teamSetupDir refuses owner even though
     await closeSockets(f2);
     rmSync(join(shared, "team-setup", "s-swap2.old"), { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+test("[af1-home2] a failed kept-tree move through the runtime audits container_home_move_failed with the session name", async () => {
+  const name = "s-moveaudit";
+  const real = realFsAssets();
+  const failMove: FsAssets = {
+    ...real,
+    rename: async (a, b) => {
+      if (a.includes(`/.old-${name}-`) && a.endsWith(".claude")) throw new Error("EACCES: a foreign subuid dir");
+      await real.rename(a, b);
+    },
+  };
+  const f = fixture(name, { fsAssets: failMove });
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  writeFileSync(join(f.agentHome, ".claude", "keep.json"), "KEEP");
+  const c = await f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-2" });
+  assert.ok(c, "the start still succeeds over a failed kept-tree move");
+  assert.ok(f.audits.some((a) => a.event === "container_home_move_failed" && a.fields.name === name), `the move failure is audited through the runtime: ${JSON.stringify(f.audits)}`);
+  const asides = readdirSync(join(dataDir, "container-agents")).filter((n) => n.startsWith(`.old-${name}-`));
+  assert.equal(asides.length, 1, "the old home is kept aside");
+  assert.equal(readFileSync(join(dataDir, "container-agents", asides[0]!, ".claude", "keep.json"), "utf8"), "KEEP");
+});
+
+
+test("[af2-nested-r P1-4] a tree finding at STOP stores gitUnverified (never gitTamper); START refuses while it is there and clears the mark once it is gone", async () => {
+  const name = "s-tree-stop";
+  const f = fixture(name);
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  mkdirSync(join(f.projectDir, "bad"), { recursive: true });
+  writeFileSync(join(f.projectDir, "bad", ".git"), "gitdir: /elsewhere\n");
+  f.setUnitActive(false);
+  await f.rt.stopped(name);
+  assert.equal(f.modes.get(name)?.gitUnverified, true, "the tree finding is a pending mark, not a permanent verdict");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined, "no gitTamper");
+  assert.equal(f.audits.some((a) => a.event === "container_git_unverified"), true, "audited as unverified");
+  assert.equal(f.audits.some((a) => a.event === "container_git_tamper"), false, "never audited as a tamper");
+  assert.ok(f.records.some((r) => r.kind === "git_unverified" && r.session === name), "the activity feed says unverified");
+  // while the finding is still there START refuses why git and keeps the mark, never a verdict
+  await assert.rejects(f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-2" }), (e: Error) => (e as { why?: string }).why === "git");
+  assert.equal(f.modes.get(name)?.gitUnverified, true, "the mark stays");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined, "still no permanent verdict");
+  // once the project is clean, START scans again and succeeds, clearing the mark
+  rmSync(join(f.projectDir, "bad"), { recursive: true, force: true });
+  const c = await f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-3" });
+  assert.ok(c, "START succeeds after the tree finding is removed");
+  assert.equal(f.modes.get(name)?.gitUnverified, undefined, "the mark is cleared");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined, "and no verdict was ever stored");
+});
+
+test("[af2-nested-r P1-4] a persisted gitUnverified scan that finds a tree finding keeps gitUnverified (not gitTamper) and does not permanently refuse", async () => {
+  const name = "s-tree-start";
+  const modes = createSessionModes({ home: join(shared, "uhome", name), log: () => {} });
+  mkdirSync(join(shared, "uhome", name), { recursive: true });
+  const f = fixture(name, { modes });
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  const entry = f.modes.get(name)!;
+  f.modes.set(name, { ...entry, gitUnverified: true });
+  mkdirSync(join(f.projectDir, "bad"), { recursive: true });
+  writeFileSync(join(f.projectDir, "bad", ".git"), "x\n");
+  await assert.rejects(f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-2" }), (e: Error) => (e as { why?: string }).why === "git");
+  assert.equal(f.modes.get(name)?.gitUnverified, true, "the pending mark stays");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined, "no permanent verdict for a tree finding");
+  rmSync(join(f.projectDir, "bad"), { recursive: true, force: true });
+  const c = await f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-3" });
+  assert.ok(c, "the next START after cleanup succeeds");
+  assert.equal(f.modes.get(name)?.gitUnverified, undefined);
+  assert.equal(f.modes.get(name)?.gitTamper, undefined);
+});
+
+test("[af2-nested-r P2-3] the runtime passes its data directory to the guard: a project symlink into it is a tree finding at STOP", async () => {
+  const name = "s-data-link";
+  const f = fixture(name);
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  mkdirSync(join(dataDir, "container-agents", name, "evil"), { recursive: true });
+  symlinkSync(join(dataDir, "container-agents", name, "evil"), join(f.projectDir, "escape"));
+  f.setUnitActive(false);
+  await f.rt.stopped(name);
+  assert.equal(f.modes.get(name)?.gitUnverified, true, "the symlink into the data directory refused as a tree finding");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined);
+});
+
+test("[af2-host A3-2] list() notices a container that stopped by itself and runs the STOP-side scan once", async () => {
+  const name = "s-selfstop";
+  const f = fixture(name);
+  const c = await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  await bootSockets(f);
+  f.setUnitActive(true);
+  try {
+    assert.ok((await c.socket()) !== undefined, "the session is live");
+    assert.equal(f.rt.list().find((x) => x.name === name)?.running, true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(f.modes.get(name)?.gitTamper, undefined, "an active unit never runs the stop scan");
+    f.modes.set(name, { ...f.modes.get(name)!, gitSha: "0".repeat(64) });
+    f.setUnitActive(false); // the container exited by itself: no stopped() call from the lifecycle
+    f.rt.list(); // the hub list tick
+    await untilCond(() => f.modes.get(name)?.gitTamper === true);
+    assert.equal(f.rt.list().find((x) => x.name === name)?.running, false, "the list now shows it stopped");
+    assert.ok(f.net.calls.includes(`stop:${name}`) && f.net.calls.includes(`remove:${name}`), "the net unit and proxy dir were cleaned up");
+    assert.ok(f.podman.calls.some((a) => a[0] === "stop" && a[1] === "--time" && a[2] === "2" && a[3] === f.unit.replace(/\.service$/, "")), "[af2-host-r rev 3] the automatic scan stops the container with --time 2 first");
+    assert.equal(f.audits.filter((a) => a.event === "container_git_tamper").length, 1, "the STOP-side scan ran once");
+    f.rt.list();
+    f.rt.list();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(f.audits.filter((a) => a.event === "container_git_tamper").length, 1, "later list ticks do not run it again");
+  } finally {
+    await closeSockets(f);
+    await f.rt.stopped(name).catch(() => {});
+  }
+});
+
+
+test("[af2-host-r P1-2] a clean STOP records stopScanned true; a new START resets it to false", async () => {
+  const name = "s-scanmark";
+  const f = fixture(name);
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  assert.equal(f.modes.get(name)?.stopScanned, false, "the fresh start owes its STOP scan");
+  f.setUnitActive(false);
+  await f.rt.stopped(name);
+  assert.equal(f.modes.get(name)?.stopScanned, true, "the clean STOP scan ran");
+  assert.equal(f.modes.get(name)?.gitTamper, undefined);
+  await f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-2" });
+  assert.equal(f.modes.get(name)?.stopScanned, false, "the new START owes a new STOP scan");
+});
+
+test("[af2-host-r P2-1 = rev 2] stopped() shares one promise; begin and remove answer busy while it runs; a stale unit result never marks the changed entry", async () => {
+  const name = "s-stopmap";
+  const f = fixture(name);
+  await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  f.modes.set(name, { ...f.modes.get(name)!, gitSha: "0".repeat(64) });
+  let release!: (v: boolean) => void;
+  let started = false;
+  f.setUnitActive(() => { started = true; return new Promise<boolean>((res) => { release = res; }); });
+  try {
+    const p1 = f.rt.stopped(name);
+    const p2 = f.rt.stopped(name);
+    assert.equal(p1, p2, "one shared promise per name");
+    await untilCond(() => started);
+    await assert.rejects(f.rt.begin({ kind: "start", name, unit: f.unit, fp: "fp-2" }), /busy/, "begin answers busy while the stop runs");
+    await assert.rejects(f.rt.remove(name), /busy/, "remove answers busy while the stop runs");
+    const newUnit = `herdr-webui-${name}-bbbbbbbb.service`;
+    assert.equal(f.modes.set(name, { backend: "podman", dir: f.projectDir, unit: newUnit, gitSha: "0".repeat(64), stopScanned: false }), "ok");
+    release(false);
+    await p1;
+    assert.equal(f.modes.get(name)?.unit, newUnit, "the changed entry is kept");
+    assert.equal(f.modes.get(name)?.gitTamper, undefined, "the stale stop never marks the changed entry");
+    assert.equal(f.modes.get(name)?.stopScanned, false, "and never marks it scanned");
+    assert.equal(f.audits.some((a) => a.event === "container_git_tamper"), false, "no tamper audit for the stale unit");
+  } finally {
+    f.setUnitActive(false);
+    await f.rt.remove(name).catch(() => {});
+  }
+});
+
+test("[af2-host-r P2-1 = rev 2] checkSelfStopped compares the unit after its await and never stops a newer session", async () => {
+  const name = "s-staleself";
+  const f = fixture(name);
+  const c1 = await f.rt.begin({ kind: "new", name, unit: f.unit, cwd: f.projectDir, fp: "fp-1" });
+  await bootSockets(f);
+  let gate: ((v: boolean) => void) | undefined;
+  f.setUnitActive((call) => {
+    if (call === 1) return new Promise<boolean>((res) => { gate = res; });
+    return false;
+  });
+  try {
+    assert.ok(await c1.socket(), "the first session is live");
+    f.rt.list(); // starts checkSelfStopped; unitActive call 1 is pending
+    await untilCond(() => gate !== undefined);
+    const newUnit = `herdr-webui-${name}-bbbbbbbb.service`;
+    const c2 = await f.rt.begin({ kind: "start", name, unit: newUnit, fp: "fp-2" });
+    await c2.afterSpawn();
+    assert.ok(await c2.socket(), "the new session is live");
+    gate!(false);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(!f.net.calls.includes(`stop:${name}`), "the old self-stop check did not stop the new session");
+    assert.equal(f.modes.get(name)?.unit, newUnit);
+    assert.equal(f.modes.get(name)?.gitTamper, undefined);
+  } finally {
+    await closeSockets(f);
+    f.setUnitActive(false);
+    await f.rt.stopped(name).catch(() => {});
+  }
+});
+
+
+test("[af2-host-r2 P2-4] adopt stores stopScanned: false only when an old entry lacks the field", () => {
+  const f = fixture("s-adoptfalse");
+  f.modes.set("s-adoptfalse", { backend: "podman", dir: f.projectDir, hadGit: false });
+  f.rt.adopt("s-adoptfalse");
+  assert.equal(f.modes.get("s-adoptfalse")?.stopScanned, false, "an adopted old entry owes its STOP scan");
+  const f2 = fixture("s-adopttrue");
+  f2.modes.set("s-adopttrue", { backend: "podman", dir: f2.projectDir, hadGit: false, stopScanned: true });
+  f2.rt.adopt("s-adopttrue");
+  assert.equal(f2.modes.get("s-adopttrue")?.stopScanned, true, "an explicit true is kept");
+  const f3 = fixture("s-adoptfalse2");
+  f3.modes.set("s-adoptfalse2", { backend: "podman", dir: f3.projectDir, hadGit: false, stopScanned: false });
+  f3.rt.adopt("s-adoptfalse2");
+  assert.equal(f3.modes.get("s-adoptfalse2")?.stopScanned, false, "an explicit false stays false");
+});
+
+test("[af2-host-r2 P2-5] a begin that fails before any container runs restores the old entry", async () => {
+  const real = realFsAssets();
+  const failMkdir = {
+    ...real,
+    mkdir: async (p: string, o: Parameters<FsAssets["mkdir"]>[1]) => {
+      if (p.includes("/container-net/")) throw new Error("EIO");
+      return real.mkdir(p, o);
+    },
+  } as FsAssets;
+  const f = fixture("s-failrestore", { fsAssets: failMkdir });
+  const oldEntry = { backend: "podman" as const, dir: f.projectDir, unit: "herdr-webui-s-failrestore-aaaaaaaa.service", hadGit: false, stopScanned: true };
+  assert.equal(f.modes.set("s-failrestore", oldEntry), "ok");
+  await assert.rejects(f.rt.begin({ kind: "start", name: "s-failrestore", unit: f.unit, fp: "fp-1" }), /failed/);
+  assert.deepEqual(f.modes.get("s-failrestore"), oldEntry, "the failed begin restored the prior entry instead of leaving the new unit with stopScanned: false");
+});
+
+test("[af2-host-r2 P2-5] failed() for a start runs the shared stop with its scan, so the entry is not left owed", async () => {
+  const f = fixture("s-failscan");
+  f.modes.set("s-failscan", { backend: "podman", dir: f.projectDir, hadGit: false });
+  const c = await f.rt.begin({ kind: "start", name: "s-failscan", unit: f.unit, fp: "fp-1" });
+  mkdirSync(join(f.projectDir, "nested"), { recursive: true });
+  writeFileSync(join(f.projectDir, "nested", ".git"), "gitdir: /elsewhere\n");
+  f.setUnitActive(false);
+  await c.failed();
+  assert.equal(f.modes.get("s-failscan")?.stopScanned, true, "the shared stop's STOP scan ran");
+  assert.equal(f.modes.get("s-failscan")?.gitUnverified, true, "the tree finding was recorded during the failed start");
+  assert.ok(f.audits.some((a) => a.event === "container_git_unverified"), "audited as a tree finding");
 });

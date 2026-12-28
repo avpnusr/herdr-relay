@@ -3,7 +3,7 @@
 // binaries with the childEnv allowlist and a 10 s bound (code -1 on timeout), and
 // unitActive reads `systemctl --user show -p ActiveState --value` through
 // activeStateIsLive (an exec error counts as LIVE: never scan early on a hiccup).
-import { lstatSync, openSync, closeSync, readSync, fstatSync, constants as fsConst } from "node:fs";
+import { openSync, closeSync, readSync, fstatSync, constants as fsConst } from "node:fs";
 import * as fsPromises from "node:fs/promises"; // [review 3 nit] static: no per-call dynamic imports
 import { readPrivateFile } from "./privatefile.ts";
 import { spawn } from "node:child_process";
@@ -16,9 +16,13 @@ import { activeStateIsLive } from "./containerunits.ts";
 
 export const realFsSeam = (): FsSeam => ({
   realpath: async (p) => fsPromises.realpath(p),
-  lstat: async (p) => lstatSync(p) as never,
+  lstat: async (p) => (await fsPromises.lstat(p)) as never,
   mkdir: async (p, o) => { await fsPromises.mkdir(p, o as never); },
   readdir: async (p) => (await fsPromises.readdir(p)) as unknown as string[],
+  opendir: async (p) => {
+    const d = await fsPromises.opendir(p);
+    return { read: async () => { const e = await d.read(); return e === null ? null : e.name; }, close: () => d.close() };
+  },
   // [T17-fix2 N1] the fd pattern on EVERY read of a container-writable path: O_NOFOLLOW (a
   // symlink refuses), O_NONBLOCK (a planted FIFO returns at once, never wedges a libuv
   // thread), fstat must be a regular file, a 1 MiB cap - the readPrivateFile pattern

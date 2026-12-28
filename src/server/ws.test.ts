@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { cookieOf, login, req, start, until, wsOpen, type Client, type Frame } from "./http-fixture.ts";
 import { DEFAULT_SETTINGS } from "../shared/settings.ts";
 import { classify } from "./ws-handler.ts";
+import type { WorkService } from "./workservice.ts";
 
 test("an authenticated connection receives the list first", async () => {
   const f = await start();
@@ -1139,4 +1140,29 @@ test("logout-all cancels running team starts", async () => {
   await req(f, "POST", "/api/logout-all", { cookie: cookieOf(await login(f)) });
   assert.ok(f.lifecycleF.cancelCalls() > before, "cancelTeams ran on logout-all");
   void c;
+});
+
+test("[af2-edge A1-6] a throw inside a message handler answers failed and keeps the connection open", async () => {
+  const throwing = { known() { throw new Error("boom"); } } as unknown as WorkService;
+  const f = await start({ works: throwing });
+  const c = await wsOpen(f);
+  c.send({ t: "work.sub", session: "webui-test-1" });
+  const err = await c.waitFor((x) => x.t === "error" && x.code === "failed", "failed error");
+  assert.equal(err.code, "failed");
+  const internal = () => f.auditLines.filter((l) => l.includes('"internal_error"'));
+  await until(() => internal().length === 1, "internal_error audit line");
+  const row = JSON.parse(internal()[0]!);
+  assert.equal(row.name, "Error");
+  assert.equal(row.code, "ws");
+  assert.ok(!internal()[0]!.includes("boom"), "the error message is never logged");
+  c.send({ t: "work.sub", session: "webui-test-1" }); // same second: rate-limited
+  await until(() => c.frames.filter((x) => x.t === "error" && x.code === "failed").length === 2, "second failed error");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(internal().length, 1, "two throws in one second audit once");
+  f.clock.t += 1001;
+  c.send({ t: "work.sub", session: "webui-test-1" });
+  await until(() => c.frames.filter((x) => x.t === "error" && x.code === "failed").length === 3, "third failed error");
+  await until(() => internal().length === 2, "the next second audits again");
+  c.send({ t: "list.sub" });
+  await c.waitFor((x) => x.t === "list" && x.sessions, "connection alive after a throwing handler");
 });

@@ -2,8 +2,8 @@
 import { tmpDir } from "../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, lstatSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSpecialists } from "../src/server/specialists.ts";
@@ -108,6 +108,42 @@ test("B20: deploy copies tracked specialists.json and personas/ with safe modes;
     // the existing install into ~/.pi/agent/agents still happens beside the deploy dir
     for (const f of want) assert.ok(existsSync(join(home, ".pi", "agent", "agents", f)), `${f} installed into pi agents`);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("[af2-host A4-4] an uncommitted edit under team-setup refuses to deploy; a clean tree deploys", () => {
+  const root = tmpDir("deploy-dirty-");
+  const home = tmpDir("deploy-dirty-home-");
+  try {
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    mkdirSync(join(root, "team-setup", "lib"), { recursive: true });
+    mkdirSync(join(root, "team-setup", "templates"), { recursive: true });
+    mkdirSync(join(root, "team-setup", "personas"), { recursive: true });
+    copyFileSync(script, join(root, "scripts", "deploy-team-setup.sh"));
+    chmodSync(join(root, "scripts", "deploy-team-setup.sh"), 0o755);
+    writeFileSync(join(root, "team-setup", "herdr-team-full.sh"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(root, "team-setup", "herdr-team-small.sh"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(root, "team-setup", "lib", "herdr-team-lib.sh"), "# lib\n");
+    writeFileSync(join(root, "team-setup", "templates", "team.md"), "team\n");
+    writeFileSync(join(root, "team-setup", "specialists.json"), "[]\n");
+    writeFileSync(join(root, "team-setup", "personas", "backend-developer.md"), "persona\n");
+    const git = (args: string[]): string => execFileSync("git", ["-C", root, ...args], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" }, encoding: "utf8" });
+    git(["init", "-q", "-b", "main"]);
+    git(["-c", "commit.gpgsign=false", "add", "."]);
+    git(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
+    writeFileSync(join(root, "team-setup", "lib", "herdr-team-lib.sh"), "# dirty working tree edit\n");
+    const dest = join(home, "dest");
+    const bad = spawnSync("bash", [join(root, "scripts", "deploy-team-setup.sh"), dest], { env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" });
+    assert.notEqual(bad.status, 0, "a dirty team-setup is refused");
+    assert.match(String(bad.stderr), /team-setup has uncommitted changes/);
+    assert.ok(!existsSync(dest), "nothing was deployed");
+    git(["checkout", "--", "."]);
+    const ok = spawnSync("bash", [join(root, "scripts", "deploy-team-setup.sh"), dest], { env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" });
+    assert.equal(ok.status, 0, String(ok.stderr));
+    assert.ok(existsSync(join(dest, "DEPLOYED_FROM")), "the clean tree deploys");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
   }
 });

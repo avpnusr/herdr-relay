@@ -106,7 +106,7 @@ The container's file system, in plain words:
 |---|---|
 | its **own session directory** | read-write |
 | **your project directory** | read-write, but `.git/hooks` and `.git/config` read-only and checked by the [git guard](Container-sessions-daily-use.md#what-the-git-guard-does) |
-| a **private agent home** (`/home/agent`) | read-write, built fresh from a safe template, with only the `ollama-cloud` key and the Claude token you allowed |
+| a **private agent home** (`/home/agent`) | read-write, built fresh from a safe template with pi's history (`.pi/agent/sessions`) and `.claude` moved over from the old home; only the `ollama-cloud` key and the Claude token you allowed |
 | `herdr`, the pi install, node, the `claude` command, the bridge tree | read-only copies |
 | the usage cache | read-only |
 | the signing agent's socket directory | read-only |
@@ -148,6 +148,13 @@ Version 1 limits that touch security:
 - **A shared read-write project.** The agent can edit every file of the project; that is the point. Treat the project as untrusted for host tools
   afterwards (`npm install`, `make`, `direnv`, editors with project settings, git hooks of *other* repositories) until you reviewed the changes.
 - **Do not use a container session's folder from the host.** Creating a host session in it is refused, but a host session or terminal that already worked there before the container session took the folder is not detected (host shells, git and pi there run on files the container can change).
+- **Nested repositories are checked only at start and stop.** The guard walks the project with `opendir` and `lstat` only and refuses nested `.git`
+  symlinks, nested `.git/modules`, wrong-case `.GIT` folders, bare repository layouts (a folder holding `HEAD` and either `commondir` or both
+  `objects` and `refs`), invalid `.git` layouts and a symlink resolving into `.git` or the app data directory; a nested `.git` file is accepted only
+  as a regular file with valid UTF-8 pointing on disk under this project's `.git/worktrees` (with its `commondir` exactly `../..` after only line
+  breaks), and every nested real `.git` config is scanned. Limits (1,000,000 entries or 20 seconds) refuse a tree rather than half check it. While the
+  container runs, a nested repository can still be created or changed, and a host `git status` in that folder before the next stop would enter it; do
+  not run host `git` in a container session's folder while it is active, and treat an unverified stop like an active run.
 - **Allowed hosts are tunnels.** The allowlist limits *where* data can go, not whether a determined agent sends it. A write-capable host (a git
   server) is a way out for data. A `Host:` header *inside* an allowed TLS connection can still reach another site on some shared CDNs, because
   the proxy sees only the TLS server name.

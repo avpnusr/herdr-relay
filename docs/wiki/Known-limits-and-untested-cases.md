@@ -131,6 +131,7 @@ Feature page: [Notifications and activity](Notifications-and-activity.md).
 
 **Good to know**
 
+- **Alerts set up with an earlier version** are tied to a login only when you open the app on that device while signed in. Until then they outlive the login.
 - A turn so short that it falls between two reads of the session tree cancels no pending alert.
 - **What happens next** is a preview for right now, from the snooze, quiet hours and wait currently shown. It changes no setting and sends nothing.
 - The opt-in **question** and **result** alerts are pushes only: they are not rows in the activity log and do not count in the app icon badge. The monthly limit alerts are not activity-log rows either.
@@ -304,6 +305,7 @@ Feature page: [Missions](Missions.md).
 - **The briefing is a fixed template** built from the records, with no model and no invented summary. The lead's own words are shown separately only when they are newer than the newest completed result; assignments in progress and queued are counted apart.
 - **Progress** is counts, never a percentage: "3 of 4 complete", or "at least 3 complete" once the records are cut. A multi-member assignment counts once. "At least N complete" means older records were cut off by the cap.
 - **A mission with unreadable records** cannot be completed, and an unreadable work line stops the completion with its fixed message.
+- **Answers need the recorded lead.** An answer on a mission page or a work row goes only to the pane the server records as the session's lead and that the live session still shows as lead. With only another unnamed agent running, nothing is sent and the page says **<lead> is not running in this session.**
 - **Success criteria are never pre-ticked** in the Complete a mission dialog; a mission without criteria says "This mission has no success criteria." A mission refuses completion while linked assignments are open and lists the open ones.
 - **Limits:** title 80 characters, objective 2,000 characters, up to 10 criteria of 200 characters each, single-line texts; at most 200 missions and 400 assignment rows per session; a cut list says `more`. One mission per assignment. Only active missions can be edited, linked or completed; a completed or archived mission cannot be edited, linked or completed again, but its rows stay readable. A mission is never deleted.
 - **Usage estimate** comes from pi's cost estimates for the last 30 days only, and counts a lead never. If pi has no figures for linked work or the work is older than 30 days, the text is "Not attributable"; if the records could not be read it says "Could not be read". While a mission page with a usage section open is shown, the timeline range is 30 days; leaving the page restores it.
@@ -494,6 +496,7 @@ Feature pages: [Container sessions](Container-sessions.md) and [Network and secu
 **Good to know**
 
 - The quota guard does not wait inside containers.
+- The git guard checks nested repositories, wrong-case `.GIT` folders, links into `.git` and bare layouts at every start and stop, not while the container runs; a project tree over 1,000,000 entries or 20 seconds of walking is refused rather than partially checked. During an active run a host `git status` still enters nested repositories ([Residual risks](Container-sessions-network-and-security.md#residual-risks)).
 
 ## Settings and backgrounds
 

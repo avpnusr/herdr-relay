@@ -63,6 +63,7 @@ Version 1 has deliberate limits:
 - **Projects with submodules, or a `.git` that is a file (a worktree or submodule pointer), are refused.** A project with a hand-made git hook or
   a code-running git setting is refused too (see [git guard](Container-sessions-daily-use.md#what-the-git-guard-does)).
 - **After a reboot a container session is stopped.** Click **Start**; it always starts as a container again.
+- **The private agent home is rebuilt at each start, except pi's history and `.claude`.** `.pi/agent/sessions` and `.claude` are moved from the old home into the new one, with no size or file limit. If they cannot be moved, the old home stays under `~/.local/share/herdr-webui/container-agents/.old-<name>-*`, is never removed, and the audit log records `container_home_move_failed` with the session name; the session still starts. Deleting the session removes such a folder too.
 - **Only rootless Podman.** No Docker, no virtual machine. The allowlist has no screen in the web UI: edit `config.json` and restart.
 - **Paths with spaces or colons cannot be mounted.**
 - **Short session names.** The container's sockets must fit a fixed path length, so very long names are refused with a clear message.

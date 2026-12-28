@@ -308,12 +308,16 @@ export function createWorkWrites(d: WorkWritesDeps) {
   };
 
   /** The newest stored version of the brief. Never the project file: agents can write there. */
-  const readEntryBrief = (session: string, a: Assign): ParsedBrief | undefined => {
+  const storedBrief = (session: string, a: Assign): string | undefined => {
     const sha = d.work.briefSha(session, a.id) ?? (a.entryId !== undefined ? d.work.briefSha(session, a.entryId) : undefined);
     if (sha === undefined) return undefined;
     const r = d.blobs !== undefined ? d.blobs.read(session, sha) : d.workDir !== undefined ? readBlob(d.workDir, session, sha) : undefined;
     if (r === undefined || !r.ok || createHash("sha256").update(r.data).digest("hex") !== sha) return undefined;
-    return parseBrief(r.data.toString("utf8"));
+    return r.data.toString("utf8");
+  };
+  const readEntryBrief = (session: string, a: Assign): ParsedBrief | undefined => {
+    const text = storedBrief(session, a);
+    return text === undefined ? undefined : parseBrief(text);
   };
 
   /** Writes a new brief. An existing file is taken over when it has the same bytes (a retry), and replaced when
@@ -670,10 +674,16 @@ export function createWorkWrites(d: WorkWritesDeps) {
         } catch { code("text"); }
         const be = storeBlob(msg.session, brief);
         if (be !== undefined) code(be);
+        const before = storedBrief(msg.session, a);
         const wr = replaceBrief(ctx.record.dir, a.task, brief, uid);
         if (!wr.ok) code("failed");
         const evErr = appendWork(msg.session, { t: "brief", ts: d.now(), op: msg.op, a: a.id, sha: wr.sha256 });
-        if (evErr !== undefined) code(evErr);
+        if (evErr !== undefined) {
+          // delivery refuses a file that is not the recorded version: put the old one back, unless the new one was
+          // recorded after all (written, only the sync failed)
+          if (before !== undefined && d.work.briefSha(msg.session, a.id) !== wr.sha256) replaceBrief(ctx.record.dir, a.task, before, uid);
+          code(evErr);
+        }
       }
       const changes: Partial<Extract<QueueEvent, { t: "amend" }>> = {};
       if (title !== a.title) changes.title = title;

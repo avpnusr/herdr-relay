@@ -13,7 +13,7 @@ import { FEATURES } from "./features.ts";
 import { CLAUDE_RISK } from "./features/claude.ts";
 import { CONTAINERS_RISK } from "./features/containers.ts";
 import { OLLAMA_RISK } from "./features/ollama.ts";
-import type { Ctx, FeatureId } from "./types.ts";
+import type { Ctx, FeatureId, Fingerprint } from "./types.ts";
 import type { Report } from "./report.ts";
 import { emptyReport } from "./orchestrator.ts";
 import { readReleaseInfo } from "./release.ts";
@@ -122,11 +122,15 @@ export async function runAdopt(ctx: Ctx): Promise<Report> {
     return report;
   }
 
-  // the state: fingerprints null = reinstall once on the next update
+  // the state: each fingerprint piece null = reinstall once on the next update
   const now = new Date(ctx.now()).toISOString();
   const features: InstallState["features"] = {};
   for (const id of found) {
-    features[id] = { installedAt: now, fingerprint: {} }; // every piece null-stored: diffFingerprint reports null-stored -> re-run once
+    const f = FEATURES[id as FeatureId];
+    const current = f !== undefined ? await f.fingerprint(ctx).catch(() => ({})) : {};
+    const fingerprint: Fingerprint = {};
+    for (const piece of Object.keys(current)) fingerprint[piece] = null;
+    features[id] = { installedAt: now, fingerprint }; // every piece null-stored: diffFingerprint reports null-stored -> re-run once
   }
   const prev = existing.ok ? existing.state : undefined;
   // [lc109 wire] follow the unit's real path: a release install records the commit of

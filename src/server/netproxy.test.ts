@@ -4,7 +4,7 @@
 import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { connect as netConnect, createServer, type Server, type Socket as TcpSocket } from "node:net";
+import { connect as netConnect, createServer, Socket, type Server, type Socket as TcpSocket } from "node:net";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,7 @@ const mkTimers = () => {
   return {
     setTimer: (fn: () => void, ms: number): unknown => { const h: Timer = { fn, ms, fired: false, cleared: false }; pending.add(h); return h; },
     clearTimeout: (h: unknown) => { const t = h as Timer; if (t !== null && typeof t === "object") { t.cleared = true; pending.delete(t); } },
+    pendingCount: (): number => pending.size,
     async advance(ms: number): Promise<void> { // fire every pending timer whose deadline passed
       const end = ms;
       let elapsed = 0;
@@ -85,7 +86,7 @@ interface Fixture {
   listen: (session?: string, limits?: Partial<ProxyLimits>) => Promise<{ close(): Promise<void>; stats(): { tunnels: number; bytes: number } }>;
 }
 
-const fixture = (name: string, o: { allow?: AllowEntry[] } = {}): Fixture => {
+const fixture = (name: string, o: { allow?: AllowEntry[]; connectHold?: Promise<void>; connect?: (addr: string, port: number, signal?: AbortSignal) => Promise<TcpSocket> } = {}): Fixture => {
   const dir = join(root, name);
   const sockPath = join(dir, "p.sock");
   const connectSpy: Fixture["connectSpy"] = { calls: [], upstreams: [] };
@@ -98,8 +99,10 @@ const fixture = (name: string, o: { allow?: AllowEntry[] } = {}): Fixture => {
   const deps: ProxyDeps = {
     allow: o.allow ?? ALLOW,
     resolve: (h) => resolveFn(h),
-    connect: async (addr, port) => {
+    connect: async (addr, port, signal) => {
       connectSpy.calls.push([addr, port]);
+      if (o.connect !== undefined) return await o.connect(addr, port, signal);
+      if (o.connectHold !== undefined) await o.connectHold;
       // a per-connect echo upstream on a random port; the server closes with the socket
       // (no leaked listen handles: the process must be able to exit)
       const srv = createServer((s) => s.on("data", (d: Buffer) => { upstreamGot.push(d as Buffer); s.write(d); }));
@@ -689,6 +692,69 @@ test("T13-fix m1: a second chunk sent BEFORE the upstream connects arrives intac
   assert.ok(got.includes(Buffer.from("SSH-2.0-OpenSSH_9.6\r\n")), "the banner");
   assert.ok(got.includes(Buffer.from("KEXINIT-SECOND-CHUNK")), "the second chunk sent during the connect arrives intact (no drop in the flowing-mode window)");
   c.destroy();
+  await li.close();
+});
+
+
+test("[af2-host A3-3] bytes sent while the upstream connect is pending are never dropped", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((res) => { release = () => res(); });
+  const f = fixture("connectpause", { connectHold: hold });
+  const li = await f.listen("sess-pause");
+  const c = await dial(f.sockPath);
+  c.write("CONNECT ssh.example:2222 HTTP/1.1\r\n\r\nSSH-2.0-OpenSSH_9.6\r\n");
+  for (let i = 0; i < 100 && f.connectSpy.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(f.connectSpy.calls.length, 1, "the connect is pending");
+  c.write("KEXINIT-DURING-CONNECT");
+  await new Promise((r) => setTimeout(r, 80)); // arrival while deps.connect is held
+  release();
+  await new Promise((r) => setTimeout(r, 300));
+  const got = Buffer.concat(f.upstreamGot).toString("latin1");
+  assert.ok(got.includes("SSH-2.0-OpenSSH_9.6\r\n"), "the banner arrived");
+  assert.ok(got.includes("KEXINIT-DURING-CONNECT"), "the chunk sent during the connect arrived (no byte dropped while flowing)");
+  c.destroy();
+  await li.close();
+});
+
+test("[af2-host A3-4] the connect deadline aborts and destroys a socket that never connects", async () => {
+  let pending: TcpSocket | undefined;
+  let gotSignal: AbortSignal | undefined;
+  const f = fixture("connect-timeout", {
+    connect: (_addr, _port, signal) => {
+      gotSignal = signal;
+      return new Promise<TcpSocket>((_res, rej) => {
+        const s = new Socket();
+        pending = s;
+        signal?.addEventListener("abort", () => { s.destroy(); rej(new Error("aborted")); }, { once: true });
+      });
+    },
+  });
+  const li = await f.listen("sess-timeout");
+  const c = await dial(f.sockPath);
+  c.write("CONNECT ssh.example:2222 HTTP/1.1\r\n\r\nSSH-2.0-OpenSSH_9.6\r\n");
+  for (let i = 0; i < 100 && pending === undefined; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(pending !== undefined, "connect was called");
+  assert.ok(gotSignal !== undefined, "the proxy hands the connect an abort signal");
+  assert.equal(pending.destroyed, false, "not destroyed before the deadline");
+  await f.advance(10_000);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(pending.destroyed, true, "the 10 s deadline aborts and destroys the pending socket");
+  assert.ok(f.logs.some((l) => l.why === "connect"), "the connect refusal is logged");
+  c.destroy();
+  await li.close();
+});
+
+test("[af2-host A3-4] a closed tunnel clears its idle timer", async () => {
+  const f = fixture("idle-cleared");
+  const li = await f.listen("sess-idle");
+  const c = await dial(f.sockPath);
+  c.write("CONNECT ssh.example:2222 HTTP/1.1\r\n\r\nSSH-2.0-OpenSSH_9.6\r\n");
+  for (let i = 0; i < 100 && f.upstreamGot.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(f.upstreamGot.length > 0, "the tunnel relayed data");
+  assert.ok(f.timers.pendingCount() >= 1, "the idle timer is armed");
+  c.destroy();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(f.timers.pendingCount(), 0, "no idle timer (or any tunnel timer) stays after close");
   await li.close();
 });
 

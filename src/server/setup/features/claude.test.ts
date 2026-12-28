@@ -109,3 +109,8 @@ test("[secrev m2] the ANSWERED path gets the same rule inside the plan (a symlin
   const steps = await feature.plan(okCtx.answers, okCtx);
   assert.ok(steps.some((st) => st.kind === "config"), "a clean file plans the patch");
 });
+
+test("[af2-host A3-6] fingerprint is empty (no piece is null forever)", async () => {
+  const { ctx } = mkCtx();
+  assert.deepEqual(await feature.fingerprint(ctx), {});
+});

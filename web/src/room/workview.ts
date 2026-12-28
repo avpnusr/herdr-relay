@@ -12,7 +12,7 @@ import type { Card } from "./roomview.ts";
 import { isWaitLive } from "./waitlive.ts";
 
 export type WorkKey = "running" | "waiting" | "idle" | "done" | "unrecorded";
-export interface WorkRow { id: string; worker: string; name: string; title: string; pane?: string; source?: "Worker queue" | "Direct assignment"; note?: string; at?: number; verb?: "assigned" | "queued" | "finished"; mission?: string }
+export interface WorkRow { id: string; /** The queue's task id; none on a row for work without a record. */ task?: string; worker: string; name: string; title: string; pane?: string; source?: "Worker queue" | "Direct assignment"; note?: string; at?: number; verb?: "assigned" | "queued" | "finished"; mission?: string }
 export interface WorkGroup { key: WorkKey; label: string; rows: WorkRow[]; more?: string }
 
 export const LABEL: Record<WorkKey, string> = { running: "Running", waiting: "Waiting", idle: "Assigned, agent not working", done: "Recently completed", unrecorded: "Working without a recorded assignment" };
@@ -31,7 +31,7 @@ export function workGroups(answer: QueueAnswer | undefined, cards: readonly Card
   const recorded = new Set<string>(); // workers with a live open record
   const base = (worker: string, task: string, title: string): WorkRow => {
     const pane = cardOf(worker)?.paneId;
-    return { id: `work-row-${worker}-${task}`, worker, name: nameOf(worker), title, ...(pane !== undefined ? { pane } : {}) };
+    return { id: `work-row-${worker}-${task}`, task, worker, name: nameOf(worker), title, ...(pane !== undefined ? { pane } : {}) };
   };
   const needsOf = (worker: string): string | undefined => {
     const state = cardOf(worker)?.state;

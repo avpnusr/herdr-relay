@@ -5,9 +5,9 @@
 // wx, 0600, rename), coalesced to at most one disk write per second; the push to
 // subscribers stays immediate. A failing disk answers "failed", keeps the previous value,
 // fires no onChange and never throws or rejects.
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeFileSync, constants as fsConstants } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, unlinkSync, constants as fsConstants } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { writePrivateFile } from "./privatefile.ts";
 import { DEFAULT_SETTINGS, parseSettingsFile, putEqual, validPut, validSessionOrder, validateSetting, type Settings } from "../shared/settings.ts";
 
 const FILE_NAME = "settings.json";
@@ -112,17 +112,8 @@ export function createSettingsStore(o: {
   cleanupTemps();
   let current: Settings = readSettings();
 
-  const persist = (): void => { // sync, like auth.ts writeTemp: the final name never exists half-written
-    const write = o.writer ?? ((json: string): void => {
-      mkdirSync(o.dir, { recursive: true, mode: 0o700 });
-      const tmp = join(o.dir, `.settings.${randomBytes(6).toString("hex")}.tmp`);
-      try {
-        writeFileSync(tmp, json, { flag: "wx", mode: 0o600 });
-        renameSync(tmp, file);
-      } finally {
-        try { unlinkSync(tmp); } catch { /* already renamed or never created */ }
-      }
-    });
+  const persist = (): void => { // [af2-edge A1-7] atomic 0600 with fsync through privatefile.ts
+    const write = o.writer ?? ((json: string): void => writePrivateFile(o.dir, FILE_NAME, json));
     write(`${JSON.stringify(current)}\n`);
   };
 

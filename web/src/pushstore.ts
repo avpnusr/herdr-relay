@@ -85,7 +85,8 @@ export interface PushClient {
   enable(): Promise<void>;
   disable(): Promise<void>;
   test(): boolean;
-  onLogout(): Promise<void>;
+  /** True: alerts of this device were turned off by it. */
+  onLogout(): Promise<boolean>;
   replay(): ClientMsg[];
   /** What the store calls (see pushHooks). */
   hooks: Required<typeof pushHooks>;
@@ -116,6 +117,12 @@ export function createPushClient(d: PushDeps): PushClient {
 
   const forget = (): void => { reg = undefined; key = undefined; sub = undefined; available = undefined; serverSubscribed = false; failed = false; testSent = false; };
   const removeMsg = (s: PushSub): ClientMsg => ({ t: "push.remove", endpoint: s.endpoint });
+  /** A subscription from before logins owned them: the server ties it to this login when it sees the endpoint [af2 A6-3]. Only reads. */
+  const claim = async (): Promise<void> => {
+    if (!supported || installNeeded) return;
+    const s = await (await d.serviceWorker!.ready).pushManager.getSubscription();
+    if (s) d.send({ t: "push.sub", endpoint: s.endpoint });
+  };
 
   return {
     ui,
@@ -180,18 +187,24 @@ export function createPushClient(d: PushDeps): PushClient {
     },
 
     async onLogout() {
+      let off = false;
       const work = async (): Promise<void> => {
         let s = sub;
         if (s === undefined && supported && !installNeeded) s = (await (reg ?? (await d.serviceWorker!.ready)).pushManager.getSubscription()) ?? undefined; // the panel was never opened
         if (s === undefined) return;
-        d.send(removeMsg(s));
-        await s.unsubscribe();
+        off = d.send(removeMsg(s)); // the server forgets it even if the browser's unsubscribe hangs
+        if (await s.unsubscribe()) off = true;
       };
       await within(work(), d.logoutTimeoutMs ?? 2000); // a logout must never hang on the push service
       sub = undefined;
+      return off;
     },
 
-    replay: () => (sub === undefined ? [] : [{ t: "push.sub", endpoint: sub.endpoint }]),
+    replay: () => {
+      if (sub !== undefined) return [{ t: "push.sub", endpoint: sub.endpoint }];
+      void claim().catch(() => {}); // the next connection tries again
+      return [];
+    },
 
     hooks: {
       state(s) {

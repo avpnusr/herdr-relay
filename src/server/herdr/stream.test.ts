@@ -282,3 +282,9 @@ test("r1: a container stream caps lines at 1 MiB; a host stream keeps 8 MiB", as
   host.kill();
   st.kill();
 });
+
+test("[af2-edge A1-6] a synchronous spawn failure does not escape openStream", async () => {
+  const st = open({ bin: "/bin/true\0" });
+  assert.equal(await nextClose(st), "error");
+  st.kill();
+});

@@ -1264,3 +1264,72 @@ test("[lc109-last 2 P2] a host team start found by the repeated check after chec
   assert.deepEqual(tmps, [], "no temp folder left behind");
   assert.ok(!existsSync(join(rel.releasesDir, ID_B)), "no release folder created");
 });
+
+
+test("[af2-host-r signals] SIGINT, SIGTERM and SIGHUP during the switch are ignored until the result", async () => {
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    const fx = releaseFixture({ current: ID_A, releases: [{ id: ID_A, commit: COMMIT_A }] });
+    fx.setRun((argv) => {
+      if (argv.includes("restart")) {
+        process.kill(process.pid, sig);
+        return { code: 0, stdout: "" };
+      }
+      return undefined;
+    });
+    const out = await releaseDeploy(fx.ctx, { commit: COMMIT_B, verifyService: okVerify() });
+    assert.equal(out.code, 0, `${sig}: ${renderReleaseOutcome(out)}`);
+    assert.equal(readlinkSync(releaseLayout(fx.ctx).currentLink), `releases/${ID_B}`, `${sig}: switched`);
+  }
+});
+
+test("[af2-host-r signals] SIGTERM and SIGHUP before the switch remove temp files and exit 130", async () => {
+  for (const sig of ["SIGTERM", "SIGHUP"] as const) {
+    const fx = releaseFixture({ current: ID_A, releases: [{ id: ID_A, commit: COMMIT_A }] });
+    const releaseUrl = new URL("./release.ts", import.meta.url).href;
+    const script = `
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { releaseMain } from ${JSON.stringify(releaseUrl)};
+const home = process.env.T_HOME, repo = process.env.T_REPO, commit = process.env.T_COMMIT, sig = process.env.T_SIG;
+const ok = () => ({ code: 0, timedOut: false, stdout: "", stderr: "", truncated: false, facts: {} });
+const runner = {
+  async probe(o) { return o.argv.includes("rev-parse") ? { ...ok(), stdout: commit + "\\n" } : ok(); },
+  async apply(o) {
+    const a = o.argv;
+    if (a.includes("archive")) return ok();
+    if (a[0].endsWith("/tar")) {
+      const temp = a[a.indexOf("-C") + 1];
+      writeFileSync(join(temp, "package-lock.json"), readFileSync(join(repo, "package-lock.json")));
+      return ok();
+    }
+    if (a.includes("build")) {
+      process.kill(process.pid, sig);
+      await new Promise((r) => setTimeout(r, 2000));
+      return ok();
+    }
+    return ok();
+  },
+};
+const code = await releaseMain(["deploy", commit, "--no-restart"], {
+  home, repo, configDir: join(home, ".config", "herdr-webui"),
+  dataDir: join(home, ".local", "share", "herdr-webui"),
+  env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin" },
+  io: { out: () => {}, err: () => {}, isTty: false },
+  runner, lockHeld: true,
+  bins: { node: process.execPath, npm: "/usr/bin/npm", bash: "/bin/bash", git: "/usr/bin/git", tar: "/usr/bin/tar", systemctl: "/usr/bin/systemctl", loginctl: "/usr/bin/loginctl" },
+});
+process.stdout.write("FINISHED " + code + "\\n");
+`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { ...process.env, T_HOME: fx.home, T_REPO: fx.repo, T_COMMIT: COMMIT_B, T_SIG: sig },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(r.status, 130, `${sig}: exit 130 (stdout=${r.stdout} stderr=${r.stderr})`);
+    assert.doesNotMatch(r.stdout, /FINISHED/, `${sig}: deploy did not finish after the signal`);
+    const layout = releaseLayout(fx.ctx);
+    assert.ok(!readdirSync(layout.releasesDir).some((e) => e.startsWith(".tmp-")), `${sig}: temp dir and tar removed before exit`);
+    assert.equal(readlinkSync(layout.currentLink), `releases/${ID_A}`, `${sig}: current unchanged`);
+    assert.equal(existsSync(join(layout.releasesDir, ID_B)), false, `${sig}: no release folder`);
+  }
+});

@@ -3,10 +3,11 @@
 import { tmpDir } from "./testtmp.ts";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { containersFor } from "./containers.ts";
+import { createSessionModes, type ModeEntry } from "./sessionmodes.ts";
 import { validateContainers } from "./containersconfig.ts";
 import { createHash } from "node:crypto";
 import type { Config } from "./config.ts";
@@ -470,5 +471,216 @@ test("[lc109 wire] containersFor forbids the checkout named by release.json sour
     assert.ok(b.spec.argv.length > 0, "the control without a release.json begins");
   } finally {
     for (const f of fs) rmSync(f.home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+
+test("[af1-g P2-B] production wiring passes podmanUnshare: a failed Delete's unshare fallback runs podman unshare rm -rf", { timeout: 20000 }, async () => {
+  const home = mkdtempSync(join(root, "unshare-home-"));
+  try {
+    const marker = join(home, "podman.unshare");
+    const bin = join(home, "podman");
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marker}"\nexit 0\n`, { mode: 0o755 });
+    const dataDir = join(home, ".local/share/herdr-webui");
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    chmodSync(dataDir, 0o700);
+    mkdirSync(join(home, ".config"), { recursive: true });
+    const agentHome = join(dataDir, "container-agents", "sess-a");
+    mkdirSync(join(agentHome, ".claude"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(agentHome, ".claude", "keep"), "KEEP");
+    const { realFsAssets } = await import("./containerassets.ts");
+    const real = realFsAssets();
+    let first = true;
+    const failing = {
+      ...real,
+      rm: async (p: string, o: { recursive?: boolean; force?: boolean; maxRetries?: number }) => {
+        if (p === agentHome && first) { first = false; throw new Error("EACCES: foreign subuid entry"); }
+        await real.rm(p, o);
+      },
+    } as import("./containerassets.ts").FsAssets;
+    const env = { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${home}:/usr/bin:/bin` };
+    const cfg = { ...baseCfg({ ...ENABLED, podmanBin: bin }), claudeUsageFile: join(home, ".cache/herdr-webui/claude-usage.json") } as Config;
+    const c = containersFor({ cfg, home, hub, audit, env, deps: { ...fakeDeps(), fsAssets: failing } });
+    assert.ok(c !== undefined, "the production object assembles");
+    await assert.rejects(c.runtime.remove("sess-a"), /failed/, "the first Delete still answers failed");
+    assert.ok(existsSync(marker), "the production podmanUnshare wiring ran podman unshare");
+    assert.equal(readFileSync(marker, "utf8").trim(), `unshare rm -rf ${agentHome}`, "the exact argv reaches the configured podman binary");
+    assert.ok(existsSync(join(agentHome, ".claude", "keep")), "the hostile dir was not actually deleted by the fake podman (exit 0 only records)");
+    // the retry now succeeds through the plain remove (the first failure was one-shot)
+    await c.runtime.remove("sess-a");
+    assert.equal(existsSync(agentHome), false, "the retry removes the home");
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+
+// [af2-host-r] the reconcile -> runtime link: real containersFor over a temp HOME with
+// only the host-dependent seams faked; the mode entry drives the STOP-side scan.
+async function linkSetup(entries: Record<string, ModeEntry>, o: { ps?: string[]; active?: (unit: string) => boolean; project?: string; run?: (args: string[]) => Promise<{ code: number; stdout: string }> | { code: number; stdout: string } } = {}) {
+  const home = tmpDir("hw-t17-link-");
+  const dataDir = join(home, ".local", "share", "herdr-webui");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
+  const projectDir = o.project ?? join(home, "project");
+  mkdirSync(projectDir, { recursive: true });
+  const rt = join(home, "run");
+  mkdirSync(rt, { recursive: true });
+  const modes = createSessionModes({ home, log: () => {} });
+  for (const [name, e] of Object.entries(entries)) assert.equal(modes.set(name, { ...e, dir: e.dir === "" ? projectDir : e.dir }), "ok");
+  const podmanCalls: string[][] = [];
+  const unitCalls: string[] = [];
+  const audits: Array<{ event: string; fields: Record<string, string | number> }> = [];
+  const psc = o.ps ?? [];
+  const active = o.active ?? (() => false);
+  const cfg = baseCfg(ENABLED);
+  const env = { HOME: home, XDG_RUNTIME_DIR: rt, XDG_CONFIG_HOME: join(home, ".config"), PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
+  const c = containersFor({
+    cfg, home, hub, env,
+    audit: { log: (event, fields) => { audits.push({ event, fields: fields ?? {} }); } } as Audit,
+    deps: {
+      podman: async (args: string[]) => {
+        podmanCalls.push([...args]);
+        if (args[0] === "ps") return { code: 0, stdout: psc.length > 0 ? `${psc.join("\n")}\n` : "" };
+        return { code: 0, stdout: "" };
+      },
+      systemctl: async (args: string[]) => {
+        if (args[1] === "show") return { code: 0, stdout: active(args.at(-1) ?? "") ? "active" : "inactive" };
+        return { code: 0, stdout: "" };
+      },
+      unitActive: async (unit: string) => { unitCalls.push(unit); return false; },
+      run: async (_bin: string, args: string[]) => (o.run !== undefined ? await o.run(args) : { code: 0, stdout: "" }),
+    } as never,
+  });
+  assert.ok(c !== undefined);
+  return { c, modes, projectDir, podmanCalls, unitCalls, audits };
+}
+
+test("[af2-host-r P1-1] reconcile ignores a removed old container when the mode entry names a newer active unit", async () => {
+  const oldUnit = "herdr-webui-sess-a-aaaaaaaa.service";
+  const newUnit = "herdr-webui-sess-a-bbbbbbbb.service";
+  const oldCtr = "herdr-webui-sess-a-aaaaaaaa";
+  const newCtr = "herdr-webui-sess-a-bbbbbbbb";
+  const f = await linkSetup(
+    { "sess-a": { backend: "podman", dir: "", unit: newUnit, gitSha: "0".repeat(64), stopScanned: false } },
+    { ps: [oldCtr, newCtr], active: (u) => u === newUnit },
+  );
+  await f.c.reconcile();
+  f.modes.reload(); // containersFor has its OWN SessionModes over the same file
+  assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", oldCtr]], "only the old container is removed");
+  assert.equal(f.modes.get("sess-a")?.unit, newUnit, "the entry still names the new unit");
+  assert.equal(f.modes.get("sess-a")?.gitTamper, undefined, "the old container's STOP scan did not touch the new session");
+  assert.equal(f.unitCalls.length, 0, "runtime.stopped was never called for the old unit");
+});
+
+test("[af2-host-r P1-2 + item 8] reconcile scans a vanished container through the runtime link and records the STOP verdict", async () => {
+  // 1) planted tree finding in the project + stopScanned false + empty ps -> gitUnverified
+  const unit = "herdr-webui-sess-b-0123abcd.service";
+  const homeProj = (name: string): string => join(root, `linkproj-${name}`);
+  const proj1 = homeProj("tree");
+  mkdirSync(join(proj1, "bad"), { recursive: true });
+  writeFileSync(join(proj1, "bad", ".git"), "gitdir: /elsewhere\n");
+  const f1 = await linkSetup(
+    { "sess-b": { backend: "podman", dir: proj1, unit, hadGit: false, stopScanned: false } },
+    { ps: [], project: proj1 },
+  );
+  await f1.c.reconcile();
+  f1.modes.reload();
+  assert.equal(f1.modes.get("sess-b")?.gitUnverified, true, "the vanished container's STOP scan ran and stored the tree mark");
+  assert.equal(f1.modes.get("sess-b")?.gitTamper, undefined, "a tree finding is not a permanent tamper verdict");
+  assert.equal(f1.modes.get("sess-b")?.stopScanned, true, "the STOP scan is recorded as done");
+  assert.ok(f1.audits.some((a) => a.event === "container_git_unverified"));
+  assert.ok(f1.audits.every((a) => a.event !== "container_git_tamper"));
+  assert.ok(f1.unitCalls.length > 0, "runtime.stopped polled the unit through the linked callback");
+  // 2) a non-tree mismatch in a vanished container: gitTamper stored, rm never called (no container)
+  const proj2 = homeProj("tamper");
+  mkdirSync(proj2, { recursive: true });
+  const f2 = await linkSetup(
+    { "sess-b": { backend: "podman", dir: proj2, unit, gitSha: "0".repeat(64), stopScanned: false } },
+    { ps: [], project: proj2 },
+  );
+  await f2.c.reconcile();
+  f2.modes.reload();
+  assert.equal(f2.modes.get("sess-b")?.gitTamper, true, "the linked scan stored the tamper verdict");
+  assert.equal(f2.modes.get("sess-b")?.stopScanned, true);
+  assert.ok(f2.audits.some((a) => a.event === "container_git_tamper"));
+  assert.ok(!f2.podmanCalls.some((a) => a[0] === "rm"), "no container to remove");
+  // 3) stopScanned true (the STOP scan already ran): a later config edit is NOT re-judged
+  const proj3 = homeProj("done");
+  mkdirSync(proj3, { recursive: true });
+  writeFileSync(join(proj3, "changed-after-stop"), "owner edit\n");
+  const f3 = await linkSetup(
+    { "sess-b": { backend: "podman", dir: proj3, unit, gitSha: "0".repeat(64), stopScanned: true } },
+    { ps: [], project: proj3 },
+  );
+  await f3.c.reconcile();
+  f3.modes.reload();
+  assert.equal(f3.modes.get("sess-b")?.gitTamper, undefined, "a completed STOP scan is never re-judged at reconcile");
+  assert.equal(f3.modes.get("sess-b")?.gitUnverified, undefined);
+  assert.equal(f3.unitCalls.length, 0, "runtime.stopped was not called");
+  assert.ok(f3.audits.every((a) => a.event !== "container_git_tamper" && a.event !== "container_git_unverified"));
+});
+
+test("[af2-host-r P1-2 + rev 3 + item 8] reconcile removes an old container of the entry's exact unit, then the linked scan runs and stores its verdict", async () => {
+  const unit = "herdr-webui-sess-c-0123abcd.service";
+  const ctr = "herdr-webui-sess-c-0123abcd";
+  const proj = join(root, "linkproj-exact");
+  mkdirSync(proj, { recursive: true });
+  const f = await linkSetup(
+    { "sess-c": { backend: "podman", dir: proj, unit, gitSha: "0".repeat(64), stopScanned: false } },
+    { ps: [ctr], project: proj },
+  );
+  await f.c.reconcile();
+  f.modes.reload();
+  assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", ctr]]);
+  assert.equal(f.modes.get("sess-c")?.gitTamper, true, "the STOP scan ran after rm and stored tamper");
+  assert.equal(f.modes.get("sess-c")?.stopScanned, true);
+  assert.ok(f.audits.some((a) => a.event === "container_git_tamper"));
+  assert.ok(f.audits.some((a) => a.event === "container_orphan_removed"));
+});
+
+
+test("[af2-host-r2 P2-2] a session started while reconcile is in adopt is not hit by the start-up scan", async () => {
+  const oldU = "herdr-webui-sess-a-aaaaaaaa.service";
+  const newU = "herdr-webui-sess-a-bbbbbbbb.service";
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const inAdopt = new Promise<void>((r) => { entered = r; });
+  const proj = join(root, "linkproj-race");
+  mkdirSync(proj, { recursive: true });
+  const f = await linkSetup(
+    { "sess-a": { backend: "podman", dir: proj, unit: oldU, hadGit: false, stopScanned: false } },
+    { ps: [], project: proj, run: async (args) => { if (args.includes("list-units")) { entered(); await gate; } return { code: 0, stdout: "" }; } },
+  );
+  const p = f.c.reconcile();
+  await inAdopt;
+  // begin writes the NEW unit with stopScanned: false while adopt is still running
+  assert.equal(f.c.modes.set("sess-a", { ...f.c.modes.get("sess-a")!, unit: newU, stopScanned: false }), "ok");
+  release();
+  await p;
+  assert.equal(f.c.modes.get("sess-a")?.unit, newU);
+  assert.equal(f.c.modes.get("sess-a")?.stopScanned, false, "the session being started still owes its own STOP scan");
+  assert.equal(f.unitCalls.length, 0, "runtime.stopped was not called for the new unit");
+});
+
+test("[af2-host-r2 P2-3 + rev 3] reconcile reaps a leftover container with rm -f --time 2 but skips the STOP scan when the entry already scanned or is tampered", async () => {
+  const unit = "herdr-webui-sess-d-0123abcd.service";
+  const ctr = "herdr-webui-sess-d-0123abcd";
+  for (const [note, extra, check] of [
+    ["already scanned", { stopScanned: true }, (e: ModeEntry | undefined) => e?.stopScanned === true && e?.gitTamper === undefined],
+    ["tampered", { stopScanned: false, gitTamper: true }, (e: ModeEntry | undefined) => e?.gitTamper === true && e?.stopScanned === false],
+  ] as const) {
+    const proj = join(root, `linkproj-left-${note.replace(/[^a-z]/g, "-")}`);
+    mkdirSync(proj, { recursive: true });
+    const f = await linkSetup(
+      { "sess-d": { backend: "podman", dir: proj, unit, gitSha: "0".repeat(64), ...extra } },
+      { ps: [ctr], project: proj },
+    );
+    await f.c.reconcile();
+    assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", ctr]], `${note}: the orphan is reaped with the short grace`);
+    assert.equal(f.unitCalls.length, 0, `${note}: runtime.stopped was not called`);
+    assert.equal(check(f.c.modes.get("sess-d")), true, `${note}: the entry keeps its verdict and is not re-judged`);
+    assert.ok(f.audits.every((a) => a.event !== "container_git_tamper" && a.event !== "container_git_unverified"), `${note}: no new scan audit`);
   }
 });

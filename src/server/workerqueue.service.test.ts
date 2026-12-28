@@ -509,7 +509,8 @@ test("no prompt without the sent write succeeding (a full log: nothing written, 
   const target = 2 * 1024 * 1024;
   const size = logSize(fx, "s1");
   appendFileSync(`${fx.qdir}/s1.jsonl`, `${"x".repeat(target - 27 - size)}\n`);
-  await createWorkerQueue(depsOf(fx)).tick();
+  // [af2] without this the tick rotates the full log first and the write succeeds
+  await createWorkerQueue(depsOf(fx, { rotate: () => ({ result: "below" }) })).tick();
   assert.equal(fx.prompts.length, 0);
   assert.doesNotMatch(logText(fx, "s1"), /"t":"sent"/);
 });

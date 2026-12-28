@@ -429,12 +429,34 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
   const seenAssign = new Set<string>(); // assignment ids (separate from add entry ids)
   const seenDeliver = new Set<string>(); // deliver ids already applied: a replayed line (rotation race) is ignored
   const cap = assignsMax === null ? Number.POSITIVE_INFINITY : assignsMax;
+  // [af1] indexes, so a line does not scan everything before it: a whole history is folded with no cap
+  const assignsById = new Map<string, Assign[]>(); // an assign and an add line may carry the same id
+  const assignByEntry = new Map<string, Assign>(); // add ids are unique and an entryId is set once
+  const newestByTask = new Map<string, Assign>(); // per worker+task; only the newest can still be open
+  const entryById = new Map<string, QueueEntry>();
+  const entriesByTask = new Map<string, QueueEntry[]>();
+  const taskKey = (worker: string, task: string): string => `${worker}\0${task}`;
+  const listOf = <T>(m: Map<string, T[]>, key: string): T[] => {
+    let list = m.get(key);
+    if (list === undefined) m.set(key, list = []);
+    return list;
+  };
+  const pushAssign = (a: Assign): void => {
+    s.assigns.push(a);
+    listOf(assignsById, a.id).push(a);
+    newestByTask.set(taskKey(a.worker, a.task), a);
+    if (a.entryId !== undefined) assignByEntry.set(a.entryId, a);
+  };
+  /** The open one: a new one is only pushed when none is open, and closed or dropped ones never open again. */
   const openAssign = (worker: string, task: string): Assign | undefined => {
-    for (let i = s.assigns.length - 1; i >= 0; i--) {
-      const a = s.assigns[i]!;
-      if (a.worker === worker && a.task === task && !a.dropped && !isClosed(a)) return a;
-    }
-    return undefined;
+    const a = newestByTask.get(taskKey(worker, task));
+    return a !== undefined && !a.dropped && !isClosed(a) ? a : undefined;
+  };
+  /** Every assignment a line that names an id or an add id means, each once. */
+  const named = (id: string): Assign[] => {
+    const list = assignsById.get(id) ?? [];
+    const byEntry = assignByEntry.get(id);
+    return byEntry === undefined || list.includes(byEntry) ? list : [...list, byEntry];
   };
   type Meta = { owner?: true; parent?: string; revises?: string; replaces?: string; pri?: QueuePriority; now?: true; approval?: true; review?: string };
   const copyMeta = (dst: Meta, src: Meta): void => {
@@ -459,7 +481,12 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
     let excess = s.assigns.length - cap;
     for (let i = 0; i < s.assigns.length && excess > 0; ) {
       const a = s.assigns[i]!;
-      if (isClosed(a) || a.dropped) { s.assigns.splice(i, 1); excess--; }
+      if (isClosed(a) || a.dropped) {
+        s.assigns.splice(i, 1);
+        excess--;
+        const same = assignsById.get(a.id)!;
+        same.splice(same.indexOf(a), 1); // a deliver for it must count as not applied
+      }
       else i++;
     }
   };
@@ -482,7 +509,7 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
         if (e.mission !== undefined) a.mission = e.mission;
         if (e.brief !== undefined) a.brief = e.brief;
         copyMeta(a, e);
-        s.assigns.push(a);
+        pushAssign(a);
       }
     } else if (e.t === "add") {
       if (seen.has(e.id)) continue;
@@ -493,6 +520,8 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
       if (e.mission !== undefined) en.mission = e.mission;
       copyMeta(en, e);
       s.entries.push(en);
+      entryById.set(en.id, en);
+      listOf(entriesByTask, taskKey(en.worker, en.task)).push(en);
       if (e.title !== undefined && (e.worker !== "lead" || e.owner === true)) {
         const base = e.brief.slice(e.brief.lastIndexOf("/") + 1);
         const brief = isBriefName(base) ? base : undefined;
@@ -503,7 +532,7 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
             owner: e.owner, parent: e.parent, revises: e.revises, replaces: e.replaces,
             pri: e.pri, now: e.now, approval: e.approval, review: e.review,
           });
-          if (existing.entryId === undefined) existing.entryId = e.id;
+          if (existing.entryId === undefined) { existing.entryId = e.id; assignByEntry.set(e.id, existing); }
         } else {
           const a: Assign = {
             id: e.id, task: e.task, worker: e.worker, from: "lead", by: e.by, kind: e.kind ?? "task", title: e.title,
@@ -513,38 +542,38 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
           if (e.mission !== undefined) a.mission = e.mission;
           if (brief !== undefined) a.brief = brief;
           copyMeta(a, e);
-          s.assigns.push(a);
+          pushAssign(a);
           seenAssign.add(e.id);
         }
       }
     } else if (e.t === "sent") {
-      const en = s.entries.find((x) => x.id === e.id);
-      for (const a of s.assigns) if (a.entryId === e.id && a.sentAt === undefined) a.sentAt = e.ts;
+      const en = entryById.get(e.id);
+      const a = assignByEntry.get(e.id);
+      if (a !== undefined && a.sentAt === undefined) a.sentAt = e.ts;
       if (en === undefined || en.sentAt !== undefined) continue; // unknown id, or the first sentAt stays
       en.sentAt = e.ts;
       s.waits.delete(en.worker); // the worker got work: its declared wait is over
     } else if (e.t === "unsent") {
-      const en = s.entries.find((x) => x.id === e.id);
+      const en = entryById.get(e.id);
       if (en !== undefined) en.sentAt = undefined; // the ONLY effect: the entry is open again
-      for (const a of s.assigns) if (a.entryId === e.id) delete a.sentAt;
+      delete assignByEntry.get(e.id)?.sentAt;
     } else if (e.t === "drop") {
-      const en = s.entries.find((x) => x.id === e.id);
+      const en = entryById.get(e.id);
       if (en !== undefined) en.dropped = true; // sentAt stays: the worker may already have it
-      for (const a of s.assigns) if (a.entryId === e.id && a.sentAt === undefined && a.doneAt === undefined) a.dropped = true;
+      const a = assignByEntry.get(e.id);
+      if (a !== undefined && a.sentAt === undefined && a.doneAt === undefined) a.dropped = true;
     } else if (e.t === "done") {
       // the LAST entry of this worker with this task that is sent and not yet done
+      const mine = entriesByTask.get(taskKey(e.worker, e.task)) ?? [];
+      while (mine.length > 0 && mine[mine.length - 1]!.doneAt !== undefined) mine.pop(); // done stays done
       let en: QueueEntry | undefined;
-      for (let i = s.entries.length - 1; i >= 0; i--) {
-        const x = s.entries[i]!;
-        if (x.worker === e.worker && x.task === e.task && x.sentAt !== undefined && x.doneAt === undefined) { en = x; break; }
+      for (let i = mine.length - 1; i >= 0; i--) {
+        const x = mine[i]!;
+        if (x.sentAt !== undefined && x.doneAt === undefined) { en = x; break; }
       }
       if (en !== undefined) en.doneAt = e.ts;
       // close the LAST matching open assignment (done/dropped ones are not open)
-      let a: Assign | undefined;
-      for (let i = s.assigns.length - 1; i >= 0; i--) {
-        const x = s.assigns[i]!;
-        if (x.worker === e.worker && x.task === e.task && !x.dropped && !isClosed(x)) { a = x; break; }
-      }
+      const a = openAssign(e.worker, e.task);
       if (a !== undefined) {
         a.doneAt = e.ts;
         a.doneBy = e.by;
@@ -556,13 +585,9 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
       }
       s.waits.delete(e.worker); // a done clears the wait even when no entry matched
     } else if (e.t === "progress") {
-      let a: Assign | undefined;
-      for (let i = s.assigns.length - 1; i >= 0; i--) {
-        const x = s.assigns[i]!;
-        if (x.worker === e.worker && x.task === e.task && !x.dropped && !isClosed(x)) { a = x; break; }
-      }
+      let a = openAssign(e.worker, e.task);
       if (a !== undefined && a.entryId !== undefined) {
-        const en = s.entries.find((x) => x.id === a!.entryId);
+        const en = entryById.get(a.entryId);
         if (en !== undefined && en.sentAt === undefined) a = undefined; // still queued, not an open assignment
       }
       if (a !== undefined && e.ts >= a.ts && (a.progress === undefined || e.ts >= a.progress.at)) {
@@ -590,21 +615,22 @@ export function foldQueue(text: string, assignsMax: number | null = 400): QueueS
         if (e.pri === null) delete x.pri;
         else if (e.pri !== undefined) x.pri = e.pri;
       };
-      for (const en of s.entries) if (en.id === e.id) apply(en);
-      for (const a of s.assigns) if (a.id === e.id || a.entryId === e.id) apply(a);
+      const en = entryById.get(e.id);
+      if (en !== undefined) apply(en);
+      for (const a of named(e.id)) apply(a);
     } else if (e.t === "cancel") {
       const apply = (x: QueueEntry | Assign): void => {
         if (x.doneAt !== undefined) return; // a cancel after done is ignored (finished work stays done)
         if (x.cancelTs === undefined) x.cancelTs = e.ts;
         if (e.final) x.cancelFinal = true;
       };
-      for (const en of s.entries) if (en.id === e.id) apply(en);
-      for (const a of s.assigns) if (a.id === e.id || a.entryId === e.id) apply(a);
+      const en = entryById.get(e.id);
+      if (en !== undefined) apply(en);
+      for (const a of named(e.id)) apply(a);
     } else if (e.t === "deliver") {
       if (seenDeliver.has(e.id)) continue;
       let applied = false;
-      for (const a of s.assigns) {
-        if (a.id !== e.a) continue;
+      for (const a of assignsById.get(e.a) ?? []) {
         applied = true;
         const delivery: Delivery = {
           ts: e.ts, by: e.by,

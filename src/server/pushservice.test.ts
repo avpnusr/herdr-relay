@@ -521,3 +521,70 @@ test("[lc113-a2] deliverDecision: bad payload is dropped, no device or unavailab
   await boom.service.deliverDecision({ kind: "asked", session: "shop" });
   assert.deepEqual(boom.audits, [{ event: "push_sent", fields: { kind: "asked", devices: 1, ok: 0, gone: 0, failed: 1 } }]);
 });
+
+test("[af2-edge A6-3] a dead login's subscription is pruned before fan-out; legacy subscriptions still receive alerts", async () => {
+  const LOGIN_A = "a".repeat(64);
+  const LOGIN_B = "b".repeat(64);
+  const dir = tmpDir("pushservice-login-");
+  dirs.push(dir);
+  const store = createPushStore({ dir, fingerprint: "fp1", log: () => {} });
+  const sender = fakeSender();
+  const audits: Audit[] = [];
+  const service = createPushService({ store, sender: sender.sender, audit: (e, f) => audits.push({ event: e, fields: f }), budget: { take: () => true } });
+  let alive = new Set([LOGIN_A]);
+  service.setLoginAlive((k) => alive.has(k));
+  assert.equal(service.add({ endpoint: EP(0), p256dh: P256, auth: AUTH }, LOGIN_A), "ok");
+  assert.equal(service.add({ endpoint: EP(1), p256dh: P256, auth: AUTH }, LOGIN_B), "ok");
+  assert.equal(service.add({ endpoint: EP(2), p256dh: P256, auth: AUTH }), "ok"); // legacy no-login
+  await service.deliver(alert());
+  assert.deepEqual(sender.calls.map((c) => c.endpoint).sort(), [EP(0), EP(2)].sort(), "the dead login gets nothing; live and legacy do");
+  assert.equal(store.has(EP(1)), false, "the dead login's subscription was pruned");
+  assert.equal(store.has(EP(2)), true, "the legacy subscription survives");
+  assert.equal(service.state(EP(1)).subscribed, false);
+  alive = new Set();
+  assert.equal(await service.test(EP(0)), "unknown", "a dead login's endpoint cannot be tested");
+  assert.equal(sender.calls.some((c) => c.endpoint === EP(0) && JSON.parse(c.payload).kind === "test"), false);
+  assert.equal(store.has(EP(0)), false, "the dead login's remaining subscription was pruned on test()");
+  assert.equal(service.add({ endpoint: EP(3), p256dh: P256, auth: AUTH }, LOGIN_A), "ok");
+  assert.equal(service.removeLogin(LOGIN_A), 1);
+  assert.equal(store.has(EP(3)), false);
+  assert.equal(store.has(EP(2)), true, "removeLogin leaves legacy subscriptions alone");
+});
+
+test("[af2-edge-r rev9] add drops dead-login subscriptions first so the cap frees up", () => {
+  const LOGIN_A = "a".repeat(64);
+  const dir = tmpDir("pushservice-addprune-");
+  dirs.push(dir);
+  const store = createPushStore({ dir, fingerprint: "fp1", log: () => {} });
+  for (let i = 0; i < 20; i++) assert.equal(store.add({ endpoint: EP(i), p256dh: P256, auth: AUTH }, LOGIN_A), "ok");
+  const sender = fakeSender();
+  const audits: Audit[] = [];
+  const service = createPushService({ store, sender: sender.sender, audit: (e, f) => audits.push({ event: e, fields: f }), budget: { take: () => true } });
+  service.setLoginAlive(() => false);
+  assert.equal(service.add({ endpoint: EP(20), p256dh: P256, auth: AUTH }), "ok", "dead entries are dropped before the cap check");
+  assert.equal(store.has(EP(0)), false);
+  assert.equal(store.has(EP(20)), true);
+  assert.deepEqual(audits, [{ event: "push_pruned", fields: { count: 20 } }]);
+});
+
+test("[af2-edge-r sec P2-4] before login liveness is bound only login-less subscriptions count and nothing is pruned", async () => {
+  const LOGIN_A = "a".repeat(64);
+  const dir = tmpDir("pushservice-unbound-");
+  dirs.push(dir);
+  const store = createPushStore({ dir, fingerprint: "fp1", log: () => {} });
+  const sender = fakeSender();
+  const audits: Audit[] = [];
+  const service = createPushService({ store, sender: sender.sender, audit: (e, f) => audits.push({ event: e, fields: f }), budget: { take: () => true } });
+  assert.equal(service.add({ endpoint: EP(0), p256dh: P256, auth: AUTH }, LOGIN_A), "ok");
+  assert.equal(service.add({ endpoint: EP(1), p256dh: P256, auth: AUTH }), "ok");
+  await service.deliver(alert());
+  assert.deepEqual(sender.calls.map((c) => c.endpoint), [EP(1)], "only the login-less subscription is alerted until the check is bound");
+  assert.equal(store.has(EP(0)), true, "nothing is pruned while the login check is unbound");
+  assert.equal(audits.some((a) => a.event === "push_pruned"), false);
+  assert.equal(service.state(EP(0)).subscribed, false);
+  assert.equal(service.state(EP(1)).subscribed, true);
+  assert.equal(await service.test(EP(0)), "unknown", "a login-bound endpoint cannot be tested before the check is bound");
+  assert.equal(store.has(EP(0)), true);
+  assert.equal(service.add({ endpoint: EP(2), p256dh: P256, auth: AUTH }), "ok");
+  assert.equal(store.has(EP(0)), true, "add() prunes nothing while the check is unbound");
+});

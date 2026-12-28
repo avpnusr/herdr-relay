@@ -10,7 +10,7 @@
 #   returns 1 = refuse (the reason is on stdout/stderr); after a real pull sets PULL_ARGS=(--prev-commit <old sha> --pulled).
 # shellcheck disable=SC2034  # PULL_ARGS is read by the door that sourced this file
 setup_pull() {
-  local git=$1 node=$2 repo=$3 cfgdir=$4 a force=0 yes=0 dry=0 repin=0 mode=ask old new url shown rec rc st branch ans pin f su sm sch rest auth have ui err
+  local git=$1 node=$2 repo=$3 cfgdir=$4 a force=0 yes=0 dry=0 repin=0 mode=ask old new url shown rec rc st branch ans pin f su sm sch rest auth have ui err legacy ld entries frc idx
   shift 4; PULL_ARGS=()
   for a in "$@"; do case $a in --force) force=1 ;; --yes) yes=1 ;; --pull) mode=yes ;; --no-pull) mode=no ;; --dry-run) dry=1 ;; --repin-remote) repin=1 ;; esac; done
   [ "$dry" = 0 ] || mode=dry # a dry run never pulls, whatever else was passed
@@ -37,7 +37,7 @@ setup_pull() {
         credential.*|diff.external|sequence.editor|interactive.difffilter|log.showsignature|filter.*|pager.*|include.*|includeif.*|url.*|http.proxy|http.*.proxy) ;;
         diff.*.command|trailer.*) ;; # an external diff driver by another name, and trailer.<token>.cmd (a command run by interpret-trailers)
         http.ssl*|http.*.ssl*|submodule.*) ;; # TLS verification/CA/client-cert knobs (a MITM of the shown range) and submodule settings
-        *.proxy|*.sshcommand|*.textconv|*.driver|*.uploadpack|*.receivepack|remote.*.vcs) ;;
+        *.proxy|*.sshcommand|*.textconv|*.driver|*.uploadpack|*.receivepack|remote.*.vcs|remote.*:*|protocol.allow|protocol.*.allow) ;;
         alias.*) [[ ${line#*=} == '!'* ]] || continue ;;
         *) continue ;;
       esac
@@ -53,7 +53,28 @@ setup_pull() {
       [ -t 0 ] || { echo "setup: not pulling: no terminal to ask on (pass --pull or --no-pull)"; return 0; } ;;
   esac
   { [ -d "$repo/.git" ] && [ ! -L "$repo/.git" ]; } || { echo "setup: $repo/.git is not a plain directory (a gitdir file or a symlink): refusing to run git on it (pass --no-pull to update from the files as they are)" >&2; return 1; }
+  if [ -e "$repo/.git/commondir" ] || [ -L "$repo/.git/commondir" ]; then
+    echo "setup: $repo/.git/commondir exists (git would read its config from another folder): refusing to run git on it (pass --no-pull to update from the files as they are)" >&2; return 1
+  fi
+  for legacy in remotes branches; do
+    ld="$repo/.git/$legacy"
+    [ -L "$ld" ] || [ -e "$ld" ] || continue
+    if [ ! -d "$ld" ]; then
+      echo "setup: $repo/.git/$legacy is not a directory, so it may hold legacy remote files: refusing to run git on it (pass --no-pull to update from the files as they are)" >&2; return 1
+    fi
+    entries=$(/usr/bin/find "$ld" -mindepth 1 -maxdepth 1 -print -quit 9>&- 2>/dev/null) && frc=0 || frc=$?
+    if [ "$frc" != 0 ]; then
+      echo "setup: cannot list $repo/.git/$legacy (legacy remote folder), so it may hold files git would use: refusing to run git on it (pass --no-pull to update from the files as they are)" >&2; return 1
+    fi
+    if [ -n "$entries" ]; then
+      echo "setup: $repo/.git/$legacy holds legacy remote files, which git uses instead of the scanned config: refusing to run git on it (pass --no-pull to update from the files as they are)" >&2; return 1
+    fi
+  done
   scan "$repo/.git/config" || return 1; scan "$repo/.git/config.worktree" || return 1
+  idx=$(g ls-files -s) || { echo "setup: git ls-files failed in $repo" >&2; return 1; }
+  if [[ $'\n'$idx == *$'\n'"160000 "* ]]; then
+    echo "setup: the index holds a gitlink (mode 160000), which git status would enter and run its config: refusing to pull (pass --no-pull to update from the files as they are)" >&2; return 1
+  fi
   st=$(g status --porcelain) || { echo "setup: git status failed in $repo" >&2; return 1; }
   if [ -n "$st" ] && [ "$force" = 0 ]; then
     echo "setup: the checkout has local changes (git status --porcelain below); commit or stash them, or pass --force" >&2; printf '%s\n' "$st" | clean >&2; return 1
@@ -63,6 +84,7 @@ setup_pull() {
   if [[ $url == *://* ]]; then sch=${url%%://*}; rest=${url#*://}; auth=${rest%%/*}; shown=$sch://${auth##*@}${rest#"$auth"}; [[ $auth == *@* ]] && ui=${auth%@*}@; fi
   echo "setup: remote.origin.url = $(printf '%s' "$shown" | clean)"
   case $url in /*|./*|../*|file:*) echo "setup: the remote is a local path, which the hardened pull refuses (protocol.file.allow=never): use a git://, https:// or ssh:// remote, or pull by hand and pass --no-pull" >&2; return 1 ;; -*) echo "setup: refusing a remote URL that starts with '-'" >&2; return 1 ;; esac
+  if [[ $url =~ ^[A-Za-z0-9+.-]+:: ]]; then echo "setup: refusing a remote URL with a helper transport (name::address), which can run a program or redirect git (pass --no-pull to update from the files as they are)" >&2; return 1; fi
   f=$cfgdir/install.json
   if [ -e "$f" ] || [ -L "$f" ]; then # the pin: a plain file of ours, mode 0600, strict JSON; remoteUrlSha256 (64 hex) is the pin, a legacy raw remoteUrl is still compared
     if [ -f "$f" ] && [ ! -L "$f" ]; then read -r su sm < <(/usr/bin/stat -c '%u %a' -- "$f" 9>&-); else su=""; sm=""; fi

@@ -74,6 +74,19 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
   const byEntry = new Map<string, Assign>();
   for (const a of q.assigns) if (a.entryId !== undefined) byEntry.set(a.entryId, a);
   const entryById = new Map(q.entries.map((e) => [e.id, e]));
+  // [af1] per worker+task and per task, in the fold's order: a line looks at its own, not at all of history
+  const byWork = new Map<string, Assign[]>();
+  const byTask = new Map<string, Assign[]>();
+  const listOf = (m: Map<string, Assign[]>, key: string): Assign[] => {
+    let list = m.get(key);
+    if (list === undefined) m.set(key, list = []);
+    return list;
+  };
+  for (const a of q.assigns) {
+    listOf(byWork, `${a.worker}\0${a.task}`).push(a);
+    listOf(byTask, a.task).push(a);
+  }
+  const workOf = (worker: string, task: string): readonly Assign[] => byWork.get(`${worker}\0${task}`) ?? [];
   const { missions, requests } = foldWork(input.work);
   // [lc109] owner closes proven by the work log: the queue done line names the role, this map names the owner
   // [lc109 r2] only a closed line at the same time as the assignment's own done line proves the owner's close
@@ -144,7 +157,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
   const replaced = new Set<string>(); // ids a LATER line replaces do not count: "assign again" comes after the cancel
   /** The assignment a question about `task` belongs to: the lead's if there is one, else the newest. */
   const forTask = (task: string | undefined, at: number): Assign | undefined => {
-    const list = task === undefined ? [] : q.assigns.filter((a) => a.task === task && a.ts <= at && !a.dropped);
+    const list = task === undefined ? [] : (byTask.get(task) ?? []).filter((a) => a.ts <= at && !a.dropped);
     return list.filter((a) => a.worker === "lead").at(-1) ?? list.at(-1);
   };
 
@@ -162,7 +175,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
         ...(e.replaces !== undefined ? { replaces: e.replaces } : {}),
       });
     } else if (e.t === "progress") {
-      const a = q.assigns.filter((x) => x.worker === e.worker && x.task === e.task && !x.dropped && x.ts <= e.ts && (x.doneAt === undefined || x.doneAt >= e.ts)).at(-1);
+      const a = workOf(e.worker, e.task).filter((x) => !x.dropped && x.ts <= e.ts && (x.doneAt === undefined || x.doneAt >= e.ts)).at(-1);
       if (a !== undefined && !started.has(a.id)) {
         started.add(a.id);
         emit(e.ts, "started", a.worker, { a, text: a.title });
@@ -170,7 +183,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
     } else if (e.t === "deliver") {
       if (e.late !== true) emit(e.ts, "handed_in", e.worker, { a: byId.get(e.a), assignment: e.a, task: e.task, text: e.files.map((f) => f.name).join(", ") });
     } else if (e.t === "done") {
-      const a = q.assigns.find((x) => x.worker === e.worker && x.task === e.task && x.doneAt === e.ts && !closed.has(x.id));
+      const a = workOf(e.worker, e.task).find((x) => x.doneAt === e.ts && !closed.has(x.id));
       if (a !== undefined) closed.add(a.id);
       // [lc109] the owner's close that lost the race with the worker's own done: not a second "completed"
       else if (e.by === "lead" && [...closedByA].some(([id, at]) => at.has(e.ts) && byId.get(id)?.worker === e.worker && byId.get(id)?.task === e.task)) continue;

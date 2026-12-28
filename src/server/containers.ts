@@ -23,7 +23,7 @@ import { createContainerRuntime, type RuntimeDeps } from "./containerruntime.ts"
 import { createNetUnits, type NetUnitDeps } from "./netunit.ts";
 import { teamRamWarning } from "./containersconfig.ts";
 import { preflight, type PreflightDeps, type PreflightResult } from "./containerpreflight.ts";
-import { reconcile } from "./containerreconcile.ts";
+import { owedStopScans, reconcile } from "./containerreconcile.ts";
 import { createTeamCapability } from "./containerteamcap.ts";
 import { checkTeamTrust } from "./teamtrust.ts";
 import { childEnv } from "./herdr/env.ts";
@@ -149,6 +149,11 @@ export function containersFor(o: {
   // [T17-fix2 N2] the ONE podman runner, shared by the pre-flight, the runtime and the
   // reconcile (the absolute config binary, childEnv + HOME=podmanHome, the 10 s bound)
   const podmanRunner = mkRunner({ bin: cfgc.podmanBin, env: o.env, ...(cfgc.podmanHome !== undefined ? { podmanHome: cfgc.podmanHome } : {}) });
+  // [af1-g P2-B] the rootless-unshare fallback for kept-home/session leftovers a plain rm cannot delete
+  const podmanUnshare = async (argv: string[]): Promise<void> => {
+    const r = await podmanRunner(["unshare", ...argv]);
+    if (r.code !== 0) throw new Error("failed");
+  };
   let cached: { at: number; r: PreflightResult } | undefined;
   let inFlight: Promise<PreflightResult> | undefined; // [T17-fix m2] coalesce: ONE exec per window even under a begin stampede
   const preflightCached = async (): Promise<PreflightResult> => {
@@ -266,6 +271,7 @@ export function containersFor(o: {
     fsAssets: (o.deps as Partial<RuntimeDeps> | undefined)?.fsAssets ?? realFsAssets(),
     procFs: (o.deps as Partial<RuntimeDeps> | undefined)?.procFs ?? realProcFs(),
     podman: (o.deps as Partial<RuntimeDeps> | undefined)?.podman ?? mkRunner({ bin: cfgc.podmanBin, env: o.env, ...(cfgc.podmanHome !== undefined ? { podmanHome: cfgc.podmanHome } : {}) }),
+    podmanUnshare,
     net: netUnits ?? { start: async () => { throw Object.assign(new Error("bad_request"), { why: "net" as ContainerWhy }); }, stop: async () => {}, remove: async () => {}, adopt: async () => ({ adopted: [], removed: [] }), ready: () => false },
     preflight: preflightCached,
     dirCtx,
@@ -319,13 +325,18 @@ export function containersFor(o: {
     },
     reconcile: async (): Promise<void> => {
       if (netUnits === undefined) return; // no runtime dir: nothing to adopt, nothing to sweep
+      const owedUnits = owedStopScans(modes); // [af2-host-r2 P2-2] snapshot BEFORE the first await: a session started meanwhile gets a new unit and is never hit
       const a = await netUnits.adopt();
       for (const name of a.adopted) runtime.adopt(name); // [T17-fix M3] the running ones become live in the runtime's state
       await reconcile({
-        modes, netUnits, instance, dataDir,
+        modes, netUnits, instance, dataDir, owedUnits,
         audit: o.audit,
         podman: (o.deps as Partial<RuntimeDeps> | undefined)?.podman ?? podmanRunner,
         systemctl: (o.deps as { systemctl?: (args: string[]) => Promise<{ code: number; stdout: string }> } | undefined)?.systemctl ?? mkRunner({ bin: o.cfg.systemctlBin, env: o.env }),
+        onUnitGone: async (name: string, unit: string) => { // [af2-host A3-2 + af2-host-r P1-1 + af2-host-r2 rev 3] exact unit, scan still owed, no tamper verdict
+          const e = modes.get(name);
+          if (e?.unit === unit && e.stopScanned !== true && e.gitTamper !== true) await runtime.stopped(name);
+        },
       });
       notifyChange(); // [T17-fix4 G2] the adopt/reconcile changed the running set
     },

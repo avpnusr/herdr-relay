@@ -3,7 +3,8 @@
 import { tmpDir } from "./testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cookieOf, login, nap, req, start, until, wsOpen, type Client, type F, type Frame } from "./http-fixture.ts";
@@ -158,7 +159,7 @@ test("view sets and clears the registry; a half view is a bare bad_request", asy
   await until(() => !f.views.fresh("webui-test-1", "w1:t1"), "socket close clears the registry");
 });
 
-test("/api/logout clears the view but leaves subscriptions; /api/logout-all revokes both", async () => {
+test("[af2-edge A6-3] /api/logout clears the view and ends that login's subscription; /api/logout-all revokes the rest", async () => {
   const f = await start();
   const cookie = cookieOf(await login(f));
   const c = await wsOpen(f, { cookie });
@@ -169,12 +170,15 @@ test("/api/logout clears the view but leaves subscriptions; /api/logout-all revo
   await until(() => f.views.fresh("webui-test-1", "w1:t1"), "view set");
   await req(f, "POST", "/api/logout", { cookie });
   await until(() => !f.views.fresh("webui-test-1", "w1:t1"), "logout clears the view");
-  assert.ok(f.pushF.store.has(EP(0)), "logout leaves the subscription");
+  await until(() => !f.pushF.store.has(EP(0)), "logout ends the login's subscription");
   await c.closed; // the connection dies with its session
   const c2 = await wsOpen(f);
   tick(f);
   c2.send(addMsg(1));
-  await until(() => f.pushF.store.list().length === 2, "second device");
+  await until(() => f.pushF.store.list().length === 1, "second device");
+  const legacy = { endpoint: EP(2), p256dh: P256, auth: AUTH };
+  assert.equal(f.pushF.store.add(legacy), "ok"); // a subscription saved without a login
+  assert.equal(f.pushF.store.list().length, 2);
   c2.send({ t: "view", session: "webui-test-1", tab: "w1:t1" });
   await until(() => f.views.fresh("webui-test-1", "w1:t1"), "view set");
   await req(f, "POST", "/api/logout-all", { cookie: cookieOf(await login(f)) });
@@ -230,4 +234,79 @@ test("no audit line contains an endpoint, its host or path, or a key", async () 
   assert.ok(!text.includes("/fcm/send"), "endpoint path in audit");
   assert.ok(!text.includes(P256), "p256dh in audit");
   assert.ok(!text.includes(AUTH), "auth in audit");
+});
+
+test("[af2-edge A6-3] an expired login's subscription is never alerted and is pruned", async () => {
+  const f = await start();
+  const cookie = cookieOf(await login(f));
+  const c = await wsOpen(f, { cookie });
+  tick(f);
+  c.send(addMsg(0));
+  await until(() => f.pushF.store.has(EP(0)), "subscribed");
+  f.clock.t += 31 * 24 * 3600_000; // past the 30 day login TTL
+  await f.push.deliver({ kind: "finished", session: "webui-test-1", tab: "w1:t1", pane: "w1:p1" });
+  assert.equal(f.pushF.calls.length, 0, "no alert went to the expired login's device");
+  assert.equal(f.pushF.store.has(EP(0)), false, "the subscription was pruned");
+});
+
+test("[af2-edge A6-3] an evicted login's subscription ends", async () => {
+  const f = await start({ limits: { sessionMax: 1 } });
+  const cookieA = cookieOf(await login(f));
+  const c = await wsOpen(f, { cookie: cookieA });
+  tick(f);
+  c.send(addMsg(0));
+  await until(() => f.pushF.store.has(EP(0)), "subscribed");
+  await login(f); // the cap evicts login A
+  await until(() => !f.pushF.store.has(EP(0)), "the evicted login's subscription was removed");
+});
+
+test("[af2-edge A6-3] push.json stores only the hashed login key, never the session id", async () => {
+  const f = await start();
+  const cookie = cookieOf(await login(f));
+  const id = cookie.split("=")[1]!;
+  const c = await wsOpen(f, { cookie });
+  tick(f);
+  c.send(addMsg(0));
+  await until(() => f.pushF.store.has(EP(0)), "subscribed");
+  const raw = readFileSync(join(f.dir, "push", "push.json"), "utf8");
+  assert.equal(raw.includes(id), false, "session id not in push.json");
+  const parsed = JSON.parse(raw) as { subs: Array<{ login?: string }> };
+  assert.equal(parsed.subs[0]!.login, createHash("sha256").update(id).digest("hex"));
+  assert.equal(f.auditLines.join("\n").includes(id), false, "session id not in any audit line");
+});
+
+test("[af2-edge A6-3] a legacy subscription gets the login that reconnects with its endpoint", async () => {
+  const f = await start();
+  const cookie = cookieOf(await login(f));
+  const id = cookie.split("=")[1]!;
+  const c = await wsOpen(f, { cookie });
+  const legacy = { endpoint: EP(2), p256dh: P256, auth: AUTH };
+  assert.equal(f.pushF.store.add(legacy), "ok");
+  assert.equal(f.pushF.store.list()[0]!.login, undefined);
+  tick(f);
+  c.send({ t: "push.sub", endpoint: EP(2) });
+  await until(() => f.pushF.store.list()[0]!.login !== undefined, "the legacy subscription got a login");
+  assert.equal(f.pushF.store.list()[0]!.login, createHash("sha256").update(id).digest("hex"));
+  await req(f, "POST", "/api/logout", { cookie });
+  await until(() => !f.pushF.store.has(EP(2)), "once bound, it ends with that login");
+});
+
+test("[af2-edge-r rev7] a newer login takes over the device subscription; the old login's logout leaves it", async () => {
+  const f = await start();
+  const cookieA = cookieOf(await login(f));
+  const cookieB = cookieOf(await login(f));
+  const idB = cookieB.split("=")[1]!;
+  assert.notEqual(cookieA, cookieB);
+  const cA = await wsOpen(f, { cookie: cookieA });
+  tick(f);
+  cA.send(addMsg(0));
+  await until(() => f.pushF.store.has(EP(0)), "device subscribed by login A");
+  const cB = await wsOpen(f, { cookie: cookieB });
+  tick(f);
+  cB.send({ t: "push.sub", endpoint: EP(0) });
+  await until(() => f.pushF.store.list()[0]?.login === createHash("sha256").update(idB).digest("hex"), "login B took the device over");
+  await req(f, "POST", "/api/logout", { cookie: cookieA });
+  await until(() => f.pushF.store.has(EP(0)), "the old login's logout leaves the device");
+  await nap(50);
+  assert.equal(f.pushF.store.has(EP(0)), true);
 });

@@ -1,7 +1,7 @@
 // Login token (only a scrypt hash is stored), login rate limits and the cookie sessions (in memory; their hashes are
 // also kept in sessions.json, so a restart does not log browsers out).
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { readPrivateFile, writePrivateFile } from "./privatefile.ts";
 
@@ -18,15 +18,19 @@ function hashToken(token: string): StoredHash {
   return { v: 1, alg: "scrypt", ...PARAMS, salt: salt.toString("base64"), hash: scryptSync(token, salt, PARAMS.keylen, PARAMS).toString("base64") };
 }
 
-// A fresh 0600 file next to the target, so the final name never exists half-written.
-function writeTemp(dir: string, token: string): string {
+function prepareDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // a directory we own and that others can read (e.g. one the user created for config.json) is tightened; never one we do not own (/tmp)
   const st = statSync(dir);
   if (st.uid === process.getuid?.() && st.mode & 0o077) chmodSync(dir, 0o700);
-  const tmp = join(dir, `.token.${randomBytes(6).toString("hex")}.tmp`);
-  writeFileSync(tmp, JSON.stringify(hashToken(token)) + "\n", { flag: "wx", mode: 0o600 });
-  return tmp;
+}
+
+// A fresh 0600 file next to the target, fsynced through privatefile.ts, so a power loss never leaves an empty name.
+function writeTemp(dir: string, token: string): string {
+  prepareDir(dir);
+  const base = `.token.${randomBytes(6).toString("hex")}.tmp`;
+  writePrivateFile(dir, base, JSON.stringify(hashToken(token)) + "\n");
+  return join(dir, base);
 }
 
 /** First start: creates a token and returns its plaintext (this one time). An existing hash is never overwritten. */
@@ -47,7 +51,8 @@ export function initToken(dir: string): { created: boolean; plaintext?: string }
 /** Replaces the stored hash with a new token and returns its plaintext. */
 export function rotateToken(dir: string): string {
   const plaintext = newToken();
-  renameSync(writeTemp(dir, plaintext), join(dir, HASH_FILE));
+  prepareDir(dir);
+  writePrivateFile(dir, HASH_FILE, JSON.stringify(hashToken(plaintext)) + "\n"); // [af2-edge A1-7] fsync before rename
   return plaintext;
 }
 
@@ -143,6 +148,8 @@ export interface SessionStoreOpts {
   log?: (event: string, fields: Record<string, string>) => void;
   writer?: (text: string) => void;
   remover?: () => void;
+  /** [af2-edge A6-3] called with the hashed key whenever a single login ends (logout, expiry, eviction). */
+  onEnd?: (key: string) => void;
 }
 
 /** Cookie sessions: absolute expiry, a cap on live ones (oldest goes first). Keys are hashes of the ids. */
@@ -156,6 +163,7 @@ export class SessionStore {
   private readonly log?: (event: string, fields: Record<string, string>) => void;
   private readonly writer?: (text: string) => void;
   private readonly remover?: () => void;
+  private readonly onEnd?: (key: string) => void;
   private unsaved = false; // the last save failed: the file may still hold a removed login
   private retry?: ReturnType<typeof setTimeout>;
   constructor(opts: SessionStoreOpts) {
@@ -167,7 +175,38 @@ export class SessionStore {
     this.log = opts.log;
     this.writer = opts.writer;
     this.remover = opts.remover;
+    this.onEnd = opts.onEnd;
     if (this.dir !== undefined && this.fp !== undefined) this.load();
+  }
+
+  private end(key: string): void {
+    try {
+      this.onEnd?.(key);
+    } catch {
+      /* a listener must never break a session operation */
+    }
+  }
+
+  private pruneExpired(t: number): void {
+    for (const [k, exp] of this.expiry) {
+      if (exp <= t) {
+        this.expiry.delete(k);
+        this.end(k);
+      }
+    }
+  }
+
+  /** [af2-edge A6-3] true while `key` (the sha256 session key) is a live login; expired keys end here. */
+  isLoginAlive(key: string): boolean {
+    if (typeof key !== "string" || !HEX64.test(key)) return false;
+    const exp = this.expiry.get(key);
+    if (exp === undefined) return false;
+    if (exp <= this.now()) {
+      this.expiry.delete(key);
+      this.end(key);
+      return false;
+    }
+    return true;
   }
 
   private load(): void {
@@ -187,16 +226,22 @@ export class SessionStore {
     const now = this.now();
     const maxExp = now + this.ttlMs;
     const kept: [string, number][] = [];
+    const ended: string[] = [];
     for (const it of o.sessions) {
       if (!Array.isArray(it) || it.length !== 2 || typeof it[0] !== "string" || !HEX64.test(it[0])
         || typeof it[1] !== "number" || !Number.isSafeInteger(it[1]) || it[1] <= 0) {
         return this.log?.("sessions_read_failed", { reason: "corrupt" });
       }
-      if (it[1] <= now || it[1] > maxExp) continue; // expired, or planted beyond our TTL
+      if (it[1] <= now || it[1] > maxExp) {
+        ended.push(it[0]); // expired while the service was down, or planted beyond our TTL
+        continue;
+      }
       kept.push([it[0], it[1]]);
     }
     if (o.fp !== this.fp) return; // a rotated token drops every persisted login, silently like before
+    for (const [k] of kept.slice(0, Math.max(0, kept.length - this.max))) ended.push(k); // beyond the cap: evicted
     for (const [k, exp] of kept.slice(-this.max)) this.expiry.set(k, exp); // the file is oldest first: the newest stay
+    for (const k of ended) this.end(k); // [af2-edge A6-3] persisted logins that ended drop their push subscriptions
   }
 
   private saved(): true {
@@ -235,8 +280,12 @@ export class SessionStore {
 
   create(): string {
     const t = this.now();
-    for (const [k, exp] of this.expiry) if (exp <= t) this.expiry.delete(k);
-    while (this.expiry.size >= this.max) this.expiry.delete(this.expiry.keys().next().value!);
+    this.pruneExpired(t);
+    while (this.expiry.size >= this.max) {
+      const k = this.expiry.keys().next().value!;
+      this.expiry.delete(k);
+      this.end(k);
+    }
     const id = randomBytes(32).toString("base64url");
     this.expiry.set(sha(id), t + this.ttlMs);
     this.writeSnapshot(false); // a login that cannot be saved still works until the restart
@@ -247,7 +296,12 @@ export class SessionStore {
     if (typeof id !== "string") return false;
     const key = sha(id);
     const exp = this.expiry.get(key);
-    if (exp === undefined || exp <= this.now()) return false;
+    if (exp === undefined) return false;
+    if (exp <= this.now()) {
+      this.expiry.delete(key);
+      this.end(key);
+      return false;
+    }
     this.expiry.delete(key); // used = newest: the cap drops the least recently used login, not a dashboard that is open [lc78]
     this.expiry.set(key, exp);
     return true;
@@ -255,16 +309,18 @@ export class SessionStore {
 
   destroy(id: string): boolean {
     // /api/logout needs no login, so an unknown cookie writes nothing, unless an earlier save is still owed
-    if (!this.expiry.delete(sha(id)) && !this.unsaved) return true;
+    const key = sha(id);
+    const had = this.expiry.delete(key);
+    if (had) this.end(key);
+    if (!had && !this.unsaved) return true;
     return this.writeSnapshot(true); // a logout that cannot be written must hold: delete the file instead
   }
 
   /** Number of live sessions (expired ones are not counted). */
   size(): number {
     const t = this.now();
-    let n = 0;
-    for (const [, exp] of this.expiry) if (exp > t) n++;
-    return n;
+    this.pruneExpired(t);
+    return this.expiry.size;
   }
 
   /** Invalidates every session at once ("log out all browsers"); false when even deleting the file failed. */

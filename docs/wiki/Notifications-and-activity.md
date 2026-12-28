@@ -96,6 +96,7 @@ The alerts themselves are switched on in the settings panel: on a phone it is a 
 - **Ignored sessions.** `alertIgnoreSessions` in `config.json` is a list of session-name prefixes that never alert (default `["webui-test-"]`; `[]` watches everything; at most 20 entries). An ignored session gets no push, no cooldown and no log row. Usage alerts are not affected.
 - **Logs.** `journalctl --user -u herdr-webui` shows the journal (the service log); see [Troubleshooting](Troubleshooting.md) if alerts do not arrive.
 - **Revoking.** "Log out all browsers" deletes every stored push subscription. `rotate` plus a restart empties the store as well. A device whose endpoint died is removed on the next send that answers 404 or 410.
+- **Alerts end with the login.** A login lasts 30 days from the day you signed in; using the app does not extend it. When it ends (expired, logged out, or pushed out as the oldest of more than 50 logins), that device gets no more alerts, also if you never open the app on it again. Sign in and turn alerts on again. When you open the app after a login has expired, the login page says "Alerts on this device were turned off. Turn them on again after signing in." A device that turned alerts on with an earlier version is tied to a login the next time you open the app on it while signed in; until then only **Log out all browsers** (or `rotate` plus a restart) ends its alerts.
 
 **Snooze and quiet hours**
 

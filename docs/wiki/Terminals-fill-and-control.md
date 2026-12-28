@@ -16,7 +16,7 @@ On every device the panes also **fill** their view: the real pane is resized to 
 
 1. In the header of a pane press **Take control**. The pane header then shows a **Controlling** badge.
 2. Type as in any terminal. On a touch device the extra key row (**Esc**, **Tab**, **Ctrl**, arrows) appears under the terminal while you control the pane; read-only it is not shown at all.
-3. **Paste** sends your clipboard text to the pane. **Copy** appears when you have selected text.
+3. **Paste** sends your clipboard text to the pane. A single line whose clipboard text ends in a line break is inserted without the line break: press **Enter** yourself. A paste of more than one line asks **Paste N lines into this terminal?** first. **Copy** appears when you have selected text.
 4. **Fit pane to this screen** is there only while the view does not fill (for example with `?fill=off`) and resizes the real pane to what this screen shows. In a filled view the button does not appear: the pane is sized to the screen by itself.
 5. Press **Release** when you are done. The pane is [read-only](Home.md#read-only-and-control) again.
 
@@ -72,7 +72,7 @@ With `?fill=off`, every grid cell fits its own terminal to its own box. The font
 - **What search covers.** Only what the view holds: up to 15000 terminal rows (a narrow screen wraps more, so it holds less text) and at most 768 KiB. Older text is not searched. Search is case-insensitive plain text and the word you type never leaves your browser.
 - **What History shows.** Only color and text attributes survive. Links, clipboard writes, cursor moves, mode changes and control characters are dropped, and at most 768 KiB (the newest part) is kept. History takes no lease and never resizes the pane. Scrolling the live terminal itself does nothing; History is the way in.
 - **Everything a pane prints is treated as hostile.** Clipboard writes by a program are swallowed, links are restricted and titles are cleaned.
-- **Input limits.** A paste or a chunk over 1 MB is dropped with a note.
+- **Input limits.** A paste or a chunk over 1 MB is dropped with a note. A single-line paste never carries its trailing line break; press Enter yourself.
 
 ## See also
 

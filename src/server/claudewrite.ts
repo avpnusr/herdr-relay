@@ -3,7 +3,7 @@
 // open: any failure means "skipped" and the file is left untouched. The target is pre-checked
 // with readPrivateFile (own uid, O_NOFOLLOW|O_NONBLOCK, no mode requirement -- the extension
 // may have written it with any umask) because writePrivateFile renames over whatever is at the
-// path: a symlink, FIFO, directory, foreign or oversize file is never written. The status
+// path: a symlink, FIFO, directory or foreign file is never written; an own oversize one is. The status
 // words are carried only while their reset is still in the future (the poll has none of its
 // own, and a finished "rejected" must not get a fresh updatedAt). Never throws.
 import { basename, dirname } from "node:path";
@@ -17,7 +17,8 @@ export function writeClaudeUsage(file: string, reading: { windows: ClaudeWindows
     // no clean test seam for the undefined branch on Linux (getuid always exists), so no row pins it
     if (uid === undefined) return "skipped"; // cannot prove ownership: refuse, like the credentials reader
     const r = readPrivateFile(file, 8 * 1024, { requireUid: uid });
-    if (!r.ok && r.reason !== "missing") return "skipped"; // an unsafe target is never renamed over
+    // an unsafe target is never renamed over; an own file over the cap is replaced, or it could never be written again
+    if (!r.ok && r.reason !== "missing" && r.reason !== "too large") return "skipped";
     let prev: ClaudeFile | undefined;
     if (r.ok) {
       try {

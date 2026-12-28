@@ -248,6 +248,8 @@ export function runConnection(ws: WebSocket, ctx: {
   /** Rate-limited (1/s per event+code) audit for stop failures, built in http.ts. */
   stopFailAudit: (event: string, fields: Record<string, string | number>, browser?: string) => void;
   browserFp: string;
+  /** [af2-edge A6-3] sha256 of the session cookie id (never the id itself) for push subscription ownership. */
+  loginKey: string;
   limits: Limits;
   settings: SettingsStore; // the instance's settings store (settings panel spec)
   usage: UsageService; // SPIKE usage meters
@@ -1319,11 +1321,12 @@ export function runConnection(ws: WebSocket, ctx: {
       }
       case "push.sub":
         if (!pushBudget()) return;
+        if (m.endpoint !== undefined) ctx.push.claim(m.endpoint, ctx.loginKey); // [af2-edge A6-3] binds the subscription to this login; no-op if unknown or already bound to it
         send({ t: "push.state", ...ctx.push.state(m.endpoint) });
         return;
       case "push.add": {
         if (!pushBudget()) return;
-        const r = ctx.push.add(m);
+        const r = ctx.push.add(m, ctx.loginKey);
         if (r === "ok") {
           audit.log("push_add", {}, ctx.browserFp); // never the endpoint or the keys
           send({ t: "push.state", ...ctx.push.state(m.endpoint) });
@@ -1700,7 +1703,13 @@ export function runConnection(ws: WebSocket, ctx: {
       }
       if (++b.count > limits.inputPerSec) return; // dropped silently, never a kill
     }
-    handle(m);
+    try {
+      handle(m);
+    } catch (e) {
+      // [af2-edge A1-6] one throwing handler must never end the process or leave the socket silent
+      ctx.stopFailAudit("internal_error", { name: e instanceof Error ? e.name : "unknown", code: "ws" }, ctx.browserFp); // [af2-edge-r rev2+3] rate-limited, error name only
+      send({ t: "error", code: "failed" });
+    }
   });
   ws.on("pong", () => {
     pingAlive = true;

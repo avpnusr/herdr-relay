@@ -258,3 +258,13 @@ test("[lc113-wholefix] handledResult is pruned to keys still in the list: listed
   e.alerts.check("shop", cand([], [r({ root: "raaaa111", assignment: "task0001", at: T0 + COOLDOWN_MS + 3000 })]));
   assert.deepEqual(e.delivered.map((a) => a.kind), ["result", "result"], "listed again after going away alerts a second time");
 });
+
+test("[af2] forgetting a session drops what was kept for it: cooldown and handled keys", () => {
+  const e = makeEnv();
+  e.alerts.check("shop", cand([], [r({ assignment: "aaaa1111" })]));
+  e.alerts.check("shop", cand([], [r({ assignment: "aaaa1111" }), r({ root: "rbbbb222", assignment: "bbbb2222" })]));
+  assert.equal(e.delivered.length, 1, "the second waits for the cooldown");
+  e.alerts.forget!("shop");
+  e.alerts.check("shop", cand([], [r({ root: "rcccc333", assignment: "cccc3333" })]));
+  assert.equal(e.delivered.length, 2);
+});

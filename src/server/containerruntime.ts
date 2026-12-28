@@ -169,6 +169,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
   const state = new Map<string, SessionState>();
   const live = new Set<string>();
   const pendingScan = new Set<string>(); // [T9-fix M3] a stop whose unit would not die: the scan retries
+  const stopping = new Map<string, Promise<void>>(); // [af2-host-r sec P2-1 = rev 2] one shared stop per name
 
   const sessionDirOf = (name: string): string => join(deps.dataDir, "container-sessions", name, "cfg", "herdr", "sessions", name);
   const hexOf = (name: string): string => netDirHex(deps.instance, name); // [n1] the ONE derivation (containerunits)
@@ -228,11 +229,17 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     // runs FIRST - before the cap, the dir rules, anything. A tamper verdict refuses
     // why:'git' (and stays); a clean scan clears the mark and the start proceeds.
     if (stored?.gitUnverified === true) {
-      const stop0 = await guardStop(stored.dir, stored, fs);
+      const stop0 = await guardStop(stored.dir, stored, fs, { dataDir: deps.dataDir });
       if (!stop0.ok) {
-        modes.set(o.name, { ...omit(stored, "gitUnverified"), gitTamper: true }); // the verdict replaces the mark
-        audit.log("container_git_tamper", { name: o.name });
-        deps.record?.({ kind: "git_tamper", session: o.name, outcome: "pushed" });
+        if (stop0.tree === true) {
+          // [af2-nested-r P1-4] a tree finding is not a permanent verdict: keep the pending mark so the next START scans again
+          audit.log("container_git_unverified", { name: o.name });
+          deps.record?.({ kind: "git_unverified", session: o.name, outcome: "pushed" });
+        } else {
+          modes.set(o.name, { ...omit(stored, "gitUnverified"), gitTamper: true }); // the verdict replaces the mark
+          audit.log("container_git_tamper", { name: o.name });
+          deps.record?.({ kind: "git_tamper", session: o.name, outcome: "pushed" });
+        }
         throw whyErr("bad_request", "git");
       }
       modes.set(o.name, omit(stored, "gitUnverified")); // the scan ran: the mark clears
@@ -261,9 +268,9 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     if (dir === undefined) throw new Error("failed");
     const dirOk = await checkProjectDir(dir, deps.dirCtx(o.name), fs);
     if (!dirOk.ok) throw whyErr("bad_request", "root"); // a forbidden dir, a changed roots (start), a vanished dir
-    const guard = await guardStart(dir, stored, fs);
+    const guard = await guardStart(dir, stored, fs, { dataDir: deps.dataDir });
     if (!guard.ok) throw whyErr("bad_request", "git");
-    const homeOk = await ensureAgentHome({ name: o.name, dataDir: deps.dataDir, creds: cfg.credentials, ...deps.assetsOpts, ...(team !== undefined ? { team: true } : {}) }, assets); // [lc40] T4] the team profile only for a team entry/request
+    const homeOk = await ensureAgentHome({ name: o.name, dataDir: deps.dataDir, creds: cfg.credentials, ...deps.assetsOpts, cleanup: { audit: (event, fields) => audit.log(event, fields), ...(deps.podmanUnshare !== undefined ? { podmanUnshare: deps.podmanUnshare } : {}) }, ...(team !== undefined ? { team: true } : {}) }, assets); // [lc40] T4] the team profile only for a team entry/request; [af1-home2] cleanup hooks so kept-home move/cleanup failures are audited
     if (!homeOk.ok) throw new Error("failed");
     // [T9-fix m1] EVERY refusal after the agent home rolls back through ONE kind-aware
     // path. For a NEW: the agent home + the 0600 env file (the TOKEN!) go too - a session
@@ -287,6 +294,8 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     let mounts: Awaited<ReturnType<typeof containerMounts>>;
     let spec: ReturnType<typeof podmanRunArgv>;
     const mountRecords: SessionState["mountRecords"] = [];
+    let priorEntry: ModeEntry | undefined;
+    let replacedEntry = false;
     try {
       // [T9-fix m6] the session dir is created FIRST (the ideas-dir rules: 0700, uid, no
       // symlink in the chain), then the marker, so containerMounts realpaths and records
@@ -310,8 +319,10 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       // [T9-fix2 M1c] the gitUnverified mark is CONSUMED by the scan above and the
       // gitTamper verdict by the earlier refusal: neither may ride guardStart's
       // {...stored} spread back into the fresh entry.
-      const entry: ModeEntry = { ...omit(guard.entry as Record<string, unknown>, "gitUnverified", "gitTamper") as unknown as ModeEntry, unit: o.unit, ...(team !== undefined ? { team } : {}) }; // [T9-fix m4] the unit persists: stopUnit/stopped work from the entry alone after a restart; [lc40] T3] team rides AFTER the omit (set explicitly, see above)
+      const entry: ModeEntry = { ...omit(guard.entry as Record<string, unknown>, "gitUnverified", "gitTamper") as unknown as ModeEntry, unit: o.unit, ...(team !== undefined ? { team } : {}), stopScanned: false }; // [T9-fix m4] the unit persists: stopUnit/stopped work from the entry alone after a restart; [lc40] T3] team rides AFTER the omit (set explicitly, see above); [af2-host-r P1-2] a fresh start owes its STOP scan
+      priorEntry = modes.get(o.name);
       if (modes.set(o.name, entry) !== "ok") throw new Error("failed");
+      replacedEntry = true; // [af2-host-r2 P2-5] a failure before the spec is returned (nothing spawned) restores the prior entry
       // [A1-confirmed] the proxy DIR + config only: the NET unit starts in afterSpawn,
       // AFTER the container unit is up (BindsTo needs the container unit to EXIST - a
       // pre-start BindsTo on a not-yet-existing unit fails on real systemd)
@@ -330,6 +341,10 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       });
     } catch (err) {
       await rollbackBegin();
+      if (o.kind === "start" && replacedEntry && priorEntry !== undefined) {
+        // [af2-host-r2 P2-5] no container was spawned; keeping the new unit with stopScanned:false would later turn an owner's edit into gitTamper
+        if (modes.set(o.name, priorEntry) !== "ok" && modes.set(o.name, priorEntry) !== "ok") audit.log("container_git_tamper_unstored", { name: o.name });
+      }
       throw err;
     }
     const st: SessionState = { unit: o.unit, dir, sessionDir, hex: hexOf(o.name), mountRecords, kind: o.kind, fp: o.fp };
@@ -437,7 +452,8 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
           await fsAssets.rm(join(deps.dataDir, "container-sessions", o.name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
           modes.remove(o.name);
         } else {
-          await net.stop(o.name).catch(() => {});
+          // [af2-host-r2 P2-5] the container may have run: the shared stop runs the STOP scan so the entry is not left owed
+          await doStopped(o.name).catch(() => {});
         }
         removeReachRoot(deps.dataDir, st.hex);
         live.delete(o.name);
@@ -515,6 +531,134 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     return runExec({ bin: cfg.podmanBin, env: deps.execEnv ?? {}, argv, deadlineMs: o.deadlineMs, ...(deps.execSpawn !== undefined ? { spawn: deps.execSpawn } : {}) });
   };
 
+  // [af2-host-r P2-1 = rev 2] after every await the stop checks that the entry and
+  // the live state still name the SAME unit; a newer session must never be touched.
+  const unitIsCurrent = (name: string, unit: string): boolean => {
+    const entry = modes.get(name);
+    if (entry === undefined) return false;
+    if (entry.unit !== undefined && entry.unit !== unit) return false;
+    const cur = state.get(name);
+    if (cur !== undefined && cur.unit !== unit) return false;
+    return true;
+  };
+  // [af2-host A3-2 + af2-host-r rev 3] the STOP-side cleanup + guardStop, shared by
+  // stopped() and the list tick that notices a container which exited by itself.
+  // `forceStop`: the automatic path stops the container (`podman stop --time 2`) before
+  // the scan - the lifecycle's stopped() already nudged it; reconcile scans after rm -f.
+  const runStopped = async (name: string, forceStop: boolean): Promise<void> => {
+    if (!isSessionName(name)) return;
+    let s = state.get(name);
+    if (s === undefined) {
+      // [T9-fix2 M1d] a web-UI restart loses the in-memory state: rebuild from the
+      // ENTRY (dir + unit) so the STOP-side scan still runs
+      const entry = modes.get(name);
+      if (entry === undefined) return;
+      s = { unit: entry.unit ?? "", dir: entry.dir, sessionDir: sessionDirOf(name), hex: hexOf(name), mountRecords: [], kind: "start", fp: "" };
+      state.set(name, s);
+    }
+    const unit = s.unit;
+    if (!unitIsCurrent(name, unit)) return;
+    live.delete(name);
+    await Promise.resolve(net.stop(name)).catch(() => {});
+    if (!unitIsCurrent(name, unit)) return;
+    await Promise.resolve(net.remove(name)).catch(() => {}); // the proxy dir
+    if (!unitIsCurrent(name, unit)) return;
+    removeReachRoot(deps.dataDir, s.hex);
+    // [T9-fix M3] the lifecycle calls stopped() right after the herdr stop, when the
+    // unit is very likely still active: POLL unitActive (bounded by TimeoutStopSec 20 s
+    // plus margin, the clock injectable) and only then run the STOP-side scan. Still
+    // active at the bound: the state and the pending-scan mark are KEPT - the next
+    // stopped()/start retries, never dropped (the A3-measured host-exec bypass alert).
+    const deadline = deps.now() + (deps.stopBoundMs ?? 30_000);
+    const nudgeAt = deps.now() + 10_000;
+    let nudged = false;
+    for (;;) {
+      // [T9-fix2 M2] an exec ERROR counts as LIVE: keep polling, never end the poll on a systemctl hiccup
+      if (!(await deps.unitActive(unit).catch(() => true))) break;
+      if (!unitIsCurrent(name, unit)) return;
+      if (deps.now() >= deadline) {
+        // [T9-fix M1+] still active at the bound: the scan is NEVER dropped. The
+        // pending mark PERSISTS in the entry ([T9-fix2 M1c]: gitUnverified - a
+        // web-UI restart or a hostile SIGTERM-ignore cannot lose it), the state
+        // stays for the next stopped()/start, and the line reaches the ACTIVITY feed.
+        audit.log("container_git_unverified", { name });
+        deps.record?.({ kind: "git_unverified", session: name, outcome: "pushed" });
+        const stored0 = modes.get(name);
+        if (stored0 !== undefined) modes.set(name, { ...stored0, gitUnverified: true });
+        pendingScan.add(name);
+        return;
+      }
+      if (!nudged && deps.now() >= nudgeAt) {
+        nudged = true;
+        const ctr = ctrOf(unit);
+        // [T9-fix2 M1a] --time 2: podman's default 10 s grace would land SIGKILL at
+        // ~20 s, past the bound; a 2 s grace keeps the kill inside the window
+        if (ctr !== undefined) await deps.podman(["stop", "--time", "2", ctr]).catch(() => {});
+        if (!unitIsCurrent(name, unit)) return;
+      }
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    if (!unitIsCurrent(name, unit)) return;
+    if (forceStop) {
+      // [af2-host-r rev 3] the automatic scan (list tick / reconcile) stops the container
+      // first with the short grace, so the container cannot write while we check .git.
+      const ctr = ctrOf(unit);
+      if (ctr !== undefined) await deps.podman(["stop", "--time", "2", ctr]).catch(() => {});
+      if (!unitIsCurrent(name, unit)) return;
+    }
+    state.delete(name);
+    // [secrev t2] a tamper verdict is PERSISTED as the gitTamper mark so the NEXT
+    // start refuses why:'git'; the STOP scan also records stopScanned so a later
+    // startup reconcile never re-judges the owner's config edits.
+    const stored = modes.get(name);
+    const stop = await guardStop(s.dir, stored, fs, { dataDir: deps.dataDir });
+    if (!unitIsCurrent(name, unit)) return;
+    const fresh = modes.get(name);
+    if (fresh !== undefined) {
+      if (!stop.ok) {
+        const next = stop.tree === true ? { ...omit(fresh, "gitUnverified"), gitUnverified: true, stopScanned: true } : { ...fresh, gitTamper: true, stopScanned: true };
+        if (modes.set(name, next) !== "ok" && modes.set(name, next) !== "ok") audit.log("container_git_tamper_unstored", { name });
+        if (stop.tree === true) {
+          // [af2-nested-r P1-4] a tree finding is a pending mark, never a permanent gitTamper verdict
+          audit.log("container_git_unverified", { name });
+          deps.record?.({ kind: "git_unverified", session: name, outcome: "pushed" });
+        } else {
+          audit.log("container_git_tamper", { name });
+          deps.record?.({ kind: "git_tamper", session: name, outcome: "pushed" }); // [T9-fix2 M1e] the activity feed, in addition to the audit
+        }
+      } else {
+        if (modes.set(name, { ...fresh, stopScanned: true }) !== "ok" && modes.set(name, { ...fresh, stopScanned: true }) !== "ok") {
+          audit.log("container_git_tamper_unstored", { name });
+        }
+      }
+    }
+    pendingScan.delete(name);
+  };
+  const stopOne = (name: string, forceStop: boolean): Promise<void> => {
+    if (!isSessionName(name)) return Promise.resolve();
+    const existing = stopping.get(name);
+    if (existing !== undefined) return existing;
+    const p = runStopped(name, forceStop).finally(() => {
+      if (stopping.get(name) === p) stopping.delete(name);
+    });
+    stopping.set(name, p);
+    return p;
+  };
+  const doStopped = (name: string): Promise<void> => stopOne(name, false);
+  const selfStopChecks = new Set<string>();
+  const checkSelfStopped = (name: string, s: SessionState): void => {
+    if (selfStopChecks.has(name) || !live.has(name) || s.unit === "") return;
+    selfStopChecks.add(name);
+    void deps.unitActive(s.unit).catch(() => true).then((active) => {
+      // [af2-host-r P2-1 = rev 2] compare the unit again after the await: a stop/start
+      // replaced the session while unitActive was pending - never scan the new one.
+      if (active || !live.has(name) || state.get(name)?.unit !== s.unit) return undefined;
+      const entry = modes.get(name);
+      if (entry === undefined || (entry.unit !== undefined && entry.unit !== s.unit)) return undefined;
+      return stopOne(name, true); // one shared async stop per name (and `busy` for begin/remove)
+    }).catch(() => {}).finally(() => { selfStopChecks.delete(name); });
+  };
+
   return {
     mode: (name) => modeOf(modes, name),
     teamSize: (name: string): number | undefined => modes.get(name)?.team, // [lc40] T3] the entry's value (the entry-based count, never the hostile tree)
@@ -544,12 +688,18 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
       // the ownership is re-proved lazily by the reach (the hub reads through it)
       const entry = modes.get(name);
       if (entry === undefined) return;
+      if (entry.stopScanned === undefined) {
+        // [af2-host-r2 P2-4] sessions running across the deploy get the field: their next STOP scan is owed
+        const next = { ...entry, stopScanned: false };
+        if (modes.set(name, next) !== "ok" && modes.set(name, next) !== "ok") audit.log("container_git_tamper_unstored", { name });
+      }
       if (state.has(name)) return; // already known: nothing to rebuild
       state.set(name, { unit: entry.unit ?? "", dir: entry.dir, sessionDir: sessionDirOf(name), hex: hexOf(name), mountRecords: [], kind: "start", fp: "" });
       live.add(name);
     },
     list: () => modes.names().map((name) => {
       const s = state.get(name);
+      if (s !== undefined && live.has(name)) checkSelfStopped(name, s); // [af2-host A3-2] a self-exited container: run stopped() once
       // [T9-fix m5] socket is the REACH socket for a live session, "" otherwise - a
       // consumer can NEVER connect through the raw container-writable session-dir path
       // (T16's reconcile adopts running units into `live`; a restart lists stopped until then)
@@ -565,6 +715,7 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
     // [review 6] the plan's audit table: every begin refusal and every success
     begin: async (o) => {
       try {
+        if (stopping.has(o.name)) throw new Error("busy"); // [af2-host-r P2-1 = rev 2] a stop in flight owns the name
         const r = await beginInner(o);
         audit.log("container_started", { name: o.name, unit: o.unit });
         return r;
@@ -573,74 +724,10 @@ export function createContainerRuntime(deps: RuntimeDeps): ContainerRuntime {
         throw e;
       }
     },
-    stopped: async (name) => {
-      if (!isSessionName(name)) return;
-      let s = state.get(name);
-      if (s === undefined) {
-        // [T9-fix2 M1d] a web-UI restart loses the in-memory state: rebuild from the
-        // ENTRY (dir + unit) so the STOP-side scan still runs
-        const entry = modes.get(name);
-        if (entry === undefined) return;
-        s = { unit: entry.unit ?? "", dir: entry.dir, sessionDir: sessionDirOf(name), hex: hexOf(name), mountRecords: [], kind: "start", fp: "" };
-        state.set(name, s);
-      }
-      live.delete(name);
-      await Promise.resolve(net.stop(name)).catch(() => {});
-      await Promise.resolve(net.remove(name)).catch(() => {}); // the proxy dir
-      removeReachRoot(deps.dataDir, s?.hex ?? hexOf(name));
-      // [T9-fix M3] the lifecycle calls stopped() right after the herdr stop, when the
-      // unit is very likely still active: POLL unitActive (bounded by TimeoutStopSec 20 s
-      // plus margin, the clock injectable) and only then run the STOP-side scan. Still
-      // active at the bound: the state and the pending-scan mark are KEPT - the next
-      // stopped()/start retries, never dropped (the A3-measured host-exec bypass alert).
-      if (s !== undefined) {
-        const deadline = deps.now() + (deps.stopBoundMs ?? 30_000);
-        const nudgeAt = deps.now() + 10_000;
-        let nudged = false;
-        for (;;) {
-          // [T9-fix2 M2] an exec ERROR counts as LIVE: keep polling, never end the poll on a systemctl hiccup
-          if (!(await deps.unitActive(s.unit).catch(() => true))) break;
-          if (deps.now() >= deadline) {
-            // [T9-fix M1+] still active at the bound: the scan is NEVER dropped. The
-            // pending mark PERSISTS in the entry ([T9-fix2 M1c]: gitUnverified - a
-            // web-UI restart or a hostile SIGTERM-ignore cannot lose it), the state
-            // stays for the next stopped()/start, and the line reaches the ACTIVITY feed.
-            audit.log("container_git_unverified", { name });
-            deps.record?.({ kind: "git_unverified", session: name, outcome: "pushed" });
-            const stored0 = modes.get(name);
-            if (stored0 !== undefined) modes.set(name, { ...stored0, gitUnverified: true });
-            pendingScan.add(name);
-            return;
-          }
-          if (!nudged && deps.now() >= nudgeAt) {
-            nudged = true;
-            const unit = s.unit;
-            const ctr = ctrOf(unit);
-            // [T9-fix2 M1a] --time 2: podman's default 10 s grace would land SIGKILL at
-            // ~20 s, past the bound; a 2 s grace keeps the kill inside the window
-            if (ctr !== undefined) await deps.podman(["stop", "--time", "2", ctr]).catch(() => {});
-          }
-          await new Promise((res) => setTimeout(res, 250));
-        }
-        state.delete(name);
-        // [secrev t2] a tamper verdict is PERSISTED as the gitTamper mark so the NEXT
-        // start refuses why:'git'
-        const stored = modes.get(name);
-        const stop = await guardStop(s.dir, stored, fs);
-        if (!stop.ok && stored !== undefined) {
-          // [T9-fix nit] a modes.set failure here would lose the verdict silently: retry
-          // once, then audit loudly either way
-          if (modes.set(name, { ...stored, gitTamper: true }) !== "ok" && modes.set(name, { ...stored, gitTamper: true }) !== "ok") {
-            audit.log("container_git_tamper_unstored", { name });
-          }
-          audit.log("container_git_tamper", { name });
-          deps.record?.({ kind: "git_tamper", session: name, outcome: "pushed" }); // [T9-fix2 M1e] the activity feed, in addition to the audit
-        }
-        pendingScan.delete(name);
-      }
-    },
+    stopped: doStopped,
     remove: async (name) => {
       if (!isSessionName(name)) throw new Error("failed"); // never derive a path from an unvalidated name
+      if (stopping.has(name)) throw new Error("busy"); // [af2-host-r P2-1 = rev 2] a stop in flight owns the name
       // [secrev t1] the dirs first, the mode entry LAST: ONLY after every removal
       // succeeded. A mid-way failure THROWS and the entry SURVIVES (a retry works).
       const s = state.get(name);

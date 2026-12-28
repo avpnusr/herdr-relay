@@ -847,8 +847,10 @@ test("planner: key targets with any hidden component outside the config root are
 
 test("planner: a key target on a config state file is refused even when the file is not in the archive", () => {
   const { home, configDir } = newInstall();
-  const p = planRestore(sameHomePayload(home, configDir, { ollamaKeyFile: join(configDir, "push.json") }, [["key/ollamaKeyFile", "key", "K"]]), { configDir, home, force: false });
-  assert.deepEqual(p.refused, ["key/ollamaKeyFile: names a state file"], p.refused.join(" | "));
+  for (const state of ["push.json", "sessions.json"]) {
+    const p = planRestore(sameHomePayload(home, configDir, { ollamaKeyFile: join(configDir, state) }, [["key/ollamaKeyFile", "key", "K"]]), { configDir, home, force: false });
+    assert.deepEqual(p.refused, ["key/ollamaKeyFile: names a state file"], `${state}: ${p.refused.join(" | ")}`);
+  }
 });
 
 test("planner: a key or keydir entry larger than 4096 bytes is refused", () => {

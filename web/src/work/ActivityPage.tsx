@@ -144,12 +144,13 @@ export function ActivityPage({ activity, query }: { activity?: true | undefined;
   const olderPages = older.of === filterKey ? older.n : 0;
   const reads = useSignal(workReads);
   const wideAsk = (s: string): JournalAsk => journalAsk(s, { view: f.view, cat: "all", q: "", range: "30d" }, now);
-  // a page asked anew (the one before it ends elsewhere now) keeps its last answer on screen until the next one comes
-  const kept = useRef(new Map<string, ReadState<"work.journal">["data"]>());
+  // a page asked anew (the one before it ends elsewhere now) keeps its last answer on screen until the next one comes; only for the filters shown [af2 A5-4]
+  const kept = useRef({ of: filterKey, pages: new Map<string, ReadState<"work.journal">["data"]>() });
+  if (kept.current.of !== filterKey) kept.current = { of: filterKey, pages: new Map() };
   const pageData = (a: JournalAsk, i: number): ReadState<"work.journal">["data"] => {
-    const key = `${filterKey}|${a.session}|${i}`, got = readOf<"work.journal">(reads, a).data;
-    if (got !== undefined) kept.current.set(key, got);
-    return got ?? kept.current.get(key);
+    const key = `${a.session}|${i}`, got = readOf<"work.journal">(reads, a).data;
+    if (got !== undefined) kept.current.pages.set(key, got);
+    return got ?? kept.current.pages.get(key);
   };
   const pageAsks = (s: string): JournalAsk[] => (f.view === "timeline" ? [] : pagedAsks(journalAsk(s, ranged, now), olderPages, pageData));
   const asks: ReadAsk[] = picked.flatMap((s) => [wideAsk(s), ...pageAsks(s), { t: "work.missions", session: s }, { t: "work.members", session: s }]);

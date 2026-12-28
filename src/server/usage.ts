@@ -267,6 +267,11 @@ export function createUsageService(o: {
   // a throwing system call must never become an uncaughtException of the whole service: keep the last state
   const safeCheckClaude = (): void => { try { checkClaude(); } catch { /* keep the last Claude state */ } };
   const checkClaude = (): void => {
+    // a reading ages while its file is unchanged, unusable or gone wrong
+    if (claude.state === "ok" && now() / 1000 - claude.updatedAt > CLAUDE_STALE_S) {
+      claude = { ...claude, state: "stale" };
+      maybePush();
+    }
     let fd: number;
     try {
       fd = openSync(o.claudeFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);

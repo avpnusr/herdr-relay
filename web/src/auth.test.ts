@@ -29,5 +29,5 @@ test("a logout that failed is said on the login page, and the next login takes i
   assert.match(login, /\{after !== undefined && after !== "saved" && <p class="error" role="alert">\{LOGOUT_TEXT\[after\]\}<\/p>\}/);
   const main = read("./main.tsx");
   assert.match(main, /setAfter\(await logout\(all\)\)/);
-  assert.match(main, /<Login after=\{after\} onLogin=\{\(\) => \{ setAfter\(undefined\); setAuthed\(true\); \}\} \/>/);
+  assert.match(main, /<Login after=\{after\} alertsOff=\{alertsOff\} onLogin=\{\(\) => \{ setAfter\(undefined\); setAlertsOff\(false\); setAuthed\(true\); \}\} \/>/);
 });

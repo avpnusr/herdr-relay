@@ -28,7 +28,7 @@ self.addEventListener("activate", (e) => {
   );
 });
 
-const cacheable = (res) => res.status === 200 && res.type === "basic"; // not 206, opaque or redirected
+const cacheable = (res) => res.status === 200 && res.type === "basic" && !res.redirected; // not 206, opaque or redirected
 
 self.addEventListener("fetch", (e) => {
   const req = e.request;
@@ -38,7 +38,10 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.startsWith("/api/") || url.pathname === "/ws") return;
 
   const fetchAndCache = () => fetch(req).then((res) => {
-    if (cacheable(res)) caches.open(CACHE).then((c) => c.put(req, res.clone()));
+    if (cacheable(res)) {
+      const copy = res.clone(); // now: the page takes the body as soon as it has the answer
+      e.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {})); // a full cache must not fail the request
+    }
     return res;
   });
 

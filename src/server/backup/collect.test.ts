@@ -522,11 +522,14 @@ test("key targets in hidden and login locations are omitted; the keyDir too", ()
 
 test("a key target on container-claude-token is a state file even without a containers section", () => {
   const { home, configPath } = makeHome();
-  writeFileSync(configPath, JSON.stringify({ ollamaKeyFile: join(CONFIG_DIR(home), "container-claude-token") }));
-  assert.throws(
-    () => collectState({ configPath, home, noSecrets: false }),
-    (err: unknown) => err instanceof BackupError && err.message === "ollamaKeyFile names a state file",
-  );
+  for (const state of ["container-claude-token", "sessions.json"]) {
+    writeFileSync(configPath, JSON.stringify({ ollamaKeyFile: join(CONFIG_DIR(home), state) }));
+    assert.throws(
+      () => collectState({ configPath, home, noSecrets: false }),
+      (err: unknown) => err instanceof BackupError && err.message === "ollamaKeyFile names a state file",
+      `${state} is a state file`,
+    );
+  }
 });
 
 test("a keyDir equal to the config root's realpath is a state directory", () => {

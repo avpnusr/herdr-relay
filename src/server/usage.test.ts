@@ -331,6 +331,33 @@ test("the Claude file: missing -> unconfigured, fresh -> ok, old -> stale, garba
   assert.deepEqual(svc.get().claude, { state: "unconfigured" });
 });
 
+test("[af2] a Claude reading turns stale while its file is unchanged, and also when the file became unusable", async () => {
+  const dir = tmp();
+  const cf = join(dir, "claude.json");
+  const { log } = logger();
+  const clock = { t: 1767174000_000 };
+  const svc = createUsageService({ ollamaUsageFile: undefined, claudeFile: cf, log, now: () => clock.t });
+  const seen: string[] = [];
+  svc.onChange((u) => seen.push(u.claude.state));
+  const reading = (): string => JSON.stringify({ updatedAt: Math.floor(clock.t / 1000), windows: { "5h": { utilization: 0.4 } } });
+  writeFileSync(cf, reading(), { mode: 0o600 });
+  svc.poke();
+  assert.equal(svc.get().claude.state, "ok");
+  clock.t += 6 * 3600_000 + 1000;
+  svc.poke();
+  assert.equal(svc.get().claude.state, "stale");
+  assert.equal(seen.at(-1), "stale", "the meter is told");
+  await new Promise((r) => setTimeout(r, 5));
+  writeFileSync(cf, reading());
+  svc.poke();
+  assert.equal(svc.get().claude.state, "ok");
+  writeFileSync(cf, "x".repeat(9 * 1024));
+  clock.t += 7 * 3600_000;
+  svc.poke();
+  assert.equal(svc.get().claude.state, "stale");
+  svc.stop();
+});
+
 test("onChange fires on a real change and not on a same-values re-fetch; stop() clears the timers", async () => {
   const api = await fakeApi();
   const dir = tmp();

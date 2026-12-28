@@ -24,9 +24,14 @@ const SERVER_TEST_COOLDOWN_MS = 10_000;
 export interface PushService {
   available(): boolean;
   state(endpoint?: string): { available: boolean; publicKey?: string; subscribed: boolean }; // publicKey only when available
-  add(s: { endpoint: string; p256dh: string; auth: string }): "ok" | "limit" | "bad" | "failed" | "unavailable";
+  add(s: { endpoint: string; p256dh: string; auth: string }, login?: string): "ok" | "limit" | "bad" | "failed" | "unavailable";
   remove(endpoint: string): boolean;
+  removeLogin(login: string): number;
+  /** [af2-edge A6-3] binds the subscription to this login; no-op if unknown or already bound to it. */
+  claim(endpoint: string, login: string): boolean;
   removeAll(): number;
+  /** [af2-edge A6-3] binds the login liveness check; a subscription whose login is gone is never alerted. */
+  setLoginAlive(fn: (login: string) => boolean): void;
   count(): number; // stored subscriptions (for the failed-revoke audit)
   deliver(a: Alert): Promise<void>;
   deliverUsage(window: UsageWindow, pct: number, seq?: number): Promise<void>; // usage alert spec + activity seq: a fixed vocabulary payload, same fan-out and pruning as deliver
@@ -42,9 +47,28 @@ export function createPushService(o: {
   audit(event: string, fields: Record<string, string | number>): void;
   budget: Budget;
   now?: () => number; // default Date.now: the server-wide test cooldown needs a clock
+  loginAlive?: (login: string) => boolean; // [af2-edge A6-3] optional test seam; http.ts binds it
 }): PushService {
   const available = (): boolean => o.sender !== undefined;
   let lastServerTestAt = -Infinity;
+  let loginAlive: ((login: string) => boolean) | undefined = o.loginAlive;
+  // [af2-edge A6-3] legacy subscriptions (no login) always stay; a dead login's subscriptions are pruned first
+  const liveSubs = (): PushSub[] => {
+    const all = o.store.list();
+    // [af2-edge-r sec P2-4] until the login check is bound, only login-less subscriptions count and nothing is pruned
+    if (loginAlive === undefined) return all.filter((s) => s.login === undefined);
+    const live: PushSub[] = [];
+    const dead: string[] = [];
+    for (const s of all) {
+      if (s.login === undefined || loginAlive(s.login)) live.push(s);
+      else dead.push(s.endpoint);
+    }
+    if (dead.length > 0) {
+      const removed = o.store.remove(dead);
+      if (removed > 0) o.audit("push_pruned", { count: removed });
+    }
+    return live;
+  };
 
   // ONE global send queue for the whole service: at most MAX_INFLIGHT sends in flight
   // across ALL concurrent deliver() and test() calls; further sends wait in FIFO order.
@@ -110,25 +134,35 @@ export function createPushService(o: {
 
     state(endpoint) {
       const a = available();
-      const st = { available: a, subscribed: endpoint !== undefined && o.store.has(endpoint) };
+      const c = endpoint === undefined ? undefined : canonicalEndpoint(endpoint);
+      const st = { available: a, subscribed: c !== undefined && liveSubs().some((s) => s.endpoint === c) };
       return a && o.publicKey !== undefined ? { ...st, publicKey: o.publicKey } : st;
     },
 
-    add(s) {
+    add(s, login) {
       if (!available()) return "unavailable";
-      return o.store.add(s);
+      liveSubs(); // [af2-edge-r rev9] drop dead-login subscriptions before the cap check
+      return o.store.add(s, login);
     },
 
     remove: (endpoint) => o.store.remove([endpoint]) > 0,
+
+    removeLogin: (login) => o.store.removeLogin(login),
+
+    claim: (endpoint, login) => o.store.claim(endpoint, login),
 
     removeAll: () => o.store.removeAll(),
 
     count: () => o.store.list().length,
 
+    setLoginAlive(fn) {
+      loginAlive = fn;
+    },
+
     async deliver(a) {
       try {
         if (!available()) return;
-        const subs = o.store.list();
+        const subs = liveSubs();
         if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
         const payload = buildPayload(a.kind, { session: a.session, tab: a.tab, pane: a.pane }, a.seq);
         if (payload === undefined) { o.audit("push_dropped", { why: "bad_id" }); return; }
@@ -141,7 +175,7 @@ export function createPushService(o: {
     async deliverBudget(e) {
       try {
         if (!available()) return false;
-        const subs = o.store.list();
+        const subs = liveSubs();
         if (subs.length === 0) return false; // no device: no payload, no traffic, no audit (anti-goal)
         const payload = buildBudgetPayload(e.kind, e.session, Math.round(e.limit * 100));
         if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return false; }
@@ -158,7 +192,7 @@ export function createPushService(o: {
     async deliverUsage(window, pct, seq) {
       try {
         if (!available()) return;
-        const subs = o.store.list();
+        const subs = liveSubs();
         if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
         const payload = buildUsagePayload(window, pct, seq);
         if (payload === undefined) { o.audit("push_dropped", { why: "bad_payload" }); return; }
@@ -171,7 +205,7 @@ export function createPushService(o: {
     async deliverDecision(a) {
       try {
         if (!available()) return;
-        const subs = o.store.list();
+        const subs = liveSubs();
         if (subs.length === 0) return; // no device: no payload, no traffic, no audit (anti-goal)
         const payload = a.kind === "asked"
           ? buildDecisionPayload("asked", a.session)
@@ -187,14 +221,13 @@ export function createPushService(o: {
       try {
         const sender = o.sender;
         if (sender === undefined) return "failed";
-        if (!o.store.has(endpoint)) return "unknown"; // never touches the budget
+        const c = canonicalEndpoint(endpoint);
+        const sub = c === undefined ? undefined : liveSubs().find((s) => s.endpoint === c);
+        if (sub === undefined) return "unknown"; // unknown, dead login, or raced away: never touches the budget
         const now = (o.now ?? Date.now)();
         if (now - lastServerTestAt < SERVER_TEST_COOLDOWN_MS) return "limit"; // server-wide, BEFORE the budget
         lastServerTestAt = now;
         if (!o.budget.take()) return "limit";
-        const c = canonicalEndpoint(endpoint);
-        const sub = c === undefined ? undefined : o.store.list().find((s) => s.endpoint === c);
-        if (sub === undefined) return "unknown"; // raced away between has and list
         const payload = buildPayload("test");
         if (payload === undefined) return "failed";
         const oc = await sendOne(sub, payload, "normal");

@@ -177,6 +177,26 @@ export function putBytes(workDir: string, session: string, buf: Buffer): { ok: t
   }
 }
 
+/** The first `max` bytes of a blob of `size` bytes: enough to say what kind of file it is, not to hand it out
+ *  (nothing is proven). undefined = not there, not ours or not that size. */
+export function readBlobHead(workDir: string, session: string, sha: string, size: number, max: number): Buffer | undefined {
+  if (!isSessionName(session) || !DELIVER_SHA_RE.test(sha)) return undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(workDir, session, "blobs", sha), fsConst.O_RDONLY | fsConst.O_NOFOLLOW | fsConst.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.uid !== (process.getuid?.() ?? 0) || st.size !== size) return undefined;
+    const data = Buffer.alloc(Math.min(size, max));
+    let off = 0;
+    for (let n = 1; off < data.length && n > 0; off += n) n = readSync(fd, data, off, data.length - off, off);
+    return off === data.length ? data : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* never fatal */ }
+  }
+}
+
 /** Reads one blob and proves it is what its name says. Reads only, creates nothing. */
 export function readBlob(workDir: string, session: string, sha: string): { ok: true; data: Buffer } | { ok: false; why: "missing" | "damaged" } {
   if (!isSessionName(session) || !DELIVER_SHA_RE.test(sha)) return { ok: false, why: "missing" };

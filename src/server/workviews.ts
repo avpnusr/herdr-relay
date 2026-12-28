@@ -2,7 +2,7 @@
 // work.deliverables and work.members. No fs, ws or herdr; clock and hasher are injected.
 import { createHash } from "node:crypto";
 import type { Assign, Ask } from "../shared/queue.ts";
-import { TASK_RE, TIME_MAX, isClosed, parseQueueLine } from "../shared/queue.ts";
+import { TASK_RE, TIME_MAX, isClosed } from "../shared/queue.ts";
 import { ASK_MAX_AGE_MS, liveAsks } from "../shared/queueview.ts";
 import { isMission, isOption, isAssignFrom, isDeliverFile, parseProgressBody, type DeliverFile } from "../shared/queueassign.ts";
 import {
@@ -11,6 +11,7 @@ import {
 import { fixedPerson } from "../shared/people.ts";
 import { isSessionName } from "./ids.ts";
 import { briefSection, reviewName, safeTitle } from "./workbrief.ts";
+import { buildProgressMap, type ProgressMap } from "./queuehistory.ts";
 import {
   WORK_ASSIGN_ID_RE, WORK_ID_RE, WORK_SHA_RE, WORK_TITLE_MAX, WORK_OBJECTIVE_MAX, WORK_CRITERIA_MAX, WORK_CRITERION_MAX,
   WORK_IDEAS_MAX, WORK_LABELS_MAX, chainsOf, normalizeWorkText, parseWorkLine, encodeWorkEvent, revisionDigestInput,
@@ -95,7 +96,8 @@ export interface WorkViewsInput {
   hash?: (input: string) => string;
   workEvents?: readonly WorkEvent[];
   /** [lc98-w4e] per-file facts from the blob store: content type (same rule as the download route) and availability. */
-  fileMeta?: (file: DeliverFile) => { type?: WorkFileType; available?: boolean } | undefined;
+  /** `head`: the type is enough, from the first bytes (a filter over all files); else the whole file is proven. */
+  fileMeta?: (file: DeliverFile, head?: true) => { type?: WorkFileType; available?: boolean } | undefined;
   /** [lc98-x7] latest brief text of an assignment id (stored blob, never the project file). */
   briefOf?: (assignmentId: string) => string | undefined;
   /** [lc98-x8 r12-7] cached parsed brief sections of an assignment id. */
@@ -104,8 +106,8 @@ export interface WorkViewsInput {
   feed?: readonly FeedEntry[];
   /** [lc98-x7] raw queue log lines for progress history rows (fallback when progressBy is absent). */
   queueTexts?: readonly string[];
-  /** [lc98-x8 r12-7] progress events parsed once per cached baseOf. */
-  progressBy?: ReadonlyMap<string, readonly { ts: number; body: import("../shared/queueassign.ts").ProgressBody }[]>;
+  /** [lc98-x8 r12-7/af1] progress events as the history reader holds them. */
+  progressBy?: ProgressMap;
   /** [lc98-x8 V1] team address prefix (`<prefix>.<key>`), defaults to the session name. */
   prefix?: string;
   /** [lc98-x13 9] the herdr-queue command agents run is missing (false = refuse assignments). */
@@ -300,6 +302,46 @@ interface Ctx {
   chains: ChainInfo[];
   chainById: Map<string, ChainInfo>;
   stateCache: Map<string, WorkStateResult>;
+  facts: WorkIndex;
+  // [af2] a row looks up its own, never all of history
+  byId: Map<string, Assign>;
+  byTask: Map<string, Assign>; // the first of each task
+  children: Map<string, Assign[]>; // parent -> parts
+  deliverables?: DeliverableItem[];
+}
+
+/** [af2] The work log's records by assignment: what stateOf and the views ask, without reading the whole log each time. */
+export interface WorkIndex {
+  owned: ReadonlySet<string>; // planned in an owner request
+  /** The reviews of these assignments, in log order. */
+  reviewsOf(ids: Iterable<string>): WorkFoldResult["reviews"];
+  /** What workState needs of the log for one chain. */
+  factsOf(chain: readonly Assign[], root: string): { reviews: WorkFoldResult["reviews"]; ownerRequestIds: string[] };
+}
+export function workIndex(work: WorkFoldResult): WorkIndex {
+  const owned = new Set<string>();
+  for (const r of work.requests) for (const id of r.planned) owned.add(id);
+  const at = new Map<string, number[]>();
+  work.reviews.forEach((r, i) => { const list = at.get(r.a); if (list === undefined) at.set(r.a, [i]); else list.push(i); });
+  const reviewsOf = (ids: Iterable<string>): WorkFoldResult["reviews"] => {
+    const found: number[] = [];
+    for (const id of new Set(ids)) found.push(...(at.get(id) ?? []));
+    return found.sort((x, y) => x - y).map((i) => work.reviews[i]!);
+  };
+  return {
+    owned, reviewsOf,
+    factsOf: (chain, root) => {
+      const ids = [root];
+      const ownerRequestIds: string[] = [];
+      for (const a of chain) {
+        ids.push(a.id);
+        if (a.revises !== undefined) ids.push(a.revises);
+        if (owned.has(a.id)) ownerRequestIds.push(a.id);
+        if (a.entryId !== undefined && owned.has(a.entryId)) ownerRequestIds.push(a.entryId);
+      }
+      return { reviews: reviewsOf(ids), ownerRequestIds };
+    },
+  };
 }
 
 function buildCtx(input: WorkViewsInput): Ctx {
@@ -358,17 +400,29 @@ function buildCtx(input: WorkViewsInput): Ctx {
   chains.push(...kept);
 
   const stateCache = new Map<string, WorkStateResult>();
+  const byId = new Map<string, Assign>();
+  const byTask = new Map<string, Assign>();
+  const children = new Map<string, Assign[]>();
+  for (const a of assigns) {
+    if (!byId.has(a.id)) byId.set(a.id, a);
+    if (!byTask.has(a.task)) byTask.set(a.task, a);
+    if (a.parent === undefined) continue;
+    const list = children.get(a.parent);
+    if (list === undefined) children.set(a.parent, [a]);
+    else list.push(a);
+  }
   const ctx: Ctx = {
     input, assigns, work, team: input.team, now, obs, hash, digestOf, chains, chainById, stateCache,
+    facts: workIndex(work), byId, byTask, children,
   };
   return ctx;
 }
 
-const openPartsOf = (assigns: readonly Assign[], a: Assign): number => {
+const openPartsOf = (ctx: Ctx, a: Assign): number => {
   if (a.worker !== "lead" || a.kind !== "task") return 0;
   let n = 0;
-  for (const x of assigns) {
-    if (x.parent === a.task && x.id !== a.id && x.dir === a.dir && x.dropped !== true && !isClosed(x)) n++;
+  for (const x of ctx.children.get(a.task) ?? []) {
+    if (x.id !== a.id && x.dir === a.dir && x.dropped !== true && !isClosed(x)) n++;
   }
   return n;
 };
@@ -385,8 +439,7 @@ const stateOf = (ctx: Ctx, ch: ChainInfo): WorkStateResult => {
   const raw = workState({
     assignment: cur,
     chain: ch.all.length > 0 ? ch.all : [cur],
-    reviews: ctx.work.reviews,
-    requests: ctx.work.requests,
+    ...ctx.facts.factsOf(ch.all.length > 0 ? ch.all : [cur], ch.root),
     now: ctx.now,
     ...(o?.sent !== undefined ? { sent: o.sent } : {}),
     ...(progress !== undefined ? { progress: progress as unknown as import("../shared/workstate.ts").ObservedFacts["progress"] } : {}),
@@ -400,7 +453,7 @@ const stateOf = (ctx: Ctx, ch: ChainInfo): WorkStateResult => {
     ...(newestDigest !== undefined ? { newestDigest } : {}),
   });
   // [lc98-x13 1] an idle lead that still has open parts is coordinating, not without a result
-  const result: WorkStateResult = raw.state === "no_result" && o?.offline !== true && openPartsOf(ctx.assigns, cur) > 0
+  const result: WorkStateResult = raw.state === "no_result" && o?.offline !== true && openPartsOf(ctx, cur) > 0
     ? { ...raw, state: "working" }
     : raw;
   ctx.stateCache.set(ch.root + ":" + ch.current.id, result);
@@ -493,8 +546,8 @@ interface DeliverableItem {
 }
 
 const FILE_TYPES: readonly string[] = ["markdown", "text", "code", "diff", "image", "pdf", "binary"];
-const metaOf = (ctx: Ctx, f: DeliverFile): { type?: WorkFileType; available?: boolean } | undefined => {
-  try { return ctx.input.fileMeta?.(f); } catch { return undefined; }
+const metaOf = (ctx: Ctx, f: DeliverFile, head?: true): { type?: WorkFileType; available?: boolean } | undefined => {
+  try { return ctx.input.fileMeta?.(f, head); } catch { return undefined; }
 };
 const sanitizeFiles = (ctx: Ctx, files: readonly (DeliverFile | { name?: unknown; sha?: unknown; size?: unknown; late?: unknown })[] | undefined): WorkFileInfo[] => {
   const out: WorkFileInfo[] = [];
@@ -514,7 +567,7 @@ const sanitizeFiles = (ctx: Ctx, files: readonly (DeliverFile | { name?: unknown
 };
 
 const typeOfFile = (ctx: Ctx, f: WorkFileInfo): WorkFileType => {
-  const meta = metaOf(ctx, f);
+  const meta = metaOf(ctx, f, true);
   if (meta?.type !== undefined && FILE_TYPES.includes(meta.type)) return meta.type;
   return fileTypeFromName(f.name);
 };
@@ -543,10 +596,8 @@ const fileTypeFromName = (name: string): WorkFileType => {
 };
 
 const reviewEntries = (ctx: Ctx, chain: ChainInfo): WorkReviewEntry[] => {
-  const ids = new Set<string>([chain.root, ...chain.tasks.map((a) => a.id)]);
   const out: WorkReviewEntry[] = [];
-  for (const r of ctx.work.reviews) {
-    if (!ids.has(r.a)) continue;
+  for (const r of ctx.facts.reviewsOf([chain.root, ...chain.tasks.map((a) => a.id)])) {
     if (!isInt(r.rev, 1, 1_000_000) || (r.verdict !== "approved" && r.verdict !== "changes") || !isTs(r.ts)) continue;
     if (typeof r.digest !== "string" || !WORK_SHA_RE.test(r.digest)) continue;
     const by = lineText(personInfo("lead", ctx.team).person.name, 64);
@@ -620,8 +671,7 @@ const notReviewedOf = (ctx: Ctx, ch: ChainInfo): boolean => {
   if (ch.reviews.some((r) => r.task === reviewTask)) return false;
   if (ch.reviews.some((r) => r.parent === rootTask && isTs(r.ts) && r.ts >= rootTs)) return false;
   const digest = ctx.digestOf(newest);
-  const ids = new Set<string>([ch.root, ...tasks.map((x) => x.id)]);
-  if (ctx.work.reviews.some((r) => ids.has(r.a) && r.rev === newest.rev && r.digest === digest)) return false;
+  if (ctx.facts.reviewsOf([ch.root, ...tasks.map((x) => x.id)]).some((r) => r.rev === newest.rev && r.digest === digest)) return false;
   return true;
 };
 
@@ -711,7 +761,8 @@ const rowTalk = (ctx: Ctx, kept: readonly ChainInfo[], open: boolean, withMessag
   return { messages, conversations };
 };
 
-const deliverableItems = (ctx: Ctx): DeliverableItem[] => {
+const deliverableItems = (ctx: Ctx): DeliverableItem[] => ctx.deliverables ??= allDeliverableItems(ctx);
+const allDeliverableItems = (ctx: Ctx): DeliverableItem[] => {
   const out: DeliverableItem[] = [];
   for (const ch of ctx.chains) {
     if (ch.reviewOnly || ch.tasks.length === 0) continue;
@@ -741,8 +792,8 @@ const deliverableItems = (ctx: Ctx): DeliverableItem[] => {
       const lateIn = (rev.files as { late?: unknown }[]).some((f) => isTs(f.late) && f.late === rev.at);
       const ts = tsOf(rev.doneAt ?? (lateIn ? maker.doneAt : undefined) ?? rev.at, assignTs(maker));
       const digest = ctx.digestOf(rev);
-      const own = ctx.work.reviews
-        .filter((r) => (r.a === ch.root || idsOfChain(ch).has(r.a)) && r.rev === rev.rev && r.digest === digest)
+      const own = ctx.facts.reviewsOf(idsOfChain(ch))
+        .filter((r) => r.rev === rev.rev && r.digest === digest)
         .sort((a, b) => a.ts - b.ts).at(-1);
       const reviewState: WorkDeliverableFilter = own !== undefined
         ? (own.verdict === "approved" ? "approved" : "changes")
@@ -868,7 +919,7 @@ const buildRow = (ctx: Ctx, group: ChainInfo[], detail = false, talkExtra: reado
       && cur.dropped !== true && cur.doneAt === undefined && cur.cancelTs === undefined
       && st.state !== "done" && st.state !== "cancelled" && st.state !== "queued" && st.state !== "stopping") {
       const dirOk = ctx.input.incomplete !== true && ctx.team?.dir !== undefined && cur.dir === ctx.team.dir;
-      const owned = ctx.work.requests.some((r) => r.planned.includes(cur.entryId ?? cur.id));
+      const owned = ctx.facts.owned.has(cur.entryId ?? cur.id);
       const ownerKnown = ctx.input.workEvents !== undefined || ctx.work.requests.length > 0;
       const member = ctx.team?.members?.find((m) => m.key === cur.review);
       const memberOk = member === undefined || (member.state !== "leaving" && member.state !== "joining" && member.foreign !== true);
@@ -876,7 +927,7 @@ const buildRow = (ctx: Ctx, group: ChainInfo[], detail = false, talkExtra: reado
     }
     if (notReviewedOf(ctx, ch)) part.notReviewed = true;
     // a lead waiting for its parts is not offered "Close without a result"
-    const idle = o?.offline === true || (openPartsOf(ctx.assigns, cur) === 0 && (o?.idle === true || o?.status === "idle" || o?.status === "done"));
+    const idle = o?.offline === true || (openPartsOf(ctx, cur) === 0 && (o?.idle === true || o?.status === "idle" || o?.status === "done"));
     if (idle) part.idle = true;
     if (parts.length >= 50) { cut = true; break; }
     parts.push(part);
@@ -900,14 +951,14 @@ const buildRow = (ctx: Ctx, group: ChainInfo[], detail = false, talkExtra: reado
   if (!WORK_ASSIGN_ID_RE.test(id) || !WORK_ASSIGN_ID_RE.test(root)) return undefined;
   const mission = chainMissionId(first);
   const current0 = first.current;
-  const openParts = leadCh === undefined ? 0 : openPartsOf(ctx.assigns, leadCh.current);
+  const openParts = leadCh === undefined ? 0 : openPartsOf(ctx, leadCh.current);
   const meta = groupMeta(kept.map((ch) => ch.current));
   const buildsOn: string[] = [];
   const buildsOnIds: string[] = [];
   for (const ch of kept) {
     for (const dep of ch.current.dependsOn) {
       if (typeof dep !== "string" || !TASK_RE.test(dep)) continue;
-      const depAssign = ctx.assigns.find((a) => a.task === dep) ?? ctx.assigns.find((a) => a.id === dep);
+      const depAssign = ctx.byTask.get(dep) ?? ctx.byId.get(dep);
       const t = lineText(depAssign !== undefined ? assignTitle(depAssign) : dep, 80);
       if (t !== undefined && !buildsOn.includes(t)) buildsOn.push(t);
       if (depAssign !== undefined) {
@@ -1387,36 +1438,6 @@ const historyEntryOf = (e: WorkHistoryEntry): WorkHistoryEntry | undefined => {
   return out;
 };
 
-/** [lc98-x7 R190/lc98-x8 r12-7/r12-10] progress events per worker+task, newest 500 kept, parsed once per baseOf. */
-export function buildProgressMap(texts: readonly string[]): Map<string, { ts: number; body: import("../shared/queueassign.ts").ProgressBody }[]> {
-  const progressBy = new Map<string, { ts: number; body: import("../shared/queueassign.ts").ProgressBody }[]>();
-  const seen = new Set<string>();
-  for (const raw of texts) {
-    if (typeof raw !== "string") continue;
-    for (const line of raw.split("\n")) {
-      if (line === "") continue;
-      const ev = parseQueueLine(line);
-      if (ev === undefined || ev.t !== "progress") continue;
-      const copy = JSON.stringify(ev);
-      if (seen.has(copy)) continue; // rotation copies progress lines into the new live log
-      seen.add(copy);
-      const { t: _t, task, worker, ts, ...body } = ev;
-      if (!isTs(ts)) continue;
-      const pb = parseProgressBody(body, worker);
-      if (pb === undefined) continue;
-      const key = `${worker}\0${task}`;
-      let list = progressBy.get(key);
-      if (list === undefined) progressBy.set(key, list = []);
-      list.push({ ts, body: pb });
-    }
-  }
-  for (const [key, list] of [...progressBy]) {
-    list.sort((x, y) => x.ts - y.ts);
-    if (list.length > 500) progressBy.set(key, list.slice(-500)); // [r12-10] keep the newest 500, drop the oldest
-  }
-  return progressBy;
-}
-
 const historyOf = (ctx: Ctx, ch: ChainInfo): { history: WorkHistoryEntry[]; cut: boolean } => {
   const out: WorkHistoryEntry[] = [];
   const push = (e: WorkHistoryEntry): void => {
@@ -1834,7 +1855,8 @@ const decisionItems = (ctx: Ctx): DecisionItems => {
   const alertResults: DecisionResultCandidate[] = [];
   for (const ch of ctx.chains) {
     if (ch.reviewOnly || ch.tasks.length === 0) continue;
-    if (stateOf(ctx, ch).state !== "ready_for_review") continue;
+    // [af1] only an approval task can be ready for review: the rest of history needs no state here
+    if (!ch.tasks.some((t) => t.approval === true) || stateOf(ctx, ch).state !== "ready_for_review") continue;
     const cur = ch.current;
     if (!WORK_ASSIGN_ID_RE.test(ch.root) || !WORK_ASSIGN_ID_RE.test(cur.id)) continue;
     if (cur.doneAt === undefined || !isTs(cur.doneAt)) continue;

@@ -36,6 +36,8 @@ export interface DecisionAlertsDeps {
 export interface DecisionAlerts {
   /** `candidates` updates the cached list; undefined reuses it; null = failed log read (skip this tick). */
   check(session: string, candidates?: DecisionCandidates | null): void;
+  /** [af2] the session is gone: a later one of that name starts fresh. */
+  forget?(session: string): void;
 }
 
 interface SessionAlerts {
@@ -105,6 +107,10 @@ export function createDecisionAlerts(d: DecisionAlertsDeps): DecisionAlerts {
   };
 
   return {
+    forget(session) {
+      states.delete(session);
+      firstSeen.delete(session);
+    },
     check(session, candidates) {
       if (!isSessionName(session)) return;
       if (!firstSeen.has(session)) {

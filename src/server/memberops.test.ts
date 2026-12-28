@@ -1172,6 +1172,26 @@ test("[lc94-p5c] when_free: state leaving, keeps, and finishing after FREE_IDLE_
   assert.equal(rec.former.some((x) => x.key === "frontend"), true);
 });
 
+test("[af2] a removal asked again after it was cancelled starts its idle clock anew", async () => {
+  const f = fixture();
+  addOwn(f, ownMember("frontend"));
+  setStateRole(f, "frontend", "w1:p7", "term_e");
+  const fk = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  const r = await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: "e000000000000001", key: "frontend", facts: (fk as { facts: string }).facts, mode: "when_free" });
+  assert.deepEqual(r, { op: "e000000000000001", ok: true, key: "frontend" });
+  let rec = (f.store.read("shop") as { record: TeamRecord }).record;
+  assert.equal(rec.members.find((m) => m.key === "frontend")?.state, "leaving");
+  assert.equal(rec.history.at(-1)?.kind, "leaving");
+  await f.ops.settleLeaving!("shop"); // the clock starts
+  await f.ops.keep({ session: "shop", op: "e000000000000002", key: "frontend" });
+  await f.ops.settleLeaving!("shop"); // nobody is leaving: the clock is let go
+  f.fake.clock.t += 61_000;
+  const fk2 = await f.ops.check({ session: "shop", instance: "abcdef12-123-1", key: "frontend" });
+  await f.ops.remove({ session: "shop", instance: "abcdef12-123-1", op: "e000000000000003", key: "frontend", facts: (fk2 as { facts: string }).facts, mode: "when_free" });
+  await f.ops.settleLeaving!("shop");
+  assert.equal((f.store.read("shop") as { record: TeamRecord }).record.members.some((m) => m.key === "frontend"), true);
+});
+
 test("[lc94-p5c] counterfeit edits to foreign members: text and model refused, name allowed; copyOf copies access/thinking", async () => {
   const f = fixture();
   addOwn(f, { ...ownMember("arch"), foreign: true } as Member, "x");

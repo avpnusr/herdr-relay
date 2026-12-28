@@ -16,6 +16,31 @@ const CAP = 64 * 1024;
 const KILL_DELAY_MS = 2_000;
 const DRAIN_MS = 2_000; // [secrev m9] the post-exit stream drain bound
 
+// [af2-host A3-5 + af2-host-r] every live detached child: an interrupt/terminate
+// signal must end its whole process group too, or the step outlives the wizard
+// holding fd 9 and the setup lock. SIGINT, SIGTERM and SIGHUP all send SIGTERM
+// (never SIGKILL) so installers can run their cleanup traps.
+const liveChildren = new Set<ChildProcess>();
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+let signalKillIgnored = false;
+/** [af2-host A3-5 + af2-host-r] the release critical section ignores the signals entirely (no child kill either). */
+export function setSignalKillIgnored(ignored: boolean): void { signalKillIgnored = ignored; }
+export const killLiveGroups = (): void => {
+  if (signalKillIgnored) return;
+  for (const c of [...liveChildren]) {
+    if (c.pid === undefined) continue;
+    try { process.kill(-c.pid, "SIGTERM"); } catch { /* already gone */ }
+  }
+};
+const trackChild = (c: ChildProcess): void => {
+  if (liveChildren.size === 0) for (const sig of SIGNALS) process.on(sig, killLiveGroups);
+  liveChildren.add(c);
+};
+const untrackChild = (c: ChildProcess): void => {
+  if (!liveChildren.delete(c)) return;
+  if (liveChildren.size === 0) for (const sig of SIGNALS) process.removeListener(sig, killLiveGroups);
+};
+
 /** The child env: the childEnv allowlist + the wizard's constants (spec section 8) +
  *  [secrev M5] the TRUSTED PATH (computed once by the caller with the resolver rule -
  *  never the user's PATH verbatim: a planted ./bin or a refused-dir entry never reaches
@@ -82,6 +107,7 @@ function runOne(o: RunOpts, deps: { spawn: typeof nodeSpawn; baseEnv: NodeJS.Pro
       reject(err as Error);
       return;
     }
+    trackChild(child);
     const killGroup = (sig: "SIGTERM" | "SIGKILL"): void => {
       if (child.pid === undefined) return;
       try { process.kill(-child.pid, sig); } catch { /* already gone */ }
@@ -130,6 +156,7 @@ function runOne(o: RunOpts, deps: { spawn: typeof nodeSpawn; baseEnv: NodeJS.Pro
     const finish = (code: number | null): void => {
       if (settled) return;
       settled = true;
+      untrackChild(child);
       stopTimers();
       if (drainTimer !== undefined) clearTimeout(drainTimer);
       const scan = o.scan ?? [];

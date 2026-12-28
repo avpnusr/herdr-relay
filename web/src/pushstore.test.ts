@@ -250,6 +250,24 @@ test("onLogout() without a prepared panel still finds the local subscription and
   assert.deepEqual(none.sent, []);
 });
 
+test("[af1 A6-3] guard: an expired login (no server to tell, the store reset at once) still unsubscribes here", async () => {
+  for (const prepared of [true, false]) {
+    let unsubscribed = 0;
+    const sub = { endpoint: ENDPOINT, toJSON: () => ({}), unsubscribe: async () => { unsubscribed++; return true; } };
+    const c = createPushClient({
+      notification: { permission: "granted", requestPermission: async () => "granted" },
+      serviceWorker: { ready: Promise.resolve({ pushManager: { getSubscription: async () => sub, subscribe: async () => sub } }) },
+      env: { ios: false, standalone: false },
+      send: () => false,
+    });
+    if (prepared) await c.prepare();
+    const done = c.onLogout();
+    c.hooks.reset(); // what resetOnLogout does while the removal is still running
+    await done;
+    assert.equal(unsubscribed, 1, `prepared ${prepared}`);
+  }
+});
+
 test("replay(): push.sub with the local endpoint, nothing without; reset() forgets everything", async () => {
   const r = rig({ existing: true });
   assert.deepEqual(r.c.replay(), []);
@@ -286,4 +304,51 @@ test("a ref:push error sets error; the rate limit of a test press does not", asy
   state(e, true);
   e.c.hooks.error("limit");
   assert.equal(e.c.ui.get(), "error");
+});
+
+test("[af2 A6-4] onLogout() says whether alerts were turned off here: only then may the login page say so", async () => {
+  assert.equal(await rig({ existing: true }).c.onLogout(), true);
+  assert.equal(await rig().c.onLogout(), false, "no alerts on this device");
+  assert.equal(await rig({ existing: true, hangUnsubscribe: true }).c.onLogout(), true, "the server was told to forget it");
+});
+
+test("[af2 A6-4] guard: the server could not be told and the browser did not unsubscribe: nothing is claimed", async () => {
+  const sub = { endpoint: ENDPOINT, toJSON: () => ({}), unsubscribe: async () => false };
+  const c = createPushClient({
+    notification: { permission: "granted", requestPermission: async () => "granted" },
+    serviceWorker: { ready: Promise.resolve({ pushManager: { getSubscription: async () => sub, subscribe: async () => sub } }) },
+    env: { ios: false, standalone: false },
+    send: () => false,
+  });
+  assert.equal(await c.onLogout(), false);
+});
+
+const settled = (): Promise<void> => new Promise((res) => setImmediate(res));
+
+test("[af2 A6-3] a new connection sends the endpoint of a subscription the panel never read, so the server can tie it to this login", async () => {
+  const r = rig({ existing: true, permission: "granted" });
+  assert.deepEqual(r.c.replay(), [], "the lookup is not synchronous");
+  await settled();
+  assert.deepEqual(r.sent, [{ t: "push.sub", endpoint: ENDPOINT }]);
+  assert.deepEqual(r.log, ["getSubscription", "send:push.sub"], "no prompt, no subscribe");
+  r.c.hooks.reset(); // the next login
+  r.sent.length = 0;
+  r.c.replay();
+  await settled();
+  assert.deepEqual(r.sent, [{ t: "push.sub", endpoint: ENDPOINT }]);
+});
+
+test("[af2 A6-3] guard: nothing is sent without a local subscription, without push support, or twice after the panel read it", async () => {
+  for (const o of [{}, { existing: true, noSw: true }, { existing: true, ios: true }, { existing: true, readyNever: true }]) {
+    const r = rig(o);
+    r.c.replay();
+    await settled();
+    assert.deepEqual([r.sent, r.log.includes("subscribe"), r.log.includes("requestPermission")], [[], false, false], JSON.stringify(o));
+  }
+  const r = rig({ existing: true });
+  await r.c.prepare();
+  r.sent.length = 0;
+  assert.deepEqual(r.c.replay(), [{ t: "push.sub", endpoint: ENDPOINT }]);
+  await settled();
+  assert.deepEqual(r.sent, [], "the replayed message is the only one");
 });

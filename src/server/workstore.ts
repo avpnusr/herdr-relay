@@ -45,6 +45,8 @@ export interface WorkStore {
   reviewsOf(session: string, a: string): WorkReview[];
   /** [lc98-w4e] the raw log text of the folded state ("" when absent), undefined when bad/corrupt. */
   text(session: string): string | undefined;
+  /** [af2] lets go of what is cached for a session (its log text and fold); the next read reads the file again. */
+  forget(session: string): void;
 }
 
 /** The one derivation of the work dir: <canonical home>/.local/share/herdr-webui/work. */
@@ -341,6 +343,7 @@ export function createWorkStore(o: { dir: string; uid?: number; log?: LogFn }): 
     read,
     append,
     text,
+    forget(session) { cache.delete(session); },
     nearFull(session) {
       const c = load(session);
       return c.kind === "ok" && c.size >= WORK_LOG_NEAR_FULL_BYTES;

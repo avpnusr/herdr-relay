@@ -88,8 +88,10 @@ function run(bin: string, args: string[], timeoutMs: number = TIMEOUT_MS, cfgRoo
       reject(new Error("failed"));
       return;
     }
-    let stdout = "";
-    let stderr = ""; // real herdr prints its {error:{code}} answers on stderr (verified 0.9.5)
+    // buffers are concatenated and decoded ONCE on close: decoding chunk by chunk splits multi-byte chars (A1-8)
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let total = 0;
     let done = false;
     const timer = setTimeout(() => {
       if (done) return;
@@ -97,28 +99,35 @@ function run(bin: string, args: string[], timeoutMs: number = TIMEOUT_MS, cfgRoo
       child.kill("SIGKILL");
       reject(new Error("failed"));
     }, timeoutMs);
-    const onData = (d: Buffer) => {
-      if (stdout.length + stderr.length > MAX_OUTPUT) {
-        if (done) return;
+    const onData = (d: Buffer, into: Buffer[]) => {
+      if (done) return;
+      total += d.length;
+      if (total > MAX_OUTPUT) {
         done = true;
         clearTimeout(timer);
         child.kill("SIGKILL");
         reject(new Error("failed"));
+        return;
       }
+      into.push(d);
     };
-    child.stdout.on("data", (d: Buffer) => { stdout += d; onData(d); });
-    child.stderr.on("data", (d: Buffer) => { stderr += d; onData(d); });
     child.on("error", () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       reject(new Error("failed"));
     });
+    child.stdout?.on("data", (d: Buffer) => onData(d, stdoutChunks));
+    child.stderr?.on("data", (d: Buffer) => onData(d, stderrChunks));
     child.on("close", (code) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ stdout, stderr, code: code ?? -1 });
+      resolve({
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"), // real herdr prints its {error:{code}} answers on stderr (verified 0.9.5)
+        code: code ?? -1,
+      });
     });
   });
 }

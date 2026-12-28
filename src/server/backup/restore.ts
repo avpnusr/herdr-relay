@@ -7,7 +7,7 @@ import { configWarnings, validateConfig } from "../config.ts";
 import { readPrivateBuffer } from "../privatefile.ts";
 import { segmentNames } from "../queuerotate.ts";
 import { BackupError, type Payload, type PayloadFile } from "./format.ts";
-import { isAllowedEntry, keyPathProblem, keyTargetProblem, rewriteConfig, safeText, type Change } from "./paths.ts";
+import { isAllowedEntry, keyPathProblem, keyTargetProblem, rewriteConfig, safeText, STATE_FILE_BASES, type Change } from "./paths.ts";
 import { componentProblem } from "./pathwalk.ts";
 
 // rel = the archive entry name; "history" (queue and work logs) only ever creates a file, also with --force
@@ -37,7 +37,6 @@ const ORDER: Record<string, number> = {
   "config/config.json": 50,
 };
 
-const STATE_FILE_BASES = ["config.json", "settings.json", "token.hash", "vapid.json", "push.json", "install.json", "session-backends.json", "container-claude-token"];
 
 // An entry name from the archive is printed ONLY as quoted JSON, cut at 80 chars (safeText
 // first: a cut must never split a control character back into the output).

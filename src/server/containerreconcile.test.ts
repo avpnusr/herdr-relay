@@ -29,6 +29,7 @@ const mkDeps = (o: {
   isActive?: (unit: string) => boolean;
   rmFails?: string[];
   systemctlThrows?: boolean;
+  onUnitGone?: (name: string, unit: string) => Promise<void>;
 }) => {
   const podmanCalls: string[][] = [];
   const systemctlCalls: string[][] = [];
@@ -49,7 +50,7 @@ const mkDeps = (o: {
       podmanCalls.push([...args]);
       if (args[0] === "ps") return o.ps ?? { code: 0, stdout: "" };
       if (args[0] === "rm") {
-        if (o.rmFails !== undefined && o.rmFails.includes(args[2] ?? "")) return { code: 1, stdout: "" };
+        if (o.rmFails !== undefined && o.rmFails.includes(args.at(-1) ?? "")) return { code: 1, stdout: "" };
         return { code: 0, stdout: "" };
       }
       return { code: 0, stdout: "" };
@@ -67,6 +68,7 @@ const mkDeps = (o: {
       }
       return { code: 0, stdout: "" };
     },
+    ...(o.onUnitGone !== undefined ? { onUnitGone: o.onUnitGone } : {}),
     audit: { log: (event, fields) => { audits.push({ event, fields: fields ?? {} }); } },
   };
   return { deps, podmanCalls, systemctlCalls, audits };
@@ -88,7 +90,7 @@ test("T16 the reconcile table: adopted vs removed vs never-touched", async () =>
     const f = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => false });
     const r = await reconcile(f.deps);
     assert.deepEqual(r.removed, ["sess-a"], "removed");
-    assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", CTR]], "rm -f with exactly that name");
+    assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", CTR]], "rm -f --time 2 with exactly that name");
     assert.deepEqual(f.audits.filter((a) => a.event === "container_orphan_removed"), [{ event: "container_orphan_removed", fields: { count: 1 } }], "audited once with the count");
   }
   // another instance's containers are ISOLATED BY THE LABEL FILTER: the ps argv carries
@@ -149,4 +151,132 @@ test("T16 capUsed: the file's names + the hub's running names not in the file, o
   assert.equal(capUsed(modes, ["b"]), 2, "a session in both counts ONCE");
   assert.equal(capUsed(modes, ["b", "c"]), 3, "a hub session not in the file adds 1");
   assert.equal(capUsed(modes, ["c", "d"]), 4, "two hub sessions add 2");
+});
+
+test("[af2-host A3-2 + af2-host-r rev 3] a container whose unit already stopped is reaped first, then gets the STOP-side callback with its unit; active and unknown never do", async () => {
+  const calls: string[] = [];
+  const f = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => false, onUnitGone: async (name, unit) => { calls.push(`${name}:${unit}`); } });
+  const origPodman = f.deps.podman;
+  f.deps.podman = async (args) => { if (args[0] === "rm") calls.push("rm"); return origPodman(args); };
+  const r = await reconcile(f.deps);
+  assert.deepEqual(calls, ["rm", "sess-a:herdr-webui-sess-a-0123abcd.service"], "rm -f first, then the scan callback with the exact unit");
+  assert.deepEqual(r.removed, ["sess-a"]);
+  const active: string[] = [];
+  const fa = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => true, onUnitGone: async (name) => { active.push(name); } });
+  await reconcile(fa.deps);
+  assert.deepEqual(active, [], "an active unit is adopted, never scanned as stopped");
+  const unknown: string[] = [];
+  const fu = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, systemctlThrows: true, onUnitGone: async (name) => { unknown.push(name); } });
+  await reconcile(fu.deps);
+  assert.deepEqual(unknown, [], "an unknown unit state fails closed as live: no scan, no rm");
+});
+
+test("[af2-host-r P1-1] an old inactive container and a new active container of one session: the callback carries the old unit, the active one is adopted", async () => {
+  const oldCtr = "herdr-webui-sess-a-aaaaaaaa";
+  const newCtr = "herdr-webui-sess-a-bbbbbbbb";
+  const newUnit = `${newCtr}.service`;
+  const oldUnit = `${oldCtr}.service`;
+  const calls: string[] = [];
+  const f = mkDeps({
+    ps: { code: 0, stdout: `${oldCtr}\n${newCtr}\n` },
+    isActive: (unit) => unit === newUnit,
+    onUnitGone: async (name, unit) => { calls.push(`${name}:${unit}`); },
+  });
+  const r = await reconcile(f.deps);
+  assert.deepEqual(r.adopted, ["sess-a"], "the new active container is adopted");
+  assert.deepEqual(r.removed, ["sess-a"], "the old inactive one is removed");
+  assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", oldCtr]]);
+  assert.deepEqual(calls, [`sess-a:${oldUnit}`], "the callback names the OLD unit, so the caller can ignore it when the mode entry points at the new unit");
+});
+
+test("[af2-host-r P1-2] reconcile scans a session whose container vanished while the service was down, once, and only when stopScanned === false", async () => {
+  const U = "herdr-webui-sess-a-0123abcd.service";
+  const base = { backend: "podman" as const, dir: "/nonexistent-root-x", unit: U };
+  const m = mkModes([]);
+  assert.equal(m.set("sess-a", { ...base, stopScanned: false }), "ok");
+  const calls: string[] = [];
+  const f = mkDeps({ ps: { code: 0, stdout: "" }, isActive: () => false, onUnitGone: async (name, unit) => { calls.push(`${name}:${unit}`); } });
+  await reconcile({ ...f.deps, modes: m });
+  assert.deepEqual(calls, [`sess-a:${U}`], "vanished container: the owed STOP scan runs with its unit");
+
+  for (const [note, entry] of [
+    ["already scanned", { ...base, stopScanned: true }],
+    ["old entry without the field", { ...base }],
+    ["already tampered", { ...base, stopScanned: false, gitTamper: true }],
+  ] as const) {
+    const mm = mkModes([]);
+    assert.equal(mm.set("sess-a", entry as never), "ok");
+    const cc: string[] = [];
+    const ff = mkDeps({ ps: { code: 0, stdout: "" }, isActive: () => false, onUnitGone: async (name, unit) => { cc.push(`${name}:${unit}`); } });
+    await reconcile({ ...ff.deps, modes: mm });
+    assert.deepEqual(cc, [], `${note}: never re-judged`);
+  }
+  // active unit: skipped
+  {
+    const mm = mkModes([]);
+    assert.equal(mm.set("sess-a", { ...base, stopScanned: false }), "ok");
+    const cc: string[] = [];
+    const ff = mkDeps({ ps: { code: 0, stdout: "" }, isActive: () => true, onUnitGone: async (name, unit) => { cc.push(`${name}:${unit}`); } });
+    await reconcile({ ...ff.deps, modes: mm });
+    assert.deepEqual(cc, [], "the active unit's session is left alone");
+  }
+  // unknown/thrown systemctl fails closed as live
+  {
+    const mm = mkModes([]);
+    assert.equal(mm.set("sess-a", { ...base, stopScanned: false }), "ok");
+    const cc: string[] = [];
+    const ff = mkDeps({ ps: { code: 0, stdout: "" }, systemctlThrows: true, onUnitGone: async (name, unit) => { cc.push(`${name}:${unit}`); } });
+    await reconcile({ ...ff.deps, modes: mm });
+    assert.deepEqual(cc, [], "unknown state fails closed: no scan");
+  }
+  // a unit handled in the loop is not scanned again
+  {
+    const mm = mkModes([]);
+    assert.equal(mm.set("sess-a", { ...base, stopScanned: false }), "ok");
+    const cc: string[] = [];
+    const ff = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => false, onUnitGone: async (name, unit) => { cc.push(`${name}:${unit}`); } });
+    await reconcile({ ...ff.deps, modes: mm });
+    assert.deepEqual(cc, [`sess-a:${U}`], "exactly one scan for the exact unit");
+  }
+});
+
+
+test("[af2-host-r2 P2-2] reconcile snapshots the owed units before its first await: a session whose entry switches to a new unit during podman ps is not scanned", async () => {
+  const U0 = "herdr-webui-sess-a-aaaaaaaa.service";
+  const U1 = "herdr-webui-sess-a-bbbbbbbb.service";
+  const m = mkModes([]);
+  assert.equal(m.set("sess-a", { backend: "podman", dir: "/nonexistent-root-x", unit: U0, stopScanned: false }), "ok");
+  const calls: string[] = [];
+  const f = mkDeps({ ps: { code: 0, stdout: "" }, isActive: () => false, onUnitGone: async (name, unit) => { calls.push(`${name}:${unit}`); } });
+  const orig = f.deps.podman;
+  f.deps.podman = async (args) => {
+    if (args[0] === "ps") {
+      // begin writes the NEW unit with stopScanned: false while reconcile waits for podman
+      assert.equal(m.set("sess-a", { backend: "podman", dir: "/nonexistent-root-x", unit: U1, stopScanned: false }), "ok");
+    }
+    return orig(args);
+  };
+  await reconcile({ ...f.deps, modes: m });
+  assert.deepEqual(calls, [], "the new inactive unit was not in the snapshot, so it is not scanned");
+  assert.equal(m.get("sess-a")?.stopScanned, false, "the session being started still owes its own STOP scan");
+  assert.equal(m.get("sess-a")?.unit, U1);
+});
+
+test("[af2-host-r2 P2-3] reconcile removes an orphan with rm -f --time 2 and marks the matching entry gitUnverified when rm fails", async () => {
+  const U = `${CTR}.service`;
+  const m = mkModes([]);
+  assert.equal(m.set("sess-a", { backend: "podman", dir: "/nonexistent-root-x", unit: U, stopScanned: false }), "ok");
+  const f = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => false, rmFails: [CTR] });
+  const r = await reconcile({ ...f.deps, modes: m });
+  assert.deepEqual(r.removed, [], "nothing removed");
+  assert.deepEqual(f.podmanCalls.filter((a) => a[0] === "rm"), [["rm", "-f", "--time", "2", CTR]], "the rm argv has the short grace");
+  assert.equal(m.get("sess-a")?.gitUnverified, true, "the failed removal leaves the pending STOP scan mark on the entry of that unit");
+  assert.equal(m.get("sess-a")?.stopScanned, false, "the scan is still owed");
+  assert.deepEqual(f.audits.filter((a) => a.event === "container_orphan_remove_failed"), [{ event: "container_orphan_remove_failed", fields: { name: "sess-a" } }]);
+  // another unit: the entry is untouched
+  const m2 = mkModes([]);
+  assert.equal(m2.set("sess-a", { backend: "podman", dir: "/nonexistent-root-x", unit: "herdr-webui-sess-a-ffffffff.service", stopScanned: false }), "ok");
+  const f2 = mkDeps({ ps: { code: 0, stdout: `${CTR}\n` }, isActive: () => false, rmFails: [CTR] });
+  await reconcile({ ...f2.deps, modes: m2 });
+  assert.equal(m2.get("sess-a")?.gitUnverified, undefined, "a different unit's entry is not marked");
 });

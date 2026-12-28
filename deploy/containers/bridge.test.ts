@@ -4,7 +4,7 @@ import { tmpDir } from "../../src/server/testtmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,8 +212,70 @@ test("bridge.sh: a FAILED `npm ci` DIES (no silent fallback, secrev m2), keeps t
     assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"]);
     const ok = b.run(["--from", b.from, "--data-dir", b.data]);
     assert.equal(ok.status, 0, String(ok.stderr));
-    assert.deepEqual(readdirSync(join(b.data, "container-assets")), ["bridge"]);
+    assert.deepEqual(readdirSync(join(b.data, "container-assets")).sort(), ["bridge", "bridge.prev"]);
     assert.match(String(ok.stdout), /install mode\s+: LOCKED/);
+  } finally { b.cleanup(); }
+});
+
+test("[af2-host A4-2] a re-run keeps the old tree as bridge.prev and removes only the older one; the output says to restart container sessions", () => {
+  const b = bridge({ locked: true });
+  try {
+    const dest = join(b.data, "container-assets", "bridge");
+    const prev = join(b.data, "container-assets", "bridge.prev");
+    const run1 = b.run(["--from", b.from, "--data-dir", b.data]);
+    assert.equal(run1.status, 0, String(run1.stderr));
+    const marker1 = readFileSync(join(dest, "node_modules", "marker"), "utf8");
+    assert.match(String(run1.stdout), /restart container sessions to use the new tree/);
+    assert.ok(!existsSync(prev), "no previous tree after the first run");
+    const run2 = b.run(["--from", b.from, "--data-dir", b.data]);
+    assert.equal(run2.status, 0, String(run2.stderr));
+    const marker2 = readFileSync(join(dest, "node_modules", "marker"), "utf8");
+    assert.notEqual(marker2, marker1, "a newer tree is current");
+    assert.equal(readFileSync(join(prev, "node_modules", "marker"), "utf8"), marker1, "the old tree survives at bridge.prev for bind-mounted running containers");
+    assert.deepEqual(readdirSync(join(b.data, "container-assets")).sort(), ["bridge", "bridge.prev"]);
+    const run3 = b.run(["--from", b.from, "--data-dir", b.data]);
+    assert.equal(run3.status, 0, String(run3.stderr));
+    assert.equal(readFileSync(join(prev, "node_modules", "marker"), "utf8"), marker2, "only one old generation is kept: the previous bridge.prev was removed at the start");
+    assert.deepEqual(readdirSync(join(b.data, "container-assets")).sort(), ["bridge", "bridge.prev"]);
+  } finally { b.cleanup(); }
+});
+
+test("[af2-host-r rev 5] bridge.prev is removed only in the swap: a failed install keeps it, and a missing bridge is restored from it", () => {
+  const b = bridge({ locked: true });
+  try {
+    const assets = join(b.data, "container-assets");
+    const dest = join(assets, "bridge");
+    const prev = join(assets, "bridge.prev");
+    const args = ["--from", b.from, "--data-dir", b.data];
+    assert.equal(b.run(args).status, 0);
+    const m1 = readFileSync(join(dest, "node_modules", "marker"), "utf8");
+    assert.equal(b.run(args).status, 0);
+    const m2 = readFileSync(join(dest, "node_modules", "marker"), "utf8");
+    assert.notEqual(m2, m1);
+    assert.equal(readFileSync(join(prev, "node_modules", "marker"), "utf8"), m1, "old generation at prev");
+    // a failed install before the swap must NOT delete bridge.prev
+    const failed = b.run(args, { npmFail: "ci" });
+    assert.notEqual(failed.status, 0);
+    assert.equal(readFileSync(join(dest, "node_modules", "marker"), "utf8"), m2, "current tree unchanged");
+    assert.equal(readFileSync(join(prev, "node_modules", "marker"), "utf8"), m1, "bridge.prev survives a failed run");
+    assert.deepEqual(readdirSync(assets).sort(), ["bridge", "bridge.prev"]);
+    // simulate an interrupted swap: bridge is missing, only bridge.prev remains
+    rmSync(prev, { recursive: true, force: true });
+    renameSync(dest, prev);
+    const retry = b.run(args, { npmFail: "ci" });
+    assert.notEqual(retry.status, 0, "the install still fails");
+    assert.equal(readFileSync(join(dest, "node_modules", "marker"), "utf8"), m2, "the old tree was restored into bridge before the install");
+    assert.ok(!existsSync(prev), "the restored prev is gone");
+    assert.deepEqual(readdirSync(assets), ["bridge"]);
+  } finally { b.cleanup(); }
+});
+
+test("[af2-host-r rev 5] bridge.sh tells the owner to restart container sessions before running it again", () => {
+  const b = bridge();
+  try {
+    const r = b.run(["--from", b.from, "--data-dir", b.data, "--unlocked"]);
+    assert.equal(r.status, 0, String(r.stderr));
+    assert.match(String(r.stdout), /restart container sessions to use the new tree; restart them BEFORE running bridge\.sh again/);
   } finally { b.cleanup(); }
 });
 

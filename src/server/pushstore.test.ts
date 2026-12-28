@@ -216,3 +216,60 @@ test("endpoints that differ only by fragment are ONE subscription", () => {
   assert.equal(store.has(`${ep(1)}#zzz`), true);
   assert.equal(store.remove([`${ep(1)}#c`]), 1);
 });
+
+const LOGIN_A = "a".repeat(64);
+const LOGIN_B = "b".repeat(64);
+
+test("[af2-edge A6-3] a subscription remembers its login key; reload keeps it and removeLogin removes only that login", () => {
+  const d = tmp();
+  const { store } = mk(d, { now: () => 123 });
+  assert.equal(store.add(sub(1), LOGIN_A), "ok");
+  assert.equal(store.add(sub(2), LOGIN_B), "ok");
+  assert.equal(store.add(sub(3)), "ok"); // legacy subscription without a login
+  assert.equal(store.list().find((x) => x.endpoint === ep(1))!.login, LOGIN_A);
+  const again = mk(d).store;
+  assert.equal(again.list().find((x) => x.endpoint === ep(1))!.login, LOGIN_A);
+  assert.equal(again.list().find((x) => x.endpoint === ep(3))!.login, undefined);
+  assert.equal(again.removeLogin(LOGIN_A), 1);
+  assert.deepEqual(again.list().map((x) => x.endpoint).sort(), [ep(2), ep(3)].sort());
+  assert.equal(again.removeLogin(LOGIN_A), 0);
+  assert.equal(mk(d).store.has(ep(1)), false, "the removal persisted");
+  assert.equal(mk(d).store.has(ep(2)), true);
+  assert.equal(mk(d).store.has(ep(3)), true, "a legacy subscription is not removed by another login ending");
+});
+
+test("[af2-edge A6-3] rebinding a legacy subscription to a login writes once even with identical keys", () => {
+  const writes: string[] = [];
+  const d = tmp();
+  const { store } = mk(d, { writer: (j) => void writes.push(j), now: () => 5 });
+  assert.equal(store.add(sub(1)), "ok");
+  assert.equal(writes.length, 1);
+  assert.equal(store.add(sub(1), LOGIN_A), "ok");
+  assert.equal(writes.length, 2, "a legacy subscription gets a login on push.add");
+  assert.equal(store.list()[0]!.login, LOGIN_A);
+  assert.equal(store.add(sub(1), LOGIN_A), "ok");
+  assert.equal(writes.length, 2, "identical keys and login write nothing");
+  assert.equal(store.add(sub(1), LOGIN_B), "ok");
+  assert.equal(writes.length, 3, "a different login rebinds");
+});
+
+test("[af2-edge A6-3] an invalid stored login is dropped; a bad login argument is refused", () => {
+  const { store } = mk(tmp());
+  assert.equal(store.add(sub(1), "not-a-key"), "bad");
+  assert.equal(store.list().length, 0);
+  const d = tmp();
+  writeFileSync(file(d), JSON.stringify({ v: 1, fingerprint: FP, subs: [{ ...sub(1), createdAt: 1, login: "zz" }, { ...sub(2), createdAt: 1, login: LOGIN_B }] }));
+  assert.deepEqual(mk(d).store.list().map((x) => x.endpoint), [ep(2)]);
+});
+
+test("[af2-edge-r rev7] claim takes over a subscription bound to another login; same login is a no-op", () => {
+  const d = tmp();
+  const { store } = mk(d);
+  assert.equal(store.add(sub(1), LOGIN_A), "ok");
+  assert.equal(store.claim(ep(1), LOGIN_A), false, "the same login changes nothing");
+  assert.equal(store.claim(ep(1), LOGIN_B), true, "a newer login takes the device over");
+  assert.equal(store.list()[0]!.login, LOGIN_B);
+  assert.equal(mk(d).store.list()[0]!.login, LOGIN_B, "the takeover persisted");
+  assert.equal(store.add(sub(2)), "ok");
+  assert.equal(store.claim(ep(2), LOGIN_A), true, "a legacy subscription still gets its login");
+});

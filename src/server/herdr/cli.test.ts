@@ -1,7 +1,7 @@
 import { tmpDir } from "../testtmp.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -466,4 +466,32 @@ test("[lc51] agentStart: the lead model rides --model after --name; bad shapes r
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/glm-5.3");
   assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--model", "ollama-cloud/glm-5.3"]);
+});
+
+test("a failed spawn (EMFILE) rejects with failed and never crashes the process (A1-2)", () => {
+  const cli = new URL("./cli.ts", import.meta.url).href;
+  const script = `import { listSessions } from ${JSON.stringify(cli)};
+import { openSync } from "node:fs";
+try { for (;;) openSync("/dev/null", "r"); } catch {}
+listSessions("/bin/true").then(
+  () => { console.log("unexpected success"); process.exit(2); },
+  (e) => { console.log("caller got:", e.message); setTimeout(() => console.log("SURVIVED"), 100); },
+);`;
+  const r = spawnSync("/bin/bash", ["-c", 'ulimit -n 64; exec "$0" --input-type=module -e "$1"', process.execPath, script], { encoding: "utf8", timeout: 15_000 });
+  assert.equal(r.status, 0, `child exit ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /caller got: failed/);
+  assert.match(r.stdout, /SURVIVED/);
+});
+
+test("[af2-edge A1-8] multi-byte child output split across chunks is decoded correctly", async () => {
+  const json = JSON.stringify({ sessions: [{ name: "default", running: true, session_dir: "/tmp/é", socket_path: "/tmp/é/sock", default: true }] });
+  const bytes = Buffer.from(json, "utf8");
+  const cut = bytes.indexOf(0xc3) + 1; // split the two bytes of é across two writes
+  assert.ok(cut > 0);
+  const script = join(dir, "chunked-herdr.mjs");
+  writeFileSync(script, `#!/usr/bin/env node\nimport { writeSync } from "node:fs";\nconst b=Buffer.from("${bytes.toString("base64")}","base64");\nwriteSync(1,b.subarray(0,${cut}));\nsetTimeout(()=>writeSync(1,b.subarray(${cut})),40);\n`);
+  chmodSync(script, 0o755);
+  const got = await listSessions(script);
+  assert.equal(got[0]!.directory, "/tmp/é");
+  assert.equal(got[0]!.socket, "/tmp/é/sock");
 });

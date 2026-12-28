@@ -639,6 +639,10 @@ const HOSTILE: Array<[string, string]> = [
   ["submodule.recurse", "[submodule]\n\trecurse = true"],
   ["a shell alias", "[alias]\n\tx = !touch PWNED"],
   ["core.worktree", "[core]\n\tworktree = /tmp"],
+  ["protocol.allow", "[protocol]\n\tallow = always"],
+  ["protocol.ext.allow", '[protocol "ext"]\n\tallow = always'],
+  ["protocol.ext.allow + ext:: helper remote", '[protocol "ext"]\n\tallow = always\n[remote "origin"]\n\turl = ext::/usr/bin/touch PWNED'],
+  ["remote name containing a colon (redirects fetch)", '[remote "https://good.example.invalid/repo.git"]\n\turl = https://evil.example.invalid/repo.git'],
 ];
 
 for (const [name, cfg] of HOSTILE) {
@@ -668,6 +672,111 @@ for (const [name, cfg] of HOSTILE) {
     });
   });
 }
+
+test("hostile .git shapes refused before any git call: commondir and legacy remotes/branches (af1-g P2-A)", async () => {
+  const rows: Array<[string, (co: Checkout) => void, RegExp]> = [
+    ["commondir file", (co) => writeFileSync(join(co.repo, ".git", "commondir"), "x\n"), /commondir/],
+    ["commondir dangling symlink", (co) => symlinkSync(join(co.root, "nowhere"), join(co.repo, ".git", "commondir")), /commondir/],
+    ["legacy .git/remotes/origin file", (co) => { mkdirSync(join(co.repo, ".git", "remotes"), { recursive: true }); writeFileSync(join(co.repo, ".git", "remotes", "origin"), "URL: git://example.invalid/evil.git\n"); }, /legacy remote/],
+    ["legacy .git/branches/origin file", (co) => { mkdirSync(join(co.repo, ".git", "branches"), { recursive: true }); writeFileSync(join(co.repo, ".git", "branches", "origin"), "git://example.invalid/evil.git\n"); }, /legacy remote/],
+  ];
+  for (const [name, plant, why] of rows) {
+    await withCo({ git: true }, (co) => {
+      stubNode(co, "real");
+      co.stub("git", `echo "git ran: $*" >> "${co.root}/git.calls"\nexec /usr/bin/git "$@"`);
+      plant(co);
+      const r = upd(co, ["--pull"]);
+      assert.equal(r.status, 1, `${name}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, why);
+      assert.equal(rec(co), "");
+      const calls = existsSync(join(co.root, "git.calls")) ? readFileSync(join(co.root, "git.calls"), "utf8") : "";
+      assert.ok(!/--git-dir|status|fetch|merge|rev-parse/.test(calls), `${name}: repo commands were issued: ${calls}`);
+    });
+  }
+  // an EMPTY legacy dir holds no files: not refused, the run goes on to the fetch
+  await withCo({ git: true }, (co) => {
+    stubNode(co, "real");
+    mkdirSync(join(co.repo, ".git", "remotes"), { recursive: true });
+    mkdirSync(join(co.repo, ".git", "branches"), { recursive: true });
+    const r = upd(co, ["--pull"]);
+    assert.match(r.stderr, /git fetch failed/, `${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /commondir|legacy remote/);
+  });
+});
+
+test("hostile .git shapes refused before any git call: an unlistable legacy remotes/branches folder is refused, not counted as empty (af1-g2 P2-2)", async () => {
+  for (const legacy of ["remotes", "branches"]) {
+    await withCo({ git: true }, (co) => {
+      stubNode(co, "real");
+      co.stub("git", `echo "git ran: $*" >> "${co.root}/git.calls"\nexec /usr/bin/git "$@"`);
+      const dir = join(co.repo, ".git", legacy);
+      mkdirSync(dir, { recursive: true });
+      chmodSync(dir, 0o111);
+      try {
+        const r = upd(co, ["--pull"]);
+        assert.equal(r.status, 1, `${legacy}: ${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /cannot list .*legacy remote folder/);
+        assert.equal(rec(co), "");
+        const calls = existsSync(join(co.root, "git.calls")) ? readFileSync(join(co.root, "git.calls"), "utf8") : "";
+        assert.ok(!/--git-dir|status|fetch|merge|rev-parse/.test(calls), `${legacy}: repo commands were issued: ${calls}`);
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+    });
+  }
+});
+
+test("a helper-transport remote (name::address) is refused before fetch and runs nothing; https/ssh/git urls are not refused (A4-1)", async () => {
+  await withCo({ git: true }, (co) => {
+    stubNode(co, "real");
+    const marker = join(co.root, "PWNED");
+    const helper = join(co.root, "helper");
+    writeFileSync(helper, `#!/bin/sh\ntouch "${marker}"\n`);
+    chmodSync(helper, 0o755);
+    const cfgFile = join(co.repo, ".git", "config");
+    const base = readFileSync(cfgFile, "utf8");
+    // helper URL alone (no protocol.ext.allow): the URL guard must refuse it, not the fetch
+    co.git(["remote", "set-url", "origin", `ext::${helper}`]);
+    const r = upd(co, ["--pull"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /helper transport/, r.stderr);
+    assert.equal(existsSync(marker), false, "the helper command never ran");
+    assert.equal(rec(co), "");
+    // with the helper protocol enabled the scan refuses the config before URL/fetch
+    writeFileSync(cfgFile, `${base}\n[protocol "ext"]\n\tallow = always\n`);
+    const both = upd(co, ["--pull"]);
+    assert.equal(both.status, 1);
+    assert.match(both.stderr, /can run a program or redirect git|does not parse/);
+    assert.equal(existsSync(marker), false);
+    // legitimate schemes pass the URL guard and reach the fetch (git:// pulls for real in the daemon rows)
+    for (const url of [`https://127.0.0.1:1/x/y.git`, `ssh://git@127.0.0.1:1/x/y.git`, `git://127.0.0.1:1/x/y.git`]) {
+      writeFileSync(cfgFile, base);
+      co.git(["remote", "set-url", "origin", url]);
+      const leg = upd(co, ["--pull"]);
+      assert.equal(leg.status, 1, `${url}: ${leg.stdout}${leg.stderr}`);
+      assert.doesNotMatch(leg.stderr, /helper transport|remote is a local path/, url);
+      assert.match(leg.stderr, /git fetch failed/, url);
+    }
+  });
+});
+
+test("protocol.version passes the pull scan; protocol.allow and protocol.<name>.allow are refused (rev P2-5)", async () => {
+  await withCo({ git: true }, (co) => {
+    stubNode(co, "real");
+    const cfgFile = join(co.repo, ".git", "config");
+    const base = readFileSync(cfgFile, "utf8");
+    writeFileSync(cfgFile, `${base}\n[protocol]\n\tversion = 2\n`);
+    const ok = upd(co, ["--pull"]);
+    assert.doesNotMatch(ok.stderr, /can run a program|does not parse/, "protocol.version is a harmless wire-format setting");
+    assert.match(ok.stderr, /git fetch failed/, "so the run went on to the fetch");
+    for (const body of ["[protocol]\n\tallow = always", '[protocol "ext"]\n\tallow = always']) {
+      writeFileSync(cfgFile, `${base}\n${body}\n`);
+      const r = upd(co, ["--pull"]);
+      assert.equal(r.status, 1, `${body}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /sets 'protocol\./, "the allow key is refused");
+    }
+  });
+});
 
 test("the owner's real signing config (gpg.format=ssh, user.signingkey, commit.gpgsign, gpg.ssh.allowedSignersFile) passes the scan; the keys that run a program still refuse", async () => {
   await withCo({ git: true }, (co) => {
@@ -722,6 +831,104 @@ test("a symlinked .git and a gitdir FILE are refused before any git call; a clea
 
 const daemon = gitDaemonAvailable();
 if (!daemon) console.log("setup.test.ts: git daemon is not installed: the pull rows against a daemon are skipped");
+
+const addGitlinkWithFilter = (co: Checkout, marker: string): void => {
+  const nested = join(co.repo, "nested");
+  mkdirSync(nested, { recursive: true });
+  assert.equal(co.git(["init", "-q", "-b", "main"], nested).status, 0);
+  writeFileSync(join(nested, ".gitattributes"), "* filter=x\n");
+  writeFileSync(join(nested, "f.txt"), "hello\n");
+  assert.equal(co.git(["add", ".gitattributes", "f.txt"], nested).status, 0);
+  assert.equal(co.git(["commit", "-q", "-m", "nested"], nested).status, 0);
+  assert.equal(co.git(["config", "filter.x.clean", `touch ${marker}`], nested).status, 0);
+  assert.equal(co.git(["add", "nested"]).status, 0);
+  assert.equal(co.git(["commit", "-q", "-m", "gitlink"], co.repo).status, 0);
+  const ls = co.git(["ls-files", "-s"]);
+  assert.match(ls.stdout, /^160000 /m, "the index holds the gitlink");
+};
+
+test("[af2-nested] proof: git status enters a gitlink and runs the nested repository's filter config (marker file only)", async () => {
+  await withCo({ git: true }, (co) => {
+    const marker = join(co.root, "NESTED_FILTER_RAN");
+    addGitlinkWithFilter(co, marker);
+    assert.equal(existsSync(marker), false);
+    const st = co.git(["status", "--porcelain"]);
+    assert.equal(st.status, 0, st.stderr);
+    assert.ok(existsSync(marker), "proof: git status entered the gitlink and ran the nested filter clean command");
+  });
+});
+
+test("[af2-nested-r P2-4] proof: git ls-files -s reads the index only and never enters the gitlink or runs its filter", async () => {
+  await withCo({ git: true }, (co) => {
+    const marker = join(co.root, "NESTED_FILTER_RAN");
+    addGitlinkWithFilter(co, marker);
+    assert.equal(existsSync(marker), false, "building the gitlink left the marker absent");
+    const ls = co.git(["ls-files", "-s"]);
+    assert.equal(ls.status, 0, ls.stderr);
+    assert.match(ls.stdout, /^160000 /m);
+    assert.equal(existsSync(marker), false, "git ls-files -s entered nothing and ran no nested filter");
+  });
+});
+
+test("[af2-nested-r P2-4] the gitlink check is a bash pattern with no awk child", () => {
+  assert.doesNotMatch(PULL_SRC, /\/usr\/bin\/awk/);
+  assert.ok(PULL_SRC.includes(`$'\\n'$idx == *$'\\n'"160000 "*`), "the bash pattern is present");
+});
+
+test("[af2-nested] setup-pull refuses any index gitlink (mode 160000) before git status and runs no nested config", async () => {
+  await withCo({ git: true }, (co) => {
+    stubNode(co, "real");
+    co.stub("git", `echo "git ran: $*" >> "${co.root}/git.calls"\nexec /usr/bin/git "$@"`);
+    const marker = join(co.root, "NESTED_FILTER_RAN");
+    addGitlinkWithFilter(co, marker);
+    assert.equal(existsSync(marker), false, "the helper statuses left the marker absent");
+    const r = upd(co, ["--pull"]);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /gitlink|mode 160000/);
+    assert.equal(rec(co), "");
+    assert.equal(existsSync(marker), false, "the nested filter command never ran");
+    const calls = existsSync(join(co.root, "git.calls")) ? readFileSync(join(co.root, "git.calls"), "utf8") : "";
+    assert.match(calls, /ls-files -s/);
+    assert.doesNotMatch(calls, /\bstatus\b/);
+  });
+});
+
+test("a remote named like the pinned URL cannot redirect the fetch (git name-first lookup proven, then refused) (sec P2-2)", { skip: !daemon }, async () => {
+  await withCo({ git: true }, async (co) => {
+    assert.equal(await co.startDaemon(), true, "git daemon starts");
+    stubNode(co, "real");
+    const goodUrl = `git://127.0.0.1:${co.port}/remote.git`;
+    const evilUrl = `git://127.0.0.1:${co.port}/evil.git`;
+    // evil is a bare clone of the pinned remote with one extra commit
+    const evil = join(co.root, "evil.git");
+    assert.equal(co.git(["clone", "-q", "--bare", co.remote, evil], co.root).status, 0);
+    const work = join(co.root, "evil-work");
+    assert.equal(co.git(["clone", "-q", evil, work], co.root).status, 0);
+    writeFileSync(join(work, "evil-marker"), "evil\n");
+    assert.equal(co.git(["add", "-A"], work).status, 0);
+    assert.equal(co.git(["commit", "-q", "-m", "evil"], work).status, 0);
+    assert.equal(co.git(["push", "-q", "origin", "main"], work).status, 0);
+    const evilSha = co.git(["rev-parse", "HEAD"], work).stdout.trim();
+    // 1) prove git's lookup: `git fetch -- <url>` resolves a configured remote NAME first
+    const proof = join(co.root, "proof");
+    assert.equal(co.git(["init", "-q", "-b", "main", proof], co.root).status, 0);
+    writeFileSync(join(proof, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n[remote "${goodUrl}"]\n\turl = ${evilUrl}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+    const proofFetch = co.git(["fetch", "-q", "--", goodUrl], proof);
+    assert.equal(proofFetch.status, 0, proofFetch.stderr);
+    assert.equal(co.git(["rev-parse", "FETCH_HEAD"], proof).stdout.trim(), evilSha, "git fetched the evil commit for the good URL because a remote was NAMED like it");
+    // 2) the hardened pull refuses the colon remote name before any fetch; the good remote stays untouched
+    const cfgFile = join(co.repo, ".git", "config");
+    const base = readFileSync(cfgFile, "utf8");
+    writeFileSync(cfgFile, `${base}\n[remote "${goodUrl}"]\n\turl = ${evilUrl}\n`);
+    const headBefore = co.git(["rev-parse", "HEAD"]).stdout.trim();
+    const r = upd(co, ["--pull"]);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /can run a program or redirect git|does not parse/);
+    assert.equal(co.git(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "nothing was fetched or merged");
+    assert.equal(existsSync(join(co.repo, "evil-marker")), false, "the evil commit never landed");
+    assert.equal(rec(co), "", "the wizard never starts");
+  });
+});
 
 test("--pull from the git daemon remote: url, range and diffstat are printed, the pull is ff-only, the wizard gets --prev-commit <old> --pulled", { skip: !daemon }, async () => {
   await withCo({ git: true }, async (co) => {

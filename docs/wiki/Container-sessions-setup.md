@@ -133,7 +133,7 @@ or a new one; for a new tag set `containers.image`). The base image in `deploy/c
 build, change the digest there, rebuild and read the printed package list. Security updates of the packages inside the image arrive only with a
 rebuild.
 
-**After an update with container teams** run `build.sh` AND `bridge.sh` again: the team start needs the image label `herdr-webui.image-rev=2` and a tree that contains `pi-intercom`, `pi-ollama-cloud` and `tsx`. Existing solo container sessions keep working on the old image and tree.
+**After an update with container teams** run `build.sh` AND `bridge.sh` again: the team start needs the image label `herdr-webui.image-rev=2` and a tree that contains `pi-intercom`, `pi-ollama-cloud` and `tsx`. A running container keeps the old tree (kept as `bridge.prev` until the next successful `bridge.sh` run) and image until you restart it; restart container sessions to use the new tree, and restart them before running `bridge.sh` again (the next run removes the previous tree).
 
 ### Teams in a container (optional)
 
@@ -147,7 +147,7 @@ A team (lead + workers) can run inside one container. In addition to the steps a
 
 Two optional keys in the `containers` block: `teamLimits` (default 8g memory, 4 CPUs, 4096 processes for the **whole** team; one team container can take half the RAM of a 16 GB machine) and `maxTeamSessions` (default 1; 0 = no team containers). Every container now also gets a **swap limit equal to its memory limit**.
 
-Only a team start refuses on these checks, before anything is created, with a fixed text (*image missing or too old*, *Podman or its OCI runtime too old*, *folder not allowed*). **Before you downgrade** to a version without container teams, delete the team container sessions first: the old version cannot read the new `team` entry and would refuse every container session. If you go back to a version before 0.5, delete `~/.config/herdr-webui/sessions.json` afterwards: those versions ignore it, and a login you ended there can come back with the next update.
+Only a team start refuses on these checks, before anything is created, with a fixed text (*image missing or too old*, *Podman or its OCI runtime too old*, *folder not allowed*). **Before you downgrade** to a version without container teams, delete the team container sessions first: the old version cannot read the new `team` entry and would refuse every container session. The same applies to the `stopScanned` entry that newer versions write at every container start and stop: before going back, stop the service and remove the `stopScanned` keys from `~/.local/share/herdr-webui/session-backends.json`, or every session start is refused. A running container session gets the key when the service starts, so stop all container sessions before the first deploy of this version; if a deploy switched back by itself, stop the service, remove the keys and start it again. If you go back to a version before 0.4.1, delete `~/.config/herdr-webui/sessions.json` afterwards: those versions ignore it, and a login you ended there can come back with the next update.
 
 ### Uninstall container sessions
 

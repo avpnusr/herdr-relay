@@ -15,7 +15,7 @@ import { briefText } from "./workbrief.ts";
 import type { Member, TeamRecord } from "../shared/members.ts";
 import type { SessionTree } from "../shared/protocol.ts";
 import { parseWorkLine, revisionDigestInput, type WorkRevision } from "../shared/work.ts";
-import type { WorkFoldResult } from "../shared/work.ts";
+import type { WorkEvent, WorkFoldResult } from "../shared/work.ts";
 import type { WorkResultMsg, WorkClientMsg } from "../shared/workproto.ts";
 import { ASK_CLOSED_TEXT } from "../shared/askanswer.ts";
 
@@ -251,6 +251,35 @@ test("[lc98-w4d] assign.create: missing part after a crash is added on repeat; n
 });
 
 // ---------------------------------------------------------------- edit / move / queued cancel
+
+test("[af2] assign.edit whose record was written but reported as failed keeps the new brief: file and log agree", async () => {
+  const f = mkFx();
+  const r = await f.mk().handle(create({ op: "0000000000000030", to: [{ key: "backend" }] }));
+  const id = r!.ids![0]!;
+  const e = f.q().entries[0]!;
+  // the line is in the file, only the sync failed
+  const w = f.mk({ work: { ...f.work, append: (s: string, ev: WorkEvent) => { const done = f.work.append(s, ev); return ev.t === "brief" ? "failed" : done; } } });
+  const edit = await w.handle({ t: "assign.edit", session: "s1", op: "0000000000000031", id, text: "New text" });
+  assert.equal(edit!.code, "failed");
+  assert.match(readFileSync(e.brief, "utf8"), /> New text/);
+  assert.equal(ownerBriefCheck(f.work)("s1", e), undefined);
+});
+
+test("[af2] assign.edit that cannot record the new brief leaves the old one, so the entry is still delivered", async () => {
+  const f = mkFx();
+  const r = await f.mk().handle(create({ op: "0000000000000020", to: [{ key: "backend" }] }));
+  const id = r!.ids![0]!;
+  const e = f.q().entries[0]!;
+  const before = readFileSync(e.brief, "utf8");
+  for (const why of ["full", "failed"] as const) {
+    const w = f.mk({ work: { ...f.work, append: (s: string, ev: WorkEvent) => ev.t === "brief" ? why : f.work.append(s, ev) } });
+    const edit = await w.handle({ t: "assign.edit", session: "s1", op: `000000000000002${why.length}`, id, text: "New text" });
+    assert.equal(edit!.ok, false);
+    assert.equal(edit!.code, why);
+    assert.equal(readFileSync(e.brief, "utf8"), before);
+    assert.equal(ownerBriefCheck(f.work)("s1", e), undefined);
+  }
+});
 
 test("[lc98-w4d] assign.edit updates the brief and queue only while queued; started once sent; extra/expect clear", async () => {
   const f = mkFx();

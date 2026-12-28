@@ -39,6 +39,7 @@ async function fx(over: { wired?: boolean } = {}) {
     authDir, staticDir, allowedHosts: [HOST], allowedOrigins: [`https://${HOST}`], now: () => clock.t,
     audit: { log: (event: string, fields?: unknown, browser?: string) => lines.push(JSON.stringify([event, fields, browser])) },
     ...(over.wired === false ? {} : { artifacts }),
+    push: { setLoginAlive: () => {}, removeLogin: () => 0 }, // createServer binds logins to push
   } as unknown as ServerDeps); // the HTTP routes under test use nothing else
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));

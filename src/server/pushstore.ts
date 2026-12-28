@@ -6,16 +6,20 @@ import { isAuth, isP256dh } from "../shared/push.ts";
 import { canonicalEndpoint } from "./pushendpoint.ts";
 import { readPrivateFile, writePrivateFile } from "./privatefile.ts";
 
-export interface PushSub { endpoint: string; p256dh: string; auth: string; createdAt: number }
+export interface PushSub { endpoint: string; p256dh: string; auth: string; createdAt: number; /** sha256 of the session cookie that stored it; absent on legacy subscriptions */ login?: string }
 export const MAX_SUBS = 20;
 const MAX_FILE_BYTES = 128 * 1024;
 const FILE = "push.json";
+const LOGIN_RE = /^[0-9a-f]{64}$/; // the sha256 session key, never the session cookie itself
 
 export interface PushStore {
   list(): PushSub[];
   has(endpoint: string): boolean;
-  add(s: { endpoint: string; p256dh: string; auth: string }): "ok" | "limit" | "bad" | "failed";
+  add(s: { endpoint: string; p256dh: string; auth: string }, login?: string): "ok" | "limit" | "bad" | "failed";
   remove(endpoints: string[]): number;
+  removeLogin(login: string): number;
+  /** [af2-edge A6-3] binds the subscription to this login; no-op if unknown or already bound to it. */
+  claim(endpoint: string, login: string): boolean;
   removeAll(): number;
 }
 
@@ -55,7 +59,10 @@ export function createPushStore(o: {
       const endpoint = canonicalEndpoint(x.endpoint);
       if (endpoint === undefined || !isP256dh(x.p256dh) || !isAuth(x.auth)) continue;
       if (typeof x.createdAt !== "number" || !Number.isFinite(x.createdAt) || subs.has(endpoint)) continue;
-      subs.set(endpoint, { endpoint, p256dh: x.p256dh, auth: x.auth, createdAt: x.createdAt });
+      if (x.login !== undefined && (typeof x.login !== "string" || !LOGIN_RE.test(x.login))) continue;
+      const sub: PushSub = { endpoint, p256dh: x.p256dh, auth: x.auth, createdAt: x.createdAt };
+      if (x.login !== undefined) sub.login = x.login; // absent = legacy subscription without a login
+      subs.set(endpoint, sub);
     }
   };
   load();
@@ -88,13 +95,16 @@ export function createPushStore(o: {
       const c = canonicalEndpoint(endpoint);
       return c !== undefined && subs.has(c);
     },
-    add(s) {
+    add(s, login) {
       const endpoint = canonicalEndpoint(s.endpoint);
       if (endpoint === undefined || !isP256dh(s.p256dh) || !isAuth(s.auth)) return "bad";
+      if (login !== undefined && (typeof login !== "string" || !LOGIN_RE.test(login))) return "bad";
       const old = subs.get(endpoint);
       if (old === undefined && subs.size >= MAX_SUBS) return "limit";
-      if (old !== undefined && old.p256dh === s.p256dh && old.auth === s.auth) return "ok"; // nothing changed: no write
-      return commit(() => void subs.set(endpoint, { endpoint, p256dh: s.p256dh, auth: s.auth, createdAt: now() })) ? "ok" : "failed";
+      if (old !== undefined && old.p256dh === s.p256dh && old.auth === s.auth && old.login === login) return "ok"; // nothing changed: no write
+      const next: PushSub = { endpoint, p256dh: s.p256dh, auth: s.auth, createdAt: now() };
+      if (login !== undefined) next.login = login;
+      return commit(() => void subs.set(endpoint, next)) ? "ok" : "failed";
     },
     remove(endpoints) {
       const hit = new Set<string>();
@@ -104,6 +114,19 @@ export function createPushStore(o: {
       }
       if (hit.size === 0) return 0;
       return commit(() => { for (const c of hit) subs.delete(c); }) ? hit.size : 0;
+    },
+    removeLogin(login) {
+      if (typeof login !== "string" || !LOGIN_RE.test(login)) return 0;
+      const hit = [...subs.values()].filter((s) => s.login === login).map((s) => s.endpoint);
+      if (hit.length === 0) return 0;
+      return commit(() => { for (const e of hit) subs.delete(e); }) ? hit.length : 0;
+    },
+    claim(endpoint, login) {
+      const c = canonicalEndpoint(endpoint);
+      if (c === undefined || !LOGIN_RE.test(login)) return false;
+      const old = subs.get(c);
+      if (old === undefined || old.login === login) return false; // [af2-edge-r rev7] same login only: a newer login takes the device over
+      return commit(() => void subs.set(c, { ...old, login }));
     },
     removeAll() {
       const n = subs.size;

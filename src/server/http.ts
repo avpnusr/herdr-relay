@@ -157,6 +157,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const audit = deps.audit;
   const hosts = new Set(deps.allowedHosts.map((h) => h.toLowerCase()));
   const stopFailAudit = createCodeAuditLimiter(audit, now); // 1/s per (event, code): no journal flood
+  const wsRefusedAudit = createCodeAuditLimiter(audit, now); // [af2-edge A1-4] one line per second for refused upgrades
+  const loginRateAudit = createCodeAuditLimiter(audit, now); // [af2-edge A1-4] one line per second for limited logins
   const prompts: PromptLimiter = deps.promptLimiter ?? createPromptLimiter({ now, perMin: limits.promptPerMin, gapMs: limits.promptGapMs, globalPerMin: limits.promptGlobalPerMin }); // ONE per server
   const settingsLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.settingsPerSec, perMin: limits.settingsPerMin }); // ONE per server, shared by settings.order and settings.put
   const ideasLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.ideasPerSec, perMin: limits.ideasPerMin }); // the SECOND instance: idea writes have their own budget
@@ -173,7 +175,13 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   const store = new SessionStore({
     ttlMs: limits.sessionTtlMs, max: limits.sessionMax, now, dir: deps.authDir, fp: tokenHashFingerprint(tokenHash),
     log: (event, fields) => audit.log(event, fields),
+    // [af2-edge A6-3] a login ending ends the push subscriptions that login stored (never the legacy ones)
+    onEnd: (key) => {
+      const count = deps.push.removeLogin(key);
+      if (count > 0) audit.log("push_remove", { count }, key.slice(0, 8));
+    },
   });
+  deps.push.setLoginAlive((key) => store.isLoginAlive(key));
   const ipLimiter = new LoginLimiter(limits.loginMax, limits.loginWindowMs, now);
   const globalLimiter = new LoginLimiter(limits.globalLoginMax, limits.loginWindowMs, now);
   // __Host- (Secure, Path=/, no Domain) cannot be planted or overwritten from a sibling subdomain or over plain http
@@ -212,7 +220,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   });
 
   const ipOf = (req: IncomingMessage) => (req.socket.remoteAddress ?? "unknown").replace(/^::ffff:/, ""); // never X-Forwarded-For: the client controls it
-  const fpOf = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 8); // spec M5: 8 hex of sha256
+  const keyOf = (id: string) => createHash("sha256").update(id).digest("hex"); // session key (hash only, never the cookie itself)
+  const fpOf = (id: string) => keyOf(id).slice(0, 8); // spec M5: 8 hex of sha256
 
   function json(res: ServerResponse, status: number, body: object | string, extra: Record<string, string | number | string[]> = {}): void {
     const text = typeof body === "string" ? JSON.stringify({ error: body }) : JSON.stringify(body);
@@ -243,7 +252,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     if (!/^application\/json\s*(;.*)?$/i.test(req.headers["content-type"] ?? "")) return json(res, 415, "unsupported_media_type");
     const ip = ipOf(req);
     if (!ipLimiter.allow(ip) || !globalLimiter.allow("*")) {
-      audit.log("login_rate_limited", { ip });
+      loginRateAudit("login_rate_limited", { ip, code: "rate" });
       return json(res, 429, "too_many_requests", { "Retry-After": Math.ceil(limits.loginWindowMs / 1000) });
     }
     if (Number(req.headers["content-length"]) > MAX_LOGIN_BODY) return json(res, 413, "payload_too_large", { Connection: "close" });
@@ -476,11 +485,12 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
   server.maxHeadersCount = 50;
 
   function refuse(socket: Duplex, status: number, code: string, why: string): void {
-    audit.log("ws_refused", { status, why });
+    wsRefusedAudit("ws_refused", { status, why, code: why }); // [af2-edge-r rev5] each refusal reason has its own limiter code
     const body = JSON.stringify({ error: code });
     const headers = Object.entries({ ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body), Connection: "close" })
       .map(([k, v]) => `${k}: ${v}\r\n`)
       .join("");
+    socket.once("finish", () => socket.destroy()); // the peer may send bytes after the handshake or keep its side open: never pin the fd
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n${headers}\r\n${body}`);
   }
 
@@ -495,7 +505,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     if (open >= limits.maxWsConnections) return refuse(socket, 503, "unavailable", "too many connections");
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
       open++;
-      const fp = fpOf(id);
+      const loginKey = keyOf(id);
+      const fp = loginKey.slice(0, 8);
       audit.log("ws_open", { ip: ipOf(req) }, fp);
       let killConn: Connection | undefined;
       const send = (m: ServerMsg) => {
@@ -509,7 +520,7 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
       };
       const connStreams = deps.streams.connection(fp, send, () => ws.bufferedAmount);
       const conn = runConnection(ws, {
-        hub: deps.hub, lifecycle: deps.lifecycle, connStreams, audit, browserFp: fp, limits, now, stopFailAudit,
+        hub: deps.hub, lifecycle: deps.lifecycle, connStreams, audit, browserFp: fp, loginKey, limits, now, stopFailAudit,
         settings: deps.settings,
         usage: deps.usage,
         push: deps.push,

@@ -14,6 +14,7 @@ import type { Hub } from "./hub.ts";
 import type { Audit } from "./audit.ts";
 import { clampSize, isPaneId, isSessionName } from "./ids.ts";
 import { livePtySize, type PtySize } from "./ptysize.ts";
+import { createCodeAuditLimiter } from "./lifecycle.ts";
 import type { ServerMsg, ErrorCode, SessionTree } from "../shared/protocol.ts";
 
 export interface StreamLimits {
@@ -106,6 +107,10 @@ export function refuses(
 export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit; limits?: Partial<StreamLimits>; livePtySize?: (session: string, pane: string) => Promise<PtySize | undefined>; reachOf?: (session: string) => import("./herdr/cli.ts").Reach | undefined; /** [T10] the container sizer: resolves to a promise for a container session, undefined = a host session (livePtySize as today). */ containerSize?: (session: string, pane: string) => Promise<PtySize | undefined> | undefined; /** [lc58 N1] the owner's input log: absent = not tracked. */ onInput?: (session: string, pane: string) => void }): StreamManager {
   const limits = { ...DEFAULT_STREAM_LIMITS, ...(deps.limits ?? {}) };
   const { hub, audit } = deps;
+  const internalAudit = createCodeAuditLimiter(audit, () => Date.now()); // [af2-edge-r rev2+3] internal_error: 1/s per source, error name only
+  const auditInternal = (e: unknown, source: "stream"): void => {
+    internalAudit("internal_error", { name: e instanceof Error ? e.name : "unknown", code: source });
+  };
   const hostSize = deps.livePtySize ?? ((session: string, pane: string) => livePtySize(deps.bin, session, pane));
   // [T10] the sizer pick: a container session goes through the container sizer (the
   // NSpid mapping), a host session through livePtySize - NEVER the host variant for a
@@ -120,6 +125,8 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
   const leaseCounters = new Map<string, number>();
   const respawnTimes = new Map<string, number[]>();
   const refusedAt = new Map<string, number>(); // pane -> last take_control_refused audit (rate-limited: a busy pane cannot flood the journal)
+  const fitAuditTimes = new Map<string, number[]>(); // pane -> fit_resize audit times inside the last second (at most FIVE per second)
+  const FIT_AUDIT_PER_SEC = 5;
   const treeUnsubs = new Map<string, () => void>();
   // the size the SERVER last applied through control (spawn or fit_resize), keyed by
   // session+INSTANCE+pane: a restart reuses pane ids for DIFFERENT ptys. It feeds ONLY
@@ -182,6 +189,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       leaseCounters.delete(key);
       respawnTimes.delete(key);
       refusedAt.delete(key);
+      fitAuditTimes.delete(key);
     }
   };
 
@@ -195,6 +203,17 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         c.send({ t: "term.fit", sid: st.sid, state: "free" });
       }
     }
+  };
+
+  // [af2-host P2-1] one failure path for a spawn that throws outside open/control: audit
+  // (rate-limited, error name only), drop the child/stream/slot and tell the client
+  const failStream = (st: StreamRec, e: unknown): void => {
+    auditInternal(e, "stream");
+    killTerm(st);
+    const key = paneKey(st);
+    removeStream(st);
+    freed(key);
+    st.conn.send({ t: "term.closed", sid: st.sid, reason: "error" });
   };
 
   const fitElsewhere = (st: StreamRec): void => {
@@ -260,7 +279,11 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
       return;
     }
     if (cur && hub.paneExists(st.session, st.pane, cur)) {
-      spawnStream(st, "observe", false);
+      try {
+        spawnStream(st, "observe", false);
+      } catch (e) {
+        failStream(st, e); // [af2-host P2-1] a throw here ends the stream cleanly, never an escaped reject
+      }
     } else {
       removeStream(st);
       st.conn.send({ t: "term.closed", sid: st.sid });
@@ -332,7 +355,12 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
     respawnTimes.set(key, times);
     const wasControl = st.mode === "control";
     if (wasControl) demoteToObserve(st); // never auto-respawn control
-    spawnStream(st, "observe", false);
+    try {
+      spawnStream(st, "observe", false);
+    } catch (e) {
+      failStream(st, e); // [af2-edge-r rev2+3] a throw in the drain timer must end the stream cleanly, never escape
+      return;
+    }
     if (wasControl) freed(key); // the lease was released above; the killed child's close already ran too early
   };
 
@@ -455,7 +483,18 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         conn.streams.set(sid, st);
         globalCount++;
         watchTree(session);
-        spawnStream(st, "observe", false);
+        try {
+          spawnStream(st, "observe", false);
+        } catch (e) {
+          // [af2-edge-r rev2+3] a failed start never leaves a dead stream or a slot behind
+          auditInternal(e, "stream");
+          killTerm(st);
+          const key = paneKey(st);
+          removeStream(st);
+          freed(key);
+          send({ t: "term.closed", sid, reason: "error" });
+          return err(sid, "failed");
+        }
         return true;
       },
 
@@ -614,6 +653,25 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
             st.pendingSizeSource = source;
             st.fillWait = undefined;
             spawnStream(st, "control", forceTakeover, size);
+          } catch (e) {
+            // [af2-edge A1-6] a synchronous throw (e.g. spawn failure) never escapes as an unhandled rejection
+            auditInternal(e, "stream"); // [af2-edge-r rev2+3] rate-limited, error name only
+            st.confirmPending = false;
+            st.pendingLease = undefined;
+            st.pendingAudit = undefined;
+            st.pendingSizeSource = undefined;
+            st.pendingFill = undefined;
+            releaseLeaseIfHeld(st);
+            if (st.mode === "control") st.mode = "observe";
+            const alive = !conn.disposed && conn.streams.get(sid) === st;
+            killTerm(st);
+            const key = paneKey(st);
+            removeStream(st);
+            freed(key);
+            if (alive) {
+              err(sid, "failed");
+              send({ t: "term.closed", sid, reason: "error" });
+            }
           } finally {
             st.sizeLookup = false; // the slot is free for the next control start
           }
@@ -626,6 +684,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         if (!st || st.mode !== "control" || !st.term || st.waitingDrain) return;
         const holder = controllers.get(paneKey(st));
         if (!holder || holder.conn !== conn || holder.sid !== sid || holder.lease !== lease) return; // dropped silently
+        if (holder.confirmed !== true) return; // [af2-edge A1-5] herdr has not attached yet: never type
         if (holder.fill !== undefined) return; // fail closed: a size lease can never type
         if (Buffer.byteLength(data, "utf8") > INPUT_CAP_BYTES) return; // spec: one paste <= 1 MB
         try { deps.onInput?.(st.session, st.pane); } catch { /* the log must never break the terminal */ }
@@ -642,6 +701,7 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         if (!st || st.mode !== "control" || !st.term || st.waitingDrain) return;
         const holder = controllers.get(paneKey(st));
         if (!holder || holder.conn !== conn || holder.sid !== sid || holder.lease !== lease) return;
+        if (holder.confirmed !== true) return; // [af2-edge A1-5] a lease herdr has not confirmed never resizes
         const c = clampSize(cols);
         const r = clampSize(rows);
         try {
@@ -650,7 +710,15 @@ export function createStreamManager(deps: { bin: string; hub: Hub; audit: Audit;
         } catch {
           /* child gone */
         }
-        audit.log("fit_resize", { session: st.session, pane: st.pane, cols: c, rows: r }, conn.fp);
+        // [af2-edge-r rev1] up to five fit_resize lines per pane per second, every accepted resize inside the budget
+        const key = paneKey(st);
+        const nowMs = Date.now();
+        const times = (fitAuditTimes.get(key) ?? []).filter((t) => nowMs - t < 1000);
+        if (times.length < FIT_AUDIT_PER_SEC) {
+          times.push(nowMs);
+          audit.log("fit_resize", { session: st.session, pane: st.pane, cols: c, rows: r }, conn.fp);
+        }
+        fitAuditTimes.set(key, times);
       },
 
       release(sid) {

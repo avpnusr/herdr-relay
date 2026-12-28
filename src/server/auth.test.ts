@@ -429,3 +429,36 @@ test("[lc109] sessions.json is not collected in a backup", () => {
   assert.equal(p.files.some((f) => f.name.includes("sessions")), false, "not in files");
   assert.equal(p.manifest.omitted.some((o) => String(o.name).includes("sessions")), false, "not even listed");
 });
+
+test("[af2-edge A1-7] token hash writes go through writePrivateFile (fsync + atomic)", () => {
+  const src = readFileSync(new URL("./auth.ts", import.meta.url), "utf8");
+  assert.match(src, /writePrivateFile\(dir, HASH_FILE,/, "rotateToken writes the hash through privatefile.ts");
+  assert.match(src, /writePrivateFile\(dir, base,/, "initToken writes its temp through privatefile.ts");
+});
+
+test("[af2-edge A6-3] SessionStore reports every single login end (logout, expiry, eviction) with its hashed key", () => {
+  const ended: string[] = [];
+  let t = 1000;
+  const s = new SessionStore({ ttlMs: 100, max: 2, now: () => t, onEnd: (k) => ended.push(k) });
+  const a = s.create();
+  t = 1100; // a expired
+  assert.equal(s.valid(a), false);
+  assert.deepEqual(ended, [sha256(a)], "expiry reports the hashed key, never the id");
+  const b = s.create();
+  const c = s.create(); // cap 2 full (b, c)
+  const d = s.create(); // evicts b
+  assert.equal(ended.includes(sha256(b)), true, "eviction reported");
+  assert.equal(ended.filter((k) => k === sha256(a)).length, 1, "not reported twice");
+  s.destroy(d);
+  assert.equal(ended.includes(sha256(d)), true, "logout reported");
+  assert.equal(s.isLoginAlive(sha256(c)), true);
+  assert.equal(s.isLoginAlive(sha256(d)), false);
+  t = 1200;
+  assert.equal(s.isLoginAlive(sha256(c)), false, "an expired login is not alive");
+  assert.equal(ended.filter((k) => k === sha256(c)).length, 1, "expiry reported once");
+});
+
+test("[af2-edge-r rev9] SessionStore keeps no periodic expiry timer", () => {
+  const src = readFileSync(new URL("./auth.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /setInterval\(/, "expiry is checked on use and on the login end paths, not by a timer");
+});

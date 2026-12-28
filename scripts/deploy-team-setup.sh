@@ -4,6 +4,11 @@
 set -euo pipefail
 src="$(cd "$(dirname "$0")/../team-setup" && pwd)"
 dest="${1:-$HOME/.local/share/herdr-team-setup}"
+# [af2-host A4-4] never ship uncommitted edits labelled as HEAD (the copy is the working tree)
+if ! git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" diff --quiet HEAD -- .; then
+  echo "team-setup has uncommitted changes" >&2
+  exit 1
+fi
 rev="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" rev-parse --short HEAD)"
 tmp="$(mktemp -d "$dest.new.XXXXXX")"
 git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$src" ls-files -- herdr-team-full.sh herdr-team-small.sh lib templates specialists.json personas | while read -r f; do

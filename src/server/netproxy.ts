@@ -60,7 +60,7 @@ export const DEFAULT_PROXY_LIMITS: ProxyLimits = Object.freeze({
 export interface ProxyDeps {
   allow: readonly AllowEntry[];
   resolve(host: string): Promise<string[]>;
-  connect(addr: string, port: number): Promise<TcpSocket>;
+  connect(addr: string, port: number, signal?: AbortSignal): Promise<TcpSocket>;
   own(): ReadonlySet<string>;
   now(): number;
   log(line: Record<string, string | number>): void;
@@ -332,19 +332,24 @@ export function createProxy(deps: ProxyDeps): { listen(socketPath: string, sessi
 
     const relay = (addr: string, port2: number, first: Buffer): void => {
       killDeadline();
+      sock.pause(); // [af2-host A3-3] hold every byte that arrives while the upstream connect is pending; the pipeline resumes it
       // [T12-fix M1] BACKPRESSURE: pipeline both ways - a container that never reads
       // can no longer buffer an unbounded stream in the HOST's RAM (the proxy pauses the
       // upstream instead). The peeked bytes (the eager hello/banner + everything paused
       // during the connect) ride along FIRST, then the pipes take over.
       // [T12-fix m4] the upstream connect window: a blackhole SYN holds the slot only
-      // 10 s, never the OS default ~2 min
-      let pendingUp: TcpSocket | undefined; // [T13-fix m4] freed the slot is not enough: kill the pending SYN too
-      const connectDeadline = setT(() => { pendingUp?.destroy(); closeSilently(sock, session, host, port2, "connect", sent200); }, 10_000);
-      deps.connect(addr, port2).then((up) => {
-        pendingUp = up; // [T13-fix m4] the deadline destroys the pending socket too
-        sock.pause(); // [T13-fix m1] the no-op data handler left the stream FLOWING while connect awaits: pause it, the pipeline resumes
+      // 10 s, never the OS default ~2 min; [af2-host A3-4] the abort destroys the pending socket itself
+      const ac = new AbortController();
+      let timedOut = false;
+      sock.once("close", () => ac.abort());
+      const connectDeadline = setT(() => {
+        timedOut = true;
+        ac.abort();
+        closeSilently(sock, session, host, port2, "connect", sent200);
+      }, 10_000);
+      deps.connect(addr, port2, ac.signal).then((up) => {
         clearT(connectDeadline);
-        if (sock.destroyed) { up.destroy(); return; }
+        if (timedOut || sock.destroyed) { up.destroy(); return; }
         const idle = setT(() => { sock.destroy(); up.destroy(); }, limits.idleMs);
         if (rec !== undefined) rec.idle = idle;
         const bump = (): void => {
@@ -359,11 +364,15 @@ export function createProxy(deps: ProxyDeps): { listen(socketPath: string, sessi
         sock.resume(); // [T12-fix m1] the socket was paused at headerDone: unpause for the pipe
         pipeline(sock as unknown as import("node:net").Socket, up, () => { sock.destroy(); up.destroy(); });
         pipeline(up, sock as unknown as import("node:net").Socket, () => { sock.destroy(); up.destroy(); });
-      }).catch(() => { closeSilently(sock, session, host, port2, "connect", true); });
+      }).catch(() => {
+        clearT(connectDeadline);
+        if (!timedOut && !sock.destroyed) closeSilently(sock, session, host, port2, "connect", true);
+      });
     };
 
     sock.once("close", () => {
       killDeadline();
+      if (rec?.idle !== undefined) { clearT(rec.idle); rec.idle = undefined; } // [af2-host A3-4] a closed tunnel keeps no idle timer
       release(); // [T12-fix M2] the close handler ALWAYS runs: the slot is released exactly once even when the client dies mid-resolve
     });
     sock.once("error", () => { sock.destroy(); });
@@ -459,11 +468,14 @@ const main = async (args: string[]): Promise<void> => {
   const proxy = createProxy({
     allow,
     resolve: lookupWithTimeout,
-    connect: (addr, port) =>
+    connect: (addr, port, signal) =>
       new Promise<TcpSocket>((res, rej) => {
         const s = netConnect({ host: addr, port, autoSelectFamily: false }); // the LITERAL, never the name
-        s.once("connect", () => res(s));
-        s.once("error", rej);
+        const onAbort = (): void => { s.destroy(); rej(new Error("aborted")); };
+        if (signal?.aborted === true) { onAbort(); return; }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        s.once("connect", () => { signal?.removeEventListener("abort", onAbort); res(s); });
+        s.once("error", (err) => { signal?.removeEventListener("abort", onAbort); rej(err); });
       }),
     own: () => ownAddresses(),
     now: () => Date.now(),
