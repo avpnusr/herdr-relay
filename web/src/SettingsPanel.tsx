@@ -75,7 +75,7 @@ function UsagePageLink() {
 }
 
 /** The alert delay: a radio group of chips (one server setting for all devices). Arrow keys move and select like the palette group. */
-function DelayControl() {
+export function DelayControl() {
   const current = useSignal(alertDelay);
   const chips = useRef(new Map<AlertDelayId, HTMLButtonElement>());
   const choose = (id: AlertDelayId) => { setAlertDelay(id); chips.current.get(id)?.focus(); };
@@ -159,7 +159,7 @@ function AnimControl() {
 }
 
 /** Alerts for the lead agent on THIS device. The handlers call push.enable()/disable() directly: iOS only shows the permission prompt inside the tap itself. */
-function NotificationsControl() {
+export function NotificationsControl() {
   const ui = useSignal(push.ui);
   useLayoutEffect(() => { void push.prepare(); }, []); // loads the registration and the key before the tap
   const v = pushRowView(ui);

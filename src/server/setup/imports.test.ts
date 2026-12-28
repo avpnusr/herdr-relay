@@ -22,7 +22,9 @@ const ALLOWLIST = [
   "src/server/ids.ts",
   "src/server/ideasfile.ts",
   "src/shared/ideas.ts",
+  "src/shared/setup.ts",
   "src/server/auth.ts",
+  "src/server/setupcode.ts",
   "src/server/herdr/env.ts",
   "src/server/containerpreflight.ts",
   "src/server/containerteamcap.ts",
@@ -78,4 +80,12 @@ test("cli.ts status starts with node_modules hidden", () => {
   }
   // (the allowlist files themselves are trusted terminals: builtins-only chains, vetted by
   //  the planner - shared/containers.ts is pure data with no imports at all)
+});
+
+test("shared/setup.ts is import-free (bundled for the browser) and stays on the allowlist", () => {
+  const file = join(repo, "src", "shared", "setup.ts");
+  assert.ok(ALLOWLIST.includes(file), "shared/setup.ts is on the allowlist");
+  const src = readFileSync(file, "utf8");
+  assert.deepEqual(specifiersOf(file), [], "shared/setup.ts has no imports (no node:, no relative, no dynamic)");
+  assert.ok(!/^\s*import\b/m.test(src), "no static import lines");
 });

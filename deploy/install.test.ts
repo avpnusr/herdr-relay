@@ -292,3 +292,14 @@ test("[lc109] a release under a HOME with a character the unit cannot hold is re
     assert.match(r.stderr, /refusing path/);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
+
+
+test("[w99197bf0-b2] install.sh accepts setup.code in place of token.hash", () => {
+  const s = setup("repo", { token: false });
+  try {
+    writeFileSync(join(s.home, ".config", "herdr-webui", "setup.code"), "{}", { mode: 0o600 });
+    const r = s.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(existsSync(s.unit), true);
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});

@@ -18,6 +18,7 @@ import { useMedia } from "../usemedia.ts";
 import { useSignal } from "../useSignal.ts";
 import { useHeld, useRead } from "../work/useRead.ts";
 import { assigning, openAssign, readOf, workReads } from "../work/workclient.ts";
+import { FirstTaskHint } from "../setup/FirstTaskHint.tsx";
 import { RoomMissions } from "./RoomMissions.tsx";
 import { activeMissions, resultsKnown, reviewItems, withReviews } from "./roomwork.ts";
 import { AgentDrawer } from "./AgentDrawer.tsx";
@@ -208,12 +209,13 @@ export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen 
     window.addEventListener("keydown", on, true);
     return () => window.removeEventListener("keydown", on, true);
   }, [view]);
+  const agents = tree === undefined ? 0 : Object.values(tree.panes).filter(isAgentPane).length;
   const state = roomState({
     connection: conn,
     treeLoaded: tree !== undefined && tree.instance !== "",
     sessionRunning: !loaded || list.some((s) => s.name === session && s.state === "running"), // the list has not arrived: wait, do not claim "not running"
     sessionDisconnected: loaded && list.some((s) => s.name === session && s.state === "disconnected"),
-    agentCount: tree === undefined ? 0 : Object.values(tree.panes).filter(isAgentPane).length,
+    agentCount: agents,
   });
   const drawerCard = open === undefined ? undefined : cards.find((c) => c.paneId === open);
   const drawerPane = open === undefined ? undefined : tree?.panes[open];
@@ -237,6 +239,7 @@ export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen 
             {(focusOn || (state === "ready" && !narrow && view === undefined)) && <button type="button" class="r-btn" data-testid="focus-toggle" title="Alt+Shift+F" aria-keyshortcuts="Alt+Shift+F" onClick={() => setFocused(!focusOn)}>{focusOn ? "Exit focus" : "Focus"}</button>}
           </div>
         </div>
+        {!view && <FirstTaskHint session={session} state={state} asked={asked} qa={qa} agents={agents} />}
         {missions.length > 0 && lines.length === 0 && <p class="r-focus-mission" data-testid="focus-mission">{missions.length === 1 ? "Mission: " : "Missions: "}<span dir="auto">{missions.map(iso).join(" · ")}</span></p>}
         <RoomToast session={session} cards={cards} asks={asksFor(qa, session, tree, leadPane, hidden)} {...(drawerCard !== undefined && drawerPane !== undefined ? { openPane: drawerCard.paneId } : {})} />
         {view === "queue" && <RoomQueue session={session} cards={cards} item={item} />}

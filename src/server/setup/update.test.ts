@@ -101,6 +101,18 @@ test("fingerprint matrix: unchanged -> no step; changed -> exactly its step with
   void unchanged;
 });
 
+test("[r2 rev1-2 P1 2] update removes a left-over rollback record after writing install.json", async () => {
+  const { ctx, fs } = mkUpdate({
+    entries: {
+      ...quotaMarkers, ...quotaSources,
+      "/home/u/.local/share/herdr-webui/setup/rollback.json": { kind: "file", mode: 0o600, uid: 1000, content: "{}" },
+      "/home/u/.config/herdr-webui/install.json": installJson({ core: { installedAt: NOW, fingerprint: {} } }),
+    },
+  });
+  await runUpdate(ctx);
+  assert.equal(fs.dump()["/home/u/.local/share/herdr-webui/setup/rollback.json"], undefined, "the rollback record is removed after update wrote install.json");
+});
+
 test("a hand-deleted extension dir is re-installed (artifact missing beats an equal hash)", async () => {
   const { feature: quotaFeature } = await import("./features/quota.ts");
   const { ctx: probeCtx } = mkCtx({ entries: { ...quotaSources } });

@@ -33,19 +33,24 @@ function writeTemp(dir: string, token: string): string {
   return join(dir, base);
 }
 
-/** First start: creates a token and returns its plaintext (this one time). An existing hash is never overwritten. */
-export function initToken(dir: string): { created: boolean; plaintext?: string } {
-  const plaintext = newToken();
+/** Stores a known plaintext token with the create-only link (confirm uses the token it issued in memory). Returns false when token.hash exists already. */
+export function createToken(dir: string, plaintext: string): boolean {
   const tmp = writeTemp(dir, plaintext);
   try {
     linkSync(tmp, join(dir, HASH_FILE)); // fails if it exists: atomic "create only"
-    return { created: true, plaintext };
+    return true;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") return { created: false };
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw e;
   } finally {
     unlinkSync(tmp);
   }
+}
+
+/** First start: creates a token and returns its plaintext (this one time). An existing hash is never overwritten. */
+export function initToken(dir: string): { created: boolean; plaintext?: string } {
+  const plaintext = newToken();
+  return createToken(dir, plaintext) ? { created: true, plaintext } : { created: false };
 }
 
 /** Replaces the stored hash with a new token and returns its plaintext. */

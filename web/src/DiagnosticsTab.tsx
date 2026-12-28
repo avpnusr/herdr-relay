@@ -13,7 +13,8 @@ import { useSignal } from "./useSignal.ts";
 import { members, roleIn } from "./members.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 import { goToAgent } from "./room/openagent.ts";
-import { roomHref, terminalsHref } from "./route.ts";
+import { roomHref, setupHref, terminalsHref } from "./route.ts";
+import { rerunSetup } from "./setup/setupstore.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 
 const LEVEL_TEXT: Record<Level, string> = { ready: "Ready", busy: "Busy", notready: "Not ready", unknown: "Unknown" };
@@ -131,6 +132,7 @@ export function DiagnosticsTab() {
         <Row label="Agents" value={sess.length === 0 ? NA : `${totals.working} working / ${totals.blocked} blocked`} />
         <Row label="Uptime" value={d === undefined ? NA : uptimeText(d.uptimeS)} />
       </dl>
+      <p><DiagLink href={setupHref} go={rerunSetup}>Run setup again</DiagLink></p>
       <div class="diag-versions" data-testid="diag-versions">
         <dl class="diag-list">
           <Row label="Server running" value={versions.running ?? NA} />

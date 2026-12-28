@@ -25,6 +25,7 @@ import { TIMELINE_RANGES, type TimelineRange, type TimelineServerMsg } from "./t
 import type { FeedFrame, ThreadFrame, ThreadPageFrame } from "./teamfeed.ts";
 import type { ActivityFrame } from "./teamactivity.ts";
 import { isWorkClientType, parseWorkClientMsg, type WorkClientMsg, type WorkServerMsg } from "./workproto.ts";
+import { isSetupClientType, parseSetupClientMsg, type SetupClientMsg, type SetupServerMsg } from "./setup.ts"; // [w99197bf0-b1] the setup wizard protocol
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -198,7 +199,8 @@ export type ClientMsg =
   | { t: "template.text"; id: string } // [lc94-p7w] one template's role text
   | { t: "template.save"; op: string; id?: string; rev?: number; template: TemplateFields } // [lc94-p7w]
   | { t: "template.delete"; id: string; rev: number } // [lc94-p7w]
-  | WorkClientMsg; // [lc98-w1c] Team Room 3.0 client messages
+  | WorkClientMsg // [lc98-w1c] Team Room 3.0 client messages
+  | SetupClientMsg; // [w99197bf0-b1] the first-run setup wizard client messages
 
 export type ErrorCode =
   | "bad_request"
@@ -266,7 +268,8 @@ export type ServerMsg =
   | { t: "template.text"; id: string; ok: true; text: string } // [lc94-p7w]
   | { t: "template.text"; id: string; ok: false; code: TemplateCode }
   | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode }
-  | WorkServerMsg; // [lc98-w1c] Team Room 3.0 answers and pushes
+  | WorkServerMsg // [lc98-w1c] Team Room 3.0 answers and pushes
+  | SetupServerMsg; // [w99197bf0-b1] the first-run setup wizard answers
 
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
@@ -373,6 +376,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
   if (typeof m !== "object" || m === null || Array.isArray(m)) return undefined;
   if (!isStr(m.t)) return undefined;
   if (isWorkClientType(m.t)) return parseWorkClientMsg(raw); // [lc98-w1c] strict work protocol parser
+  if (isSetupClientType(m.t)) return parseSetupClientMsg(raw); // [w99197bf0-b1] strict setup wizard parser
   const sidOk = (v: unknown): v is number => isInt(v) && v >= 0;
 
   switch (m.t) {

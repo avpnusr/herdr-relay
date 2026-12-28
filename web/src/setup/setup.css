@@ -1,0 +1,44 @@
+/* The setup wizard: the unlock screen (with base.css's .login), the frame at #/setup, checks and questions. */
+.setup-page { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5) max(var(--space-4), calc((100% - 44rem) / 2)) var(--space-6); }
+.setup-page > * { flex: none; }
+/* long paths and addresses break, but only in the wizard's own texts: the settings controls, the team picker and the dialog inside the page keep their words */
+.setup-page p:not(.dialog p) { margin: 0; overflow-wrap: anywhere; }
+.setup-check, .setup-steps, .setup-folders { overflow-wrap: anywhere; }
+.setup-progress { color: var(--muted); font-size: var(--fs-sm); }
+.setup-title { margin: 0; font-size: var(--fs-xl); }
+.setup-nav { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.setup-nav .primary { margin-left: auto; }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.setup-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.setup-card p { margin: 0; }
+.setup-token, .setup-command { display: block; min-width: 0; padding: var(--space-2) var(--space-3); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow-wrap: anywhere; user-select: all; }
+.setup-command { flex: 1 1 14rem; white-space: pre-wrap; }
+.setup-said { color: var(--muted); font-size: var(--fs-sm); }
+.setup-gate h1:focus, .setup-title:focus { outline: none; } /* focused by script after a step change, not by the keyboard */
+.setup-error { margin: 0; color: var(--danger); }
+.setup-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.setup-check { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.setup-check-state { font-weight: 600; }
+.setup-check[data-state="ok"] .setup-check-state { color: var(--st-done); }
+.setup-check[data-state="attention"] .setup-check-state { color: var(--st-wait); }
+.setup-check[data-state="not_checked"] .setup-check-state, .setup-check[data-state="unknown"] .setup-check-state { color: var(--muted); }
+.setup-confirm { display: flex; flex-direction: column; gap: var(--space-2); }
+.setup-link { display: inline-flex; align-items: center; min-height: var(--tap); }
+.setup-question { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; border: 0; min-width: 0; }
+.setup-question legend { padding: 0; font-weight: 600; }
+.setup-question input[type="text"], .setup-question select { min-width: 0; max-width: 100%; }
+.setup-question > label:not(.setup-pick), label.setup-question { margin: 0; color: var(--fg); font-size: var(--fs-md); font-weight: 600; }
+.setup-page select { min-height: var(--tap); padding: var(--space-1) var(--space-2); background: var(--field); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font: inherit; }
+.setup-actions > input { flex: 1 1 12rem; min-width: 0; }
+.setup-sub { margin: var(--space-3) 0 0; font-size: var(--fs-lg); }
+.setup-steps, .setup-folders { margin: 0; padding-left: 1.25rem; }
+.setup-folders li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.setup-steps .setup-command { margin: var(--space-1) 0; }
+.setup-page summary { display: list-item; min-height: var(--tap); cursor: pointer; }
+.setup-blocked { flex-basis: 100%; }
+.setup-back { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); margin: 0; padding: 0 var(--space-3) var(--space-1); border-bottom: 1px solid var(--line); }
+.setup-pick { display: flex; align-items: center; gap: var(--space-2); min-height: var(--tap); margin: 0; color: var(--fg); font-size: var(--fs-md); }
+.setup-pick input { flex: none; width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; }
+@media (max-width: 719px) {
+  .setup-page button, .setup-page input[type="text"], .setup-page select, .setup-page summary, .setup-gate button, .setup-link, .setup-pick { min-height: 2.75rem; }
+}

@@ -39,6 +39,8 @@ export const guidanceFor = (port: number, host = "127.0.0.1"): string => [
   "  - the app is reachable at the https origin you configured; no proxy is installed by the wizard",
 ].join("\n");
 
+const isLoopbackHost = (h: string): boolean => h === "localhost" || h === "::1" || /^127(?:\.\d{1,3}){3}$/.test(h);
+
 export const feature: Feature = {
   id: "origin",
   title: "phone access behind a TLS proxy (+ push)",
@@ -91,20 +93,51 @@ export const feature: Feature = {
     const proxy = a["origin.proxy"] === "other-machine" ? "other-machine" : "same-host";
     const host = proxy === "other-machine" ? String(a["origin.host"] ?? "") : undefined;
     if (host !== undefined && host === "") throw new Error("origin.host is required when the proxy runs on another machine");
-    const set: Record<string, unknown> = { cookieSecure: true, ...(host !== undefined ? { host, allowExternalBind: true } : {}) };
+    let rawCfg: Record<string, unknown> = {};
+    const stateCfg = (ctx.state as Record<string, unknown>).currentConfig;
+    if (typeof stateCfg === "object" && stateCfg !== null && !Array.isArray(stateCfg)) rawCfg = stateCfg as Record<string, unknown>;
+    else {
+      try {
+        const parsed = JSON.parse(await ctx.fs.readFile(join(ctx.configDir, "config.json"))) as unknown;
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) rawCfg = parsed as Record<string, unknown>;
+      } catch { /* no config yet */ }
+    }
+    const isWizard = ctx.flags.command.startsWith("wizard-");
+    const set: Record<string, unknown> = { cookieSecure: true };
+    if (host !== undefined) {
+      set.host = host;
+      set.allowExternalBind = true;
+    } else if (isWizard) {
+      // [b4-r 2] same-host/tailscale must reset an earlier other-machine bind
+      const curHost = typeof rawCfg.host === "string" ? rawCfg.host : undefined;
+      const curExternal = rawCfg.allowExternalBind === true || (curHost !== undefined && !isLoopbackHost(curHost));
+      if (curExternal) { set.host = "127.0.0.1"; set.allowExternalBind = false; }
+    }
+    const unset: string[] = [];
     const pushSubject = typeof a["origin.pushSubject"] === "string" && a["origin.pushSubject"] !== "" ? a["origin.pushSubject"] : undefined;
     if (pushSubject !== undefined) set.pushSubject = pushSubject;
+    else if (isWizard && typeof rawCfg.pushSubject === "string") unset.push("pushSubject");
+    // [b4-r 5b] replace the address the wizard showed (the last https origin) instead of adding another
+    const origins = Array.isArray(rawCfg.allowedOrigins) ? rawCfg.allowedOrigins.filter((x): x is string => typeof x === "string") : [];
+    const shown = isWizard ? origins.filter((o) => o.startsWith("https://")).at(-1) : undefined;
+    let appendAllowed = true;
+    if (shown !== undefined) {
+      appendAllowed = false;
+      if (shown !== url) {
+        set.allowedOrigins = origins.includes(url)
+          ? origins.filter((o) => o !== shown)
+          : origins.map((o) => (o === shown ? url : o));
+      }
+    }
     // [B12] the answers port, else the config's, else the default
     let port = 8787;
     if (typeof a.port === "number") port = a.port;
-    else {
-      try {
-        const cfg = JSON.parse(await ctx.fs.readFile(join(ctx.configDir, "config.json"))) as { port?: unknown };
-        if (typeof cfg.port === "number") port = cfg.port;
-      } catch { /* the default */ }
-    }
+    else if (typeof rawCfg.port === "number") port = rawCfg.port;
     ctx.io.err(guidanceFor(port)); // the guidance prints with the plan, no proxy is installed
-    return [{ id: "origin", feature: "origin", phase: "config", kind: "config", label: "write the origin config", patch: { set, append: { allowedOrigins: [url] } } }];
+    const patch: import("../types.ts").ConfigPatch = { set };
+    if (appendAllowed) patch.append = { allowedOrigins: [url] };
+    if (unset.length > 0) patch.unset = unset;
+    return [{ id: "origin", feature: "origin", phase: "config", kind: "config", label: "write the origin config", patch }];
   },
   detect: async (ctx: Ctx): Promise<Detected> => {
     let has = false;

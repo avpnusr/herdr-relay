@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { newSetupCode, writeSetupCode } from "./setupcode.ts";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,6 +55,24 @@ async function freePort(): Promise<number> {
   const port = (s.address() as AddressInfo).port;
   await new Promise<void>((r) => s.close(() => r()));
   return port;
+}
+
+/** Attempts to bind 127.0.0.1:port once; "inuse" proves another listener owns it. */
+function tryBind(port: number): Promise<"bound" | "inuse"> {
+  return new Promise((resolve) => {
+    const s = createServer();
+    s.once("error", () => resolve("inuse"));
+    s.listen(port, "127.0.0.1", () => { s.close(() => resolve("bound")); });
+  });
+}
+
+/** Waits until fetch(url) answers; returns the last response (or undefined on timeout). */
+async function waitUrl(url: string, ms = 15_000): Promise<Response | undefined> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { return await fetch(url); } catch { await sleep(40); }
+  }
+  return undefined;
 }
 
 function spawnMain(args: string[], env: NodeJS.ProcessEnv) {
@@ -207,6 +226,177 @@ test("[lc109] a login survives a service restart; rotating the token drops it", 
     await Promise.all([rot.waitFor(/^[A-Za-z0-9_-]{43}$/m), rot.exited]);
     p = await serve();
     assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: cookie } })).status, 401, "a rotated token drops persisted logins");
+  } finally {
+    try { p.child.kill("SIGTERM"); } catch { /* gone */ }
+    await p.exited;
+  }
+});
+
+
+// --- w99197bf0-b2: the setup gate in the real process ---------------------------------------
+
+test("[w99197bf0-b2] gate -> claim -> confirm -> the same process serves /api/login; one socket throughout (S1)", { timeout: 30_000 }, async () => {
+  const s = setup();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, herdrBin: s.bin, cookieSecure: false, allowedOrigins: [origin] }));
+  const code = newSetupCode();
+  writeSetupCode(s.configDir, code, Date.now());
+  const env = { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath };
+  const p = spawnMain(["serve"], env);
+  const info = await waitUrl(`${origin}/api/setup`);
+  assert.ok(info !== undefined, `gate answered (stdout: ${p.stdout()} stderr: ${p.stderr()})`);
+  assert.equal(info!.status, 200);
+  assert.deepEqual(await info!.json(), { mode: "gate", expired: false });
+  assert.match(p.stdout(), new RegExp(`listening on 127\\.0\\.0\\.1:${port}`));
+  assert.equal((await fetch(`${origin}/api/me`)).status, 404);
+  assert.equal(existsSync(join(s.configDir, "token.hash")), false);
+  assert.equal(await tryBind(port), "inuse");
+  let boundDuring = 0;
+  let probing = true;
+  const probe = (async () => { while (probing) { if (await tryBind(port) === "bound") boundDuring++; await sleep(2); } })();
+  const claimRes = await fetch(`${origin}/api/setup/claim`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+  assert.equal(claimRes.status, 200);
+  const { token } = await claimRes.json() as { token: string };
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(existsSync(join(s.configDir, "token.hash")), false, "claim writes nothing");
+  assert.equal(existsSync(join(s.configDir, "setup.code")), true);
+  const conf = await fetch(`${origin}/api/setup/confirm`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ code, token }) });
+  assert.equal(conf.status, 200);
+  assert.deepEqual(await conf.json(), { ok: true });
+  let cookie = "";
+  for (let i = 0; i < 100; i++) {
+    const r = await fetch(`${origin}/api/login`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+    if (r.status === 200) { cookie = (r.headers.get("set-cookie") ?? "").split(";")[0]!; break; }
+    assert.ok(r.status === 503 || r.status === 404, `login during handover: status ${r.status}`);
+    await sleep(20);
+  }
+  assert.ok(cookie !== "", "the same process served /api/login after the gate");
+  assert.equal((await fetch(`${origin}/api/me`, { headers: { Cookie: cookie } })).status, 200);
+  probing = false;
+  await probe;
+  assert.equal(boundDuring, 0, "no second bind succeeded during the whole change-over");
+  assert.equal(await tryBind(port), "inuse", "the app still owns the socket");
+  assert.equal(p.child.exitCode, null, "same process, never restarted");
+  const out = p.stdout();
+  assert.ok(out.includes('"setup_claimed"') && out.includes('"setup_done"'));
+  assert.ok(!out.includes(code) && !out.includes(token), "the code and token never appear in the log");
+  p.child.kill("SIGTERM");
+  await p.exited;
+});
+
+test("[w99197bf0-b2] the gate binds 127.0.0.1 only, whatever cfg.host says (S3)", { timeout: 20_000 }, async () => {
+  const s = setup();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, host: "0.0.0.0", allowExternalBind: true, herdrBin: s.bin, cookieSecure: false, allowedOrigins: [origin] }));
+  writeSetupCode(s.configDir, newSetupCode(), Date.now());
+  const p = spawnMain(["serve"], { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath });
+  const info = await waitUrl(`${origin}/api/setup`);
+  assert.ok(info !== undefined && info.status === 200, `gate answered (stderr: ${p.stderr()})`);
+  assert.match(p.stdout(), new RegExp(`listening on 127\\.0\\.0\\.1:${port}`));
+  const tcp = readFileSync("/proc/net/tcp", "utf8");
+  const hex = port.toString(16).toUpperCase().padStart(4, "0");
+  const listens = tcp.split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 8 && f[3] === "0A" && f[1]?.endsWith(`:${hex}`));
+  assert.ok(listens.some((f) => f[1] === `0100007F:${hex}`), "a 127.0.0.1 LISTEN entry exists");
+  assert.ok(!listens.some((f) => f[1] === `00000000:${hex}`), "no wildcard LISTEN entry");
+  p.child.kill("SIGTERM");
+  await p.exited;
+});
+
+test("[w99197bf0-b2] main.ts init ends the gate; the same process becomes the app and serves login", { timeout: 30_000 }, async () => {
+  const s = setup();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, herdrBin: s.bin, cookieSecure: false, allowedOrigins: [origin] }));
+  writeSetupCode(s.configDir, newSetupCode(), Date.now());
+  const env = { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath };
+  const p = spawnMain(["serve"], env);
+  const info = await waitUrl(`${origin}/api/setup`);
+  assert.ok(info !== undefined && info.status === 200);
+  assert.equal(await tryBind(port), "inuse");
+  let boundDuring = 0;
+  let probing = true;
+  const probe = (async () => { while (probing) { if (await tryBind(port) === "bound") boundDuring++; await sleep(2); } })();
+  const init = spawnMain(["init"], env);
+  const [, { code: initCode }] = await Promise.all([init.waitFor(/^[A-Za-z0-9_-]{43}$/m), init.exited]);
+  assert.equal(initCode, 0);
+  const token = init.stdout().trim();
+  assert.equal(existsSync(join(s.configDir, "setup.code")), false, "init deletes setup.code");
+  let normal = false;
+  for (let i = 0; i < 200; i++) {
+    try { if ((await fetch(`${origin}/api/setup`)).status === 404) { normal = true; break; } } catch { /* still swapping */ }
+    await sleep(20);
+  }
+  assert.equal(normal, true, "the gate ended and the app answers /api/setup with 404");
+  const login = await fetch(`${origin}/api/login`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+  assert.equal(login.status, 200);
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+  assert.equal((await fetch(`${origin}/api/me`, { headers: { Cookie: cookie } })).status, 200);
+  probing = false;
+  await probe;
+  assert.equal(boundDuring, 0, "no second bind succeeded during the change-over");
+  assert.ok(!p.stdout().includes(token), "the token never appears in the server log");
+  p.child.kill("SIGTERM");
+  await p.exited;
+});
+
+test("[w99197bf0-b2-r] unlocking keeps 127.0.0.1 and logs one note pointing at the configured LAN host", { timeout: 30_000 }, async () => {
+  const s = setup();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, host: "0.0.0.0", allowExternalBind: true, herdrBin: s.bin, cookieSecure: false, allowedOrigins: [origin] }));
+  const code = newSetupCode();
+  writeSetupCode(s.configDir, code, Date.now());
+  const p = spawnMain(["serve"], { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath });
+  const info = await waitUrl(`${origin}/api/setup`);
+  assert.ok(info !== undefined && info.status === 200, `gate answered (stderr: ${p.stderr()})`);
+  const claimRes = await fetch(`${origin}/api/setup/claim`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+  const { token } = await claimRes.json() as { token: string };
+  const conf = await fetch(`${origin}/api/setup/confirm`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ code, token }) });
+  assert.equal(conf.status, 200);
+  await p.waitFor(new RegExp(`restart the service to listen on 0\\.0\\.0\\.0:${port}`));
+  p.child.kill("SIGTERM");
+  await p.exited;
+});
+
+
+test("[b4-r 12] main.ts drops the logins before createServer loads them", { timeout: 30_000 }, async () => {
+  const s = setup();
+  const env = { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath };
+  const init = spawnMain(["init"], env);
+  const [, { code }] = await Promise.all([init.waitFor(/^[A-Za-z0-9_-]{43}$/m), init.exited]);
+  assert.equal(code, 0);
+  const token = init.stdout().trim();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  writeFileSync(s.configPath, JSON.stringify({ port, herdrBin: s.bin, allowedOrigins: [origin], cookieSecure: true }));
+  const serve = async () => {
+    const p = spawnMain(["serve"], env);
+    await p.waitFor(/listening on 127\.0\.0\.1:/);
+    return p;
+  };
+  let p = await serve();
+  let id = "";
+  try {
+    const res = await fetch(`${origin}/api/login`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+    assert.equal(res.status, 200);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /^__Host-hw_session=/);
+    id = setCookie.slice("__Host-hw_session=".length).split(";")[0]!;
+    assert.equal((await fetch(`${origin}/api/me`, { headers: { Cookie: `__Host-hw_session=${id}` } })).status, 200);
+    p.child.kill("SIGTERM");
+    await p.exited;
+    // the interrupted "Finish securing" left the drop marker: the next start must drop the
+    // persisted logins BEFORE createServer loads them (a call moved after it would still accept this cookie)
+    const setupDir = join(s.home, ".local", "share", "herdr-webui", "setup");
+    mkdirSync(setupDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(setupDir, "drop-logins"), "", { mode: 0o600 });
+    assert.equal(existsSync(join(s.configDir, "sessions.json")), true);
+    p = await serve();
+    assert.equal((await fetch(`${origin}/api/me`, { headers: { Cookie: `__Host-hw_session=${id}` } })).status, 401, "the loaded logins were dropped before the server loaded them");
+    assert.equal(existsSync(join(s.configDir, "sessions.json")), false, "sessions.json removed");
+    assert.equal(existsSync(join(setupDir, "drop-logins")), false, "marker consumed");
   } finally {
     try { p.child.kill("SIGTERM"); } catch { /* gone */ }
     await p.exited;

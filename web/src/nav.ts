@@ -12,6 +12,7 @@ export type Resolved =
   | { kind: "missions"; session: string; id?: string } // like the room: no tree
   | { kind: "deliverables"; session: string; id?: string; query?: string }
   | { kind: "room"; session: string; view?: "queue" | "messages" | "decisions"; item?: string; scope?: "all" } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
+  | { kind: "setup" } // the setup wizard: no session, no tree, never redirected
   | { kind: "usage"; limit?: string; meter?: "claude" | "ollama" } // Usage & budget [lc67 C2]: no session, no tree, never redirected
   | { kind: "timeline"; activity?: true; query?: string } // the Activity page: no session, no tree, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions
@@ -64,6 +65,7 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
     return tab === undefined ? { kind: "empty" } : { kind: "redirect", hash: tabHref(t.name, tab) };
   };
 
+  if (route.name === "setup") return { kind: "setup" };
   if (route.name === "usage") { const { name, ...land } = route; return { kind: name, ...land }; } // like the timeline: BEFORE the home branch
   if (route.name === "timeline") return { kind: "timeline", ...(route.activity ? { activity: route.activity } : {}), ...(route.query !== undefined ? { query: route.query } : {}) }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
 

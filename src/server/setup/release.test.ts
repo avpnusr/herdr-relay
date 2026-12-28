@@ -610,6 +610,34 @@ test("[lc109 wire] no .git (tarball): copies the tree without .git/node_modules/
   assert.equal(lstatSync(dir).mode & 0o777, 0o700, "the release dir stays private");
 });
 
+test("[b4-r e2e fault 3] releaseDeploy clears group/other write bits over the whole release before the rename", async () => {
+  const fx = releaseFixture();
+  rmSync(join(fx.repo, ".git"), { recursive: true, force: true });
+  mkdir(join(fx.repo, "team-setup"), 0o775);
+  mkdir(join(fx.repo, "team-setup", "personas"), 0o775);
+  writeFile(join(fx.repo, "team-setup", "personas", "backend-developer.md"), "persona\n", 0o664);
+  fx.setRun((argv, o) => {
+    if (argv[0] === fx.ctx.bins.npm && argv.includes("run") && argv.includes("build")) {
+      writeFile(join(o.cwd!, "dist", "web", "index.html"), "<html></html>");
+      writeFile(join(o.cwd!, "dist", "web", "assets", "index-a.js"), "JS");
+      return { code: 0, stdout: "built\n" };
+    }
+    if (argv[0] === fx.ctx.bins.node && argv.includes("check")) return { code: 0, stdout: "check ok\n" };
+    if (argv[0] === fx.ctx.bins.npm && argv.includes("prune")) return { code: 0, stdout: "" };
+    return undefined;
+  });
+  const out = await releaseDeploy(fx.ctx, { noRestart: true });
+  assert.equal(out.code, 0, renderReleaseOutcome(out));
+  const layout = releaseLayout(fx.ctx);
+  const dir = join(layout.releasesDir, readdirSync(layout.releasesDir)[0]!);
+  for (const rel of ["team-setup", "team-setup/personas", "team-setup/personas/backend-developer.md", "dist/web", "dist/web/index.html"]) {
+    const st = lstatSync(join(dir, rel));
+    assert.equal(st.mode & 0o022, 0, `${rel} has no group/other write bits (mode ${(st.mode & 0o777).toString(8)})`);
+  }
+  assert.equal(lstatSync(join(dir, "team-setup")).mode & 0o777, 0o755);
+  assert.equal(lstatSync(join(dir, "team-setup", "personas", "backend-developer.md")).mode & 0o777, 0o644);
+});
+
 // --- round 2 review fixes ---------------------------------------------------------------
 
 test("[r2 #1] stale temp dirs, .tmp-*.tar files and .link-* symlinks are cleaned before deploy and back", async () => {

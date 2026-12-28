@@ -10,6 +10,7 @@
 // apply exits 1, a failed verification or a non-core failure exits 3.
 import { join } from "node:path";
 import { readState, writeState, type InstallState } from "./state.ts";
+import { clearRollback } from "./wizard.ts";
 import { FEATURES, orderFor } from "./features.ts";
 import { diffFingerprint } from "./fingerprint.ts";
 import { applyConfig } from "./configmerge.ts";
@@ -416,6 +417,7 @@ export async function runUpdate(ctx: Ctx): Promise<Report> {
       if (prev !== "none" && finalCommit !== null && prev === finalCommit) next.prevCommit = state.prevCommit ?? null; // [debugger corner] a no-op update never INVENTS a predecessor
     }
     await writeState(ctx.fs, statePath, next);
+    await clearRollback(ctx, report);
     report.done.push("install.json written");
   } else {
     report.done.push("dry run: nothing was applied");

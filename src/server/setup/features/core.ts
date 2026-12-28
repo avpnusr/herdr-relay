@@ -90,15 +90,17 @@ export const feature: Feature = {
         default: true,
         validate: (v) => (typeof v === "boolean" ? undefined : "answer y or n"),
       });
-      out.push({
-        id: "core.linger",
-        text: "enable linger (the service keeps running after logout)?",
-        risk: LINGER_RISK,
-        kind: "confirm",
-        default: false,
-        consent: "linger",
-        validate: (v) => (typeof v === "boolean" ? undefined : "answer y or n"),
-      });
+      if ((ctx.state as Record<string, unknown>).lingerAlreadyOn !== true) {
+        out.push({
+          id: "core.linger",
+          text: "enable linger (the service keeps running after logout)?",
+          risk: LINGER_RISK,
+          kind: "confirm",
+          default: false,
+          consent: "linger",
+          validate: (v) => (typeof v === "boolean" ? undefined : "answer y or n"),
+        });
+      }
     }
     return out;
   },
@@ -117,11 +119,41 @@ export const feature: Feature = {
     // herdrBin: the ANSWER, else [N2] the CHECKED path (ctx.state.herdr.path - the one
     // the probe validated), else the app's own default
     const set: Record<string, unknown> = { herdrBin: typeof a.herdrBin === "string" && a.herdrBin !== "" ? a.herdrBin : ((ctx.state as Record<string, unknown>).herdr as { path?: string } | undefined)?.path ?? join(ctx.home, ".local", "bin", "herdr") };
-    if (!httpsOrigin) set.cookieSecure = false;
-    // [live check B8] the --answers port IS written (validateConfig checks it at the merge)
-    if (typeof a.port === "number" && Number.isInteger(a.port) && a.port !== 8787) set.port = a.port;
-    // the optional sessionPath patch: append the dirs where the tools were found
-    if (a["core.writeSessionPath"] === true) {
+    // [w99197bf0-b2 S4] cookieSecure is written ONLY when config.json has no such key:
+    // a core-only run on an https install must never drop the Secure cookie.
+    let hasCookieSecure = false;
+    let currentPort: number | undefined;
+    let raw: unknown;
+    const stateCfg = (ctx.state as Record<string, unknown>).currentConfig;
+    if (typeof stateCfg === "object" && stateCfg !== null && !Array.isArray(stateCfg)) raw = stateCfg;
+    else {
+      const rdCfg = await ctx.fs.fdRead(join(ctx.configDir, "config.json"), { uid: ctx.uid, max: 1024 * 1024 }).catch(() => undefined);
+      if (rdCfg !== undefined && rdCfg.ok) {
+        try { raw = JSON.parse(rdCfg.text) as unknown; } catch { raw = undefined; }
+      }
+    }
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      if (Object.hasOwn(raw, "cookieSecure")) hasCookieSecure = true;
+      // a missing key means true when an https origin is configured (config.ts)
+      const origins = (raw as { allowedOrigins?: unknown }).allowedOrigins;
+      if (Array.isArray(origins) && origins.some((o) => typeof o === "string" && o.startsWith("https://"))) hasCookieSecure = true;
+      const p = (raw as { port?: unknown }).port;
+      if (typeof p === "number" && Number.isInteger(p)) currentPort = p;
+    }
+    if (!httpsOrigin && !hasCookieSecure) set.cookieSecure = false;
+    // [t1-r 2] only an explicit port answer changes the config port; an empty field keeps it.
+    // [r2 9] install keeps its old rule: any explicit non-default port is written.
+    const isWizard = ctx.flags.command.startsWith("wizard-");
+    const desiredPort = typeof a.port === "number" && Number.isInteger(a.port) ? a.port : undefined;
+    if (isWizard) {
+      if (desiredPort !== undefined && desiredPort !== (currentPort ?? 8787)) set.port = desiredPort;
+    } else if (desiredPort !== undefined && desiredPort !== 8787) set.port = desiredPort;
+    // [w99197bf0-b3a] the explicit tool folder list from step 2 wins over the probe answer
+    const chosen = Array.isArray(a["core.sessionPath"]) ? (a["core.sessionPath"] as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
+    if (chosen !== undefined && chosen.length > 0) {
+      set.sessionPath = chosen.join(":");
+    } else if (a["core.writeSessionPath"] === true) {
+      // the optional sessionPath patch: append the dirs where the tools were found
       const sp = ((ctx.state as Record<string, unknown>).sessionPath as string | undefined) ?? "";
       const foundDirs = ((ctx.state as Record<string, unknown>).foundDirs as string[] | undefined) ?? [];
       const merged = [...sp.split(":").filter((d) => d !== ""), ...foundDirs.filter((d) => !sp.split(":").includes(d))].join(":");
@@ -134,7 +166,7 @@ export const feature: Feature = {
     if (!ctx.flags.noStart && a["core.enable"] !== false) { // [secrev o2] the mapped id only
       steps.push({ ...base, phase: "start", kind: "run", label: "enable and start the service", argv: [ctx.bins.systemctl!, "--user", "enable", "--now", "herdr-webui"], timeoutMs: 60_000, network: false });
     }
-    if (!ctx.flags.noStart && a["core.linger"] === true) { // --no-start skips the question and its consent gate
+    if (!ctx.flags.noStart && a["core.linger"] === true && (ctx.state as Record<string, unknown>).lingerAlreadyOn !== true) { // --no-start skips the question and its consent gate
       // a failure is reported, never retried with privileges (the row)
       steps.push({ ...base, phase: "start", kind: "run", label: "enable linger", argv: [ctx.bins.loginctl!, "enable-linger"], timeoutMs: 30_000, network: false, optional: true });
     }

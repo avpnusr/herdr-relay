@@ -176,3 +176,10 @@ test("[lc116] the inbox scope is in the address: ?scope=all round trip, any othe
   assert.equal(roomDecisionsHref("a", false), "#/s/a/room/decisions");
   for (const h of ["#/s/a/room/decisions?scope=x", "#/s/a/room/decisions?scope=all&x=1", "#/s/a/room/decisions?", "#/s/a/room/queue?scope=all", "#/s/a/room?scope=all"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
 });
+
+test("[w99197bf0-f1] #/setup is the wizard's one address; anything after it is home", async () => {
+  const { setupHref } = await import("./route.ts");
+  assert.equal(setupHref, "#/setup");
+  assert.deepEqual(parseRoute(setupHref), { name: "setup" });
+  for (const no of ["#/setup/", "#/setup?code=x", "#/setup/3", "#/Setup"]) assert.deepEqual(parseRoute(no), { name: "home" }, no);
+});

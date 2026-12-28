@@ -245,3 +245,49 @@ test("[secrev m12] state/answers: a FIFO or a symlink refuses through the fd sea
   const missing = await readAnswersFile(memFs({}, UID), "/h/none.json", UID);
   assert.ok(!missing.ok, "missing refuses");
 });
+
+test("[b3c] unset removes only managed keys; hand-written keys survive; an unmanaged unset throws", async () => {
+  // unmanaged unset is refused (nothing silently dropped)
+  assert.throws(() => mergeConfig({ port: 8787 }, [{ unset: ["allowedHosts"] }]), /allowedHosts/, "unmanaged unset throws");
+  assert.throws(() => mergeConfig({ port: 8787 }, [{ unset: ["containers.podmanBin"] }]), /podmanBin/, "unmanaged containers unset throws");
+  // managed keys are removed, other keys (and their order) stay verbatim
+  const current = {
+    sessionNamePrefix: "shop",
+    teamAgentCap: 12,
+    port: 8787,
+    ollamaKeyFile: "/home/u/ollama.key",
+    containers: { enabled: true, roots: ["/home/u/containers"], podmanBin: "/usr/bin/podman" },
+    allowedOrigins: ["https://hw.example.org"],
+  };
+  const merged = mergeConfig(current, [
+    { unset: ["ollamaKeyFile", "allowedOrigins"] },
+    { set: { "containers.enabled": false } },
+  ]);
+  assert.deepEqual(Object.keys(merged), ["sessionNamePrefix", "teamAgentCap", "port", "containers"]);
+  assert.equal(merged.teamAgentCap, 12);
+  assert.deepEqual(merged.containers, { enabled: false, roots: ["/home/u/containers"], podmanBin: "/usr/bin/podman" });
+  assert.equal(Object.hasOwn(merged, "ollamaKeyFile"), false);
+  assert.equal(Object.hasOwn(merged, "allowedOrigins"), false);
+  // changedManaged reports the unset + set keys, never the hand-written ones
+  assert.deepEqual(changedManaged(current, merged).sort(), ["allowedOrigins", "containers.enabled", "ollamaKeyFile"]);
+  // the input object was not mutated
+  assert.ok(Object.hasOwn(current, "ollamaKeyFile") && Array.isArray(current.allowedOrigins));
+});
+
+test("[b3c] applyConfig writes an unset + set patch once; hand-written keys survive byte for byte in the file", async () => {
+  const initial = { teamAgentCap: 17, sessionNamePrefix: "keep-me", ollamaKeyFile: "/home/u/ollama.key", allowedOrigins: ["https://old.example.org"], host: "10.1.2.3", allowExternalBind: true, cookieSecure: true };
+  const fs = tree({ [CFG]: { kind: "file", mode: 0o600, uid: UID, content: JSON.stringify(initial, null, 2) + "\n" } });
+  const r = await applyConfig(ctxOf(fs), [{ unset: ["ollamaKeyFile", "allowedOrigins"], set: { host: "127.0.0.1", allowExternalBind: false, cookieSecure: false } }], { dryRun: false });
+  assert.ok(r.ok, r.ok ? "" : r.message);
+  if (!r.ok) return;
+  assert.equal(r.written, true);
+  assert.ok(r.changed.includes("ollamaKeyFile") && r.changed.includes("allowedOrigins"));
+  const out = JSON.parse(fs.dump()[CFG]!.content!) as Record<string, unknown>;
+  assert.equal(out.teamAgentCap, 17);
+  assert.equal(out.sessionNamePrefix, "keep-me");
+  assert.equal(out.host, "127.0.0.1");
+  assert.equal(out.allowExternalBind, false);
+  assert.equal(out.cookieSecure, false);
+  assert.equal(Object.hasOwn(out, "ollamaKeyFile"), false);
+  assert.equal(Object.hasOwn(out, "allowedOrigins"), false);
+});

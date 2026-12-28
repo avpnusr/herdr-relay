@@ -22,6 +22,7 @@ const FAKES: Record<string, string> = {
   "./textsize.ts": "export const applyStoredUiText=()=>{}",
   "./Login.tsx": "export const Login=()=>null",
   "./Shell.tsx": "export const Shell=()=>null",
+  "./setup/SetupGate.tsx": "export const SetupGate=()=>null",
 };
 registerHooks({
   resolve(spec, context, next) {
@@ -99,4 +100,14 @@ test("[af2 A6-4] a logout hands the login page what it turned off, and how it we
     assert.deepEqual([alertsOff, after], [true, result]); // Login.tsx leaves the line out after a clean one (login.test.ts)
   }
   hw.logout = "saved";
+});
+
+test("[w99197bf0-f1] a server in setup mode shows the unlock screen, not the login, and removes no alerts", async () => {
+  const gate = await run(null, { state: "gate", expired: true } as Fake["probe"]);
+  void gate;
+  const view = render();
+  assert.equal(view.props.expired, true);
+  assert.deepEqual(hw.calls, []);
+  view.props.onDone(true);
+  assert.equal(render().props.browsers, 0, "logged in: the app");
 });

@@ -4,13 +4,15 @@
 
 ## What it is
 
-herdr-webui asks for one login token. You create it once on the host with `init`; the app shows it to you **once**. After you sign in, the browser keeps a cookie for 30 days, also when the service restarts (details: [Security model](Security-model.md)).
+herdr-webui asks for one login token. On a first start with `deploy/setup.sh web`, the page asks for a one-time setup code and then shows you the login token it creates **once**. On any other start, create the token once on the host with `init`; the app shows it to you **once**. After you sign in, the browser keeps a cookie for 30 days, also when the service restarts (details: [Security model](Security-model.md)).
 
 On a phone you can install the app: it then opens full screen, without the browser bars, and it is the only way to receive push alerts on an iPhone.
 
 ## How to use it
 
 **Sign in**
+
+**First start with the web wizard.** With no login token yet, `deploy/setup.sh web` prints the address and a one-time setup code. Open the address (use the printed `ssh -L` command first on a remote server), enter the code, save the login token the page shows once, and the wizard opens. Details: [Setup wizard](Setup-wizard.md#first-start-in-the-browser).
 
 1. Open the address of your herdr-webui (for example `https://webui.example.lan`).
 2. Type the login token into the **Token** field and tap **Sign in**.

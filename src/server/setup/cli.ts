@@ -30,6 +30,8 @@ import { buildPlan, applyPlan, renderPlan, selectFeatures, emptyReport } from ".
 import { runUpdate } from "./update.ts";
 import { runStatus } from "./status.ts";
 import { runAdopt } from "./adopt.ts";
+import { runWeb } from "./web.ts";
+import { clearRollback, runWizard } from "./wizard.ts";
 import { FEATURES } from "./features.ts";
 import { exitFor } from "./report.ts";
 import type { FeatureId } from "./types.ts";
@@ -65,12 +67,16 @@ export interface Deps {
 const USAGE = [
   "herdr-webui setup wizard",
   "",
-  "usage: setup.sh [install|update|status|adopt] [options]",
+  "usage: setup.sh [install|update|status|adopt|web] [options]",
+  "       setup.sh wizard-check|wizard-plan|wizard-apply|wizard-fix --request FILE   (service engine)",
+  "       setup.sh web [--local | --origin URL]   first start: URL + one-time setup code",
   "",
   "  install (default)  install the web UI and the chosen features",
   "  update            bring an existing install to the checkout's version",
   "  status            read-only report of what is installed",
   "  adopt             bring a hand-made install under management",
+  "  web               first start: install what is missing, print the URL and a one-time",
+  "                    setup code after the service is proven up (needs a terminal)",
   "",
   "options:",
   "  --yes                    no questions; needs --features <ids> or --no-features",
@@ -89,6 +95,8 @@ const USAGE = [
   "  --no-restart             install/update: apply but do not restart the service",
   "  --pull | --no-pull       update only: always/never pull (default: ask)",
   "  --force                  update only: update on a dirty tree",
+  "  --local                  web only: serve on 127.0.0.1 only (no https origin needed)",
+  "  --origin URL             web only: the https:// origin the app is served at",
   "  --token-file PATH        with --yes: write the login token to this 0600 file in a",
   "                           0700 dir (never printed); a fresh core needs it",
   "  --help                   this text",
@@ -139,7 +147,7 @@ export async function main(argv: readonly string[], deps?: Partial<Deps>): Promi
   {
     const want = await realFs().realpath(join(home, ".config", "herdr-webui")).catch(() => join(home, ".config", "herdr-webui"));
     const got = await realFs().realpath(configDir).catch(() => configDir);
-    const cmd0 = argv.find((a) => a === "install" || a === "update" || a === "adopt" || a === "status") ?? "install";
+    const cmd0 = argv.find((a) => a === "install" || a === "update" || a === "adopt" || a === "status" || a === "web" || a === "wizard-check" || a === "wizard-plan" || a === "wizard-apply" || a === "wizard-fix") ?? "install";
     if (got !== want && cmd0 !== "status" && !argv.includes("--dry-run")) {
       io.err(`refused: HERDR_WEBUI_CONFIG points at ${configDir} but the service only ever reads ${want} (the unit pins %h/.config/herdr-webui/config.json and install.sh checks $HOME/.config/herdr-webui/token.hash) - unset it or point it there`);
       return EXIT.usage;
@@ -203,10 +211,13 @@ export async function main(argv: readonly string[], deps?: Partial<Deps>): Promi
       : createPrompt({ io, input: deps?.input ?? process.stdin });
 
     // the mutating commands need the lock the door holds (decision 5) - EXCEPT a dry
-    // run (bug 5: the door takes no lock for --dry-run and status; nothing is written)
+    // run, status and the read-only engine commands wizard-check/wizard-plan
+    // [w99197bf0-b3a] the engine runs non-interactively from the service (no TTY, no --yes)
+    const engineRead = flags.command === "wizard-check" || flags.command === "wizard-plan";
+    const engineAny = engineRead || flags.command === "wizard-apply" || flags.command === "wizard-fix";
     let held = false;
-    if (flags.command !== "status" && !flags.dryRun) {
-      if (!io.isTty && !flags.yes) {
+    if (flags.command !== "status" && !flags.dryRun && !engineRead) {
+      if (!io.isTty && !flags.yes && !engineAny) {
         io.err(`refused: no terminal and no --yes\n${USAGE}`);
         return EXIT.usage;
       }
@@ -545,7 +556,7 @@ const installHandler: Handler = async (ctx: Ctx): Promise<number> => {
       remoteUrl,
       ...(remoteUrlSha256 !== undefined ? { remoteUrlSha256 } : {}),
       features,
-    }).catch(() => {
+    }).then(() => clearRollback(ctx, report)).catch(() => {
       report.warnings.push("install.json could not be written - the next run will not know what was installed");
     });
     report.done.push("install.json written");
@@ -569,6 +580,11 @@ registerHandler("adopt", async (ctx) => {
   ctx.io.out(renderReport(report));
   return exitFor(report, EXIT.ok);
 });
+registerHandler("web", async (ctx) => runWeb(ctx));
+registerHandler("wizard-check", runWizard);
+registerHandler("wizard-plan", runWizard);
+registerHandler("wizard-apply", runWizard);
+registerHandler("wizard-fix", runWizard);
 
 // the bootstrap: only when run as the script itself (the door execs this file)
 const self = () => { try { return resolve(fileURLToPath(import.meta.url)); } catch { return undefined; } };

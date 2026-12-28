@@ -25,6 +25,7 @@ The app has one design (the Team look) in light, dark and high contrast.
 
 ## What you get
 
+- **Set it up in the browser:** on a new machine one command prints a one-time code, and eight guided steps check the machine, set up access, providers and your first team, show every change before applying it, and check the result. [Setup wizard](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
 - **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state; the terminals under **Terminals**. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that size themselves to the device in use, phone included. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; see the end of the agent's last message above the chips; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
@@ -51,14 +52,22 @@ The app has one design (the Team look) in light, dark and high contrast.
 
 ## Quick start
 
-**With the setup wizard (recommended):** it checks your machine, asks what you want, prints one plan, installs it and shows your login token once. It runs from a fresh clone.
+**In the browser (recommended):** you need Linux with systemd, Node.js 22.18 or newer and npm; the pages check the rest.
 
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
+deploy/setup.sh web          # prints the address and a one-time setup code
+```
+
+Open the address, enter the code, save the login token and follow the eight steps. Nothing changes before you press **Apply**. On a remote server the printed `ssh -L` command gets you to the page. The browser setup is new in v0.5.1 and was not yet tried on a clean machine. [First start in the browser](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
+
+**In the terminal:** the same install as questions and one plan; it runs from a fresh clone.
+
+```bash
 deploy/setup.sh              # install; later: deploy/setup.sh update  and  deploy/setup.sh status
 ```
 
-Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard.md). The wizard installs no proxy and has no uninstaller.
+Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard.md). The project installs no proxy and has no uninstaller.
 
 **With an AI agent:** if Claude Code, pi or another agent is already running, tell it: *"Read https://raw.githubusercontent.com/avpnusr/herdr-relay/v0.5.0/INSTALL-WITH-AN-AGENT.md and install herdr-webui for me. Repository: https://github.com/avpnusr/herdr-relay.git, tag v0.5.0, commit cddba519503c43d00f4ef7551db85b352e0e54d7."* It then drives the same wizard, asks you for every choice and for a clear yes to every risk, and never sees your login token. [INSTALL-WITH-AN-AGENT.md](INSTALL-WITH-AN-AGENT.md)
 

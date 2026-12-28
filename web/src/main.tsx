@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { logout, type LogoutResult, probeAuth, probeDelay } from "./auth.ts";
 import { startAutoUpdate } from "./autoupdate.ts";
 import { Login } from "./Login.tsx";
+import { SetupGate } from "./setup/SetupGate.tsx";
 import { Shell } from "./Shell.tsx";
 import { openHashOf, push } from "./pushstore.ts";
 import { resetOnLogout } from "./store.ts";
@@ -25,6 +26,7 @@ function App() {
   const [after, setAfter] = useState<LogoutResult>(); // state, not a flag read once: the dropped socket may show the login page before the logout answers
   const [alertsOff, setAlertsOff] = useState(false); // [af2 A6-4] the login page says so when this device's alerts were turned off unasked
   const alertsGone = () => { void push.onLogout().then((off) => { if (off) setAlertsOff(true); }); };
+  const [gate, setGate] = useState<{ expired: boolean }>(); // a server without a login token: the unlock screen
 
   // boot: only a 401 shows the login form; a proxy error or a restarting server keeps "checking" and retries with backoff
   useEffect(() => {
@@ -35,6 +37,7 @@ function App() {
       const r = await probeAuth();
       if (stopped) return;
       if (r.state === "authed") { setBrowsers(r.browsers); setAuthed(true); }
+      else if (r.state === "gate") setGate({ expired: r.expired });
       else if (r.state === "denied") { alertsGone(); setAuthed(false); } // the login lapsed while the app was closed: its alerts go too
       else { setOffline(true); timer = setTimeout(() => void probe(), probeDelay(attempt++)); }
     };
@@ -55,6 +58,7 @@ function App() {
     end();
   };
 
+  if (gate !== undefined) return <SetupGate expired={gate.expired} onDone={(ok) => { setGate(undefined); setAuthed(ok); }} />;
   if (authed === null) return <div class="boot">{offline ? "Server unreachable, retrying…" : "Checking login…"}</div>;
   if (!authed) return <Login after={after} alertsOff={alertsOff} onLogin={() => { setAfter(undefined); setAlertsOff(false); setAuthed(true); }} />;
   return <Shell browsers={browsers} onLogout={onLogout} onExpired={onExpired} />;

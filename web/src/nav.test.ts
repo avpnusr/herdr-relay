@@ -238,3 +238,8 @@ test("usage: the landing target of an alert tap is carried through, without a tr
   assert.deepEqual(resolveRoute({ name: "usage", meter: "ollama" }, new Map(), [], undefined), { kind: "usage", meter: "ollama" });
   assert.deepEqual(resolveRoute({ name: "usage" }, new Map(), [], undefined), { kind: "usage" });
 });
+
+test("[w99197bf0-f1] the wizard needs no session and is never redirected", async () => {
+  const { resolveRoute } = await import("./nav.ts");
+  assert.deepEqual(resolveRoute({ name: "setup" }, new Map(), [], undefined), { kind: "setup" });
+});

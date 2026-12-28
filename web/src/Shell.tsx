@@ -24,6 +24,7 @@ import { sessionOrder, settingsLoaded, syncDraft } from "./sessionorder.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { decideReply, pendingReply, replyTimeLeft } from "./pendingreply.ts";
 import { parseRoute, roomHref, tabHref } from "./route.ts";
+import { SetupPage, useSetupOpener } from "./setup/SetupPage.tsx";
 import { Sidebar, type SidebarProps } from "./Sidebar.tsx";
 import { PHONE_QUERY } from "./breakpoint.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
@@ -154,6 +155,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   }, []);
 
   // the list must have arrived before a route can mean "no sessions"
+  useSetupOpener(conn, route.name);
   const order = useSignal(sessionOrder);
   const orderKnown = useSignal(settingsLoaded);
   useEffect(() => syncDraft(), [list]); // a session that appears or vanishes while the order is edited
@@ -289,7 +291,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
           : resolved.kind === "missions" ? <MissionsPage session={resolved.session} id={resolved.id} />
           : resolved.kind === "deliverables" ? <DeliverablesPage session={resolved.session} id={resolved.id} query={resolved.query} />
           : resolved.kind === "timeline" ? <ActivityPage activity={resolved.activity} query={resolved.query} />
-          : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} />
+          : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} /> : resolved.kind === "setup" ? <SetupPage />
           : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}
       </div>

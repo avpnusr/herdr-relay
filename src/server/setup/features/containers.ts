@@ -15,7 +15,7 @@ import { cgroupControllersOk, podmanRootless, resolveOnPath, type PreflightDeps 
 import { TEAM_IMAGE_REV } from "../../containerteamcap.ts";
 import { ociRuntimeOk } from "../../containerteamcap.ts";
 import { validateAllowEntry } from "../../containersconfig.ts";
-import type { Check, Ctx, Detected, Feature, Fingerprint, Question, Step, SetupFs } from "../types.ts";
+import type { Check, ConfigPatch, Ctx, Detected, Feature, Fingerprint, Question, Step, SetupFs } from "../types.ts";
 
 export const CONTAINERS_RISK = "container sessions run whole projects in a container: the project's files and its git operations happen inside a sandbox on this machine";
 export const SIGNING_KEY_RISK = "one dedicated ssh signing key is created and every container session can use it: register only read-only deploy keys with your Git host, never a key that can push";
@@ -37,17 +37,20 @@ const INSIDE = (dir: string, base: string): boolean => dir === base || dir.start
  *  not rebuild the LIVE tag in place unless the user asked for exactly it. */
 const DEFAULT_IMAGE = "localhost/herdr-webui-agent";
 const IMAGE_RE = /^[a-z0-9./:_@-]{1,128}$/; // the same rule as containersconfig
-const imageTagOf = async (a: Record<string, unknown>, ctx: Ctx): Promise<string> => {
+const imageTagOf = async (a: Record<string, unknown>, ctx: Ctx, o: { configFallback?: boolean; wizard?: boolean } = {}): Promise<string> => {
   const ans = a["containers.image"];
   if (typeof ans === "string" && ans !== "") {
     if (!IMAGE_RE.test(ans)) throw new Error("containers.image must match ^[a-z0-9./:_@-]{1,128}$");
     return ans;
   }
-  try {
-    const cfg = JSON.parse(await ctx.fs.readFile(join(ctx.configDir, "config.json"))) as { containers?: { image?: unknown } };
-    const img = cfg.containers?.image;
-    if (typeof img === "string" && img !== "" && IMAGE_RE.test(img)) return img;
-  } catch { /* no config yet */ }
+  if (o.wizard === true && ans === "") return DEFAULT_IMAGE; // [b4-r 5c] an emptied wizard field means the default
+  if (o.configFallback !== false) {
+    try {
+      const cfg = JSON.parse(await ctx.fs.readFile(join(ctx.configDir, "config.json"))) as { containers?: { image?: unknown } };
+      const img = cfg.containers?.image;
+      if (typeof img === "string" && img !== "" && IMAGE_RE.test(img)) return img;
+    } catch { /* no config yet */ }
+  }
   return DEFAULT_IMAGE;
 };
 
@@ -270,7 +273,22 @@ export const feature: Feature = {
     // build.sh (network, the image timeout, facts)
     // [B7] the tag is resolved, never hard-coded; [B5] the fact regexes match what
     // build.sh REALLY prints (`image id : <hex>` - note the space before the colon)
-    const tag = await imageTagOf(a as Record<string, unknown>, ctx);
+    let rawCfg: Record<string, unknown> = {};
+    const stateCfg = (ctx.state as Record<string, unknown>).currentConfig;
+    if (typeof stateCfg === "object" && stateCfg !== null && !Array.isArray(stateCfg)) rawCfg = stateCfg as Record<string, unknown>;
+    else {
+      try {
+        const parsed = JSON.parse(await ctx.fs.readFile(join(ctx.configDir, "config.json"))) as unknown;
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) rawCfg = parsed as Record<string, unknown>;
+      } catch { /* no config yet */ }
+    }
+    const cfgContainers = typeof rawCfg.containers === "object" && rawCfg.containers !== null && !Array.isArray(rawCfg.containers)
+      ? rawCfg.containers as Record<string, unknown>
+      : undefined;
+    const isWizard = ctx.flags.command.startsWith("wizard-");
+    // [b4-r 5c / r2 9] plan answers are the wizard's fields: an absent or empty image is the default;
+    // install keeps the old fallback to the configured image
+    const tag = isWizard ? await imageTagOf(a as Record<string, unknown>, ctx, { configFallback: false, wizard: true }) : await imageTagOf(a as Record<string, unknown>, ctx);
     steps.push({
       ...base, phase: "features", kind: "run", label: "build the container image",
       argv: [ctx.bins.bash ?? "/bin/bash", join(ctx.repo, "deploy", "containers", "build.sh"), "--tag", tag],
@@ -321,20 +339,42 @@ export const feature: Feature = {
       throw new Error("the signing key was declined: the containers feature is cancelled (the app mounts the signing directory unconditionally)");
     }
     // the roots dir (created 0700 when absent)
-        for (const r of rootsList.length > 0 ? rootsList : [root]) steps.push({ ...base, phase: "dirs", kind: "dir", label: `create the project root ${r}`, path: r, mode: 0o700 });
+        for (const r of rootsList.length > 0 ? rootsList : [root]) steps.push({ ...base, phase: "dirs", kind: "dir", label: `create the project root ${r}`, path: r, mode: 0o700, allowExistingMode: true });
     // ONE config patch ([secrev M3] claudeCli omitted when absent/unusable; [m3] the
     // EXACT allow entry {host, ports:[port], proto:'ssh', allowPrivate}; [bug 3] roots list)
     const set: Record<string, unknown> = { "containers.enabled": true, "containers.roots": rootsList.length > 0 ? rootsList : [root] };
     if (elf.ok) set["containers.credentials.claudeCli"] = claudePath;
+    const unset: string[] = [];
+    const cfgHadImage = typeof cfgContainers?.image === "string";
     if (tag !== DEFAULT_IMAGE) set["containers.image"] = tag; // [B7] only when non-default
+    else if (isWizard && cfgHadImage && cfgContainers?.image !== DEFAULT_IMAGE) unset.push("containers.image"); // [b4-r 5c / r2 9] wizard only
     const append: Record<string, unknown[]> = {};
-    if (typeof a["containers.gitHost"] === "string" && a["containers.gitHost"] !== "") {
+    const allow = Array.isArray(cfgContainers?.allow) ? cfgContainers.allow : [];
+    const shown = allow.findIndex((x) => typeof x === "object" && x !== null && !Array.isArray(x) && (x as { proto?: unknown }).proto === "ssh" && typeof (x as { host?: unknown }).host === "string");
+    const gitHostRaw = a["containers.gitHost"];
+    if (typeof gitHostRaw === "string" && gitHostRaw !== "") {
       const portRaw = a["containers.gitHostPort"];
       const port = typeof portRaw === "number" && Number.isSafeInteger(portRaw) ? portRaw : typeof portRaw === "string" && /^\d{1,5}$/.test(portRaw) ? Number(portRaw) : 443;
       if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("the Git host port must be an integer 1..65535");
-      append["containers.allow"] = [{ host: String(a["containers.gitHost"]), ports: [port], proto: "ssh", ...(a["containers.gitHostPrivate"] === true ? { allowPrivate: true } : {}) }];
+      const entry = { host: String(gitHostRaw), ports: [port], proto: "ssh", ...(a["containers.gitHostPrivate"] === true ? { allowPrivate: true } : {}) };
+      // [b4-r 5b / r2 8/9] wizard: replace the shown ssh entry, or leave it alone when host,
+      // first port and private flag are unchanged; install keeps appending
+      if (isWizard && shown >= 0) {
+        const old = allow[shown] as { host?: unknown; ports?: unknown; allowPrivate?: unknown };
+        const oldPort = Array.isArray(old.ports) && typeof old.ports[0] === "number" ? old.ports[0] : undefined;
+        const same = old.host === entry.host && oldPort === port && (old.allowPrivate === true) === (entry.allowPrivate === true);
+        if (!same) set["containers.allow"] = allow.map((x, i) => (i === shown ? entry : x));
+      } else if (!isWizard || shown < 0) {
+        append["containers.allow"] = [entry];
+      }
+    } else if (isWizard && shown >= 0) {
+      // [r2 8] an emptied wizard field removes the entry the wizard showed
+      set["containers.allow"] = allow.filter((_, i) => i !== shown);
     }
-    steps.push({ ...base, phase: "config", kind: "config", label: "write the containers config", patch: { set, ...(Object.keys(append).length > 0 ? { append } : {}) } });
+    const patch: ConfigPatch = { set };
+    if (Object.keys(append).length > 0) patch.append = append;
+    if (unset.length > 0) patch.unset = unset;
+    steps.push({ ...base, phase: "config", kind: "config", label: "write the containers config", patch });
     return steps;
   },
   detect: async (ctx: Ctx): Promise<Detected> => {

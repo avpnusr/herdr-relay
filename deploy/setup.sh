@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The door of the setup wizard ([lc41] T8): `setup.sh [install|update|status|adopt] [options]`, and of the release core: `deploy|back` ([lc109]). Thin on purpose: refuse what cannot work, resolve
+# The door of the setup wizard ([lc41] T8): `setup.sh [install|update|status|adopt|web] [options]`, and of the release core: `deploy|back` ([lc109]). Thin on purpose: refuse what cannot work, resolve
 # node/flock/git with the trusted-binary rule of src/server/setup/resolve.ts, take the lock, run the pull phase for `update`, then EXEC the wizard.
 # The whole body is in main() so a pull that rewrites this file cannot corrupt the running bash. EVERY external command runs with `9>&-`: a
 # background child of the door would otherwise inherit the lock (fd 9) and keep it after the door is gone. coreutils are called by absolute path.
@@ -38,9 +38,9 @@ main() {
   (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || die "bash >= 4.4 is required (this is $BASH_VERSION)"
   # shellcheck disable=SC2034  # RB_REAL is read by the table test
   local a c1="" dry=0 lk=0 want got tf="" nxt=0 uid repo d config cfgdir data node flock git="" u m RB_PATH RB_REAL RB_WHY PULL_ARGS=() refused=()
-  for a in "$@"; do case $a in --help) printf '%s\n' "usage: setup.sh [install|update|status|adopt] [--yes] [--features a,b] [--no-features] [--accept-risk a,b] [--answers FILE]" "  [--dry-run] [--no-start] [--no-restart] [--token-file PATH] [--help]   update only: [--pull|--no-pull] [--force] [--accept-token-change] [--repin-remote]   (docs/wiki/Setup-wizard.md)" "       setup.sh deploy [<commit>] [--no-restart] | back   (build a commit into its own release folder and run it; back: the one before)"; return 0 ;;
+  for a in "$@"; do case $a in --help) printf '%s\n' "usage: setup.sh [install|update|status|adopt] [--yes] [--features a,b] [--no-features] [--accept-risk a,b] [--answers FILE]" "  [--dry-run] [--no-start] [--no-restart] [--token-file PATH] [--local] [--origin URL] [--help]   update only: [--pull|--no-pull] [--force] [--accept-token-change] [--repin-remote]   (docs/wiki/Setup-wizard.md)" "       setup.sh web [--local | --origin URL]   (one-command first start: installs, prints URL + setup code)" "       setup.sh wizard-check|wizard-plan|wizard-apply|wizard-fix --request FILE   (the setup engine)" "       setup.sh deploy [<commit>] [--no-restart] | back   (build a commit into its own release folder and run it; back: the one before)"; return 0 ;;
     --pulled|--prev-commit|--prev-commit=*) printf 'setup: %s is set by the door itself and cannot be passed\n' "$a" >&2; return 2 ;;
-    --dry-run) dry=1 ;; install|update|status|adopt|deploy|back) c1=${c1:-$a} ;; esac; done
+    --dry-run) dry=1 ;; install|update|status|adopt|web|deploy|back|wizard-check|wizard-plan|wizard-apply|wizard-fix) c1=${c1:-$a} ;; esac; done
   c1=${c1:-install}
   [ "$(/usr/bin/uname -s 9>&-)" = Linux ] || die "this installer supports Linux only"
   uid=$(/usr/bin/id -u 9>&-)
@@ -67,7 +67,7 @@ main() {
   rb node "${refused[@]}" || die "node: $RB_WHY (it must come from an absolute, root- or user-owned PATH directory that nobody else can write to)"
   node=$RB_REAL; unset NODE_OPTIONS NODE_PATH
   "$node" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' 9>&- || die "Node >= 22.18 is required"
-  case $c1 in install|update|adopt) lk=$((1 - dry)) ;; deploy|back) lk=1 ;; esac # status and --dry-run need no lock (and write nothing)
+  case $c1 in install|update|adopt|web|wizard-apply|wizard-fix) lk=$((1 - dry)) ;; deploy|back) lk=1 ;; esac # status, wizard-check/plan and --dry-run need no lock (and write nothing)
   if [ "$lk" = 1 ]; then
     rb flock "${refused[@]}" || die "flock: $RB_WHY (install util-linux)"; flock=$RB_REAL
     # refuse BEFORE anything is created (the same texts and exit 2 as the wizard): a config dir the service never reads, a --token-file that cannot work

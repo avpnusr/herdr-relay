@@ -10,12 +10,13 @@ import { containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalT
 import { codeText, confirmPath, formProblems, phase, stepText, suggestName, teamRefusalText } from "./lifecycle.ts";
 import { ModelButton, ModelPicker } from "./ModelPicker.tsx";
 import { refOf, splitRef, startReason } from "./modelpicker.ts";
-import { sessionHref } from "./route.ts";
+import { roomHref, sessionHref } from "./route.ts";
 import { connection, dismissProgress, finished, modelsState, progress, requestModels, requestTeamCatalog, teamCatalog, teamMeta, teamResult } from "./store.ts";
 import { closeOnDone, confirmView, extraChoices, modelsToSend, pickedRoles, pickerInit, resendArgs, setModel, setModelForAll, teamResultText, type PickerState } from "./team.ts";
 import { ExtrasResult } from "./TeamExtras.tsx";
 import { roleLabel } from "./room/rolelabel.ts";
 import { TeamPicker } from "./TeamPicker.tsx";
+import { applySaved, presets } from "./teampresets.ts";
 import { requestTemplates, templates } from "./templatestate.ts";
 import { useSignal } from "./useSignal.ts";
 
@@ -25,13 +26,20 @@ export interface NewSessionDialogProps {
   /** False when nothing was sent (offline): the dialog stays on the form. `roles` = the owner's confirmed team (absent for Solo); `models` = only the deviations from the defaults (absent when none); `container` is the literal `true` only when the box was ticked and offered; `model` is a Solo session's chosen model (absent for pi's default); `extras` = the template ids of "More specialists" (absent when none; `roles` may then be empty); `extraModel` = one model for all of them (absent for their own). */
   onSubmit(name: string, cwd: string, roles?: string[], container?: true, models?: Record<string, string>, model?: string, extras?: string[], extraModel?: string): boolean | void;
   onCancel(): void;
+  /** Filled in by the setup wizard: the start directory, a saved team preset to start from, "Run in a container" ticked, and the Team room as where "Open" goes. */
+  dir?: string;
+  preset?: string;
+  container?: boolean;
+  room?: boolean;
+  /** Something the owner should know before starting (the wizard: the preset differs, or was not saved). */
+  notice?: string;
 }
 
 const STEPS = ["server", "workspace", "agent"] as const;
 const TEAM_STEPS = ["server", "workspace", "agent", "team"] as const;
 
-export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSessionDialogProps) {
-  const initialDir = dirs[0] ?? "";
+export function NewSessionDialog({ existing, dirs, onSubmit, onCancel, dir: preDir, preset, container: preContainer, room, notice }: NewSessionDialogProps) {
+  const initialDir = preDir || (dirs[0] ?? "");
   const [dir, setDir] = useState(initialDir);
   const [name, setName] = useState(() => (initialDir === "" ? "" : suggestName(initialDir, existing)));
   const [nameEdited, setNameEdited] = useState(false);
@@ -43,7 +51,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   const [picking, setPicking] = useState<string | undefined>(); // the slot the picker view is open for: "solo", "all", "lead" or a role key
   const pickedFrom = useRef<HTMLElement | null>(null); // the button that opened it: focus goes back there
   const cstatus = useSignal(containersStatus);
-  const [container, setContainer] = useState(false);
+  const [container, setContainer] = useState(preContainer === true);
   const result = useSignal(teamResult);
   const [mode, setMode] = useState<"solo" | "team">("solo");
   const [picker, setPicker] = useState<PickerState>(pickerInit); // memory only; gone with the dialog
@@ -71,6 +79,21 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
   }, []);
 
   useEffect(() => { if (up) requestTemplates(); }, [up]);
+
+  // the preset asked for fills the picker once, as soon as the catalogue and the saved presets are there
+  const stored = useSignal(presets);
+  const applied = useRef(false);
+  const [skipped, setSkipped] = useState<string[]>([]); // what the preset names and this server cannot take
+  useEffect(() => {
+    const p = stored?.find((x) => x.name === preset);
+    if (applied.current || p === undefined || !Array.isArray(catalog)) return;
+    applied.current = true;
+    const models = mlist?.list;
+    const got = applySaved(p, catalog, { models: models?.models.filter((m) => startReason(models, m) === undefined).map(refOf), lead: meta?.lead });
+    setPicker(got.state);
+    setSkipped([...got.skippedRoles.map((k) => `the role ${roleLabel(k)}`), ...got.skippedModels.map((m) => `the model ${m.model} for ${roleLabel(m.key)}`)]);
+    setMode("team");
+  }, [catalog, stored, meta]);
 
   const entry = submitted !== undefined ? prog.get(submitted.name) : undefined;
   const ph = phase(submitted !== undefined, entry, submitted !== undefined && done === submitted.name, up);
@@ -221,6 +244,8 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
                   <label class="team-choice"><input type="radio" name="team-mode" data-testid="team-mode-team" checked={mode === "team"} onChange={() => setMode("team")} /> Team</label>
                 </fieldset>
               )}
+              {notice !== undefined && <p class="hint" role="status">{notice}</p>}
+              {teamOn && skipped.length > 0 && <p class="hint" role="status">Not taken from the preset "{preset}": {skipped.join(", ")}.</p>}
               {teamOn && <TeamPicker catalog={catalog} state={picker} onChange={setPicker} list={list} lead={meta?.lead} onModel={wantContainer ? undefined : openPicker} specialists={specialists} extras={chosen.map((t) => t.id)} onExtras={setExtras} />}
               {teamOn && wantContainer && <p class="hint">More specialists cannot join a team in a container.</p>}
               {!teamOn && !wantContainer && (
@@ -289,7 +314,7 @@ export function NewSessionDialog({ existing, dirs, onSubmit, onCancel }: NewSess
                 {outcome?.extras !== undefined && <ExtrasResult results={outcome.extras} choices={submitted!.extras ?? []} offered={[...(offered?.builtins ?? []), ...(offered?.personal ?? [])].map((t) => t.id)} added={retried.current} onRetry={retry} />}
                 <div class="dialog-actions">
                   <button type="button" data-testid="team-close" onClick={close}>Close</button>
-                  <button type="button" class="primary" data-testid="team-open" onClick={() => { location.hash = sessionHref(submitted!.name); close(); }}>Open session</button>
+                  <button type="button" class="primary" data-testid="team-open" onClick={() => { location.hash = (room ? roomHref : sessionHref)(submitted!.name); close(); }}>{room ? "Open the Team room" : "Open session"}</button>
                 </div>
               </div>
             )}

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkCtx } from "./testkit.ts";
-import { verifyService, assetRefsOf, tokenFingerprintOf } from "./verify.ts";
+import { verifyService, assetRefsOf, tokenFingerprintOf, isLocalAddr } from "./verify.ts";
 import type { FakeEntry } from "./testkit.ts";
 import type { Ctx } from "./types.ts";
 
@@ -201,4 +201,36 @@ test("[debugger wording] an install that STARTED the service says 'after the sta
   const { ctx: c2 } = mkVerifyCtx({ active: "failed", tokenHash: "hash-bytes", storedFp: tokenFingerprintOf(Buffer.from("hash-bytes")) });
   const checks2 = await verifyService(c2, {});
   assert.ok(checks2.some((c) => c.id === "verify.active" && /after the restart/.test(c.text)), "update wording");
+});
+
+test("[w99197bf0] the verify probe accepts only addresses of this machine or a private range", async () => {
+  const deps = { lookup: async () => [], interfaces: () => ({}) };
+  for (const ok of ["127.0.0.1", "localhost", "10.1.2.3", "192.168.1.5", "172.20.0.1", "100.64.0.1"]) assert.equal(await isLocalAddr(ok, deps), true, ok);
+  for (const no of ["8.8.8.8", "100.128.0.1", "nowhere.invalid", "93.184.215.14"]) assert.equal(await isLocalAddr(no, deps), false, no);
+});
+
+test("[b3a-r P2-3] host-name answers are all checked against loopback / own interfaces; IPv6 URLs are bracketed", async () => {
+  // Debian's own hostname resolves to 127.0.1.1, which is NOT in the interface list
+  const deps = { lookup: async () => [{ address: "192.0.2.10" }, { address: "127.0.1.1" }], interfaces: () => ({ lo: [{ address: "127.0.0.1" }] }) };
+  assert.equal(await isLocalAddr("myhost.example", deps), false, "[r2 sec5] one public answer among several refuses every record");
+  assert.equal(await isLocalAddr("myhost.example", { lookup: async () => [{ address: "127.0.1.1" }, { address: "127.0.0.1" }], interfaces: () => ({ lo: [{ address: "127.0.0.1" }] }) }), true, "all loopback answers are accepted");
+  assert.equal(await isLocalAddr("myhost.example", { lookup: async () => [], interfaces: () => ({}) }), false, "no record at all is not local");
+  assert.equal(await isLocalAddr("myhost.example", { lookup: async () => [{ address: "192.0.2.10" }], interfaces: () => ({ lo: [{ address: "127.0.0.1" }] }) }), false, "a public answer is refused");
+  assert.equal(await isLocalAddr("myhost.example", { lookup: async () => [{ address: "10.20.30.40" }], interfaces: () => ({ eth0: [{ address: "10.20.30.40" }] }) }), true, "an own-interface answer is accepted");
+  // an own IPv6 literal is fetched with brackets
+  const { ctx } = mkVerifyCtx({
+    entries: {
+      "/home/u/dev/herdr-webui/dist/web/index.html": { kind: "file", mode: 0o644, uid: 1000, content: INDEX },
+      "/home/u/dev/herdr-webui/dist/web/assets/index-B2kQ9fz1.js": { kind: "file", mode: 0o644, uid: 1000, content: "JS-BYTES" },
+      "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ host: "fd00::1", port: 8787 }) },
+    },
+  });
+  const urls: string[] = [];
+  ctx.fetch = (async (u: string | URL | Request) => {
+    urls.push(String(u));
+    return new Response(String(u).endsWith(".js") ? "JS-BYTES" : INDEX, { status: 200 });
+  }) as typeof fetch;
+  const checks = await verifyService(ctx, { minPollMs: 0, interfaces: () => ({ eth0: [{ address: "fd00::1" }] }), lookup: async () => [] });
+  assert.ok(checks.every((c) => c.ok), `verification reached the fetch (${checks.filter((c) => !c.ok).map((c) => c.text).join("; ")})`);
+  assert.ok(urls.some((u) => u.startsWith("http://[fd00::1]:8787/")), `bracketed IPv6 URL (${urls.join(", ")})`);
 });

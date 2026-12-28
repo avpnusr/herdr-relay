@@ -12,7 +12,7 @@
 // ~/.local/share/pi-node/current/bin works while a symlink into a writable or refused
 // dir is still caught - the refused list is checked on BOTH the PATH-entry form and the
 // real path.
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { SetupFs, SetupStat } from "./types.ts";
 
 export type ResolveVerdict =
@@ -22,7 +22,7 @@ export type ResolveVerdict =
 export interface ResolveCtx {
   env: NodeJS.ProcessEnv;
   uid: number;
-  fs: Pick<SetupFs, "lstat" | "realpath">;
+  fs: Pick<SetupFs, "lstat" | "realpath" | "readlink">;
   refuse: readonly string[];
 }
 
@@ -113,6 +113,36 @@ export async function resolveBinary(name: string, ctx: ResolveCtx): Promise<Reso
     return { ok: true, path: cand, real };
   }
   return { ok: false, reason: "not_found" };
+}
+
+/** [w99197bf0-sec-r P1-3] A trusted executable file or symlink: the REAL file is a
+ *  regular executable, and both its entry folder and its real folder chain pass the
+ *  resolver rule (owner, modes, refused dirs). Follows resolveBinary's rule: npm's
+ *  ~/.local/bin/pi symlink is accepted, a link into a writable/refused folder is not. */
+export async function trustedExecutable(path: string, ctx: ResolveCtx): Promise<boolean> {
+  if (!path.startsWith("/")) return false;
+  // [r2 sec4] follow every symlink one step at a time and check each folder on the way:
+  // realpath alone skips a writable folder that only appears as a link target
+  let cur = path;
+  const seen = new Set<string>();
+  for (let hops = 0; hops < 40; hops++) {
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    const dir = dirname(cur);
+    if (!(await dirTrusted(dir, ctx))) return false;
+    const st = await ctx.fs.lstat(cur).catch(() => undefined);
+    if (st === undefined) return false;
+    if (st.isSymbolicLink()) {
+      if (!ownedOk(st, ctx.uid)) return false;
+      const target = await ctx.fs.readlink?.(cur).catch(() => undefined);
+      if (typeof target !== "string" || target === "") return false;
+      cur = resolve(dir, target);
+      continue;
+    }
+    if (!st.isFile() || (st.mode & 0o111) === 0) return false;
+    return true;
+  }
+  return false;
 }
 
 /** [secrev M5] Is ONE PATH-entry directory trusted enough to appear in a child's PATH?

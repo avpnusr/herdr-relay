@@ -52,6 +52,6 @@ test("manifest id is './', start_url and scope unchanged", () => {
 });
 
 test("CSP still allows 'self' images (no change needed for the PNGs)", () => {
-  assert.ok(readFileSync(new URL("../../src/server/http.ts", import.meta.url), "utf8").includes(CSP));
+  assert.ok(readFileSync(new URL("../../src/server/httpcommon.ts", import.meta.url), "utf8").includes(CSP));
   assert.ok(CSP.includes("img-src 'self' data:"));
 });

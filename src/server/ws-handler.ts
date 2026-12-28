@@ -7,6 +7,8 @@
 import { createHash } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
 import { ERROR_CODES, modelRef, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
+import { isSetupClientType, type SetupClientMsg, type SetupClientType } from "../shared/setup.ts";
+import type { SetupService } from "./setupservice.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
 import type { LinkRef } from "../shared/modellink.ts";
 import type { ModelLinkService } from "./modellink.ts";
@@ -256,6 +258,10 @@ export function runConnection(ws: WebSocket, ctx: {
   push: PushService; // push notifications (push spec)
   views: ViewRegistry; // what the owner is looking at (view messages)
   team: TeamService; // the team start feature (start team spec)
+  /** [w99197bf0-b4] the setup wizard's service; absent = every setup.* answers failed. */
+  setup?: SetupService;
+  /** [w99197bf0-b4] the Origin of this socket's upgrade request (already checked). */
+  origin: string;
   /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
   models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<import("./modelprobe.ts").ModelProbeReply> };
   /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
@@ -535,6 +541,12 @@ export function runConnection(ws: WebSocket, ctx: {
   const handle = (m: ClientMsg) => {
     if (m.t.startsWith("work.") || isWorkWriteMsg(m as WorkClientMsg)) {
       handleWork(m as WorkClientMsg);
+      return;
+    }
+    if (isSetupClientType(m.t)) {
+      if (ctx.setup === undefined) return send({ t: "setup.error", code: "failed", ref: m.t as SetupClientType });
+      // handle() never rejects; it answers through the same send path
+      void ctx.setup.handle(m as SetupClientMsg, { fp: ctx.browserFp, origin: ctx.origin, send });
       return;
     }
     switch (m.t) {
@@ -1648,6 +1660,8 @@ export function runConnection(ws: WebSocket, ctx: {
       try {
         const raw: unknown = JSON.parse(data.toString("utf8"));
         const r = raw as Record<string, unknown>;
+        // [w99197bf0-b4] the wizard's page waits per request: a malformed one is answered in its own shape
+        if (raw && typeof raw === "object" && typeof r.t === "string" && isSetupClientType(r.t)) return send({ t: "setup.error", code: "bad_request", ref: r.t as SetupClientType });
         if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("term.") && Number.isSafeInteger(r.sid) && (r.sid as number) >= 0) ref = String(r.sid);
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("settings.")) {
           // settings.put routes to its key, a malformed order to settings:order, anything else stays bare

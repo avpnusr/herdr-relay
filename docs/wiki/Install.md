@@ -1,6 +1,6 @@
 # Install
 
-> Get herdr-webui running on your Linux machine: run the setup wizard (or do the steps by hand), create your login token, run it as a service and (for a phone) put HTTPS in front of it.
+> Get herdr-webui running on your Linux machine: set it up in the browser with `deploy/setup.sh web` (or use the terminal wizard, or do the steps by hand), create your login token, run it as a service and (for a phone) put HTTPS in front of it.
 
 ## What it is
 
@@ -23,11 +23,17 @@ and it starts new sessions as small systemd units of your user manager.
 Without cgroup v2 or a running user manager the app still shows your sessions, but it refuses to **start** one from the browser (the answer is `failed`
 and nothing is left behind). Check with `systemctl --user is-system-running`: it must not say `offline`.
 
+**pi is the agent needed to fully work with the web UI.** Needs pi: starting a session or a team from the browser, assignments, the conversation and team feed, choosing a model and seeing which one an agent uses, and the quota and spend guards. Works without pi: viewing and controlling the terminals of your herdr sessions, replying to other agents such as Claude Code, and alerts when the lead agent of a session finishes or waits.
+
 The runtime npm packages are only `ws`, `@xterm/xterm` and `web-push`. Everything else (Vite, Preact, TypeScript, Playwright) is a build or test tool.
 
 ### 2. The setup wizard (recommended)
 
-One command checks your machine, asks what you want, prints **one plan** (every command, every config key), asks for a `y` and applies it. It runs from a fresh clone, before `npm ci`.
+**First start in the browser.** On a machine without a login token, `deploy/setup.sh web` installs the app (running `npm ci --ignore-scripts` and building a release on a fresh clone), writes a first config, starts the service and prints the address and a one-time setup code valid for 60 minutes. Open the address (it prints an `ssh -L` line when the address is loopback), enter the code, save the login token the page shows once, and follow the eight steps: system checks, herdr and service, access and network, providers and models, agents and teams, optional features, review and apply, final check. Every step, button, limit and what the wizard cannot do is in [Setup wizard](Setup-wizard.md#first-start-in-the-browser). With `--origin https://...` it starts with an https address; `--local` resets an external bind to loopback and warns that the cookie is not limited to https.
+
+**herdr's pi integration.** The conversation, activity and team feed need `herdr integration install pi` (without it herdr reports no pi session). The web wizard checks it in step 2 and offers **Add herdr's pi integration**; the `team` feature installs it too, and the last step checks it again.
+
+**The terminal wizard.** One command checks your machine, asks what you want, prints **one plan** (every command, every config key), asks for a `y` and applies it. It runs from a fresh clone, before `npm ci`.
 
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
@@ -41,6 +47,8 @@ deploy/setup.sh adopt            # take over an install you made by hand
 ```
 
 What it can install: the service itself (`core`), phone access settings (`origin`), the quota guard, usage exporter, budget guard and model switch (`quota`), the `herdr-ideas` and `herdr-queue` commands (`ideas`), the Ollama and Claude usage meters (`ollama`, `claude`), the team start (`team`) and container sessions (`containers`). The risky ones show their risk text first and need an explicit `y`; without a terminal, selecting one plus its consent token (`--accept-risk`) is the consent. Your login token is created in the terminal and shown **once**; a run without a terminal never prints one and needs an existing token or `--token-file PATH`.
+
+The **web wizard** installs the same features and can also install pi and three pi packages (`pi-intercom`, `pi-claude-bridge`, `pi-ollama-cloud`) on their install buttons, each after its own confirm naming the exact version and source. The terminal wizard does not install pi or those packages; `quota`, `ideas` and `team` need pi already installed.
 
 When `install` started the service it also verifies the result (service active, serving the new build, each applied feature's own check); a failing check exits 3 and undoes nothing.
 
@@ -215,7 +223,7 @@ Your herdr sessions keep running while the web UI restarts.
 
 ## pi and its add-ons
 
-The project installs **none** of pi's packages or skills. It needs [pi](https://pi.dev) itself, and pi installs its own add-ons: `pi install <source>` adds one, `pi list` shows what you have, `pi update --extensions` reconciles them. The packages below are the ones the author runs. Only the first row is needed by a project feature; the rest give you the same working style.
+Neither wizard installs the optional packages and skills below, with one exception: the **web wizard** can install [pi](https://pi.dev) itself and three pi packages on their own install buttons, each after one confirm naming the exact version and source from the public registry: `pi-intercom` (needed for teams), `pi-claude-bridge` and `pi-ollama-cloud`. Nothing else below is installed for you. The project needs pi itself, and pi installs its own add-ons: `pi install <source>` adds one, `pi list` shows what you have, `pi update --extensions` reconciles them. The packages below are the ones the author runs. Only the first row is needed by a project feature; the rest give you the same working style.
 
 | Package (`pi install ...`) | What it gives you | Needed for |
 |---|---|---|
@@ -228,7 +236,7 @@ The project installs **none** of pi's packages or skills. It needs [pi](https://
 | `npm:pi-plan`, `npm:pi-aia-browser` | a read-only plan mode, and browser automation | optional |
 | `npm:@narumitw/pi-statusline`, `npm:@monotykamary/pi-tps`, `npm:@firstpick/pi-extension-cd`, `npm:pi-logo`, `npm:pi-gh-dark-theme` | status line, tokens-per-second, directory switching, logo, theme | cosmetic |
 
-What the setup wizard does install for pi: the quota guard, usage exporter, budget guard and model switch (`quota`), the `herdr-ideas` and `herdr-queue` commands and their skills (`ideas`), and the ten team personas (`team`, see [New sessions and teams](New-sessions-and-teams.md)). Everything else above you add yourself.
+What both setup wizards install for pi: the quota guard, usage exporter, budget guard and model switch (`quota`), the `herdr-ideas` and `herdr-queue` commands and their skills (`ideas`), and the ten team personas and `herdr integration install pi` (`team`, see [New sessions and teams](New-sessions-and-teams.md)). The web wizard can additionally install pi, `pi-intercom`, `pi-claude-bridge` and `pi-ollama-cloud` as described above. Everything else above you add yourself.
 
 Two things to know:
 

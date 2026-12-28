@@ -1929,3 +1929,35 @@ test("the door refuses EARLY, before it creates anything: a foreign HERDR_WEBUI_
     assert.ok(existsSync(join(co.home, ".config", "herdr-webui", ".setup.lock")), "a correct run creates the lock");
   });
 });
+
+
+test("[w99197bf0-b3b] the door routes wizard-fix with the lock and --request, wizard-check without a lock", async () => {
+  await withCo({ git: false }, (co) => {
+    stubNode(co);
+    const req = join(co.home, ".local", "share", "herdr-webui", "setup", "request.json");
+    const r = run(co, ["wizard-fix", "--request", req]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(recArgv(co), /\/setup\/cli\.ts wizard-fix --request \/.*request\.json$/);
+    assert.match(rec(co), /^LOCK_FD=9$/m, "the flock fd is exported");
+    assert.ok(rec(co).includes(`fd9=${lockFile(co)}`), "fd 9 really holds the lock file");
+    const r2 = run(co, ["wizard-check", "--request", req]);
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(recArgv(co), /\/setup\/cli\.ts wizard-check --request \/.*request\.json$/);
+    assert.ok(!/^LOCK_FD=9$/m.test(rec(co)), "wizard-check takes no lock");
+  });
+});
+
+test("[w99197bf0-b2] the door routes web, holds the install lock and passes --local/--origin unchanged", async () => {
+  await withCo({ git: false }, (co) => {
+    stubNode(co);
+    const r = run(co, ["web", "--local"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(recArgv(co), /\/setup\/cli\.ts web --local$/);
+    assert.match(rec(co), /^LOCK_FD=9$/m, "the flock fd is exported");
+    assert.ok(rec(co).includes(`fd9=${lockFile(co)}`), "fd 9 really holds the lock file");
+    assert.ok(existsSync(lockFile(co)));
+    const r2 = run(co, ["web", "--origin", "https://hw.example.org"]);
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(recArgv(co), /\/setup\/cli\.ts web --origin https:\/\/hw\.example\.org$/);
+  });
+});

@@ -883,3 +883,39 @@ test("[lc94-p20] parseClientMsg: team.extraModel is a model id, allowed only wit
   }
   bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], extraModel: "anthropic/m", extra: 1 } }));
 });
+
+test("[w99197bf0-b1] parseClientMsg: setup.* messages round-trip and stay strict", () => {
+  const hash = "ab".repeat(32);
+  const model = "anthropic/claude-opus-4-6";
+  const rows: ClientMsg[] = [
+    { t: "setup.get" },
+    { t: "setup.save", rev: 2, step: 3, features: ["core", "origin"], answers: { port: 8787, "origin.url": "https://a.example.org" } },
+    { t: "setup.check" },
+    { t: "setup.plan" },
+    { t: "setup.apply", plan: hash, consent: ["containers"] },
+    { t: "setup.fix", id: "install-pi", confirm: true },
+    { t: "setup.fix", id: "permissions", index: 0, confirm: true },
+    { t: "setup.job" },
+    { t: "setup.auth", providers: ["anthropic", "claude-bridge"] },
+    { t: "setup.test", model, confirm: true },
+    { t: "setup.finish", deleteSessions: true },
+  ];
+  for (const m of rows) ok(JSON.stringify(m), m);
+  bad('{"t":"setup.get","x":1}');
+  bad('{"t":"setup.test","model":"anthropic/m"}');
+  bad('{"t":"setup.fix","id":"install-pi","confirm":false}');
+  bad('{"t":"setup.save","rev":1,"step":3,"features":[],"answers":{"token":"x"}}');
+  bad('{"t":"setup.apply","plan":"abc","consent":[]}');
+  bad('{"t":"setup.nope"}');
+  // the ServerMsg union accepts every setup answer
+  const answers: ServerMsg[] = [
+    { t: "setup.state", draft: null, installed: [] },
+    { t: "setup.check", items: [{ id: "x", state: "ok", text: "ok" }] },
+    { t: "setup.plan", plan: { hash, restart: false, steps: [], config: [], consents: [], dropped: [] } },
+    { t: "setup.job", job: null },
+    { t: "setup.auth", providers: [] },
+    { t: "setup.test", model, result: "failed" },
+    { t: "setup.error", code: "failed" },
+  ];
+  assert.deepEqual(answers.map((a) => a.t), ["setup.state", "setup.check", "setup.plan", "setup.job", "setup.auth", "setup.test", "setup.error"]);
+});

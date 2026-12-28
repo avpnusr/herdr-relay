@@ -25,13 +25,15 @@ export interface TeamPickerProps {
   lead?: string;
   /** Opens the host's picker for "lead", a role key or "all"; undefined = models cannot be chosen here (a container team). */
   onModel?(slot: string, from: EventTarget | null): void;
+  /** Said under a row (role key or "lead"): why it does not have its standard model. */
+  note?(slot: string): string | undefined;
   /** [lc94-p13w] "More specialists"; undefined = not offered here (a container team). `extras` = the chosen ids, in the order chosen. */
   specialists?: readonly TemplateChoice[];
   extras?: readonly string[];
   onExtras?(ids: string[]): void;
 }
 
-export function TeamPicker({ catalog, state, onChange, list, lead, onModel, specialists, extras = [], onExtras }: TeamPickerProps) {
+export function TeamPicker({ catalog, state, onChange, list, lead, onModel, note, specialists, extras = [], onExtras }: TeamPickerProps) {
   const menus = onModel !== undefined;
   const preset = presetOf(state, catalog);
   const [used, setUsed] = useState<(Applied & { name: string }) | undefined>(); // the saved preset applied last
@@ -95,7 +97,7 @@ export function TeamPicker({ catalog, state, onChange, list, lead, onModel, spec
       <div class="team-roles" role="group" aria-label="Roles">
         {menus && lead !== undefined && (
           <div class="team-row team-row-lead">
-            <span class="team-row-pick"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={28} /></span><span class="team-row-name">Lead</span> <span class="team-row-lane">{only ? "starts with pi's default model" : "plans and coordinates the team"}</span></span>
+            <span class="team-row-pick"><span class="team-row-av" aria-hidden="true"><Avatar card={avatarCard("lead")} size={28} /></span><span class="team-row-name">Lead</span> <span class="team-row-lane">{only ? "starts with pi's default model" : "plans and coordinates the team"}</span>{note?.("lead") !== undefined && <span class="team-row-note">{note("lead")}</span>}</span>
             <ModelButton testid="team-model-lead" label="the lead" disabled={only} value={only ? undefined : chosen("lead", lead)} isDefault={only || chosen("lead", lead) === lead} list={list} onClick={(e) => onModel("lead", e.currentTarget)} />
           </div>
         )}
@@ -112,6 +114,7 @@ export function TeamPicker({ catalog, state, onChange, list, lead, onModel, spec
                   {roleLabel(r.key) !== r.key && <span class="team-row-key">{r.key}</span>}
                   <span class="team-row-lane">{r.lane}</span>
                   {!r.available && <span class="team-row-note">not available on this server</span>}
+                  {on && note?.(r.key) !== undefined && <span class="team-row-note">{note(r.key)}</span>}
                 </span>
               </label>
               {menus && (

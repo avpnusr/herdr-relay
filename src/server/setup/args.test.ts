@@ -236,3 +236,30 @@ test("[secrev P1] --repin-remote exists on update only (any order); in the USAGE
   const usage = readFileSync(new URL("./cli.ts", import.meta.url), "utf8");
   assert.ok(usage.includes("--repin-remote           update only: re-pin the remote to the current"), "the USAGE text documents the flag");
 });
+
+
+test("[w99197bf0-b2] web: --local / --origin only, an https origin, no install flags", () => {
+  const ok = (argv: readonly string[], pin: (f: Flags) => void, note: string): void => {
+    const r = parseArgs(argv);
+    assert.ok(r.ok, `${note}: ${r.ok ? "" : r.usage}`);
+    pin(r.flags);
+  };
+  const bad = (argv: readonly string[], re: RegExp, note: string): void => {
+    const r = parseArgs(argv);
+    assert.ok(!r.ok && re.test(r.usage), `${note}: ${r.ok ? "accepted?!" : r.usage}`);
+  };
+  ok(["web"], (f) => { assert.equal(f.command, "web"); assert.equal(f.webLocal, undefined); assert.equal(f.webOrigin, undefined); }, "plain web");
+  ok(["web", "--local"], (f) => { assert.equal(f.webLocal, true); }, "--local");
+  ok(["web", "--origin", "https://hw.example.org"], (f) => { assert.equal(f.webOrigin, "https://hw.example.org"); }, "--origin");
+  bad(["web", "--origin", "http://hw.example.org"], /https/, "plain http origin");
+  bad(["web", "--origin", "https://hw.example.org/"], /origin/, "trailing slash");
+  bad(["web", "--origin", "https://hw.example.org/hw"], /origin/, "a path");
+  bad(["web", "--origin"], /needs a value/, "missing value");
+  bad(["web", "--local", "--origin", "https://hw.example.org"], /mutually exclusive/, "both");
+  bad(["web", "--yes"], /web takes only/, "--yes on web");
+  bad(["web", "--dry-run"], /web takes only/, "--dry-run on web");
+  bad(["web", "--features", "core"], /web takes only/, "--features on web");
+  bad(["install", "--local"], /web only/, "--local on install");
+  bad(["update", "--origin", "https://hw.example.org"], /web only/, "--origin on update");
+  bad(["web", "--local", "--local"], /repeated/, "repeated --local");
+});

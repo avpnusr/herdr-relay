@@ -41,6 +41,8 @@ import { createViewRegistry } from "./views.ts";
 import { createQuietGate } from "./quietgate.ts";
 import { createUsageAlerts } from "./usagealert.ts";
 import { createServer } from "./http.ts";
+import { startSetupGate, type SetupGate } from "./setupgate.ts";
+import { removeSetupCode } from "./setupcode.ts";
 import { createTeamService } from "./team.ts";
 import { createMemberStore } from "./memberstore.ts";
 import { createMemberWiring } from "./memberwiring.ts";
@@ -65,6 +67,8 @@ import { createWorkStore, workDir } from "./workstore.ts";
 import { createQueueHistory } from "./queuehistory.ts";
 import { createWorkService } from "./workservice.ts";
 import { createPromptLimiter } from "./promptlimits.ts";
+import { createProviderCheck } from "./providercheck.ts";
+import { createSetupService, dropLoginsIfMarked } from "./setupservice.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -88,7 +92,10 @@ function tokenFingerprint(dir: string): string {
 
 async function serve(): Promise<void> {
   process.umask(0o077); // everything the server creates is private
-  if (!existsSync(join(authDir, "token.hash"))) die(`No login token yet. Run once in a terminal: node ${process.argv[1]} init`);
+  const tokenPath = join(authDir, "token.hash");
+  const setupCodePath = join(authDir, "setup.code");
+  const hasToken = existsSync(tokenPath);
+  if (!hasToken && !existsSync(setupCodePath)) die(`No login token yet. Run once in a terminal: node ${process.argv[1]} init`);
   let cfg;
   try { cfg = loadConfig(configPath); } catch (err) { return die((err as Error).message); }
   for (const w of configWarnings(cfg)) console.warn(`warning: ${w}`);
@@ -98,6 +105,20 @@ async function serve(): Promise<void> {
   if (!existsSync(cfg.systemctlBin)) console.warn(`warning: systemctlBin does not exist: ${cfg.systemctlBin} (web-started sessions cannot be stopped or checked)`);
   if (!existsSync("/sys/fs/cgroup/cgroup.controllers")) console.warn("warning: no unified cgroup v2 at /sys/fs/cgroup: the app cannot prove a web-started session is ours, so creating and starting sessions is refused with failed before anything is started");
   const audit = createAudit((line) => console.log(line));
+  // [w99197bf0-b2] no token yet but setup.code exists: run the gate on ONE listening
+  // socket bound to 127.0.0.1 (S1/S3); after confirm or token.hash appearing the app's
+  // handlers move onto that same server (createServer below takes it as `existing`).
+  let gate: SetupGate | undefined;
+  if (!hasToken) {
+    try {
+      const { allowedHosts, allowedOrigins } = accessLists(cfg);
+      gate = await startSetupGate({ authDir, staticDir, allowedHosts, allowedOrigins, port: cfg.port, audit, now: Date.now });
+    } catch (err) { return die((err as Error).message); }
+    console.log(`listening on 127.0.0.1:${gate.port}`);
+    await gate.ended;
+  } else if (existsSync(setupCodePath)) {
+    try { removeSetupCode(authDir); } catch { /* best effort: a token exists */ } // [P2-10] never leave a stale code
+  }
   let fingerprint = ""; // reused for the push store: a rotated token empties it at the next start
   try { fingerprint = tokenFingerprint(authDir); } catch { /* unreadable hash file: createServer reports it below */ }
   audit.log("token_fingerprint", { fingerprint });
@@ -368,14 +389,26 @@ async function serve(): Promise<void> {
   workerQueueRef = workerQueue;
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
   const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, decided: (s) => works.decided(s), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
+  // [w99197bf0-b4] the setup wizard: the engine and the team catalogue are this release's own files
+  const dataDir = join(homedir(), ".local", "share", "herdr-webui");
+  const catalogue = cfg.teamSetupDir !== undefined ? team : createTeamService({ cfg: { ...cfg, teamSetupDir: join(repoRoot, "team-setup") }, env: process.env, now: Date.now, audit, models: modelProbe });
+  const setup = createSetupService({
+    cfg, root: repoRoot.replace(/\/$/, ""), home: homedir(), configDir: authDir, configPath, dataDir, hub, lifecycle, models: modelProbe, catalogue, audit,
+    providers: createProviderCheck({ systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath, home: homedir(), workDir: join(dataDir, "setup", "test") }),
+  });
+  dropLoginsIfMarked(dataDir, authDir, cfg.cookieSecure); // before createServer loads the logins
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } });
+    server = createServer({ inputLog, queue: queueView, setup, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } }, gate?.server);
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
-  } catch (err) { hub.close(); return die((err as Error).message); }
-  server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
-  await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));
+  } catch (err) { hub.close(); gate?.close(); return die((err as Error).message); }
+  if (gate !== undefined) gate.detach(); // S1: the app's listeners now serve the gate's listening socket
+  if (gate !== undefined && cfg.host !== "127.0.0.1") {
+    console.log(`note: the unlock kept 127.0.0.1 as the bind address; restart the service to listen on ${cfg.host}:${cfg.port}`);
+  }
+  server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${gate !== undefined ? "127.0.0.1" : cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
+  if (gate === undefined) await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));
   // [T17-fix m5] the startup reconcile runs AFTER listen, IN THE BACKGROUND: the 10 s
   // unit-state runners must not delay the listen; the status says why 'net' until adopt ran
   if (containers !== undefined) void containers.reconcile().catch(() => { /* the app still serves; the status says why */ });
@@ -418,7 +451,7 @@ async function serve(): Promise<void> {
   process.on("SIGTERM", () => { void stop(); });
   // the handlers are registered BEFORE the listening line: a parent that reads the log and
   // signals at once must hit them, never the default kill action (the log write is sync)
-  console.log(`listening on ${cfg.host}:${cfg.port}`);
+  if (gate === undefined) console.log(`listening on ${cfg.host}:${cfg.port}`);
   void team.catalog(); // warm the cache; a failure writes the one team_unavailable line
 }
 
@@ -452,10 +485,13 @@ if (command === "check") {
   await check();
 } else if (command === "init") {
   const { created, plaintext } = initToken(authDir);
+  try { removeSetupCode(authDir); } catch { /* [P2-10] the token makes any setup code stale */ }
   if (created) showToken(plaintext!, "Login token created.");
   else process.stderr.write(`A token already exists in ${authDir}. It cannot be shown again; run "rotate" to replace it.\n`);
 } else if (command === "rotate") {
-  showToken(rotateToken(authDir), "New login token created. The running service keeps the old one until it is restarted (systemctl --user restart herdr-webui).");
+  const plaintext = rotateToken(authDir);
+  try { removeSetupCode(authDir); } catch { /* a stale setup code never survives a rotated token */ }
+  showToken(plaintext, "New login token created. The running service keeps the old one until it is restarted (systemctl --user restart herdr-webui).");
 } else if (command === "backup" || command === "restore") {
   const { runBackupCli } = await import("./backup/cli.ts");
   process.exitCode = await runBackupCli(process.argv.slice(2), process.env, {

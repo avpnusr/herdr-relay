@@ -11,14 +11,14 @@ fits, read the journal lines around the time of the problem; they name the event
 ## How to use it
 
 Jump to your area: [starting the service](#the-service-does-not-start) · [logging in](#logging-in-and-reaching-the-app) ·
-[sessions and terminals](#sessions-and-terminals) · [creating sessions](#creating-sessions-from-the-browser) · [usage meters](#usage-meters-and-the-quota-guard) ·
+[the setup wizard](#the-setup-wizard) · [sessions and terminals](#sessions-and-terminals) · [creating sessions](#creating-sessions-from-the-browser) · [usage meters](#usage-meters-and-the-quota-guard) ·
 [push](#push-notifications) · [backup and restore](#backup-and-restore) · [container sessions](#container-sessions) · [tests](#tests).
 
 ### The service does not start
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `No login token yet. Run once in a terminal: ... init` | no `token.hash` | `node src/server/main.ts init` (prints the token once) |
+| `No login token yet. Run once in a terminal: ... init` | no `token.hash` | run `deploy/setup.sh web` to start in the browser, or `node src/server/main.ts init` (prints the token once) |
 | `config file ... cannot be read` | no `~/.config/herdr-webui/config.json` | create it; `{}` is enough ([Configuration reference](Configuration-reference.md)) |
 | `config file ... is not valid JSON` | a comma or quote is wrong | fix the file |
 | `config: unknown key "x"` or `config: port must be ...` | a typo or a wrong value; the message names the key | fix that key |
@@ -35,6 +35,12 @@ Jump to your area: [starting the service](#the-service-does-not-start) · [loggi
 | "Login failed." even with the right token, for up to 10 minutes; the journal has `login_rate_limited` | the login rate limit; behind a proxy it is global ([Security model](Security-model.md#login)) | wait; check the token |
 | You are signed out after a restart | the token was rotated (a new token ends all logins), or `sessions.json` was deleted, unreadable or from another token | sign in again; if you did not rotate the token, check the journal for `sessions_read_failed` |
 | You lost the token | only a hash is stored | run `node src/server/main.ts rotate`, restart the service, use the new token |
+| The browser asks for a setup code and **That code did not work.** | no login token yet, so the one-page setup gate is serving; wrong code (spaces and dashes are ignored, case does not matter) | type the code `deploy/setup.sh web` printed; there is no lock-out ([Setup wizard](Setup-wizard.md#unlock-the-browser)) |
+| **The setup code has expired** | 60 minutes passed since `deploy/setup.sh web` wrote it | run `deploy/setup.sh web` again on the server for a new code, then press **I have a new code**; it reuses a release that is already built |
+| **A login token already exists** | `token.hash` exists (setup was finished, possibly by someone else) | sign in with the existing token; if that was not you, run `node src/server/main.ts rotate` and restart the service |
+| The token page closed before you saved the token | the token was only in the page's memory; `token.hash` is already written | run `node src/server/main.ts rotate`, restart, sign in with the new token, then press **Run setup again** to finish the wizard |
+| **The server does not accept this address. Open the one the installer printed.** | the name or port in the browser is not the printed address or not in `allowedOrigins` | open the address the installer printed (`http://127.0.0.1:<port>`, or the `https://` address when you started with `--origin`; run the printed `ssh -L` command first on a remote server), or start with `deploy/setup.sh web --origin https://...` ([Setup wizard](Setup-wizard.md#start-it-on-the-server)) |
+| **Could not reach the server. Try again.** | the service stopped or the connection dropped while claiming or confirming | check `systemctl --user status herdr-webui`, try again; if `token.hash` was already written, sign in instead |
 | The browser shows `{"error":"misdirected"}` | the name you typed is not in `allowedOrigins` or `allowedHosts`, or the proxy rewrote `Host` | add the exact `https://` address; remove `header_up Host` (Caddy) or use `proxy_set_header Host $host;` (nginx); restart |
 | Sign in always says "Login failed." with the right token, and the journal has no `login_failed` line | the scheme, host or port in the browser differs from the `allowedOrigins` entry (for example the entry says `http://` and you use `https://`), so the login request is refused before the token is checked | make them match exactly; restart |
 | Login seems to work but you land on the login page again | on a plain-`http://` LAN address the browser may not keep a `Secure` cookie (`127.0.0.1` and `localhost` normally do; not verified in every browser) | use HTTPS, or `cookieSecure: false` **for a local test only** |
@@ -127,10 +133,19 @@ herdr session delete <name>                                  # the leftover sess
 
 ### The setup wizard
 
-The wizard's exit codes and what to do about each are in [Setup wizard](Setup-wizard.md#exit-codes). The usual causes:
+The browser wizard and the terminal wizard use the same lock, plan and installers. The web wizard's messages and the terminal wizard's exit codes are both covered in [Setup wizard](Setup-wizard.md); the terminal exit codes are in [Setup wizard](Setup-wizard.md#exit-codes). The usual causes:
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| **Another setup run is going on. Try again when it is finished.** | the web wizard or `deploy/setup.sh` is changing something: one changing run at a time, and checks and plans are refused while it runs (they queue one after another otherwise, up to 4 at once) | wait for the progress box or terminal run to finish |
+| **Next is closed until this is fixed:** ... | a blocking system check failed in step 1 (never root or sudo, Linux only, HOME, `XDG_RUNTIME_DIR`, config or data directory, HOME outside container roots, systemd user manager); other steps never close Next | fix what the row names (the **Copy** button copies its command) and press **Check again**; **Change this** jumps to the right step in the final check |
+| **Run setup again** is missing, or `deploy/setup.sh web` says "Settings > Setup" | finished installs never open the wizard by themselves; there is no **Setup** tab | open **Settings > System health > Status** (also **Diagnostics** in the sidebar foot) and press **Run setup again**; an unfinished draft also opens by itself when you enter at the home address |
+| An **Install ...** button fails, or a **Test** says **Failed** / **No answer in 60 s** | npm or pi was not found; the npm registry or the exact version was unreachable; an extension package is not installed; the model is not in the latest list; the provider login expired; one test runs at a time, 10 s apart, 20 per hour, 60 s at most | read the message; install the package first, sign in again, choose a listed model, wait for the hourly window; the page shows an exit code or a test result, never your text or pi's error details |
+| **Sign in** cannot start, or the test session fails with `forbidden` | `sessionNamePrefix` is set, so the wizard's `setup-<8 hex>` sign-in session and `setup-check-<8 hex>` test session are refused | do the sign-in in a terminal (`/login <id>` in pi) and press **Check again**; or remove the prefix for setup |
+| **Finish securing** is not shown | the login cookie is already limited to https, the access mode is not Tailscale or a same-host proxy, or you are not signed in at the new https address yet | open the address the step links, sign in there with your token, then press **Finish securing** and **Apply** |
+| The progress box says **The configuration was already written.** | a run failed or was interrupted after writing the config | press **Restore the previous configuration**: it puts the newest valid `config.json.bak-...` back and restarts. Installed packages, extensions, files and images stay |
+| A rerun says **delete these container sessions first** | container sessions are recorded in `session-backends.json` (or the file cannot be read), so container sessions cannot be turned off | delete the container sessions first ([Container sessions](Container-sessions.md)) |
+| A rerun refuses a hand-made install | `config.json` or the unit exists without `install.json` | run `deploy/setup.sh adopt` first |
 | `setup: another setup is running` | a second run holds the lock `~/.config/herdr-webui/.setup.lock` | wait for it to finish; the lock goes away when the run ends, also when it was killed |
 | `setup: ... must be a real directory of yours with mode 0700` | the config directory has other permissions or is a symlink | `chmod 700 ~/.config/herdr-webui`, or fix the link |
 | `setup: node: writable_dir` (or `relative_path_entry`, `forbidden_dir`) | the first `node` on your `PATH` sits in a directory others can write to, or `PATH` has a relative entry | fix the directory permissions or the `PATH`; the door never uses such a binary |

@@ -30,6 +30,8 @@ export interface Plan {
   /** [wizard bug 2] the SELECTED features a blocking check dropped, with the check
    *  text: the caller reports them (report.failed) and never records them. */
   dropped: Array<{ feature: FeatureId; why: string; refused?: boolean }>;
+  /** [b3a-r P1-2] core checks: a blocking non-ok check refuses the whole run */
+  coreChecks?: Check[];
 }
 
 /** [secrev N3] Clears the staging dir before the build: vite does not empty an outDir
@@ -67,10 +69,13 @@ export async function selectFeatures(ctx: Ctx): Promise<FeatureId[]> {
  *  (the check is recorded; the handler reports it); core's blocking checks refuse the
  *  run (the handler maps to exit 1). The questions are ASKED here (interactively or
  *  from --answers/defaults); the answers land in ctx.answers. */
-export async function buildPlan(ctx: Ctx, selected: readonly FeatureId[]): Promise<Plan> {
+export async function buildPlan(ctx: Ctx, selected: readonly FeatureId[], o: { selectedState?: readonly FeatureId[] } = {}): Promise<Plan> {
   const order = orderFor(selected);
-  (ctx.state as Record<string, unknown>).selected = order;
+  // [b3c] rerun planning plans only new/changed features, while core/containers checks
+  // still need the whole draft selection (unchanged features included)
+  (ctx.state as Record<string, unknown>).selected = o.selectedState !== undefined ? [...o.selectedState] : order;
   const checks: Check[] = [];
+  const coreChecks: Check[] = [];
   const questions: Question[] = [];
   const steps: Step[] = [];
   const dropped: FeatureId[] = [];
@@ -79,6 +84,7 @@ export async function buildPlan(ctx: Ctx, selected: readonly FeatureId[]): Promi
     const f = FEATURES[id]!;
     const cs = await f.check(ctx);
     checks.push(...cs);
+    if (id === "core") coreChecks.push(...cs);
     const blocking = cs.find((c) => !c.ok && c.level === "block");
     if (blocking !== undefined) {
       if (id === "core") continue; // the handler refuses the whole run on a core block
@@ -102,6 +108,7 @@ export async function buildPlan(ctx: Ctx, selected: readonly FeatureId[]): Promi
       const qs = f.questions(ctx).filter((q) => ctx.answers[q.id] === undefined || q.consent !== undefined);
       if (qs.length === 0) break;
       for (const q of qs) {
+        if (!questions.some((x) => x.id === q.id)) questions.push(q);
         const a = await ctx.prompt.ask(q);
         ctx.answers[q.id] = a;
       }
@@ -133,7 +140,7 @@ export async function buildPlan(ctx: Ctx, selected: readonly FeatureId[]): Promi
   }
   const phaseRank = (p: Step["phase"]): number => PHASES.indexOf(p);
   steps.sort((a, b) => phaseRank(a.phase) - phaseRank(b.phase));
-  return { features: order.filter((id) => !dropped.includes(id)), steps, checks, resolved: resolvedOf(ctx), questions, dropped: droppedWhy };
+  return { features: order.filter((id) => !dropped.includes(id)), steps, checks, coreChecks, resolved: resolvedOf(ctx), questions, dropped: droppedWhy };
 }
 
 const valueSummary = (v: unknown): string => {
@@ -154,7 +161,11 @@ export function renderPlan(plan: Plan): string {
   for (const s of plan.steps) {
     if (s.kind === "run") out.push(`  [${s.phase}] ${s.label}: ${s.argv.join(" ")}`);
     else if (s.kind === "config") {
-      const keys = [...Object.keys(s.patch.set ?? {}), ...Object.keys(s.patch.append ?? {}).map((k) => `${k} (append)`)];
+      const keys = [
+        ...Object.keys(s.patch.set ?? {}),
+        ...Object.keys(s.patch.append ?? {}).map((k) => `${k} (append)`),
+        ...(s.patch.unset ?? []).map((k) => `${k} (remove)`),
+      ];
       out.push(`  [${s.phase}] ${s.label}: ${keys.join(", ")}`);
     } else if (s.kind === "release") out.push(`  [${s.phase}] ${s.label}`);
     else out.push(`  [${s.phase}] ${s.label}${s.path.startsWith("/") ? `: ${s.path}` : ""}`); // [live check] no raw sentinel ids
@@ -164,6 +175,7 @@ export function renderPlan(plan: Plan): string {
     if (s.kind !== "config") continue;
     for (const [k, v] of Object.entries(s.patch.set ?? {})) out.push(`  ${k} = ${valueSummary(v)}`);
     for (const [k, v] of Object.entries(s.patch.append ?? {})) out.push(`  ${k} += ${v.map(valueSummary).join(", ")}`);
+    for (const k of s.patch.unset ?? []) out.push(`  ${k} (remove)`);
   }
   return out.join("\n");
 }
@@ -227,12 +239,21 @@ export async function tokenStep(ctx: Ctx, report: Report): Promise<void> {
 
 /** The dirs phase: the ensureIdeasDir rules (0700, ours, no symlink in the chain) -
  *  checked after the mkdir, a violation throws (the step fails). */
-async function ensureDir(fs: SetupFs, path: string, uid: number, mode: number): Promise<void> {
-  await fs.mkdir(path, mode);
+async function ensureDir(fs: SetupFs, path: string, uid: number, mode: number, allowExistingMode = false): Promise<void> {
+  const before = await fs.lstat(path).catch(() => undefined);
+  try {
+    await fs.mkdir(path, mode);
+  } catch (err) {
+    // a retried plan's working-folder step is a no-op when the directory already exists
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
   const st = await fs.lstat(path).catch(() => undefined);
   const real = await fs.realpath(path).catch(() => "");
-  if (st === undefined || !st.isDirectory() || st.isSymbolicLink() || st.uid !== uid || (st.mode & 0o077) !== 0 || real !== path) {
-    throw new Error(`the directory ${join(path, "..")} could not be created with the right mode/owner`);
+  // [b3a-r P1-1] an existing real directory of ours is accepted whatever its mode
+  // (a normal 0755 ~/projects must not fail); a new directory is created 0700
+  const modeOk = (allowExistingMode && before !== undefined) || ((st?.mode ?? 0) & 0o077) === 0;
+  if (st === undefined || !st.isDirectory() || st.isSymbolicLink() || st.uid !== uid || !modeOk || real !== path) {
+    throw new Error(`the directory ${path} could not be created with the right mode/owner`);
   }
 }
 
@@ -248,6 +269,10 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
   const runner = ctx.dryRun ? dryRunner(ctx.runner) : ctx.runner;
   const failedFeatures = new Set<FeatureId>();
   let aborted = false;
+  const emit = async (label: string, state: "running" | "done" | "skipped" | "failed", why?: string): Promise<void> => {
+    if (ctx.onStep === undefined) return;
+    try { await ctx.onStep({ label, state, ...(why !== undefined ? { why } : {}) }); } catch { /* progress is best effort */ }
+  };
   const runStep = async (s: Step): Promise<void> => {
     if (s.kind === "release") {
       if (ctx.dryRun) return;
@@ -279,7 +304,7 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
     }
     if (s.kind === "dir") {
       if (ctx.dryRun) return; // a dry run writes NOTHING, not even directories
-      await ensureDir(ctx.fs, s.path, ctx.uid, s.mode);
+      await ensureDir(ctx.fs, s.path, ctx.uid, s.mode, s.allowExistingMode === true);
       return;
     }
     if (s.kind === "file") {
@@ -297,12 +322,14 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
       throw Object.assign(new Error(`the file step ${s.id} has an unknown source`), { step: s });
     }
   };
-  const failStep = (err: Error & { step?: Step }, s: Step): void => {
+  const failStep = async (err: Error & { step?: Step }, s: Step): Promise<void> => {
     const why = err instanceof DryRunWrite ? "would write" : err.message;
     if (err instanceof DryRunWrite) {
       report.done.push(`${s.label} (dry run: would run)`);
+      await emit(s.label, "done");
       return;
     }
+    await emit(s.label, "failed", why);
     if (s.optional === true) {
       report.warnings.push(`${s.label} failed: ${why}`);
       return;
@@ -338,12 +365,19 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
       for (const s of plan.steps) {
         if (s.kind === "config" && !failedFeatures.has(s.feature)) patches.push(s.patch);
       }
+      const cfgSteps = plan.steps.filter((s) => s.kind === "config");
+      for (const s of cfgSteps) {
+        if (s.feature !== "core" && failedFeatures.has(s.feature)) await emit(s.label, "skipped", `${s.feature} failed`);
+        else if (patches.length > 0) await emit(s.label, "running");
+      }
       if (patches.length > 0) {
         const r = await applyConfig({ fs: ctx.fs, now: ctx.now, configDir: ctx.configDir, home: ctx.home, runner: ctx.runner }, patches, { dryRun: ctx.dryRun });
         if (!r.ok) {
+          for (const s of cfgSteps) if (s.feature === "core" || !failedFeatures.has(s.feature)) await emit(s.label, "failed", r.message);
           report.failed.push({ feature: "core", why: `config.json: ${r.message}` });
           aborted = true; // an invalid config aborts: the app must never get a config it refuses
         } else {
+          for (const s of cfgSteps) if (s.feature === "core" || !failedFeatures.has(s.feature)) await emit(s.label, "done");
           if (r.written) report.done.push(`config.json written${r.backup !== undefined ? ` (backup ${r.backup})` : ""}`);
           for (const w of r.warnings) report.warnings.push(w);
           for (const k of r.changed) report.done.push(`config key ${k} changed`);
@@ -359,13 +393,16 @@ export async function applyPlan(ctx: Ctx, plan: Plan): Promise<Report> {
       // recorded
       if (s.feature !== "core" && failedFeatures.has(s.feature)) {
         report.warnings.push(`${s.label}: skipped (${s.feature} failed)`);
+        await emit(s.label, "skipped", `${s.feature} failed`);
         continue;
       }
+      await emit(s.label, "running");
       try {
         await runStep(s);
         report.done.push(s.label);
+        await emit(s.label, "done");
       } catch (err) {
-        failStep(err as Error & { step?: Step }, s);
+        await failStep(err as Error & { step?: Step }, s);
       }
     }
   }

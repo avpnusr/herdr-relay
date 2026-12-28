@@ -42,23 +42,33 @@ const setAt = (o: Record<string, unknown>, path: string, v: unknown): void => {
   cur[segs.at(-1)!] = v;
 };
 
+/** Delete one dotted path from an object (used by `unset`). */
+const deleteAt = (o: Record<string, unknown>, path: string): void => {
+  const segs = path.split(".");
+  let cur: Record<string, unknown> = o;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const seg = segs[i]!;
+    const nxt = cur[seg];
+    if (typeof nxt !== "object" || nxt === null || Array.isArray(nxt)) return;
+    cur = nxt as Record<string, unknown>;
+  }
+  delete cur[segs.at(-1)!];
+};
+
 /** The merged config: a deep clone of the current object (key order kept by JSON
  *  round-trip; the input is NEVER mutated - a refused merge must have no side effects),
  *  the patches applied in order. Only MANAGED_KEYS are touched; everything else
- *  survives verbatim. */
+ *  survives verbatim. `unset` removes managed keys (and is applied after set/append). */
 export function mergeConfig(current: Record<string, unknown>, patches: readonly ConfigPatch[]): Record<string, unknown> {
   const out = JSON.parse(JSON.stringify(current)) as Record<string, unknown>;
   for (const patch of patches) {
     // [secrev m11] what the user sees is what is written: a patch key outside
     // MANAGED_KEYS throws (nothing is silently dropped)
-    for (const key of [...Object.keys(patch.set ?? {}), ...Object.keys(patch.append ?? {})]) {
+    for (const key of [...Object.keys(patch.set ?? {}), ...Object.keys(patch.append ?? {}), ...(patch.unset ?? [])]) {
       if (!MANAGED_KEYS.includes(key)) throw new Error(`config merge: the key "${key}" is not managed by the wizard`);
     }
     for (const [key, value] of Object.entries(patch.set ?? {})) setAt(out, key, value);
     for (const [key, add] of Object.entries(patch.append ?? {})) {
-      const segs = key.split(".");
-      const leaf = segs.at(-1)!;
-      const parentPath = segs.slice(0, -1).join(".");
       const existing = getAt(out, key) ?? [];
       if (!Array.isArray(existing)) {
         setAt(out, key, [...add]);
@@ -66,9 +76,8 @@ export function mergeConfig(current: Record<string, unknown>, patches: readonly 
       }
       const fresh = add.filter((x) => !existing.some((y) => jsonEq(x, y))); // append-unique by JSON equality
       if (fresh.length > 0) setAt(out, key, [...existing, ...fresh]);
-      void parentPath;
-      void leaf;
     }
+    for (const key of patch.unset ?? []) deleteAt(out, key);
   }
   return out;
 }

@@ -41,25 +41,23 @@ export async function effectiveSessionPath(ctx: CheckCtx): Promise<string> {
  *  ([secrev N2]: an untrusted PATH entry is ignored, never reported). The refused list
  *  comes from the caller's `refuse` (the refusedDirs builder) - absent = no extra list. */
 export async function probeTool(ctx: CheckCtx, name: string, refuse: readonly string[] = []): Promise<{ found: boolean; path: string }> {
+  const { trustedExecutable } = await import("./resolve.ts");
   const sp = await effectiveSessionPath(ctx);
   for (const dir of sp.split(":").filter((d) => d !== "")) {
     const p = join(dir, name);
     const st = await ctx.fs.lstat(p).catch(() => undefined);
-    if (st === undefined || !st.isFile() || (st.mode & 0o111) === 0) continue;
-    if (!(await dirTrustedFile(p, ctx, refuse))) continue;
+    if (st === undefined) continue;
+    if (!(await trustedExecutable(p, { env: ctx.env, uid: ctx.uid, fs: ctx.fs, refuse }))) continue;
     return { found: true, path: p };
   }
   return { found: false, path: "" };
 }
 
-/** [secrev N2] The ONE file-trust rule: a regular executable file whose dir passes the
- *  resolver's dir trust on BOTH the entry form and the real chain, under no refused dir. */
+/** [secrev N2] The ONE file-trust rule: a regular executable file or trusted symlink
+ *  whose dirs pass the resolver's trust rule on BOTH forms, under no refused dir. */
 async function dirTrustedFile(p: string, ctx: CheckCtx, refuse: readonly string[]): Promise<boolean> {
-  const { dirTrusted } = await import("./resolve.ts");
-  const dir = join(p, "..");
-  if (!(await dirTrusted(dir, { env: ctx.env, uid: ctx.uid, fs: ctx.fs, refuse }))) return false;
-  const st = await ctx.fs.lstat(p).catch(() => undefined);
-  return st !== undefined && st.isFile() && (st.mode & 0o111) !== 0;
+  const { trustedExecutable } = await import("./resolve.ts");
+  return await trustedExecutable(p, { env: ctx.env, uid: ctx.uid, fs: ctx.fs, refuse });
 }
 
 export async function probeHerdr(ctx: CheckCtx, refuse: readonly string[] = []): Promise<{ path: string; version: string | undefined; check: Check }> {
@@ -76,8 +74,7 @@ export async function probeHerdr(ctx: CheckCtx, refuse: readonly string[] = []):
     return { path: "", version: undefined, check: { id: "herdr-found", ok: false, level: "block", text: "herdr was not found on the session path: install herdr 0.9.5 first (https://herdr.dev - the documented source, team-setup/README.md), then re-run" } };
   }
   // the file trust rule on the configured path
-  const st = await ctx.fs.lstat(path).catch(() => undefined);
-  if (st === undefined || !st.isFile() || (st.mode & 0o111) === 0 || !(await dirTrustedFile(path, ctx, refuse))) {
+  if (!(await dirTrustedFile(path, ctx, refuse))) {
     return { path, version: undefined, check: { id: "herdr-trust", ok: false, level: "block", text: `the herdr binary ${path} is not a trusted executable (a regular file in a directory this wizard would resolve from): install herdr with the package manager or fix the path` } };
   }
   const r = await ctx.runner.probe({ argv: [path, "--version"], timeoutMs: 10_000 });

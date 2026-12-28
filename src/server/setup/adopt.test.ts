@@ -189,3 +189,12 @@ test("[reviewer M5] the bridge warning fires only for an ADOPTED containers feat
   const r2 = await runAdopt(c2);
   assert.ok(!r2.warnings.some((w) => /bridge package tree/.test(w)), "no bridge warning without adoption");
 });
+
+test("[r2 rev1-2 P1 2] adopt removes a left-over rollback record after writing install.json", async () => {
+  const { ctx, fs } = mkCtx({ entries: {
+    "/home/u/.config/systemd/user/herdr-webui.service": UNIT,
+    "/home/u/.local/share/herdr-webui/setup/rollback.json": { kind: "file", mode: 0o600, uid: 1000, content: "{}" },
+  } });
+  await runAdopt(ctx);
+  assert.equal(fs.dump()["/home/u/.local/share/herdr-webui/setup/rollback.json"], undefined, "the rollback record is removed after adopt wrote install.json");
+});

@@ -1,3 +1,5 @@
+import { gateInfo } from "./setup/gate.ts";
+
 /** Re-checks the cookie session after the socket dropped: the server kills sockets whose login ended. */
 export async function stillAuthed(fetchFn: typeof fetch = fetch): Promise<boolean> {
   try {
@@ -9,17 +11,22 @@ export async function stillAuthed(fetchFn: typeof fetch = fetch): Promise<boolea
   }
 }
 
-export type Probe = { state: "authed"; browsers: number } | { state: "denied" } | { state: "unknown" };
+export type Probe = { state: "authed"; browsers: number } | { state: "denied" } | { state: "unknown" } | { state: "gate"; expired: boolean };
 
 /**
  * Boot check of the cookie session. Only a 401 is a definitive "log in"; a proxy error, a restarting server (502/503/429 ...)
  * or a network failure is "unknown" and must neither show the login form nor count as logged in.
+ * "gate": a server without a login token knows no /api/me (404); only then /api/setup is asked, so a normal server sees no extra request.
  * `browsers` is the number of active browser sessions (`/api/me`), shown next to "Log out all browsers".
  */
 export async function probeAuth(fetchFn: typeof fetch = fetch): Promise<Probe> {
   try {
     const res = await fetchFn("/api/me", { credentials: "same-origin" });
     if (res.status === 401) return { state: "denied" };
+    if (res.status === 404) {
+      const g = await gateInfo(fetchFn);
+      return typeof g === "object" ? { state: "gate", expired: g.expired } : { state: "unknown" };
+    }
     if (res.status !== 200) return { state: "unknown" };
     const body: unknown = await res.json().catch(() => undefined);
     const n = typeof body === "object" && body !== null ? (body as { browsers?: unknown }).browsers : undefined;

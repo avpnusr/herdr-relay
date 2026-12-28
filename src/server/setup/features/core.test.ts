@@ -96,3 +96,55 @@ test("a failing loginctl is reported not retried", async () => {
   // the runner saw exactly ONE linger attempt
   assert.equal(log.runs.filter((r) => r.opts.argv.includes("enable-linger")).length, 1, "never retried");
 });
+
+test("[w99197bf0-t1-r 2] no port answer keeps the config port; only an explicit answer changes it", async () => {
+  const patchOf = async (answers: Record<string, unknown>, config?: Record<string, unknown>) => {
+    const { ctx } = mkCtx({
+      flags: { command: "wizard-plan" },
+      answers: { ...answers, "core.writeSessionPath": false },
+      ...(config !== undefined ? { entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify(config) } } } : {}),
+    });
+    const steps = await feature.plan(ctx.answers, ctx);
+    return (steps.find((s) => s.kind === "config") as { patch: { set: Record<string, unknown> } }).patch.set;
+  };
+  assert.equal("port" in await patchOf({}, { port: 9000 }), false, "an empty field keeps the config port (no port change written)");
+  assert.equal((await patchOf({ port: 8787 }, { port: 9000 })).port, 8787, "an explicit 8787 changes a 9000 config");
+  assert.equal("port" in await patchOf({ port: 9000 }, { port: 9000 }), false, "an explicit answer equal to the config is no change");
+  assert.equal((await patchOf({ port: 9000 })).port, 9000, "an explicit 9000 is written on a config without a port");
+  assert.equal("port" in await patchOf({}, {}), false, "an empty field on a default config writes nothing");
+});
+
+test("core keeps a missing cookieSecure when allowedOrigins has an https entry", async () => {
+  const { ctx } = mkCtx({
+    entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ allowedOrigins: ["https://a.example.org"] }) } },
+  });
+  ctx.answers["core.writeSessionPath"] = false;
+  const steps = await feature.plan(ctx.answers, ctx);
+  const patch = steps.find((s) => s.kind === "config") as { patch: { set: Record<string, unknown> } };
+  assert.equal(patch.patch.set.cookieSecure, undefined, "a missing key means true with an https origin - never write false");
+});
+
+test("core keeps an explicit cookieSecure value (true or false)", async () => {
+  for (const val of [true, false]) {
+    const { ctx } = mkCtx({
+      entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ cookieSecure: val }) } },
+    });
+    ctx.answers["core.writeSessionPath"] = false;
+    const steps = await feature.plan(ctx.answers, ctx);
+    const patch = steps.find((s) => s.kind === "config") as { patch: { set: Record<string, unknown> } };
+    assert.equal(patch.patch.set.cookieSecure, undefined, `cookieSecure ${val} is preserved`);
+  }
+});
+
+test("[r2 sec1-2 P2-1] core reads port and cookieSecure from currentConfig when the plan sets it", async () => {
+  const { ctx } = mkCtx({
+    flags: { command: "wizard-plan" },
+    answers: { "core.writeSessionPath": false, port: 9000 },
+    entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ port: 8787, cookieSecure: false, allowedOrigins: [] }) } },
+  });
+  (ctx.state as Record<string, unknown>).currentConfig = { port: 9000, cookieSecure: true, allowedOrigins: ["https://a.example.org"] };
+  const steps = await feature.plan(ctx.answers, ctx);
+  const set = (steps.find((s) => s.kind === "config") as { patch: { set: Record<string, unknown> } }).patch.set;
+  assert.equal("port" in set, false, "9000 already in currentConfig");
+  assert.equal("cookieSecure" in set, false, "cookieSecure in currentConfig is kept");
+});

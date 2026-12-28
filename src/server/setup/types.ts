@@ -17,10 +17,12 @@ export type ConsentToken = "containers" | "claude" | "signing-key" | "linger" | 
 /** One extracted fact: the FIRST capture group of the regex is the value. */
 export interface FactSpec { name: string; re: RegExp }
 
-/** A config change: `set` writes top-level keys (or "containers.<key>" dotted), `append` appends-unique. */
+/** A config change: `set` writes top-level keys (or "containers.<key>" dotted), `append` appends-unique,
+ *  `unset` removes managed keys (dotted allowed) - never a hand-written key. */
 export interface ConfigPatch {
   set?: Record<string, unknown>;
   append?: Record<string, unknown[]>;
+  unset?: string[];
 }
 
 /** One plan step (decision 2: a failing optional step is a warning; a failing step of a
@@ -28,7 +30,7 @@ export interface ConfigPatch {
 export type Step = { id: string; feature: FeatureId; phase: Phase; label: string; optional?: boolean } & (
   | { kind: "run"; argv: string[]; timeoutMs: number; network: boolean; env?: Record<string, string>; facts?: FactSpec[] }
   | { kind: "config"; patch: ConfigPatch }
-  | { kind: "dir"; path: string; mode: number }
+  | { kind: "dir"; path: string; mode: number; allowExistingMode?: boolean }
   | { kind: "file"; path: string; mode: number; source: "pi-auth-ollama" }
   | { kind: "release" }
 );
@@ -261,6 +263,13 @@ export interface Prompt {
   ask(q: Question): Promise<unknown>;
 }
 
+/** [w99197bf0-b3a] One step progress event for `setup/job.json` (never raw command output). */
+export interface StepProgressEvent {
+  label: string;
+  state: "pending" | "running" | "done" | "skipped" | "failed";
+  why?: string;
+}
+
 /** Everything a handler runs with (the seam bag; later tasks fill the real one). */
 export interface Ctx {
   home: string;
@@ -282,4 +291,6 @@ export interface Ctx {
   state: unknown;
   lockHeld: boolean;
   dryRun: boolean;
+  /** [w99197bf0-b3a] optional hook the orchestrator calls around every step (progress file). */
+  onStep?(e: StepProgressEvent): void | Promise<void>;
 }

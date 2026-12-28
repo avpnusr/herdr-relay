@@ -12,6 +12,16 @@ Most of herdr-webui is covered by automated tests, but some things need a real p
 2. Read **Not tried yet**: if one of those cases is yours, test it once before you depend on it.
 3. Read **Good to know** for the small facts.
 
+## Setup wizard in the browser
+
+- **Never run on a clean machine or account.** The end-to-end test uses a real browser, server and herdr, but stand-ins for `npm`, `pi`, `loginctl`, `systemd-run` and `systemctl`.
+- Not tried for real: installing pi or its add-ons from the registry, signing in to a provider, a model answering the test call, the HTTPS, Tailscale and reverse proxy paths, containers, the meters, a phone, Debian 12 or Ubuntu 22.04.
+- A provider shown as **Signed in** can have an expired login; only **Test** proves that it answers.
+- The final check does not prove that alerts reach your phone.
+- After **Finish**, opening setup again starts at step 1. A test session from before a reload reads **Not checked**.
+- If an interrupted Apply is followed by a second Apply that fails, the rollback returns to the state before the first of the two.
+- The pi packages are installed at fixed versions; what they depend on is resolved by npm at install time.
+
 ## Quota guard and usage
 
 Feature page: [Usage and quota](Usage-and-quota.md).

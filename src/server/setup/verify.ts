@@ -5,12 +5,42 @@
 // token without `rotate` is a LOUD blocking check. Polls at least 20 s (500 ms steps
 // on the injected clock/fetch) until active or failed/StartLimit.
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { Check, Ctx } from "./types.ts";
 // a wildcard bind is probed on loopback (the config's own loopback shapes)
 const isLoopback = (h: string): boolean => h === "localhost" || h === "::1" || /^127(?:\.\d{1,3}){3}$/.test(h);
 // [m9] loopback or a private-range IPv4 literal (the same host a local reverse proxy binds)
-const isLocalAddr = (h: string): boolean => isLoopback(h) || /^10(?:\.\d{1,3}){3}$/.test(h) || /^192\.168(?:\.\d{1,3}){2}$/.test(h) || /^172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}$/.test(h);
+// The configured host is the bind address, so beyond the private ranges only an address this
+// machine really has is probed (S9: a host name of this machine). Tailscale 100.64/10 counts as private.
+const isPrivate = (h: string): boolean => isLoopback(h) || /^10(?:\.\d{1,3}){3}$/.test(h) || /^192\.168(?:\.\d{1,3}){2}$/.test(h) || /^172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}$/.test(h) || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}$/.test(h);
+export interface AddrDeps {
+  lookup?: (host: string, opts: { all: true }) => Promise<Array<{ address: string }>>;
+  interfaces?: () => NodeJS.Dict<Array<{ address: string; family?: string | number }> | undefined>;
+}
+const stripBracket = (h: string): string => (h.startsWith("[") && h.endsWith("]") ? h.slice(1, -1) : h);
+// [b3a-r P2-3] hostname answers are checked against loopback or this machine's own
+// addresses (all records, not just the first); injectable so tests never touch DNS.
+export async function isLocalAddr(h: string, deps: AddrDeps = {}): Promise<boolean> {
+  const host = stripBracket(h);
+  if (isPrivate(host)) return true;
+  const ifaces = (deps.interfaces ?? networkInterfaces)();
+  const own = new Set<string>();
+  for (const list of Object.values(ifaces)) for (const i of list ?? []) if (typeof i?.address === "string") own.add(stripBracket(i.address));
+  if (own.has(host)) return true;
+  if (isIP(host) !== 0) return false;
+  const fn = deps.lookup ?? (async (host: string) => (await lookup(host, { all: true })) as Array<{ address: string }>);
+  const found = await fn(host, { all: true }).catch(() => []);
+  const list = Array.isArray(found) ? found : found === undefined ? [] : [found];
+  // [r2 sec5] EVERY answer must be local (and there must be one): fetch could use any of them
+  return list.length > 0 && list.every((r) => {
+    if (typeof r?.address !== "string") return false;
+    const a = stripBracket(r.address);
+    return isLoopback(a) || own.has(a);
+  });
+}
 
 /** The first 8 hex of the sha256 of token.hash - byte-identical to main.ts's private
  *  tokenFingerprint (pinned by the contract row; main.ts stays untouched). */
@@ -29,7 +59,7 @@ export function assetRefsOf(html: string): string[] {
   return [...html.matchAll(/(?:src|href)="([^"']*assets\/[^"']+\.(?:js|css))"/g)].map((m) => m[1]!.replace(/^[.][/]?/, "").replace(/^\//, "")).sort();
 }
 
-export async function verifyService(ctx: Ctx, o: { minPollMs?: number; started?: boolean } = {}): Promise<Check[]> {
+export async function verifyService(ctx: Ctx, o: { minPollMs?: number; started?: boolean } & AddrDeps = {}): Promise<Check[]> {
   const out: Check[] = [];
   const systemctl = ctx.bins.systemctl ?? "/usr/bin/systemctl";
   const minPoll = o.minPollMs ?? MIN_POLL_MS;
@@ -67,11 +97,12 @@ export async function verifyService(ctx: Ctx, o: { minPollMs?: number; started?:
     } catch { /* the defaults */ }
     // [m9] only a loopback/local address is ever fetched (a hostile config.host must
     // not make the wizard fetch elsewhere), and never a redirect
-    if (!isLocalAddr(host)) {
+    if (!(await isLocalAddr(host, { ...(o.lookup !== undefined ? { lookup: o.lookup } : {}), ...(o.interfaces !== undefined ? { interfaces: o.interfaces } : {}) }))) {
       out.push({ id: "verify.served", ok: false, level: "block", text: `the configured host (${host}) is not a local address - the wizard only probes loopback` });
       return out;
     }
-    const url = `http://${host}:${port}/`;
+    const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    const url = `http://${urlHost}:${port}/`;
     const start = ctx.now();
     // [live check, the hang] the poll is HARD-BOUNDED: a per-request timeout (~3 s, a
     // real wall timer - a fake fetch that ignores the AbortSignal still loses the race),

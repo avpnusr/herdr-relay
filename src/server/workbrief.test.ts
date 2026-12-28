@@ -324,18 +324,43 @@ test("writeBrief: O_EXCL refuses an existing name and does not follow a symlink 
 });
 
 test("writeBrief: the folder chain is checked (missing, symlink, ownership, writable by others, canonical project)", () => {
+  // [w99197bf0-t1-r2] a missing briefs folder is created non-recursively with 0755, then checked
   const missing = briefFixture();
   rmSync(missing.briefs, { recursive: true });
-  let r = writeBrief(missing.project, "w3f9a2c1d", "x\n", missing.uid);
-  assert.equal(r.ok, false);
-  if (!r.ok) assert.match(r.why, /briefs folder unreadable/);
-  assert.ok(!readdirSync(join(missing.project, ".herdr-team")).includes("briefs"), "does not create the folder");
+  const prevUmask = process.umask(0o002);
+  let r: ReturnType<typeof writeBrief>;
+  try { r = writeBrief(missing.project, "w3f9a2c1d", "x\n", missing.uid); } finally { process.umask(prevUmask); }
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.path, join(missing.briefs, "w3f9a2c1d.md"));
+    assert.equal(statSync(missing.briefs).mode & 0o777, 0o755);
+    assert.equal(readFileSync(r.path, "utf8"), "x\n");
+  }
 
   const noTeam = join(realpathSync(tmpDir("wbf-")), "shop");
   mkdirSync(noTeam, { mode: 0o700 });
   r = writeBrief(noTeam, "w3f9a2c1d", "x\n", process.getuid?.() ?? 0);
   assert.equal(r.ok, false);
   if (!r.ok) assert.match(r.why, /team folder unreadable/);
+  assert.ok(!readdirSync(noTeam).includes(".herdr-team"), "never creates the team folder");
+
+  const unsafeTeam = briefFixture();
+  rmSync(unsafeTeam.briefs, { recursive: true });
+  chmodSync(join(unsafeTeam.project, ".herdr-team"), 0o777);
+  try {
+    r = writeBrief(unsafeTeam.project, "w3f9a2c1d", "x\n", unsafeTeam.uid);
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.why, /team folder is writable by others/);
+    assert.ok(!readdirSync(join(unsafeTeam.project, ".herdr-team")).includes("briefs"), "never creates briefs under an unsafe team folder");
+  } finally { chmodSync(join(unsafeTeam.project, ".herdr-team"), 0o700); }
+
+  const fileAtBriefs = briefFixture();
+  rmSync(fileAtBriefs.briefs, { recursive: true });
+  writeFileSync(fileAtBriefs.briefs, "kept", { mode: 0o600 });
+  r = writeBrief(fileAtBriefs.project, "w3f9a2c1d", "x\n", fileAtBriefs.uid);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.match(r.why, /briefs folder is not a directory/);
+  assert.equal(readFileSync(fileAtBriefs.briefs, "utf8"), "kept");
 
   const symLinked = briefFixture();
   const elsewhere = join(realpathSync(tmpDir("wbf-else-")), "elsewhere");

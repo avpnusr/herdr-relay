@@ -1,6 +1,6 @@
 // lc98-w4b: the text of the brief files the server writes for the owner's assignments,
 // and the safe write. Pure apart from the write; nothing is wired here yet.
-import { closeSync, constants as fsConst, fsyncSync, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConst, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { isValidMemberKey } from "../shared/members.ts";
 import { BRIEF_MAX_BYTES, BRIEF_NAME_RE, PROJECT_DIR_RE, TASK_RE } from "../shared/queue.ts";
@@ -376,7 +376,17 @@ const prepare = (projectDir: string, name: string, text: string, uidOpt?: number
     if (why !== undefined) return { ok: false, why };
   } catch { return { ok: false, why: "team folder unreadable" }; }
   try {
-    const st = lstatSync(briefsDir);
+    let st;
+    try {
+      st = lstatSync(briefsDir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      // [w99197bf0-t1-r2] a fresh team has no briefs folder yet: create it non-recursively,
+      // set 0755 explicitly (the umask may be 002), then run the same checks on it
+      mkdirSync(briefsDir, { mode: 0o755 });
+      chmodSync(briefsDir, 0o755);
+      st = lstatSync(briefsDir);
+    }
     if (!st.isDirectory()) return { ok: false, why: "briefs folder is not a directory" };
     const why = ownedWhy(st, uid, gid, "briefs folder");
     if (why !== undefined) return { ok: false, why };

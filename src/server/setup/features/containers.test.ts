@@ -375,17 +375,93 @@ test("[live check B7] the image tag: answers, then config, then the default; --t
   assert.ok(build.argv.includes("--tag") && build.argv.includes("localhost/hw-test-image:spike"), "the answered tag reaches build.sh");
   const cfg = steps.find((st) => st.kind === "config") as Extract<Step, { kind: "config" }>;
   assert.equal((cfg.patch.set as Record<string, unknown>)["containers.image"], "localhost/hw-test-image:spike", "the non-default tag is written to the config");
-  // config
+  // [r2 9] install keeps the old rule: an absent answer falls back to the config image
   const { ctx: c2 } = mkCtx({ answers: { "containers.enable": true, "containers.signing": true }, entries: withCgroup(healthy({ "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ containers: { enabled: true, image: "localhost/from-config:1" } }) } })), runner: podmanOk() });
   const steps2 = await feature.plan(c2.answers, c2);
   const build2 = steps2.find((st) => st.kind === "run" && st.argv.some((a) => String(a).endsWith("build.sh"))) as RunStep;
   assert.ok(build2.argv.includes("localhost/from-config:1"), "the config tag is used when no answer");
+  const cfg2 = steps2.find((st) => st.kind === "config") as Extract<Step, { kind: "config" }>;
+  assert.equal(cfg2.patch.unset, undefined, "install never removes the configured image");
+  // [b4-r 5c / r2 9] the wizard's blank image field builds the default and unsets the old tag
+  const { ctx: c2w } = mkCtx({ flags: { command: "wizard-plan" }, answers: { "containers.enable": true, "containers.signing": true }, entries: withCgroup(healthy({ "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify({ containers: { enabled: true, image: "localhost/from-config:1" } }) } })), runner: podmanOk() });
+  const steps2w = await feature.plan(c2w.answers, c2w);
+  const build2w = steps2w.find((st) => st.kind === "run" && st.argv.some((a) => String(a).endsWith("build.sh"))) as RunStep;
+  assert.ok(build2w.argv.includes("localhost/herdr-webui-agent"), "a blank wizard image builds the default");
+  const cfg2w = steps2w.find((st) => st.kind === "config") as Extract<Step, { kind: "config" }>;
+  assert.deepEqual(cfg2w.patch.unset, ["containers.image"], "the old config image is unset");
   // default: NO containers.image in the patch
   const { ctx: c3 } = mkCtx({ answers: { "containers.enable": true, "containers.signing": true }, entries: withCgroup(healthy()), runner: podmanOk() });
   const steps3 = await feature.plan(c3.answers, c3);
   const cfg3 = steps3.find((st) => st.kind === "config") as Extract<Step, { kind: "config" }>;
   assert.ok(!("containers.image" in (cfg3.patch.set as Record<string, unknown>)), "the default tag is not written to the config");
   assert.ok(steps3.some((st) => st.kind === "run" && st.argv.includes("localhost/herdr-webui-agent")), "the default tag is still used for the build");
+});
+
+test("[b4-r 5b/5c] a changed Git host replaces the entry the wizard showed; an emptied image is unset", async () => {
+  const cfg = {
+    containers: {
+      enabled: true, image: "localhost/old-image:1",
+      allow: [
+        { host: "git.old.example.org", ports: [443], proto: "ssh" },
+        { host: "manual.example.org", ports: [22], proto: "tcp" },
+      ],
+    },
+  };
+  const { ctx } = mkCtx({
+    flags: { command: "wizard-plan" },
+    answers: { "containers.enable": true, "containers.signing": true, "containers.gitHost": "git.new.example.org", "containers.gitHostPort": "2222", "containers.image": "" },
+    entries: withCgroup(healthy({ "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify(cfg) } })),
+    runner: podmanOk(),
+  });
+  const steps = await feature.plan(ctx.answers, ctx);
+  const config = steps.find((s) => s.kind === "config") as Extract<Step, { kind: "config" }>;
+  assert.deepEqual(config.patch.set?.["containers.allow"], [
+    { host: "git.new.example.org", ports: [2222], proto: "ssh" },
+    { host: "manual.example.org", ports: [22], proto: "tcp" },
+  ], "the old Git host the wizard showed is replaced; other entries stay");
+  assert.equal(config.patch.append, undefined, "the old Git host is not appended alongside");
+  assert.deepEqual(config.patch.unset, ["containers.image"], "an emptied image is unset (back to the default)");
+  const build = steps.find((st) => st.kind === "run" && st.argv.some((a) => String(a).endsWith("build.sh"))) as RunStep;
+  assert.ok(build.argv.includes("localhost/herdr-webui-agent"), "the emptied image builds the default tag");
+});
+
+
+test("[r2 8] wizard Git host: unchanged leaves a multi-port entry alone; an empty field removes the shown entry; roots dir accepts 0755", async () => {
+  const cfg = {
+    containers: {
+      enabled: true,
+      roots: ["/home/u/projects/roots"],
+      allow: [
+        { host: "git.old.example.org", ports: [443, 22], proto: "ssh", allowPrivate: true },
+        { host: "manual.example.org", ports: [22], proto: "tcp" },
+      ],
+    },
+  };
+  const entries = withCgroup(healthy({
+    "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify(cfg) },
+    "/home/u/projects/roots": { kind: "dir", mode: 0o755, uid: 1000 },
+  }));
+  // unchanged host, first port and private flag: no allow patch
+  const { ctx } = mkCtx({
+    flags: { command: "wizard-plan" },
+    answers: { "containers.enable": true, "containers.signing": true, "containers.gitHost": "git.old.example.org", "containers.gitHostPort": 443, "containers.gitHostPrivate": true, "containers.roots": ["/home/u/projects/roots"] },
+    entries, runner: podmanOk(),
+  });
+  const steps = await feature.plan(ctx.answers, ctx);
+  const config = steps.find((s) => s.kind === "config") as Extract<Step, { kind: "config" }>;
+  assert.equal(config.patch.set?.["containers.allow"], undefined, "an unchanged Git host does not rewrite the entry");
+  assert.equal(config.patch.append, undefined, "and nothing is appended");
+  const dir = steps.find((s) => s.kind === "dir" && s.path === "/home/u/projects/roots") as Extract<Step, { kind: "dir" }>;
+  assert.equal(dir.allowExistingMode, true, "an existing 0755 project root is accepted");
+  // emptied field: the shown ssh entry is removed, the other entry stays
+  const { ctx: c2 } = mkCtx({
+    flags: { command: "wizard-plan" },
+    answers: { "containers.enable": true, "containers.signing": true, "containers.roots": ["/home/u/projects/roots"] },
+    entries, runner: podmanOk(),
+  });
+  const steps2 = await feature.plan(c2.answers, c2);
+  const config2 = steps2.find((s) => s.kind === "config") as Extract<Step, { kind: "config" }>;
+  assert.deepEqual(config2.patch.set?.["containers.allow"], [{ host: "manual.example.org", ports: [22], proto: "tcp" }], "the emptied Git host entry is removed");
 });
 
 test("[live check B9] reapply rebuilds the CONFIGURED tag, never the default", async () => {

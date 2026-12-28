@@ -1,6 +1,7 @@
 // Client state: tiny signals (no extra dependency) for the session list, the trees and the connection, plus the
 // registry of live terminals. Everything here is a cache that the server's messages refresh (spec: the UI never
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
+import type { SetupServerMsg } from "../../src/shared/setup.ts";
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy, TEAM_EXTRA_STEP_MS, type TeamExtraPhase } from "../../src/shared/team.ts";
 import { SEQ_MAX } from "../../src/shared/activity.ts";
@@ -296,6 +297,9 @@ export const queueHooks: { snapshot?(a: QueueAnswer, session: string): void; err
 export const timelineHooks: { snapshot?(a: TimelineAnswer): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare?: true): void; inFlight?(): boolean; reset?(): void } = {};
 
+/** setup/setupstore.ts registers here (the setup wizard): every setup.* answer, which it parses itself; same reason as workHooks. */
+export const setupHooks: { msg?(m: SetupServerMsg): void; down?(): void; reset?(): void } = {};
+
 /** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
 export const ideasHooks: { push?(m: { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }): void; error?(ref: string | undefined, code: ErrorCode): void; reset?(): void; down?(): void } = {};
 export const pushHooks: { state?(s: { available: boolean; publicKey?: string; subscribed: boolean }): void; error?(code: ErrorCode): void; reset?(): void } = {};
@@ -481,6 +485,9 @@ export function applyServerMsg(m: ServerMsg): void {
       lastError.set({ code: m.code, ...(m.ref !== undefined ? { ref: m.ref } : {}) });
       return;
     }
+    case "setup.state": case "setup.check": case "setup.plan": case "setup.job": case "setup.auth": case "setup.test": case "setup.error":
+      setupHooks.msg?.(m);
+      return;
     case "settings":
       settingsHooks.push?.(m.settings);
       return;
@@ -578,6 +585,7 @@ export function setConnection(c: "up" | "down"): void {
   if (c === "down") teamActivityHooks.down?.();
   if (c === "down") membersHooks.down?.();
   if (c === "down") workHooks.down?.(); // [lc98-f1w] a sent write has an unknown outcome now
+  if (c === "down") setupHooks.down?.();
   if (c === "down") memberAddHooks.down?.(); // [lc94-p11a] the result is unknown now
   if (c === "down") templatesHooks.down?.();
   if (c === "down") memberOpHooks.down?.();
@@ -628,6 +636,7 @@ export function resetOnLogout(): void {
   teamActivityHooks.reset?.();
   membersHooks.reset?.();
   workHooks.reset?.();
+  setupHooks.reset?.();
   memberAddHooks.reset?.();
   templatesHooks.reset?.();
   memberOpHooks.reset?.(); memberRemoveHooks.reset?.();

@@ -1,6 +1,7 @@
 // Shared fixture for http.test.ts and ws.test.ts: a real server on an ephemeral
 // port, a controllable fake Hub and fake StreamManager, a real Audit collector.
 // The real hub/stream manager are covered by hub.test.ts / streams.test.ts.
+import type { SetupService } from "./setupservice.ts";
 import { after } from "node:test";
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -330,7 +331,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { works?: WorkService; promptLimiter?: PromptLimiter; hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
+export async function start(over: { setup?: SetupService; works?: WorkService; promptLimiter?: PromptLimiter; hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -427,6 +428,7 @@ export async function start(over: { works?: WorkService; promptLimiter?: PromptL
     ...(over.templates !== undefined ? { templates: over.templates } : {}), // [lc94-p7w] the templates pass-through
     ...(over.works !== undefined ? { works: over.works } : {}), // [lc98-w4e] the work.* pass-through
     ...(over.promptLimiter !== undefined ? { promptLimiter: over.promptLimiter } : {}), // [lc98-w4e]
+    ...(over.setup !== undefined ? { setup: over.setup } : {}), // [w99197bf0-b4] the setup.* surface
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

@@ -14,7 +14,7 @@ import { createRunner, TIMEOUTS, killLiveGroups, setSignalKillIgnored } from "./
 import { resolveBinary, trustedPath } from "./resolve.ts";
 import { realFs } from "./types.ts";
 import { verifyService } from "./verify.ts";
-import type { Check, Ctx, Out, Runner, SetupFs } from "./types.ts";
+import type { Check, Ctx, Out, Runner, SetupFs, SetupStat } from "./types.ts";
 
 /** The processes in the app's own cgroup that are HOST TEAM STARTS (bounded;
  *  unreadable = undefined). Shared by the wizard (update.ts re-exports it) and
@@ -488,6 +488,20 @@ async function copyTree(ctx: Pick<Ctx, "fs">, src: string, dst: string, skip: re
   await ctx.fs.copyTree(src, dst, { skip });
 }
 
+/** [b4-r e2e fault 3] copyTree/tar/npm keep the checkout's or umask's group-write bits; teamtrust refuses
+ *  a release folder or persona dir that is group/world-writable, so clear them over the whole release. */
+async function chmodGoW(ctx: Pick<Ctx, "fs">, root: string): Promise<void> {
+  const walk = async (p: string, st: SetupStat): Promise<void> => {
+    if (st.isSymbolicLink()) return;
+    const mode = st.mode & 0o777;
+    const next = mode & ~0o022;
+    if (next !== mode) await ctx.fs.chmod(p, next);
+    if (!st.isDirectory()) return;
+    for (const name of await ctx.fs.readdir(p)) await walk(join(p, name), await ctx.fs.lstat(join(p, name)));
+  };
+  await walk(root, await ctx.fs.lstat(root));
+}
+
 async function resolveCommit(ctx: Pick<Ctx, "runner" | "repo">, git: string, input: string | undefined): Promise<string> {
   const ref = input ?? "HEAD";
   if (ref === "" || ref.length > 256 || /[\u0000-\u0020\u007f]/.test(ref) || ref.startsWith("-") || /[{}]/.test(ref)) throw new Error("the commit reference is not a plain git ref or sha");
@@ -719,6 +733,12 @@ export async function releaseDeploy(ctx: Ctx, opts: ReleaseOpts = {}): Promise<R
           tempDir = undefined;
           return fail(out, blocked);
         }
+      }
+      // [b4-r e2e fault 3] before the rename, make every file and folder of the release not group/world-writable
+      try { await chmodGoW(ctx, tempDir); } catch (err) {
+        await removeTemp(ctx, tempDir, archivePath);
+        tempDir = undefined;
+        return fail(out, `could not make the release files private: ${msgOf(err)}`);
       }
       // release.json is written before the atomic rename into the final folder
       builtAt = new Date(ctx.now()).toISOString();

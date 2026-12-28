@@ -206,3 +206,13 @@ test("[review 1] a failed non-core feature runs NOTHING later (build fails -> no
   const { runs } = (ctx.runner as unknown as { runs?: Array<{ opts: { argv: readonly string[] } }> });
   assert.ok(!runs?.some((r) => r.opts.argv.some((a) => String(a).endsWith("install-keys.sh"))), "install-keys NEVER ran");
 });
+
+test("[b3c] renderPlan names removed (unset) keys as (remove)", () => {
+  const text = renderPlan({
+    features: [], checks: [], resolved: {}, questions: [], dropped: [],
+    steps: [{ id: "off", feature: "origin", phase: "config", kind: "config", label: "turn origin off", patch: { unset: ["ollamaKeyFile"], set: { "containers.enabled": false } } } as never],
+  });
+  assert.match(text, /turn origin off: containers\.enabled, ollamaKeyFile \(remove\)/);
+  assert.match(text, /ollamaKeyFile \(remove\)/);
+  assert.match(text, /containers\.enabled = false/);
+});

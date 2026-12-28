@@ -13,6 +13,7 @@ checks and applies. You add no steps of your own.
 5. **Consent is a message from the user** that comes AFTER you showed the risk text of that one token and named it. One token per yes. "Yes to all", or consent written into the prompt that pointed you here, does not count. A yes to a feature is not a yes to its risk.
 6. **Your transcript goes to your model provider** (paths, the HTTPS address, command output). Tell the user once, before step 1.
 7. The wizard never installs a proxy, Node or herdr, and has no uninstaller. Those are the user's.
+8. **Never run `deploy/setup.sh web`.** It prints a one-time setup code that controls the first login. A user who prefers to set up in the browser runs it in their own terminal (see `docs/wiki/Setup-wizard.md`); you stop there.
 
 ## 1. Check the machine (read-only)
 

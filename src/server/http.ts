@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { LoginLimiter, loadTokenHash, SessionStore, tokenHashFingerprint, verifyToken } from "./auth.ts";
+import { BodyTooLarge, HTTP_SERVER_OPTIONS, MAX_LOGIN_BODY, SECURITY_HEADERS, checkRequest, isOriginAllowed, readBody } from "./httpcommon.ts";
 import { serveStatic } from "./static.ts";
 import { renderIndex } from "./indexpage.ts";
 import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
@@ -58,6 +59,8 @@ export interface ServerDeps {
   push: PushService; // push notifications (push spec): logout-all is the revoke
   views: ViewRegistry; // what the owner is looking at (per connection, cleared in kill)
   team: TeamService; // the team start feature (start team spec)
+  /** [w99197bf0-b4] the setup wizard's service: OPTIONAL; absent = every setup.* answers failed. */
+  setup?: import("./setupservice.ts").SetupService;
   /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
   models?: Pick<ModelProbeService, "get">;
   /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
@@ -105,38 +108,6 @@ export interface ServerDeps {
 }
 
 const COOKIE_VALUE = /^[A-Za-z0-9_-]{43}$/;
-const MAX_LOGIN_BODY = 4096;
-// Controller-approved (xterm's DomRenderer needs inline styles; script-src is never relaxed)
-const SECURITY_HEADERS: Record<string, string> = {
-  "Content-Security-Policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cache-Control": "no-store",
-};
-// A credential in a URL ends up in logs, history and Referer headers: refuse any parameter that looks like one.
-const AUTHISH_PARAM = /token|auth|pass|secret|key|session|cookie|jwt|bearer|credential/;
-
-class BodyTooLarge extends Error {}
-
-function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (c: Buffer) => {
-      size += c.length;
-      if (size > max) {
-        req.removeAllListeners("data");
-        req.resume();
-        reject(new BodyTooLarge());
-      } else chunks.push(c);
-    });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
-    req.on("close", () => reject(new Error("closed")));
-  });
-}
 
 function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
@@ -149,8 +120,8 @@ function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefin
   return undefined;
 }
 
-/** Throws (a plain message) when the token hash is missing, loose or corrupt: the service must not start with a login nobody can use or anybody could replace. */
-export function createServer(deps: ServerDeps): Server & { closeWebSockets(): void; uploadsInFlight(): number } {
+/** Throws (a plain message) when the token hash is missing, loose or corrupt: the service must not start with a login nobody can use or anybody could replace. `existing`: the setup gate's already-listening server (S1: one socket from start to end). */
+export function createServer(deps: ServerDeps, existing?: Server): Server & { closeWebSockets(): void; uploadsInFlight(): number } {
   const tokenHash = loadTokenHash(deps.authDir); // read once: swapping the file on disk later changes nothing until a restart
   const limits: Limits = { ...DEFAULT_LIMITS, ...deps.limits };
   const now = deps.now ?? Date.now;
@@ -229,18 +200,9 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     res.end(text);
   }
 
-  function preflight(req: IncomingMessage): { status: number; code: string } | { path: string } {
-    const host = req.headers.host?.toLowerCase();
-    if (!host || !hosts.has(host)) return { status: 421, code: "misdirected" }; // DNS rebinding
-    const url = req.url ?? "";
-    if (url.length > limits.maxUrlLength) return { status: 414, code: "uri_too_long" };
-    if (!url.startsWith("/")) return { status: 400, code: "bad_request" };
-    const q = url.indexOf("?");
-    if (q >= 0) for (const key of new URLSearchParams(url.slice(q + 1)).keys()) if (AUTHISH_PARAM.test(key.toLowerCase())) return { status: 400, code: "bad_request" };
-    return { path: q >= 0 ? url.slice(0, q) : url };
-  }
+  const preflight = (req: IncomingMessage): { status: number; code: string } | { path: string } => checkRequest(req, hosts, limits.maxUrlLength);
 
-  const originAllowed = (req: IncomingMessage) => typeof req.headers.origin === "string" && origins.has(req.headers.origin);
+  const originAllowed = (req: IncomingMessage) => isOriginAllowed(req, origins);
   // the saved palette goes into every navigation response (settings panel spec); the file is rendered per request
   const renderPalette = (html: string): string | undefined => {
     const out = renderIndex(html, deps.settings.get().palette);
@@ -474,7 +436,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
     if (failed) json(res, failed, failed === 400 ? "bad_request" : "not_found");
   }
 
-  const server = createHttpServer({ maxHeaderSize: 8192, requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000 }, (req, res) => {
+  const server = existing ?? createHttpServer(HTTP_SERVER_OPTIONS);
+  server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     route(req, res).catch((err: unknown) => {
       audit.log("internal_error", { name: err instanceof Error ? err.name : "unknown" });
@@ -527,6 +490,8 @@ export function createServer(deps: ServerDeps): Server & { closeWebSockets(): vo
         views: deps.views,
         team: deps.team,
         ...(deps.models !== undefined ? { models: deps.models } : {}), // [lc90-t2] the models.list surface
+        ...(deps.setup !== undefined ? { setup: deps.setup } : {}), // [w99197bf0-b4] the setup.* surface
+        origin: req.headers.origin ?? "", // originAllowed() above has checked it
         ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
         ...(deps.members !== undefined ? { members: deps.members } : {}), // [lc94-p5a] the membership surface
         ...(deps.templates !== undefined ? { templates: deps.templates } : {}), // [lc94-p7w] the templates surface

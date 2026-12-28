@@ -33,7 +33,7 @@ done
 "$node_bin" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' \
   || die "Node >= 22.18 is required (the server runs .ts directly), found $("$node_bin" -p process.versions.node)"
 [ -f "$run/dist/web/index.html" ] || die "dist/web is missing: run 'npm ci && npm run build' in $repo first"
-[ -f "$config_dir/token.hash" ] || die "No login token yet: run 'node $run/src/server/main.ts init' once in a terminal first"
+[ -f "$config_dir/token.hash" ] || [ -f "$config_dir/setup.code" ] || die "No login token yet: run 'node $run/src/server/main.ts init' once in a terminal first"
 
 notes=""
 if [ ! -f "$config_dir/config.json" ]; then

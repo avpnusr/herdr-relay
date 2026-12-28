@@ -9,6 +9,7 @@
 // be written. The state is NEVER consent: the update re-checks everything anyway.
 import { join } from "node:path";
 import { readState, writeState, type InstallState } from "./state.ts";
+import { clearRollback } from "./wizard.ts";
 import { FEATURES } from "./features.ts";
 import { CLAUDE_RISK } from "./features/claude.ts";
 import { CONTAINERS_RISK } from "./features/containers.ts";
@@ -151,6 +152,7 @@ export async function runAdopt(ctx: Ctx): Promise<Report> {
     return report;
   }
   await writeState(ctx.fs, statePath, state);
+  await clearRollback(ctx, report);
   report.done.push(`install.json written: ${found.join(", ")} (fingerprints null - the next update reinstalls each piece once)`);
   return report;
 }

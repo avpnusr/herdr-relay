@@ -12,9 +12,8 @@ as hostile. It does **not** defend against a program that already runs as your u
 
 ### Login
 
-- **One secret: the login token.** `node src/server/main.ts init` prints it once; only an scrypt hash is stored (`~/.config/herdr-webui/token.hash`,
-  mode `0600` in a `0700` directory). The service refuses to start if that file or its directory has wrong permissions, belongs to someone else, is a
-  link or is corrupt. The hash is read once at start.
+- **One secret: the login token.** `node src/server/main.ts init` prints it once; on a first start the web wizard can also create it, through the setup code below. Only an scrypt hash is stored (`~/.config/herdr-webui/token.hash`, mode `0600` in a `0700` directory). The service refuses to start if that file or its directory has wrong permissions, belongs to someone else, is a link or is corrupt. The hash is read once at start.
+- **First start and the setup code.** Before a login token exists, `deploy/setup.sh web` writes a one-time setup code: 20 base32 characters (100 bits, shown as four groups of five), stored only as a sha256 hash with its 60-minute expiry in `~/.config/herdr-webui/setup.code` (mode `0600`). While that file exists and `token.hash` does not, the service listens on `127.0.0.1` only and serves one setup page with `GET /api/setup`, `POST /api/setup/claim` and `POST /api/setup/confirm`; every other `/api` and `/ws` request gets `404`. Claiming the code issues a login token in memory; confirming writes `token.hash` create-only, deletes `setup.code` and starts the rest of the app. The code has no lock-out (a flood of wrong codes is only rate-limited in the audit log), which is safe at 100 bits for 60 minutes. The code and token live only in the page's memory, not in a URL, browser storage or the journal.
 - **Brute force.** At most 10 login attempts per source address and 50 in total per 10 minutes, then the answer is `429 Retry-After 600`. Behind a
   proxy every request seems to come from the proxy (the app ignores `X-Forwarded-For` on purpose), so the limit acts as a global one: someone who
   can reach the login page can lock you out for 10 minutes, but cannot guess a long random token.
@@ -22,7 +21,7 @@ as hostile. It does **not** defend against a program that already runs as your u
   `cookieSecure: false` (plain `http://` development only) the cookie is called `hw_session` and has no `Secure` flag.
 - **Log out all browsers** (in the sidebar) clears every session at once, closes every open connection, deletes every stored push subscription,
   clears a standing snooze and cancels a team start in progress. Use it when a device is lost. A logout is saved to disk; if that write fails the service deletes the sessions file, and if neither works it answers an error and keeps retrying until one of them works. The web app then warns: "Logged out here, but the server could not save it. A restart may bring the login back."
-- **Changing the token.** `node src/server/main.ts rotate` makes a new token; it takes effect after `systemctl --user restart herdr-webui`. A new token ends all saved logins, because the saved sessions are tied to the token hash.
+- **Changing the token.** `node src/server/main.ts rotate` makes a new token; it takes effect after `systemctl --user restart herdr-webui`. A new token ends all saved logins, because the saved sessions are tied to the token hash. A rotation or an existing token removes `setup.code` (a token created outside the wizard, for example with `init`, ends the setup gate the same way).
 
 ### Where requests may come from
 
@@ -60,6 +59,8 @@ and you did not run `rotate`, the token was replaced behind your back.
 |---|---|---|
 | `~/.config/herdr-webui/config.json` | your settings for the service (paths, origins) | you create it; no secrets by default |
 | `~/.config/herdr-webui/token.hash` | scrypt hash of the login token | `0600`, directory `0700` |
+| `~/.config/herdr-webui/setup.code` | sha256 hash and 60-minute expiry of the one-time setup code (100 bits of code) | `0600`, directory `0700`; deleted when a token exists or is rotated |
+| `~/.local/share/herdr-webui/setup/draft.json` | an unfinished setup wizard draft (settings, provider and model choices; no token or provider secret) | `0600`, directory `0700` |
 | `~/.config/herdr-webui/sessions.json` | saved browser logins: sha256 hashes of the cookie ids and their expiry, tied to the token hash (at most 50) | `0600`, directory `0700`, written by the service; never a cookie or token; not in a backup |
 | `~/.config/herdr-webui/settings.json` | the settings you change in the web UI ([the list](Settings-palettes-and-backgrounds.md)) | `0600`, written by the service |
 | `~/.config/herdr-webui/vapid.json`, `push.json` | the push signing key pair; the subscribed devices (at most 20) | `0600`; the store is tied to the token and emptied by `rotate` plus a restart |

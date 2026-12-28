@@ -5,7 +5,12 @@
 import type { Answers, SetupFs } from "./types.ts";
 
 export interface Flags {
-  command: "install" | "update" | "status" | "adopt";
+  command: "install" | "update" | "status" | "adopt" | "web" | "wizard-check" | "wizard-plan" | "wizard-apply" | "wizard-fix";
+  /** [w99197bf0-b3a] wizard-* only: the private request file (absolute path, 0600). */
+  request?: string;
+  /** [w99197bf0-b2] web only: bind 127.0.0.1 only / set the https origin. */
+  webLocal?: boolean;
+  webOrigin?: string;
   yes: boolean;
   features: ReadonlyArray<"core" | "origin" | "quota" | "ideas" | "ollama" | "claude" | "team" | "containers"> | undefined;
   noFeatures: boolean;
@@ -30,7 +35,9 @@ export interface Flags {
 
 export type ParseResult = { ok: true; flags: Flags } | { ok: false; usage: string };
 
-const COMMANDS = ["install", "update", "status", "adopt"] as const;
+const COMMANDS = ["install", "update", "status", "adopt", "web", "wizard-check", "wizard-plan", "wizard-apply", "wizard-fix"] as const;
+const WIZARD_COMMANDS = ["wizard-check", "wizard-plan", "wizard-apply", "wizard-fix"] as const;
+const WIZARD_CMD_RE = /^\/[A-Za-z0-9._/+-]+$/;
 export const CONSENT_TOKENS = ["containers", "claude", "signing-key", "linger", "lan-bind", "ollama-create"] as const;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const ANSWERS_MAX = 64 * 1024;
@@ -58,6 +65,9 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   let tokenFile: string | undefined;
   let prevCommit: string | undefined;
   let pulled = false;
+  let webLocal = false;
+  let webOrigin: string | undefined;
+  let request: string | undefined;
   let help = false;
   const seen = new Set<string>();
   const take = (i: number, name: string): string | undefined => {
@@ -69,7 +79,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     const a = argv[i]!;
     if (!a.startsWith("--")) {
       if (command !== undefined) return { ok: false, usage: usageOf(`unexpected argument "${a}"`) };
-      if (!isOneOf(COMMANDS, a)) return { ok: false, usage: usageOf(`unknown command "${a}" (install|update|status|adopt)`) };
+      if (!isOneOf(COMMANDS, a)) return { ok: false, usage: usageOf(`unknown command "${a}" (install|update|status|adopt|web)`) };
       command = a;
       continue;
     }
@@ -79,6 +89,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     seen.add(a);
     switch (a) {
       case "--help": help = true; break;
+      case "--local": webLocal = true; break;
       case "--yes": yes = true; break;
       case "--no-features": noFeatures = true; break;
       case "--dry-run": dryRun = true; break;
@@ -100,7 +111,9 @@ export function parseArgs(argv: readonly string[]): ParseResult {
       case "--accept-risk":
       case "--answers":
       case "--token-file":
-      case "--prev-commit": {
+      case "--prev-commit":
+      case "--origin":
+      case "--request": {
         const v = take(i + 1, a);
         if (v === undefined) return { ok: false, usage: usageOf(`${a} needs a value`) };
         i += 1;
@@ -115,6 +128,12 @@ export function parseArgs(argv: readonly string[]): ParseResult {
           acceptRisk = [...acceptRisk, ...list] as Flags["acceptRisk"];
         } else if (a === "--answers") {
           answersFile = v;
+        } else if (a === "--origin") {
+          if (!/^https:\/\/[A-Za-z0-9._-]+(?::[0-9]{1,5})?$/.test(v)) return { ok: false, usage: usageOf("--origin must be an https:// origin without a trailing slash or path") };
+          webOrigin = v;
+        } else if (a === "--request") {
+          if (!WIZARD_CMD_RE.test(v)) return { ok: false, usage: usageOf("--request must be an ABSOLUTE path") };
+          request = v;
         } else if (a === "--token-file") {
           if (!v.startsWith("/")) return { ok: false, usage: usageOf("--token-file must be an ABSOLUTE path") };
           tokenFile = v;
@@ -142,13 +161,30 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   if (cmd === "update") {
     if (features !== undefined) return { ok: false, usage: usageOf("--features is not valid on update (the installed set is updated)") };
     if (noFeatures) return { ok: false, usage: usageOf("--no-features is not valid on update") };
-  } else {
+  } else if (cmd !== "web") {
     if (features !== undefined && noFeatures) return { ok: false, usage: usageOf("--features and --no-features are mutually exclusive") };
     if (yes && features === undefined && !noFeatures) return { ok: false, usage: usageOf("--yes needs --features <ids> or --no-features (which features?)") };
   }
   if (pullYes && pullNo) return { ok: false, usage: usageOf("--pull and --no-pull are mutually exclusive") };
+  if (cmd !== "web") {
+    if (webLocal) return { ok: false, usage: usageOf("--local exists on web only") };
+    if (webOrigin !== undefined) return { ok: false, usage: usageOf("--origin exists on web only") };
+  } else {
+    if (webLocal && webOrigin !== undefined) return { ok: false, usage: usageOf("--local and --origin are mutually exclusive") };
+    if (yes || features !== undefined || noFeatures || dryRun || noStart || noRestart || pullYes || pullNo || force || acceptTokenChange || repinRemote || pulled || prevCommit !== undefined || answersFile !== undefined || tokenFile !== undefined || acceptRisk.length > 0) {
+      return { ok: false, usage: usageOf("web takes only --local or --origin (see --help)") };
+    }
+  }
   if (tokenFile !== undefined && !yes) return { ok: false, usage: usageOf("--token-file needs --yes (the token is never printed on a TTY-less run otherwise)") };
-  return { ok: true, flags: { command: cmd, yes, features, noFeatures, acceptRisk, ...(acceptTokenChange ? { acceptTokenChange } : {}), ...(repinRemote ? { repinRemote } : {}), ...(answersFile !== undefined ? { answersFile } : {}), dryRun, noStart, noRestart, pull, force, ...(tokenFile !== undefined ? { tokenFile } : {}), ...(prevCommit !== undefined ? { prevCommit } : {}), pulled, help } };
+  if (isOneOf(WIZARD_COMMANDS, cmd)) {
+    if (request === undefined) return { ok: false, usage: usageOf(`${cmd} needs --request <file>`) };
+    if (yes || features !== undefined || noFeatures || acceptRisk.length > 0 || acceptTokenChange || repinRemote || answersFile !== undefined || dryRun || noStart || noRestart || pullYes || pullNo || force || tokenFile !== undefined || prevCommit !== undefined || pulled || webLocal || webOrigin !== undefined) {
+      return { ok: false, usage: usageOf(`${cmd} takes only --request <file>`) };
+    }
+  } else if (request !== undefined) {
+    return { ok: false, usage: usageOf("--request exists on wizard-* only") };
+  }
+  return { ok: true, flags: { command: cmd, yes, features, noFeatures, acceptRisk, ...(acceptTokenChange ? { acceptTokenChange } : {}), ...(repinRemote ? { repinRemote } : {}), ...(answersFile !== undefined ? { answersFile } : {}), dryRun, noStart, noRestart, pull, force, ...(tokenFile !== undefined ? { tokenFile } : {}), ...(prevCommit !== undefined ? { prevCommit } : {}), pulled, help, ...(webLocal ? { webLocal } : {}), ...(webOrigin !== undefined ? { webOrigin } : {}), ...(request !== undefined ? { request } : {}) } };
 }
 
 // FEATURE_IDS lives in types.ts; the arg parser needs the ids for its messages

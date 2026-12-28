@@ -241,3 +241,28 @@ test("[review 13] HERDR_WEBUI_CONFIG elsewhere refuses install/update/adopt (exi
     assert.ok(code !== 2, "a dry run is not refused for the config dir");
   }
 });
+
+
+test("[w99197bf0-b2] web needs a terminal and the lock; --help lists the web command", async () => {
+  let out = "";
+  const hd = mkDeps();
+  hd.io = { out: (s) => { out += s + "\n"; }, err: () => {}, isTty: false };
+  assert.equal(await main(["--help"], hd), 0);
+  assert.match(out, /web \[--local \| --origin/);
+  assert.match(out, /setup\.sh \[install\|update\|status\|adopt\|web\]/);
+  let err = "";
+  const d2 = mkDeps();
+  d2.io = { out: () => {}, err: (s) => { err += s + "\n"; }, isTty: false };
+  assert.equal(await main(["web"], d2), 2);
+  assert.match(err, /terminal/);
+  let ran = false;
+  const d3 = mkDeps({ isTty: false, lockHeld: true, handlers: { web: async () => { ran = true; return 0; } } });
+  assert.equal(await main(["web"], d3), 2, "no terminal refuses before any handler");
+  assert.equal(ran, false);
+  const d4 = mkDeps({ isTty: true });
+  assert.equal(await main(["web"], d4), 1, "the lock is required like install");
+  let seen = false;
+  const d5 = mkDeps({ isTty: true, lockHeld: true, handlers: { web: async () => { seen = true; return 0; } } });
+  assert.equal(await main(["web"], d5), 0);
+  assert.equal(seen, true, "the web handler runs with the lock held");
+});

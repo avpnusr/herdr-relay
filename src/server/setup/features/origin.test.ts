@@ -73,6 +73,26 @@ test("cookieSecure true and no proxy is installed", async () => {
   assert.ok(steps.every((s) => s.kind === "config"), "origin installs NO proxy, only the config");
 });
 
+test("[b4-r 2/5b] same-host resets a non-loopback host and allowExternalBind; a changed address replaces the one shown; an empty push contact is unset", async () => {
+  const cfg = {
+    cookieSecure: true, host: "10.1.2.3", allowExternalBind: true,
+    allowedOrigins: ["https://old.example.org"], pushSubject: "mailto:old@example.org",
+  };
+  const { ctx } = mkCtx({
+    flags: { command: "wizard-plan" },
+    answers: { "origin.url": "https://new.example.org", "origin.proxy": "same-host", "origin.pushSubject": "" },
+    entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify(cfg) } },
+  });
+  const steps = await feature.plan(ctx.answers, ctx);
+  const patch = (steps[0] as Extract<import("../types.ts").Step, { kind: "config" }>).patch;
+  assert.equal(patch.set?.host, "127.0.0.1", "same-host resets the non-loopback bind");
+  assert.equal(patch.set?.allowExternalBind, false, "same-host drops allowExternalBind");
+  assert.deepEqual(patch.set?.allowedOrigins, ["https://new.example.org"], "the shown address is replaced, not appended");
+  assert.equal(patch.append, undefined, "no old address stays allowed");
+  assert.deepEqual(patch.unset, ["pushSubject"], "an emptied push contact is unset");
+  assert.equal(patch.set?.pushSubject, undefined);
+});
+
 test("[debugger B12] the guidance names the REAL configured port (never a hard-coded 8787)", async () => {
   const { feature } = await import("./origin.ts");
   const { guidanceFor } = await import("./origin.ts");
@@ -87,4 +107,17 @@ test("[debugger B12] the guidance names the REAL configured port (never a hard-c
   const steps = await feature.plan(ctx.answers, ctx);
   assert.ok(steps.some((st) => st.kind === "config"), "the plan is built");
   assert.ok(io.err.join("\n").includes("127.0.0.1:18787"), "the guidance carries the answered port");
+});
+
+test("[r2 9] install (not the wizard) keeps the old origin rules: empty push contact and same-host do not rewrite the config", async () => {
+  const cfg = { cookieSecure: true, host: "10.1.2.3", allowExternalBind: true, allowedOrigins: ["https://old.example.org"], pushSubject: "mailto:old@example.org" };
+  const { ctx } = mkCtx({
+    answers: { "origin.url": "https://new.example.org", "origin.proxy": "same-host", "origin.pushSubject": "" },
+    entries: { "/home/u/.config/herdr-webui/config.json": { kind: "file", mode: 0o600, uid: 1000, content: JSON.stringify(cfg) } },
+  });
+  const steps = await feature.plan(ctx.answers, ctx);
+  const patch = (steps[0] as Extract<import("../types.ts").Step, { kind: "config" }>).patch;
+  assert.equal(patch.set?.host, undefined, "install does not reset a hand-written bind");
+  assert.equal(patch.unset, undefined, "install never removes a push contact");
+  assert.deepEqual(patch.append, { allowedOrigins: ["https://new.example.org"] }, "install appends the new origin");
 });
