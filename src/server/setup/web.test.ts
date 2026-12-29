@@ -578,3 +578,53 @@ esac
     } catch { /* already gone */ }
   }
 });
+
+test("[lc125] with a token and no installed service, a failed check says to run install", { timeout: 30_000 }, async () => {
+  const fx = mkFx();
+  mkdirSync(fx.configDir, { recursive: true, mode: 0o700 });
+  chmodSync(fx.configDir, 0o700);
+  initToken(fx.configDir);
+  writeFileSync(join(fx.configDir, "config.json"), JSON.stringify({ herdrBin: "/usr/bin/herdr" }) + "\n", { mode: 0o600 });
+  fx.setRunner((r) => (r.opts.argv.includes("is-active") ? { code: 3, stdout: "inactive\n" } : { code: 0, stdout: "" }));
+  assert.notEqual(await runWeb(fx.ctx, webOpts(fx)), 0);
+  assert.match(fx.err.join("\n"), /not installed yet: run deploy\/setup\.sh install/);
+});
+
+test("[lc125] with a token a loopback install prints its https address; --origin prints that one; --local the loopback one", { timeout: 30_000 }, async () => {
+  const run = async (flags: Partial<Ctx["flags"]>): Promise<string> => {
+    const fx = mkFx({ flags });
+    mkdirSync(fx.configDir, { recursive: true, mode: 0o700 });
+    chmodSync(fx.configDir, 0o700);
+    initToken(fx.configDir);
+    writeFileSync(join(fx.configDir, "config.json"), JSON.stringify({ port: 9123, herdrBin: "/usr/bin/herdr", allowedOrigins: ["https://relay.example.org", "http://lan.example.org"] }) + "\n", { mode: 0o600 });
+    assert.equal(await runWeb(fx.ctx, webOpts(fx)), 0, fx.err.join(" | "));
+    return fx.out.find((l) => l.startsWith("Herdr Relay is running at ")) ?? "";
+  };
+  assert.equal(await run({}), "Herdr Relay is running at https://relay.example.org");
+  assert.equal(await run({ webOrigin: "https://new.example.org" }), "Herdr Relay is running at https://new.example.org");
+  assert.equal(await run({ webLocal: true }), "Herdr Relay is running at http://127.0.0.1:9123");
+});
+
+test("[lc125] the unit file gone but install.json kept: says which two commands, not install", { timeout: 30_000 }, async () => {
+  const fx = mkFx();
+  mkdirSync(fx.configDir, { recursive: true, mode: 0o700 });
+  chmodSync(fx.configDir, 0o700);
+  initToken(fx.configDir);
+  writeFileSync(join(fx.configDir, "config.json"), JSON.stringify({ herdrBin: "/usr/bin/herdr" }) + "\n", { mode: 0o600 });
+  const at = "2026-01-01T00:00:00Z";
+  writeFileSync(join(fx.configDir, "install.json"), JSON.stringify({ v: 1, installedAt: at, updatedAt: at, repoCommit: null, prevCommit: null, remoteUrl: null, features: { core: { installedAt: at, fingerprint: {} } } }) + "\n", { mode: 0o600 });
+  fx.setRunner((r) => (r.opts.argv.includes("is-active") ? { code: 3, stdout: "inactive\n" } : { code: 0, stdout: "" }));
+  assert.notEqual(await runWeb(fx.ctx, webOpts(fx)), 0);
+  assert.match(fx.err.join("\n"), /run deploy\/install\.sh, then systemctl --user enable --now herdr-webui/);
+});
+
+test("[lc125] after --local (cookieSecure false) a plain web prints the loopback address and only mentions https", { timeout: 30_000 }, async () => {
+  const fx = mkFx();
+  mkdirSync(fx.configDir, { recursive: true, mode: 0o700 });
+  chmodSync(fx.configDir, 0o700);
+  initToken(fx.configDir);
+  writeFileSync(join(fx.configDir, "config.json"), JSON.stringify({ port: 9123, herdrBin: "/usr/bin/herdr", cookieSecure: false, allowedOrigins: ["https://relay.example.org"] }) + "\n", { mode: 0o600 });
+  assert.equal(await runWeb(fx.ctx, webOpts(fx)), 0, fx.err.join(" | "));
+  assert.ok(fx.out.includes("Herdr Relay is running at http://127.0.0.1:9123"));
+  assert.ok(fx.out.includes("An https address is also allowed: https://relay.example.org"));
+});

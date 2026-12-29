@@ -562,7 +562,7 @@ const restoreConfigFix = async (ctx: Ctx): Promise<FixResult> => {
   await writeJobFile(ctx, job).catch(() => {});
   try {
     try { await ctx.fs.mkdir(ctx.configDir, 0o700); } catch { /* exists */ }
-    await restoreFile(ctx, configPath, cfgSnap);
+    await restoreFile(ctx, configPath, cfgSnap, report.warnings);
     await restoreFile(ctx, installPath, instSnap);
   } catch (err) {
     const why = `the previous configuration could not be restored: ${(err as Error).message}`;

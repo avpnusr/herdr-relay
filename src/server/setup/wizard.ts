@@ -17,7 +17,7 @@ import {
   type SetupReport, type SetupRequest, type SetupStep,
 } from "../../shared/setup.ts";
 import { validateConfig } from "../config.ts";
-import { changedManaged, mergeConfig } from "./configmerge.ts";
+import { backupConfig, changedManaged, mergeConfig } from "./configmerge.ts";
 import { diffFingerprint } from "./fingerprint.ts";
 import { ConsentRefused, NeedAnswer, riskyAnswer, scriptedPrompt } from "./prompt.ts";
 import { runPreflight } from "./preflight.ts";
@@ -1082,7 +1082,17 @@ const writeJobFile = async (ctx: Ctx, job: SetupJob): Promise<void> => {
   }
 };
 
-export const restoreFile = async (ctx: Ctx, path: string, snap: { existed: boolean; text: string }): Promise<void> => {
+export const restoreFile = async (ctx: Ctx, path: string, snap: { existed: boolean; text: string }, notes?: string[]): Promise<void> => {
+  // [lc125] a config.json edited by hand since the snapshot must not be lost: copy it first
+  if (path === join(ctx.configDir, "config.json")) {
+    const live = await ctx.fs.fdRead(path, { uid: ctx.uid, max: 1024 * 1024 });
+    if (!live.ok && live.why !== "missing") throw new Error(`config.json cannot be read, so no copy of it could be made: move it out of ${ctx.configDir}, then restore again`);
+    if (live.ok && !(snap.existed && live.text === snap.text)) {
+      const kept = await backupConfig(ctx, live.text);
+      if (kept === undefined) throw new Error("the copy of config.json could not be written");
+      notes?.push(`the config.json from before this restore is kept as ${kept}`); // warnings: the page shows those
+    }
+  }
   if (!snap.existed) {
     await ctx.fs.unlink(path).catch((e: unknown) => {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -1224,7 +1234,7 @@ export async function runWizardApply(ctx: Ctx, req: Extract<SetupRequest, { op: 
   if (coreFail !== undefined) {
     setJobStep(job, "restore the previous configuration", "running");
     try {
-      await restoreFile(ctx, configPath, cfgSnap);
+      await restoreFile(ctx, configPath, cfgSnap, report.warnings);
       await restoreFile(ctx, installPath, instSnap);
       report.done.push("the previous config.json and install.json were restored");
       if (!(rollbackPending || prevRunning)) await clearRollback(ctx, report);
@@ -1296,7 +1306,7 @@ export async function runWizardApply(ctx: Ctx, req: Extract<SetupRequest, { op: 
     let restoreWhy = "";
     let restoredOk = false;
     try {
-      await restoreFile(ctx, configPath, cfgSnap);
+      await restoreFile(ctx, configPath, cfgSnap, report.warnings);
       await restoreFile(ctx, installPath, instSnap);
       restoredOk = true;
       report.done.push("the previous config.json and install.json were restored");
@@ -1339,7 +1349,7 @@ export async function runWizardApply(ctx: Ctx, req: Extract<SetupRequest, { op: 
         : `restart refused: ${starts.length} host team start(s) are running in the app's own cgroup and the restart would cut them off (${starts.join(", ")}); the previous configuration was restored`;
       if (configChanged) {
         try {
-          await restoreFile(ctx, configPath, cfgSnap);
+          await restoreFile(ctx, configPath, cfgSnap, report.warnings);
           await restoreFile(ctx, installPath, instSnap);
           report.done.push("the previous config.json and install.json were restored");
           if (!(rollbackPending || prevRunning)) await clearRollback(ctx, report);

@@ -98,6 +98,40 @@ const stampOf = (ms: number): string => {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 };
 
+/** `text` as `config.json.bak-<UTC stamp>` (O_EXCL, 0600), then pruned to the newest 5.
+ *  Returns the name; undefined = it could not be written. */
+export async function backupConfig(ctx: Pick<Ctx, "fs" | "now" | "configDir">, text: string): Promise<string | undefined> {
+  const fs: SetupFs = ctx.fs;
+  let backup: string | undefined;
+  let at = ctx.now();
+  for (let i = 0; i < 5 && backup === undefined; i++) {
+    const name = `config.json.bak-${stampOf(at)}Z`;
+    const path = join(ctx.configDir, name);
+    try {
+      await fs.writeNew(path, text, 0o600);
+      await fs.fsyncPath(path); // the original is replaced next
+      backup = name;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "EEXIST") {
+        await fs.unlink(path).catch(() => {}); // a partial copy must not count among the 5
+        return undefined;
+      }
+      at += 1_000; // a same-second collision bumps the stamp: the name stays in the prune pattern
+    }
+  }
+  if (backup === undefined) return undefined;
+  // prune to the newest 5 (only the exact stamp pattern; nothing else is ever touched).
+  // [secrev m10] the backup JUST WRITTEN is never deleted - a future-stamped file in the
+  // directory must not win over the fresh one.
+  try {
+    const names = await fs.readdir(ctx.configDir);
+    const baks = names.filter((n) => BAK_RE.test(n)).sort(); // the stamp sorts chronologically
+    const doomed = baks.filter((n) => n !== backup).slice(0, Math.max(0, baks.length - 5));
+    for (const n of doomed) await fs.unlink(join(ctx.configDir, n)).catch(() => {});
+  } catch { /* a listing failure never blocks the write */ }
+  return backup;
+}
+
 /** The single validated write. `invalid` = the app validator refused the merged object:
  *  nothing written, no backup, the message is the validator's own text (it names the
  *  key). `io` = a disk failure after the backup: the config itself is unchanged. */
@@ -135,33 +169,12 @@ export async function applyConfig(ctx: Pick<Ctx, "fs" | "now" | "configDir" | "h
   const changed = changedManaged(current, merged);
   if (changed.length === 0) return { ok: true, warnings, written: false, changed };
   if (o.dryRun) return { ok: true, warnings, written: false, changed };
-  // the backup: the CURRENT bytes, O_EXCL 0600, a distinct name in the same second
+  // the backup: the CURRENT config, O_EXCL 0600
   let backup: string | undefined;
   if (existed) {
-    const oldText = JSON.stringify(current, null, 2) + "\n";
-    let at = ctx.now();
-    for (let i = 0; i < 5; i++) {
-      const name = `config.json.bak-${stampOf(at)}Z`;
-      try {
-        await fs.writeNew(join(ctx.configDir, name), oldText, 0o600);
-        backup = name;
-        break;
-      } catch (err) {
-        if ((err as { code?: string }).code !== "EEXIST") return { ok: false, why: "io", message: "the backup could not be written" };
-        at += 1_000; // a same-second collision bumps the stamp: the name stays in the prune pattern
-      }
-    }
+    backup = await backupConfig(ctx, JSON.stringify(current, null, 2) + "\n");
     if (backup === undefined) return { ok: false, why: "io", message: "the backup could not be written" };
   }
-  // prune to the newest 5 (only the exact stamp pattern; nothing else is ever touched).
-  // [secrev m10] the backup JUST WRITTEN is never deleted - a future-stamped file in the
-  // directory must not win over the fresh one.
-  try {
-    const names = await fs.readdir(ctx.configDir);
-    const baks = names.filter((n) => BAK_RE.test(n)).sort(); // the stamp sorts chronologically
-    const doomed = baks.filter((n) => n !== backup).slice(0, Math.max(0, baks.length - 5));
-    for (const n of doomed) await fs.unlink(join(ctx.configDir, n)).catch(() => {});
-  } catch { /* a listing failure never blocks the write */ }
   // the atomic write: temp in the SAME dir, fsync, rename, 0600
   const temp = join(ctx.configDir, `.config.json.new-${stampOf(ctx.now())}`);
   const out = JSON.stringify(merged, null, 2) + "\n";

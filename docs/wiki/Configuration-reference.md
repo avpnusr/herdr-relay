@@ -16,7 +16,7 @@ Examples use placeholders: replace `/home/<user>`, hosts and origins with your o
 
 ## How to use it
 
-To find a setting: look it up in the tables below, edit `config.json`, restart. The web setup wizard writes these keys for you: `deploy/setup.sh web` on a first start, and **Run setup again** in **Settings > System health** later ([Setup wizard](Setup-wizard.md)). A rerun merges only what it changes, leaves your hand-written keys alone, keeps a `config.json.bak-<UTC stamp>` backup and can restore the newest valid one from its progress box. It cannot set up the Radius or OpenAI meters (`radiusKeyFile`, `openaiAuthFile`); set those by hand. A minimal file for a first look on one machine:
+To find a setting: look it up in the tables below, edit `config.json`, restart. The web setup wizard writes these keys for you: `deploy/setup.sh web` on a first start, and **Run setup again** in **Settings > System health** later ([Setup wizard](Setup-wizard.md)). A rerun merges only what it changes, leaves your hand-written keys alone, keeps a `config.json.bak-<UTC stamp>` backup. If an Apply did not finish, its progress box can put back the configuration from before that Apply. It cannot set up the Radius or OpenAI meters (`radiusKeyFile`, `openaiAuthFile`); set those by hand. A minimal file for a first look on one machine:
 
 ```json
 { "cookieSecure": false }

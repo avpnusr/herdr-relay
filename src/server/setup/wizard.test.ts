@@ -310,6 +310,7 @@ test("apply: rollback verifies on the old config -> rolled_back (P1-4)", { timeo
   assert.equal(r.exit, 3, r.why ?? "");
   assert.equal(r.job?.state, "rolled_back", "service healthy after rollback -> rolled_back");
   assert.ok(activeCalls >= 2, "the rollback verification polled the service");
+  assert.ok(r.job?.report?.warnings.some((l) => /is kept as config\.json\.bak-/.test(l)), "[lc125] the automatic rollback names its copy");
   assert.ok(!existsSync(join(fx.setupDir, "rollback.json")), "good rollback clears rollback.json");
 });
 

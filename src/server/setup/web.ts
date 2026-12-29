@@ -133,7 +133,12 @@ export async function runWeb(ctx: Ctx, opts: WebOpts = {}): Promise<number> {
   }
   const hadState = stRead.state !== undefined;
   const unitPath = join(ctx.home, ".config", "systemd", "user", "herdr-webui.service");
-  const unitExists = await ctx.fs.lstat(unitPath).then((s) => s.isFile() && !s.isSymbolicLink(), () => false);
+  const unitFile = await ctx.fs.lstat(unitPath).catch(() => undefined);
+  const unitExists = unitFile !== undefined && unitFile.isFile() && !unitFile.isSymbolicLink();
+  // what to say when the service does not answer and there is no unit at all (a linked unit counts)
+  const noUnit = unitFile !== undefined ? "" : hadState
+    ? " - the unit file is missing: run deploy/install.sh, then systemctl --user enable --now herdr-webui"
+    : " - the service is not installed yet: run deploy/setup.sh install";
   const currentLink = join(ctx.dataDir, "app", "current");
   const hasRelease = await ctx.fs.lstat(currentLink).then((s) => s.isSymbolicLink(), () => false);
 
@@ -299,7 +304,7 @@ export async function runWeb(ctx: Ctx, opts: WebOpts = {}): Promise<number> {
     if (rs.code !== 0) { err(`refused: the service did not restart (exit ${rs.code})`); return EXIT.refused; }
   } else if (tokenChanges) {
     const rs = await ctx.runner.apply({ argv: [systemctl, "--user", "restart", "herdr-webui"], timeoutMs: 60_000, network: false });
-    if (rs.code !== 0) { err(`refused: the service did not restart (exit ${rs.code})`); return EXIT.refused; }
+    if (rs.code !== 0) { err(`refused: the service did not restart (exit ${rs.code})${noUnit}`); return EXIT.refused; }
   }
   void applied;
 
@@ -337,7 +342,7 @@ export async function runWeb(ctx: Ctx, opts: WebOpts = {}): Promise<number> {
   }
   if (!ready) {
     if (hasToken) {
-      err(`refused: ${lastWhy} - check: systemctl --user status herdr-webui`);
+      err(`refused: ${lastWhy}${noUnit || " - check: systemctl --user status herdr-webui"}`);
     } else {
       err(`refused: ${lastWhy}; the setup code was not shown (its hash is in ${join(ctx.configDir, WEB_SETUP_CODE_FILE)}) - check: systemctl --user status herdr-webui`);
     }
@@ -346,12 +351,18 @@ export async function runWeb(ctx: Ctx, opts: WebOpts = {}): Promise<number> {
 
   // 9. print the URL and (only now) the one-time code, or the existing-install pointer
   let url: string;
+  let alsoAllowed: string | undefined;
   if (hasToken) {
     const origins = Array.isArray(cfgObj.allowedOrigins) ? cfgObj.allowedOrigins.filter((x): x is string => typeof x === "string") : [];
     const host = typeof cfgObj.host === "string" && cfgObj.host !== "" ? cfgObj.host : "127.0.0.1";
     const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-    const ext = cfgObj.allowExternalBind === true && !loopback;
-    url = loopback ? `http://127.0.0.1:${port}` : (origins[0] ?? `http://${host}:${port}`);
+    const https = origins.filter((o) => o.startsWith("https://")).at(-1);
+    const loopbackUrl = `http://127.0.0.1:${port}`;
+    // cfgObj is the config before this run's patches: --local and --origin win over it
+    // cookieSecure false = --local was used (or securing is not finished): the https address is only mentioned
+    const secured = cfgObj.cookieSecure !== false ? https : undefined;
+    url = local ? loopbackUrl : (origin ?? secured ?? (loopback ? loopbackUrl : (origins[0] ?? `http://${host}:${port}`)));
+    if (!local && origin === undefined && secured === undefined && https !== undefined && url !== https) alsoAllowed = https;
   } else {
     url = origin ?? `http://127.0.0.1:${port}`;
   }
@@ -362,6 +373,7 @@ export async function runWeb(ctx: Ctx, opts: WebOpts = {}): Promise<number> {
     if (url.startsWith("http://127.0.0.1:")) out(`On a remote server, open it with: ssh -L ${port}:127.0.0.1:${port} user@server`);
   } else {
     out(`Herdr Relay is running at ${url}`);
+    if (alsoAllowed !== undefined) out(`An https address is also allowed: ${alsoAllowed}`);
     out("Your login token already exists. Open Settings > System health > Status > Run setup again to change settings.");
     if (!hadState) out("No install.json was found (a hand-made install): run deploy/setup.sh adopt to record it first.");
   }

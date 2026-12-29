@@ -477,3 +477,52 @@ test("[w99197bf0-sec-r P2-1] fix permissions checks entries again after chmod an
   assert.equal(statSync(safe).mode & 0o777, 0o775, "old mode put back");
   assert.equal(r.job?.state, "failed");
 });
+
+test("[lc125] restore-config keeps a copy of the config.json it overwrites, hand edits included", async () => {
+  const fx = mkFx();
+  healthyFixRunner(fx);
+  const prevCfg = JSON.stringify({ herdrBin: fx.herdr, port: 8788, host: "127.0.0.1" }, null, 2) + "\n";
+  const edited = JSON.stringify({ herdrBin: fx.herdr, port: 9001, host: "127.0.0.1", handWritten: true });
+  writeFile(join(fx.configDir, "config.json"), edited, 0o600);
+  writeFile(join(fx.setupDir, "rollback.json"), JSON.stringify({ v: 1, config: snapOf(true, prevCfg), install: snapOf(false, "") }), 0o600);
+  const r = await runWizardFix(fx.ctx, fixReq({ id: "restore-config" }));
+  assert.equal(r.exit, 0, r.why ?? "");
+  const baks = readdirSync(fx.configDir).filter((n) => /^config\.json\.bak-\d{8}T\d{6}Z$/.test(n));
+  assert.equal(baks.length, 1);
+  assert.equal(readFileSync(join(fx.configDir, baks[0]!), "utf8"), edited, "the bytes as they were");
+  assert.equal(statSync(join(fx.configDir, baks[0]!)).mode & 0o777, 0o600);
+  assert.equal(readFileSync(join(fx.configDir, "config.json"), "utf8"), prevCfg);
+  assert.ok(r.job?.report?.warnings.some((l) => l.includes(baks[0]!)), "the page names the copy");
+});
+
+test("[lc125] restore-config: no copy, no overwrite - a failing copy leaves config.json, the record and no partial file", async () => {
+  const fx = mkFx();
+  healthyFixRunner(fx);
+  const live = JSON.stringify({ herdrBin: fx.herdr, port: 9001, host: "127.0.0.1" });
+  writeFile(join(fx.configDir, "config.json"), live, 0o600);
+  writeFile(join(fx.setupDir, "rollback.json"), JSON.stringify({ v: 1, config: snapOf(true, JSON.stringify({ herdrBin: fx.herdr, port: 8788, host: "127.0.0.1" })), install: snapOf(false, "") }), 0o600);
+  const real = fx.ctx.fs;
+  fx.ctx.fs = { ...real, writeNew: async (p, data, mode) => {
+    if (!p.includes("config.json.bak-")) return real.writeNew(p, data, mode);
+    await real.writeNew(p, "half", mode);
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  } };
+  const r = await runWizardFix(fx.ctx, fixReq({ id: "restore-config" }));
+  assert.equal(r.ok, false);
+  assert.match(r.why ?? "", /copy of config\.json could not be written/);
+  assert.equal(readFileSync(join(fx.configDir, "config.json"), "utf8"), live);
+  assert.ok(existsSync(join(fx.setupDir, "rollback.json")), "the record stays for the next try");
+  assert.deepEqual(readdirSync(fx.configDir).filter((n) => n.includes(".bak-")), []);
+});
+
+test("[lc125] restore-config says how to go on when config.json cannot be read", { skip: process.getuid?.() === 0 }, async () => {
+  const fx = mkFx();
+  healthyFixRunner(fx);
+  writeFile(join(fx.configDir, "config.json"), "{}", 0o600);
+  chmodSync(join(fx.configDir, "config.json"), 0o000);
+  writeFile(join(fx.setupDir, "rollback.json"), JSON.stringify({ v: 1, config: snapOf(true, JSON.stringify({ herdrBin: fx.herdr, port: 8788 })), install: snapOf(false, "") }), 0o600);
+  const r = await runWizardFix(fx.ctx, fixReq({ id: "restore-config" }));
+  assert.equal(r.ok, false);
+  assert.match(r.why ?? "", /move it out of .* then restore again/);
+  assert.doesNotMatch(r.why ?? "", /symlink/);
+});
