@@ -11,9 +11,13 @@ interface Props {
   locked: boolean;
   onSave(rect: { x: number; y: number; side: number }): void;
   onCancel(): void;
+  /** a session icon: square mask and preview (the owner's picture is round) */
+  square?: boolean;
+  /** what the picture is, for the canvas's name */
+  label?: string;
 }
 
-export function OwnerCrop({ picture, busy, locked, onSave, onCancel }: Props) {
+export function OwnerCrop({ picture, busy, locked, onSave, onCancel, square, label = "Your picture" }: Props) {
   const size = { w: picture.width, h: picture.height };
   const [crop, setCrop] = useState(() => initialCrop(size));
   const stage = useRef<HTMLCanvasElement>(null);
@@ -62,9 +66,9 @@ export function OwnerCrop({ picture, busy, locked, onSave, onCancel }: Props) {
   };
 
   return (
-    <div class="owner-crop" data-testid="owner-crop">
+    <div class={square ? "owner-crop is-square" : "owner-crop"} data-testid="owner-crop">
       <div class="owner-stage">
-        <canvas ref={stage} width={512} height={512} tabIndex={0} role="application" aria-label="Your picture: arrow keys move it, plus and minus zoom" onKeyDown={key} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
+        <canvas ref={stage} width={512} height={512} tabIndex={0} role="application" aria-label={`${label}: arrow keys move it, plus and minus zoom`} onKeyDown={key} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
       </div>
       <div class="owner-crop-side">
         <canvas ref={round} class="owner-round" width={128} height={128} role="img" aria-label="Preview" />

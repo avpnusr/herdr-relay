@@ -128,7 +128,7 @@ test("GC: an old unreferenced file is unlinked before the write; referenced and 
   assert.ok(existsSync(join(backgroundsDir(h), "notes.txt")) && existsSync(join(backgroundsDir(h), "x.jpg")), "strangers untouched");
 });
 
-test("at 66 kept files a NEW v answers full and changes nothing on disk; re-putting an existing v is ok", () => {
+test("lc126: at 131 kept files a NEW v answers full and changes nothing on disk; re-putting an existing v is ok", () => {
   const h = home();
   const t = { v: 1_000_000 };
   const s = store(h, { now: () => t.v, referenced: () => new Set() });
@@ -139,7 +139,7 @@ test("at 66 kept files a NEW v answers full and changes nothing on disk; re-putt
   }
   assert.equal(readdirSync(backgroundsDir(h)).filter((n) => n.endsWith(".jpg")).length, BG_MAX_FILES);
   const fresh = jpeg({ sof: { w: 500, h: 300 } });
-  assert.equal(s.put(fresh, vOf(fresh)), "full", "the 67th distinct v");
+  assert.equal(s.put(fresh, vOf(fresh)), "full", "the 132nd distinct v");
   assert.equal(readdirSync(backgroundsDir(h)).filter((n) => n.endsWith(".jpg")).length, BG_MAX_FILES, "nothing changed on disk");
   assert.equal(s.read(vOf(fresh)), undefined, "the full refusal stored nothing");
   assert.equal(s.put(jpeg({ sof: { w: 900, h: 900 } }), "0000000000000000"), "ok", "an existing v needs no slot");
@@ -208,13 +208,14 @@ test("put is ONE synchronous section: no await, no async fs anywhere in the modu
   assert.ok(code.includes("fsyncSync"), "the write is fsynced before the rename");
 });
 
-test("lc90-t3: the wired store keeps the owner avatar and still collects an unreferenced file; the cap is 67", () => {
-  assert.equal(BG_MAX_FILES, 67, "66 pictures + 1 owner avatar");
+test("lc90-t3: the wired store keeps the owner avatar and still collects an unreferenced file; the cap is 131", () => {
+  assert.equal(BG_MAX_FILES, 131, "130 pictures + 1 owner avatar (66 backgrounds + 64 session icons)");
   const h = home();
   const t = { v: 1_000_000 };
   const state = {
     backgrounds: { default: { kind: "none" as const }, sessions: {} },
     owner: { name: "Milo", avatar: "aaaabbbbccccdddd" },
+    sessionIcons: {},
   };
   const s = backgroundStoreFor({ get: () => state }, h, () => t.v);
   const oldUnref = jpeg({ sof: { w: 64, h: 64 } });
@@ -234,4 +235,31 @@ test("lc90-t3: the wired store keeps the owner avatar and still collects an unre
   const fresh2 = jpeg({ sof: { w: 301, h: 200 } });
   assert.equal(s.put(fresh2, vOf(fresh2)), "ok");
   assert.ok(!existsSync(fileOf(h, "aaaabbbbccccdddd")), "an unreferenced avatar is collected as before");
+});
+
+test("lc126: the wired store keeps a picture referenced only by sessionIcons and collects it when removed", () => {
+  const h = home();
+  const t = { v: 1_000_000 };
+  const iconV = "bbbbccccddddeeee";
+  const state: { backgrounds: { default: { kind: "none" }; sessions: Record<string, never> }; owner: { name: string; avatar: string }; sessionIcons: Record<string, string> } = {
+    backgrounds: { default: { kind: "none" }, sessions: {} },
+    owner: { name: "Milo", avatar: "" },
+    sessionIcons: { "shop-api": iconV },
+  };
+  const s = backgroundStoreFor({ get: () => state }, h, () => t.v);
+  const iconPic = jpeg({ sof: { w: 70, h: 70 } });
+  const orphan = jpeg({ sof: { w: 71, h: 71 } });
+  assert.equal(s.put(iconPic, iconV), "ok");
+  assert.equal(s.put(orphan, vOf(orphan)), "ok");
+  const elevenMin = (t.v - 11 * 60_000) / 1000;
+  utimesSync(fileOf(h, iconV), elevenMin, elevenMin);
+  utimesSync(fileOf(h, vOf(orphan)), elevenMin, elevenMin);
+  const fresh = jpeg({ sof: { w: 300, h: 200 } });
+  assert.equal(s.put(fresh, vOf(fresh)), "ok", "the write triggers GC first");
+  assert.ok(existsSync(fileOf(h, iconV)), "referenced only by sessionIcons: survives");
+  assert.ok(!existsSync(fileOf(h, vOf(orphan))), "the unreferenced picture was collected");
+  state.sessionIcons = {};
+  const fresh2 = jpeg({ sof: { w: 301, h: 200 } });
+  assert.equal(s.put(fresh2, vOf(fresh2)), "ok");
+  assert.ok(!existsSync(fileOf(h, iconV)), "an unreferenced icon is collected");
 });

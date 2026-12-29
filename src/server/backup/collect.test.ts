@@ -644,3 +644,18 @@ test("work records have a size budget: live and work logs first, then the newest
     { name: "data/queue/archive/shop/*", reason: "4 older segments left out: the work records are over their size limit" },
   ]);
 });
+
+test("lc126: the picture store has a size budget: the first pictures are taken, the rest are listed and nothing throws", () => {
+  const { home, configPath } = makeHome();
+  const kb = Buffer.alloc(1024, "p");
+  const names = Array.from({ length: 4 }, (_, i) => `data/backgrounds/${i.toString(16).padStart(16, "0")}.jpg`);
+  for (const n of names) put(home, n.slice("data/".length), kb);
+  const p = collectState({ configPath, home, noSecrets: false, backgroundsMax: 2 * 1024 });
+  const taken = names.filter((n) => nameOf(p).includes(n));
+  assert.equal(taken.length, 2, "two 1 KiB pictures fit the 2 KiB budget");
+  for (const n of taken) assert.equal(dataOf(p, n)?.length, 1024);
+  const left = p.manifest.omitted.filter((o) => o.name.startsWith("data/backgrounds/"));
+  assert.equal(left.length, 2, "the other two are listed");
+  for (const o of left) assert.deepEqual(o, { name: o.name, reason: "left out: the pictures are over their size limit" });
+  assert.deepEqual([...taken, ...left.map((o) => o.name)].sort(), [...names].sort(), "every picture is either taken or listed");
+});

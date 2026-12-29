@@ -7,6 +7,7 @@ import { tabHref } from "./route.ts";
 import { usage, type Progress } from "./store.ts";
 import { spaceRows, type Selection } from "./shellstate.ts";
 import { SessionList } from "./SessionList.tsx";
+import { SessionIcon } from "./SessionIcon.tsx";
 import { queueAnswer } from "./queueview.ts";
 import { quotaGuard } from "./quotaguard.ts";
 import { hiddenAsks, hiddenFor } from "./room/askhide.ts";
@@ -99,7 +100,7 @@ export function Sidebar(p: SidebarProps) {
   return (
     <aside ref={aside} class={`sidebar drawer${p.open ? " open" : ""}`} data-testid="sidebar" aria-label="Main navigation">
       <div class="side-brand">
-        <Logo />
+        {session !== undefined && p.sessions.some((s) => s.name === session) ? <SessionIcon name={session} size="brand" /> : <Logo />}
         <b class="lbl">herdr relay</b>
         <span class="side-grow" />
         <button type="button" class="side-sec-btn side-collapse" data-testid="side-collapse" aria-pressed={p.rail} aria-label={p.rail ? "Expand sidebar" : "Collapse sidebar"} onClick={p.onRail}><Icon name="panel" /></button>

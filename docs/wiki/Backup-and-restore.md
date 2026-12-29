@@ -26,10 +26,10 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 **Always inside:**
 
 - `config.json`: the service configuration
-- `settings.json`: your settings (palettes, text size, order, backgrounds, the alert choices including the two opt-in question and result switches, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
+- `settings.json`: your settings (palettes, text size, order, backgrounds, session icons, the alert choices including the two opt-in question and result switches, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
 - the ideas files of every session
 - the activity log (the alerts behind the timeline markers)
-- the background pictures
+- the pictures in the picture store (backgrounds, session icons and your own picture), up to **40 MiB** per backup; each picture beyond the limit is listed as left out ("left out: the pictures are over their size limit")
 - the work records of every session: the worker queue log (`queue/<session>.jsonl`), its archive segments (`queue/archive/<session>/NNNNNN.jsonl`) and the mission work log (`work/<session>/log.jsonl`). They are read from the service's data folder (`~/.local/share/herdr-webui`). The records keep assignments, missions, reviews, decisions and the list of handed-in file names, but **not the handed-in files themselves**
 
 **Inside only when you do not use `--no-secrets`:**
@@ -161,6 +161,7 @@ If the rewritten configuration does not pass the validator, the restore stops **
 - The configuration is read from the same place the service uses: `HERDR_WEBUI_CONFIG` or `~/.config/herdr-webui/config.json`.
 - `backup` reads the configuration through the strict validator: an invalid configuration stops the backup and names the key. `backup` never prints the content of a file.
 - The output file is created with mode `0600` and is written completely or not at all.
+- **Session icons after going back.** A release from before the session icons does not know the `sessionIcons` setting. If you return to it with `deploy/setup.sh back`, your own icons stay until the first settings change or picture upload on the old version; after that they are lost and you must choose them again. Nothing else is lost. The automatic icons from session names need no stored data.
 
 ## See also
 

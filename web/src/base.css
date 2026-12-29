@@ -67,6 +67,8 @@
   --attn-line: #F0D48A; --attn-strong: #FFC24B; --on-attn: #2B1D00; --err: #B42318; --err-bg: #FDE8E6; --pause: #5B3FC4; --pause-bg: #ECE6FF; --live: #16A34A;
   --prov-claude: #C15F3C; --prov-ollama: #6B7280; --prov-radius: #7C5CE0; --prov-openai: #0E8F6E;
   --accent-fg: #0B26C4; --task-blue: #EAF1FF; --task-lav: #F1ECFF; --task-mint: #E4F6EC; --halo-work: rgba(27, 92, 203, 0.22); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(255, 194, 75, 0.45);
+  /* session icon tiles and their letters */
+  --sicon-0: #2F4FD8; --sicon-1: #1B7A46; --sicon-2: #A6480A; --sicon-3: #7A3EC0; --sicon-4: #B4235A; --sicon-5: #0E7180; --on-sicon: #FFFFFF;
   /* persona tints (card backgrounds) */
   --tint-milo: #FFF0DF; --tint-ada: #EAF0FF; --tint-kit: #F1EBFF; --tint-pip: #E4F6EC; --tint-indigo: #E7E6FA; --tint-peach: #FFEEE4;
   --tint-teal: #E1F3F1; --tint-sky: #E4F2FD; --tint-slate: #ECEEF1; --tint-ruby: #FDE7E7; --tint-pearl: #F6F1E4; --tint-coral: #FFF1E0;
@@ -110,6 +112,8 @@
     --attn-line: #5B4723; --attn-strong: #F4BF71; --on-attn: #1D1606; --err: #F08080; --err-bg: #331A1D; --pause: #B9A4FF; --pause-bg: #251F3D; --live: #75D6A0;
     --prov-claude: #E08A68; --prov-ollama: #B4BAC6; --prov-radius: #B9A4FF; --prov-openai: #5FD3B0;
     --accent-fg: #AAB5FF; --task-blue: #172236; --task-lav: #211E37; --task-mint: #15271F; --halo-work: rgba(121, 184, 255, 0.26); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(244, 191, 113, 0.32);
+    /* session icon tiles and their letters */
+    --sicon-0: #2F4FD8; --sicon-1: #1B7A46; --sicon-2: #A6480A; --sicon-3: #7A3EC0; --sicon-4: #B4235A; --sicon-5: #0E7180; --on-sicon: #FFFFFF;
   }
 }
 [data-palette="dark"] {
@@ -148,6 +152,8 @@
   --attn-line: #5B4723; --attn-strong: #F4BF71; --on-attn: #1D1606; --err: #F08080; --err-bg: #331A1D; --pause: #B9A4FF; --pause-bg: #251F3D; --live: #75D6A0;
   --prov-claude: #E08A68; --prov-ollama: #B4BAC6; --prov-radius: #B9A4FF; --prov-openai: #5FD3B0;
   --accent-fg: #AAB5FF; --task-blue: #172236; --task-lav: #211E37; --task-mint: #15271F; --halo-work: rgba(121, 184, 255, 0.26); --av-lt-work: #A7D1FF; --av-lt-attn: #FFD28A; --av-lt-done: #A8EAC2; --halo-attn: rgba(244, 191, 113, 0.32);
+  /* session icon tiles and their letters */
+  --sicon-0: #2F4FD8; --sicon-1: #1B7A46; --sicon-2: #A6480A; --sicon-3: #7A3EC0; --sicon-4: #B4235A; --sicon-5: #0E7180; --on-sicon: #FFFFFF;
 }
 [data-palette="contrast"] {
   color-scheme: dark;
@@ -183,6 +189,8 @@
   --attn-line: #B08A00; --attn-strong: #FFB000; --on-attn: #000000; --err: #FF8F8F; --err-bg: #4A0000; --pause: #D9C7FF; --pause-bg: #33206B; --live: #4DFF9A;
   --prov-claude: #FFA680; --prov-ollama: #E0E0E0; --prov-radius: #D0B8FF; --prov-openai: #5CFFC9;
   --accent-fg: #FFE866; --task-blue: #00123D; --task-lav: #1F1240; --task-mint: #00281A; --halo-work: rgba(77, 195, 255, 0.35); --av-lt-work: #4DC3FF; --av-lt-attn: #FFB000; --av-lt-done: #5CE69A; --halo-attn: rgba(255, 176, 0, 0.4);
+  /* session icon tiles and their letters */
+  --sicon-0: #4DC3FF; --sicon-1: #4DFF9A; --sicon-2: #FFB000; --sicon-3: #D9C7FF; --sicon-4: #FF9FC0; --sicon-5: #FFE680; --on-sicon: #000000;
 }
 :root[data-palette="contrast"] { /* the contrast terminals go black with the page */
   --term-bg: #000000; --term-fg: #FFFFFF; --term-muted: #C9C9C9;

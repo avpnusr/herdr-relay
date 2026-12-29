@@ -6,6 +6,8 @@ import { sanitizeLabel } from "../../src/shared/text.ts";
 import type { SessionSummary } from "../../src/shared/protocol.ts";
 import { isContainerSession, containersStatus } from "./containers.ts";
 import { Dot } from "./Dot.tsx";
+import { SessionIcon } from "./SessionIcon.tsx";
+import { iconDialog } from "./sessionicons.ts";
 import { sessionHref } from "./route.ts";
 import { canDelete, canStart, pendingRows, projectDirs, sortSessions } from "./sessions.ts";
 import { stepText } from "./lifecycle.ts";
@@ -43,6 +45,7 @@ function SessionRow({ s, container, selected, asks, starting, dirs, onNavigate, 
   const body = (
     <>
       <Dot state={sessionDot(s)} />
+      <SessionIcon name={s.name} size="row" />
       <span class="row-main"><span class="row-title">{name}</span>{starting ? <span class="row-sub">starting…</span> : !up && <span class="row-sub">{s.state}</span>}</span>
       {container && <span class="container-tag" data-testid="container-tag">container</span>}
       {total > 0 && <span class="badge badge-wait" title={asks === 0 ? `${blocked} blocked` : `${total} waiting for you`}>{total}<span class="sr-only">{asks === 0 ? " blocked" : " waiting for you"}</span></span>}
@@ -54,11 +57,12 @@ function SessionRow({ s, container, selected, asks, starting, dirs, onNavigate, 
         {up
           ? <a class={`row${selected ? " selected" : ""}`} data-testid="session-row" data-session={s.name} data-state={s.state} href={sessionHref(s.name)} aria-current={selected ? "true" : undefined} onClick={onNavigate}>{body}</a>
           : <div class="row" data-testid="session-row" data-session={s.name} data-state={s.state}>{body}</div>}
-        {(s.state === "running" || canStart(s) || canDelete(s)) && !starting && (
+        {!starting && (
           <button type="button" class="row-menu" ref={toggle} data-testid="session-menu" aria-label={`Menu of ${name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>⋯</button>
         )}
         {menu && (
         <div class="row-menu-body">
+          <button type="button" data-testid="session-icon-change" onClick={() => { setMenu(false); toggle.current?.focus(); iconDialog.set(s.name); }}>Change icon…</button>
           {s.state === "running" && <button type="button" class="danger" data-testid="session-stop" onClick={() => { setMenu(false); onStop(); }}>Stop {name}…</button>}
           {canStart(s) && <button type="button" data-testid="session-start" onClick={() => { setMenu(false); onStart(); }}>Start {name}</button>}
           {canDelete(s) && <button type="button" class="danger" data-testid="session-delete" onClick={() => { setMenu(false); onDelete(); }}>Delete {name}…</button>}
@@ -87,6 +91,7 @@ function OrderRow({ s, index, count, onMove }: OrderRowProps) {
     <div class="row-wrap order-row">
       <div class="row" data-testid="session-row" data-session={s.name} data-state={s.state}>
         <Dot state={s.state} />
+        <SessionIcon name={s.name} size="row" />
         <span class="row-main"><span class="row-title">{name}</span></span>
         {blocked > 0 && <span class="badge badge-wait" title={`${blocked} blocked`}>{blocked}<span class="sr-only"> blocked</span></span>}
       </div>

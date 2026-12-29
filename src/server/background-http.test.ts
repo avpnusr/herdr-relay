@@ -352,3 +352,18 @@ test("a picture referenced ONLY by a session entry survives GC through the serve
   assert.equal((await upload(f, jpeg({ sof: { w: 240, h: 140 } }), { cookie })).status, 200, "an upload triggers GC");
   assert.ok(existsSync(path), "referenced only by a session entry: survives");
 });
+
+test("lc126: a picture referenced ONLY by sessionIcons survives GC through the server", async () => {
+  const f = await start();
+  const cookie = cookieOf(await login(f));
+  const bytes = jpeg({ sof: { w: 230, h: 130 } });
+  const up = await upload(f, bytes, { cookie });
+  const v = JSON.parse(up.body).v;
+  const path = bgPath(f, v);
+  assert.equal(f.settings.put("sessionIcons", { "shop-api": v }), "ok", "referenced through the setting");
+  const old = (f.clock.t - 11 * 60_000) / 1000;
+  utimesSync(path, old, old); // 11 minutes old
+  f.clock.t += 1001;
+  assert.equal((await upload(f, jpeg({ sof: { w: 240, h: 140 } }), { cookie })).status, 200, "an upload triggers GC");
+  assert.ok(existsSync(path), "referenced only by sessionIcons: survives");
+});

@@ -99,6 +99,25 @@
 .side-logo-fg { fill: var(--on-accent); stroke: var(--on-accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .side-logo path { fill: none; }
 .side-grow { flex: 1; }
+/* session icons [lc126]: two letters on one of six colours, or the owner's picture; square, rounded */
+.session-icon { flex: none; display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--on-sicon); font-weight: 700; line-height: 1; letter-spacing: 0; object-fit: cover; }
+.session-icon.is-brand { width: 2rem; height: 2rem; font-size: var(--fs-md); }
+.session-icon.is-row { width: 1.5rem; height: 1.5rem; font-size: var(--fs-xs); border-radius: calc(var(--radius-sm) - 2px); }
+.session-icon[data-colour="0"] { background: var(--sicon-0); }
+.session-icon[data-colour="1"] { background: var(--sicon-1); }
+.session-icon[data-colour="2"] { background: var(--sicon-2); }
+.session-icon[data-colour="3"] { background: var(--sicon-3); }
+.session-icon[data-colour="4"] { background: var(--sicon-4); }
+.session-icon[data-colour="5"] { background: var(--sicon-5); }
+.sidebar .sidebar-section[aria-label="sessions"] .row { gap: var(--space-2); }
+/* "Change icon..." [lc126] */
+.icon-dlg { display: flex; flex-direction: column; gap: var(--space-3); border-radius: var(--radius-ctl); }
+.icon-dlg[data-over] { outline: 2px dashed var(--accent); outline-offset: var(--space-1); }
+.icon-dlg-pick { display: flex; align-items: center; gap: var(--space-3); }
+.icon-dlg .bg-status:empty { position: absolute; min-height: 0; }
+.icon-dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.icon-dlg-foot button, .icon-dlg .bg-pick, .icon-dlg .bg-remove { min-height: var(--tap); }
+@media (min-width: 720px) { .w-dlg.dialog:has(.icon-dlg) { max-width: 34rem; } }
 .side-rule { height: 1px; margin: var(--space-2); background: var(--line); }
 /* the sidebar is ONE column that scrolls, brand and foot with it [lc85]: a box of its own between them showed one or two team rows */
 .side-scroll { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 calc(-1 * var(--space-3)); padding: 0 var(--space-3) var(--space-2); }
@@ -194,6 +213,9 @@ button.side-group { min-height: 2rem; border-radius: var(--r-1); }
   .is-rail #side-team-list[hidden] { display: block; } /* the rail has no My team header to toggle it: the avatars always show */
   .is-rail #side-sessions-list[hidden] { display: block; }
   .is-rail .side-group, .is-rail .side-filter { display: none; }
+  /* rail: the status dot sits on the icon's lower right corner and takes no width; a hollow dot is filled so it reads on the icon */
+  .is-rail .sidebar .row:has(> .session-icon) > .dot { order: 1; position: relative; margin-left: calc(-1 * var(--space-2) - 9px); transform: translate(4px, 0.65rem); box-shadow: 0 0 0 2px var(--side-bg); }
+  .is-rail .sidebar .row:has(> .session-icon) > .dot:not([data-st="blocked"], [data-st="working"], [data-st="done"], [data-st="running"]) { background: var(--side-bg); }
   .is-rail .sidebar-handle { display: none; }
 }
 

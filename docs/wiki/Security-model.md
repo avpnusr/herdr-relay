@@ -72,7 +72,7 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.local/share/herdr-webui/activity/events.jsonl` | the activity log (kind, outcome, ids; the newest 500 events, the file holds at most 1000 lines) | `0600`, directory `0700`; no terminal text, no paths |
 | `~/.local/share/herdr-webui/ideas/<session>.jsonl` | the ideas lists | `0600`, directory `0700` |
 | `~/.local/share/herdr-webui/uploads/` | pictures attached to replies (at most 64, kept at most 7 days) | `0600`, directory `0700`; no route serves them back |
-| `~/.local/share/herdr-webui/backgrounds/` | terminal background pictures (at most 66 files) | `0600`, directory `0700` |
+| `~/.local/share/herdr-webui/backgrounds/` | background pictures, session icons and your own picture (at most 131 files) | `0600`, directory `0700` |
 | `~/.local/share/herdr-webui/session-backends.json` and `container-*` | container session records and per-session files | `0600` / `0700`, outside every container mount |
 
 All of it sits in your own home directory, so **anything that runs as your user can read it** - and can edit the saved logins in `sessions.json` just as it could replace `token.hash`. That is the model: see below.

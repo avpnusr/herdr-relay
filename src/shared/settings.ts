@@ -7,6 +7,7 @@ import { QUICK_REPLY_MAX, STARTER_QUICK_REPLIES, validQuickReplies } from "./qui
 import { DEFAULT_QUIET, DEFAULT_SNOOZE, validQuietHours, validSnooze, type QuietHours, type Snooze } from "./quiet.ts";
 import { DEFAULT_QUOTA_GUARD, FAILOVERS, validQuotaGuard, type Failover, type QuotaGuard } from "./quotaguard.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds, type Backgrounds } from "./background.ts";
+import { DEFAULT_SESSION_ICONS, validSessionIcons, type SessionIcons } from "./sessionicons.ts";
 import { DEFAULT_BUDGETS, validBudgets, type Budgets } from "./budgets.ts";
 import { DEFAULT_TEAM_PRESETS, validTeamPresets, type TeamPreset } from "./teampresets.ts";
 import { DEFAULT_OWNER, validOwner, type Owner } from "./owner.ts";
@@ -52,6 +53,7 @@ export interface PutValues {
   quotaGuard: QuotaGuard;
   quotaFailover: Failover;
   backgrounds: Backgrounds;
+  sessionIcons: SessionIcons; // [lc126] session name -> own picture id
   budgets: Budgets; // [lc55] monthly spend limits per herdr session
   teamPresets: readonly TeamPreset[]; // [lc85-e2] saved team presets
   owner: Owner; // [lc90-t3] owner name and avatar picture
@@ -120,6 +122,13 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     equal: (a, b) => JSON.stringify(canonBackgrounds(a)) === JSON.stringify(canonBackgrounds(b)),
     audit: (v) => ({ count: Object.keys(v.sessions).length }),
   },
+  sessionIcons: {
+    default: DEFAULT_SESSION_ICONS,
+    valid: (v) => validSessionIcons(v),
+    // whole-value put: canonical JSON with sorted session names, so a rebuilt key order is the same value
+    equal: (a, b) => JSON.stringify(canonSessionIcons(a)) === JSON.stringify(canonSessionIcons(b)),
+    audit: (v) => ({ count: Object.keys(v).length }), // counts only, never names or ids
+  },
   budgets: {
     default: DEFAULT_BUDGETS,
     valid: (v, c) => validBudgets(v, c.nowMs, c.file === true), // a future `until` drops only itself when read from the file
@@ -142,6 +151,10 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
 
 /** Session keys sorted: the canonical form of a `budgets` value for equality. */
 const canonBudgets = (v: Budgets): unknown => Object.keys(v.sessions).sort().map((k) => [k, v.sessions[k].limit, v.sessions[k].until ?? ""]);
+
+/** Session keys sorted: the canonical form of a `sessionIcons` value for equality. */
+const canonSessionIcons = (v: SessionIcons): Record<string, string> =>
+  Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]));
 
 /** Session keys sorted: the canonical form of a `backgrounds` value for equality. */
 const canonBackgrounds = (v: Backgrounds): unknown => ({

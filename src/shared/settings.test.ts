@@ -17,6 +17,7 @@ import {
   DEFAULT_DECISION_ALERTS,
 } from "./settings.ts";
 import { DEFAULT_BACKGROUNDS, validBackgrounds } from "./background.ts";
+import { DEFAULT_SESSION_ICONS, SESSION_ICONS_MAX } from "./sessionicons.ts";
 import { STARTER_QUICK_REPLIES } from "./quickreplies.ts";
 
 test("PALETTE_IDS, ALERT_DELAY_IDS and DEFAULT_SETTINGS", () => {
@@ -311,6 +312,40 @@ test("putEqual(backgrounds) ignores session key order; auditPut counts the entri
     sessions: { s1: { kind: "none" }, s2: { kind: "preset", id: 4, dim: "strong" } },
   })!;
   assert.deepEqual(auditPut("backgrounds", v), { count: 2 });
+});
+
+// --- sessionIcons (session icon spec, lc126-b1) -----------------------------------------------------
+
+test("lc126: validPut sessionIcons keeps valid entries; parseSettingsFile reads it independently", () => {
+  const V = "0123456789abcdef";
+  const ok = validPut("sessionIcons", { "sess-a": V }, { nowMs: 0 });
+  assert.ok(ok !== undefined && ok.key === "sessionIcons", "validPut accepts sessionIcons");
+  const val = ok!.value as Record<string, string>;
+  assert.equal(val["sess-a"], V);
+  assert.equal(Object.getPrototypeOf(val), null, "the validated map is null-prototype");
+  assert.ok(Object.isFrozen(val), "the validated value is frozen");
+  assert.equal(validPut("sessionIcons", { "sess-a": "XYZ" }, { nowMs: 0 }), undefined, "a bad picture id is refused");
+  assert.equal(validPut("sessionIcons", Object.fromEntries(Array.from({ length: SESSION_ICONS_MAX + 1 }, (_, i) => [`sess-${i}`, V])), { nowMs: 0 }), undefined, "65 entries are refused");
+  const r = parseSettingsFile('{"palette":"light","sessionIcons":{"sess-a":"0123456789abcdef"}}');
+  assert.equal(r.warning, undefined, "a valid value loads silently");
+  assert.equal(r.settings.palette, "light");
+  assert.equal(r.settings.sessionIcons["sess-a"], V);
+  assert.equal(Object.getPrototypeOf(r.settings.sessionIcons), null, "the file value revalidates into the null-prototype map");
+  const bad = parseSettingsFile('{"palette":"light","sessionIcons":{"sess-a":"nope"}}');
+  assert.deepEqual(bad.settings, { ...DEFAULT_SETTINGS, palette: "light" }, "only sessionIcons resets");
+  assert.ok(bad.warning, "the one fixed warning");
+  assert.deepEqual(DEFAULT_SETTINGS.sessionIcons, DEFAULT_SESSION_ICONS, "the table default is wired in");
+  assert.equal(parseSettingsFile('{"palette":"contrast"}').warning, undefined, "an old file gets the default silently");
+});
+
+test("lc126: putEqual(sessionIcons) ignores key order; auditPut counts the entries", () => {
+  const V = "0123456789abcdef";
+  const a = validPut("sessionIcons", { "s-b": V, "s-a": V }, { nowMs: 0 })!;
+  const b = validPut("sessionIcons", { "s-a": V, "s-b": V }, { nowMs: 0 })!;
+  assert.ok(putEqual("sessionIcons", a.value, b.value), "a different key order is the same value");
+  const c = validPut("sessionIcons", { "s-a": V }, { nowMs: 0 })!;
+  assert.equal(putEqual("sessionIcons", a.value, c.value), false, "a dropped entry is a change");
+  assert.deepEqual(auditPut("sessionIcons", a.value), { count: 2 });
 });
 
 // --- quotaGuard (quota guard spec, T2) -------------------------------------------------------------

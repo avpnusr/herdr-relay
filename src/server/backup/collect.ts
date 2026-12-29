@@ -33,6 +33,11 @@ const CAPS = {
 const RECORDS_MAX = 32 * 1024 * 1024;
 const RECORDS_COUNT_MAX = 1000;
 
+// lc126: all pictures together (the store holds up to 131 files of 512 KiB = 65.5 MiB).
+// Kept well under the 64 MiB archive limit, so pictures alone can never pass it.
+const BACKGROUNDS_MAX = 40 * 1024 * 1024;
+const BACKGROUNDS_OVER = "left out: the pictures are over their size limit";
+
 const SECRET_OMITTED = "left out by --no-secrets";
 
 
@@ -49,28 +54,33 @@ const real = (p: string): string => {
 
 // One read, mapped to the payload: ok -> a PayloadFile; "missing" -> omitted "absent";
 // an existing-but-unsafe file -> omitted with the read's fixed reason.
-const readInto = (files: PayloadFile[], omitted: { name: string; reason: string }[], name: string, cls: PayloadFile["cls"], file: string, cap: number, uid: number): void => {
+type Budget = { max: number; used: number; over: string };
+
+const readInto = (files: PayloadFile[], omitted: { name: string; reason: string }[], name: string, cls: PayloadFile["cls"], file: string, cap: number, uid: number, budget?: Budget): void => {
   const r = readPrivateBuffer(file, cap, { requireUid: uid });
-  if (r.ok) files.push({ name, cls, data: r.data });
-  else omitted.push({ name, reason: r.reason === "missing" ? "absent" : r.reason });
+  if (!r.ok) { omitted.push({ name, reason: r.reason === "missing" ? "absent" : r.reason }); return; }
+  if (budget !== undefined && budget.used + r.data.length > budget.max) { omitted.push({ name, reason: budget.over }); return; }
+  if (budget !== undefined) budget.used += r.data.length;
+  files.push({ name, cls, data: r.data });
 };
 
 // Every allowlist-passing plain file of one data directory; a missing directory yields nothing,
 // other names are silently ignored (they never reach files or omitted). Entries whose real
 // location is in `skip` are never read and never listed.
-const collectDir = (files: PayloadFile[], omitted: { name: string; reason: string }[], dir: string, prefix: string, cls: PayloadFile["cls"], cap: number, uid: number, skip: string[] = []): void => {
+const collectDir = (files: PayloadFile[], omitted: { name: string; reason: string }[], dir: string, prefix: string, cls: PayloadFile["cls"], cap: number, uid: number, skip: string[] = [], max?: number): void => {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
+  const budget: Budget | undefined = max === undefined ? undefined : { max, used: 0, over: BACKGROUNDS_OVER };
   for (const e of entries) {
     const name = `${prefix}${e.name}`;
     if (name.includes(".pre-restore-")) continue; // a pre-restore copy of a key must never be archived
     if (!isAllowedEntry(name, cls)) continue;
     if (skip.includes(real(join(dir, e.name)))) continue;
-    readInto(files, omitted, name, cls, join(dir, e.name), cap, uid);
+    readInto(files, omitted, name, cls, join(dir, e.name), cap, uid, budget);
   }
 };
 
@@ -144,7 +154,7 @@ const collectRecords = (files: PayloadFile[], omitted: { name: string; reason: s
   }
 };
 
-export function collectState(o: { configPath: string; home: string; noSecrets: boolean; uid?: number; now?: () => Date; recordsMax?: number }): Payload {
+export function collectState(o: { configPath: string; home: string; noSecrets: boolean; uid?: number; now?: () => Date; recordsMax?: number; backgroundsMax?: number }): Payload {
   const uid = o.uid ?? process.getuid?.() ?? 0;
   let homeReal: string;
   try {
@@ -194,14 +204,14 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
   if (dataWalkProblem) {
     omitted.push({ name: "data/*", reason: dataWalkProblem });
   } else {
-    for (const [sub, dir, prefix, cap] of [
-      ["ideas", join(dataRoot, "ideas"), "data/ideas/", CAPS.ideas],
-      ["backgrounds", join(dataRoot, "backgrounds"), "data/backgrounds/", CAPS.backgrounds],
-    ] as const) {
-      const subProblem = componentProblem(join(dir, "x"), homeReal, { uid });
-      if (subProblem) omitted.push({ name: `data/${sub}/*`, reason: subProblem });
-      else collectDir(files, omitted, dir, prefix, "data", cap, uid);
-    }
+    const ideasDirPath = join(dataRoot, "ideas");
+    const ideasProblem = componentProblem(join(ideasDirPath, "x"), homeReal, { uid });
+    if (ideasProblem) omitted.push({ name: "data/ideas/*", reason: ideasProblem });
+    else collectDir(files, omitted, ideasDirPath, "data/ideas/", "data", CAPS.ideas, uid);
+    const bgDir = join(dataRoot, "backgrounds");
+    const bgProblem = componentProblem(join(bgDir, "x"), homeReal, { uid });
+    if (bgProblem) omitted.push({ name: "data/backgrounds/*", reason: bgProblem });
+    else collectDir(files, omitted, bgDir, "data/backgrounds/", "data", CAPS.backgrounds, uid, [], o.backgroundsMax ?? BACKGROUNDS_MAX);
     const activityDir = join(dataRoot, "activity");
     const activityProblem = componentProblem(join(activityDir, "x"), homeReal, { uid });
     if (activityProblem) omitted.push({ name: "data/activity/*", reason: activityProblem });
