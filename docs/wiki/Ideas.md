@@ -8,7 +8,7 @@ Every [session](Home.md#session) can keep a list of **ideas, tasks, feature wish
 
 Only **running or disconnected** sessions have a list; a stopped session's list is not shown.
 
-![The Ideas page on a phone: the title "Ideas · shop" with the Add button, the Search ideas field and the Any priority and Changed by anyone filters, the Doing and Planned groups with items marked task · agent, feature · agent and task · you, one row open with the status chips, priority chips, Discuss with Milo, Turn into assignment, Turn into mission, Edit text, Add title, Link task, Archive, Clear note and Remove buttons, and the bottom bar with Team, Chat, Ideas and More](../screenshots/phone-ideas.png)
+![The Ideas page on a phone: the title "Ideas · shop" with the Add button, the Search ideas field and the Any priority and Changed by anyone filters, the Doing and Planned groups with items marked task · agent, feature · agent and task · you, one row open with the status chips, priority chips, Discuss with Milo, Turn into assignment, Turn into mission, Edit text, Add title, Link task, Archive, Clear note and Remove buttons, and the bottom bar with Home, Team, Chat, Ideas and More](../screenshots/phone-ideas.png)
 
 ## How to use it
 

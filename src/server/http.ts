@@ -46,6 +46,8 @@ import type { WorkService } from "./workservice.ts";
 import { createPromptLimiter, type PromptLimiter } from "./promptlimits.ts";
 import { WORK_WRITES_PER_SEC, WORK_WRITES_PER_MIN } from "./workwrites.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
+import { PROVIDER_KEY_BODY_MAX, PROVIDER_KEY_PROVIDERS, PROVIDERS_PROVIDER_ID_RE } from "../shared/providers.ts";
+import type { KeyLoginService } from "./providers/keylogin.ts";
 
 export type { Limits } from "./ws-handler.ts";
 
@@ -61,6 +63,10 @@ export interface ServerDeps {
   team: TeamService; // the team start feature (start team spec)
   /** [w99197bf0-b4] the setup wizard's service: OPTIONAL; absent = every setup.* answers failed. */
   setup?: import("./setupservice.ts").SetupService;
+  /** [lc130-p2a] the endpoint/providers service: OPTIONAL; absent = every providers.* answers failed. */
+  providers?: import("./providers/service.ts").ProvidersService;
+  /** [lc130-p3] browser API-key entry: OPTIONAL; absent = /api/provider-key is not a route. */
+  providerKey?: KeyLoginService;
   /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
   models?: Pick<ModelProbeService, "get">;
   /** [lc90-t5b] the server-wide model-switch link; absent = every model.* answers not_loaded. */
@@ -109,6 +115,23 @@ export interface ServerDeps {
 
 const COOKIE_VALUE = /^[A-Za-z0-9_-]{43}$/;
 
+/** [lc130-p3] M3: key entry only when the TCP peer is loopback and Origin is https or loopback. */
+export function providerKeyTransportAllowed(origin: string | undefined, remote: string | undefined): boolean {
+  const peer = (remote ?? "").replace(/^::ffff:/, "");
+  const loop = peer === "::1" || /^127\.\d+\.\d+\.\d+$/.test(peer);
+  if (!loop || typeof origin !== "string" || origin === "") return false;
+  let u: URL;
+  try { u = new URL(origin); } catch { return false; }
+  if (u.protocol === "https:") return true;
+  if (u.protocol !== "http:") return false;
+  const h = u.hostname.toLowerCase();
+  return h === "localhost" || h === "::1" || h === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
+function providerKeyPeerLoopback(remote: string | undefined): boolean {
+  const peer = (remote ?? "").replace(/^::ffff:/, "");
+  return peer === "::1" || /^127\.\d+\.\d+\.\d+$/.test(peer);
+}
+
 function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const i = part.indexOf("=");
@@ -138,6 +161,9 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
   const uploadRefusedAudit = createCodeAuditLimiter(audit, now); // upload refusals: the same shape
   const uploadLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.uploadPerSec, perMin: limits.uploadPerMin }); // the FOURTH instance: reply-picture uploads have their own budget
   const templatesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: limits.templatesPerSec, perMin: limits.templatesPerMin }); // [lc94-p5b A] template.save/delete per login
+  const providerKeyLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: 2, perMin: 10 }); // [lc130-p3] its own budget, shared by GET and POST
+  const providerKeyRefusedAudit = createCodeAuditLimiter(audit, now); // [lc130-s4b] refusals: one line per reason per second
+  let providerKeyInFlight = 0; // [lc130-p3] one helper at a time
   const workWritesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: WORK_WRITES_PER_SEC, perMin: WORK_WRITES_PER_MIN }); // [lc98-w4e] work writes per login
   let uploadsInFlight = 0; // the server-wide memory bound: at most limits.uploadInflight bodies in flight
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
@@ -405,6 +431,82 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     artifact!(req, res, store.valid(id) ? fpOf(id!) : undefined);
   }
 
+  const peerLoopback = (remote: string | undefined): boolean => providerKeyPeerLoopback(remote);
+  /** GET /api/provider-key[?provider=<id>]: login only; peer loopback; answer is fixed words only. */
+  async function providerKeyGet(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const id = sessionIdOf(req, COOKIE);
+    if (!store.valid(id)) return json(res, 401, "unauthorized");
+    if (deps.providerKey === undefined) return json(res, 404, "not_found");
+    if (!peerLoopback(req.socket.remoteAddress)) return json(res, 200, { available: false, reason: "transport" });
+    let provider: string | undefined;
+    const raw = req.url ?? "";
+    const q = raw.indexOf("?");
+    if (q >= 0) {
+      const sp = new URLSearchParams(raw.slice(q + 1));
+      if ([...sp.keys()].some((k) => k !== "provider") || sp.getAll("provider").length > 1) return json(res, 400, "bad_request");
+      provider = sp.get("provider") ?? undefined;
+    }
+    if (provider !== undefined && (!PROVIDERS_PROVIDER_ID_RE.test(provider) || provider.length > 64)) return json(res, 200, { available: false, reason: "unknown_provider" });
+    if (!providerKeyLimiter.take(fpOf(id!))) return json(res, 429, "too_many_requests", { "Retry-After": 60 });
+    try { return json(res, 200, await deps.providerKey.state(provider)); }
+    catch { return json(res, 200, { available: false, reason: "failed" }); }
+  }
+  /** POST /api/provider-key: preflight -> Origin (generic) -> cookie (401) -> transport (403) -> type (415) ->
+   *  length (411) -> size (413) -> limiter (429) -> one at a time (503) -> body -> 200 {ok} | {ok:false,reason}. */
+  async function providerKeySave(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const id = sessionIdOf(req, COOKIE);
+    const authed = store.valid(id);
+    const refuse = (status: number, code: string, result: string, extra: Record<string, string | number> = {}, provider?: string, address = "unknown"): void => {
+      providerKeyRefusedAudit("provider_key_refused", { code: result, ...(provider !== undefined ? { provider } : {}), ...(provider !== undefined ? { address } : {}) }, authed ? fpOf(id!) : "anonymous");
+      json(res, status, code, { Connection: "close", ...extra });
+    };
+    if (!authed) return refuse(401, "unauthorized", "unauthorized");
+    if (deps.providerKey === undefined) return json(res, 404, "not_found");
+    if (!providerKeyTransportAllowed(req.headers.origin, req.socket.remoteAddress)) return refuse(403, "forbidden", "transport");
+    if (!/^application\/json\s*(;.*)?$/i.test(String(req.headers["content-type"] ?? ""))) return refuse(415, "unsupported_media_type", "type");
+    const declared = req.headers["content-length"];
+    if (typeof declared !== "string" || !/^\d{1,8}$/.test(declared)) return refuse(411, "length_required", "length");
+    if (Number(declared) > PROVIDER_KEY_BODY_MAX) return refuse(413, "payload_too_large", "too_large");
+    const fp = fpOf(id!);
+    if (!providerKeyLimiter.take(fp)) return refuse(429, "too_many_requests", "rate", { "Retry-After": 60 });
+    if (providerKeyInFlight >= 1) return refuse(503, "unavailable", "busy", { "Retry-After": 5 });
+    providerKeyInFlight++;
+    try {
+      let body: Buffer;
+      try {
+        body = await readBody(req, PROVIDER_KEY_BODY_MAX);
+      } catch (err) {
+        if (err instanceof BodyTooLarge) return refuse(413, "payload_too_large", "too_large");
+        if (err instanceof Error && (err.message === "closed" || req.destroyed)) return;
+        return refuse(400, "bad_request", "invalid");
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        const j: unknown = JSON.parse(body.toString("utf8"));
+        if (typeof j !== "object" || j === null || Array.isArray(j) || Object.getPrototypeOf(j) !== Object.prototype) return refuse(400, "bad_request", "invalid");
+        parsed = j as Record<string, unknown>;
+      } catch { return refuse(400, "bad_request", "invalid"); }
+      if (!Object.keys(parsed).every((k) => ["provider", "key", "replace", "confirm"].includes(k))) return refuse(400, "bad_request", "invalid");
+      if (parsed.confirm !== true || typeof parsed.provider !== "string" || typeof parsed.key !== "string") return refuse(400, "bad_request", "invalid");
+      if (Object.hasOwn(parsed, "replace") && parsed.replace !== "key" && parsed.replace !== "subscription") return refuse(400, "bad_request", "invalid");
+      if (!PROVIDERS_PROVIDER_ID_RE.test(parsed.provider) || parsed.provider.length > 64) return refuse(400, "bad_request", "invalid");
+      const provider = parsed.provider;
+      const replace = parsed.replace === "key" || parsed.replace === "subscription" ? parsed.replace : undefined;
+      let answer;
+      try {
+        answer = await deps.providerKey.save({ provider, key: parsed.key, ...(replace !== undefined ? { replace } : {}) });
+      } catch {
+        answer = { ok: false as const, reason: "failed" as const };
+      }
+      const address = await deps.providerKey.addressClass(provider).catch(() => "unknown");
+      if (answer.ok) audit.log("provider_key_saved", { provider, address, result: "ok" }, fp);
+      else providerKeyRefusedAudit("provider_key_refused", { code: answer.reason, provider, address }, fp);
+      json(res, 200, answer);
+    } finally {
+      providerKeyInFlight--;
+    }
+  }
+
   const apiRoutes: Record<string, [method: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown] | undefined> = {
     "/api/login": ["POST", login],
     "/api/logout": ["POST", logout],
@@ -425,6 +527,11 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     // closes the connection so a cross-site prober's unread body never drains into the server
     if (method !== "GET" && method !== "HEAD" && !originAllowed(req)) return json(res, 403, "forbidden", { Connection: "close" });
     if (path === "/ws") return method === "GET" ? json(res, 426, "upgrade_required", { Upgrade: "websocket" }) : json(res, 405, "method_not_allowed", { Allow: "GET" });
+    if (path === "/api/provider-key" && deps.providerKey !== undefined) {
+      if (method === "GET") return void (await providerKeyGet(req, res));
+      if (method === "POST") return void (await providerKeySave(req, res));
+      return json(res, 405, "method_not_allowed", { Allow: "GET, POST" });
+    }
     if (path.startsWith("/api/")) {
       const api = apiRoutes[path];
       if (!api) return json(res, 404, "not_found");
@@ -491,6 +598,7 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
         team: deps.team,
         ...(deps.models !== undefined ? { models: deps.models } : {}), // [lc90-t2] the models.list surface
         ...(deps.setup !== undefined ? { setup: deps.setup } : {}), // [w99197bf0-b4] the setup.* surface
+        ...(deps.providers !== undefined ? { providers: deps.providers } : {}), // [lc130-p2a] the providers.* surface
         origin: req.headers.origin ?? "", // originAllowed() above has checked it
         ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
         ...(deps.members !== undefined ? { members: deps.members } : {}), // [lc94-p5a] the membership surface

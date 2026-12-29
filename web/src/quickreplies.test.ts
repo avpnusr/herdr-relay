@@ -42,7 +42,7 @@ test("logout restores the starters and an idle status", () => {
 test("an error `settings:quickReplies` while nothing is pending is ignored, never the banner or the palette's line", () => {
   const before = settingsStatus.get();
   setTransport({ send: () => true });
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:quickReplies" });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:quickReplies" });
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), before);
 });
@@ -235,8 +235,8 @@ test("an error settings:quickReplies -> own status error, the draft kept; offlin
   setup(["a", "b"]);
   moveRow(0, 1);
   mock.timers.tick(QUICK_DEBOUNCE_MS);
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:quickReplies" });
-  assert.deepEqual(quickStatus.get(), { kind: "error", text: "Could not save the quick replies (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:quickReplies" });
+  assert.deepEqual(quickStatus.get(), { kind: "error", text: "Could not save the quick replies (failed)." });
   assert.deepEqual(rowsOf(), ["b", "a"]);
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), before);

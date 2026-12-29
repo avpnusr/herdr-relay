@@ -2,7 +2,8 @@ import { isPaneId, isSessionName, isTabId } from "../server/ids.ts";
 import { isAuth, isEndpointShape, isP256dh } from "./push.ts";
 import { GEN_RE, PROMPT_RAW_MAX } from "./prompt.ts";
 import { RENAME_NEEDS_FROM, TAB_LABEL_RAW_MAX } from "./tablabel.ts";
-import { TEAM_MEMBERS_MAX, TEAM_MODEL_RE, teamRequestProblem, validRoleKeys, validTeamExtraModel, validTeamExtras, validTeamModels, type TeamExtraProgress, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import { TEAM_MEMBERS_MAX, TEAM_MODEL_RE, teamRequestProblem, validRoleKeys, validTeamExtraModel, validTeamExtraModels, validTeamExtras, validTeamModels, type TeamExtraProgress, type TeamRequest, type TeamResult, type TeamRole, type TeamWhy } from "./team.ts";
+import type { LaunchedModel } from "./launchmodels.ts";
 import type { ModelList } from "./models.ts";
 import type { LinkRef, LinkThinking } from "./modellink.ts";
 import { MEMBERS_MAX, TEMPLATE_ID_RE, checkRoleText, isValidAvatarId, isValidDescription, isValidMemberKey, isValidMemberName, isValidRoleLabel, isValidThinking, type AvatarId, type MemberAccess, type RecordSort } from "./members.ts";
@@ -26,6 +27,7 @@ import type { FeedFrame, ThreadFrame, ThreadPageFrame } from "./teamfeed.ts";
 import type { ActivityFrame } from "./teamactivity.ts";
 import { isWorkClientType, parseWorkClientMsg, type WorkClientMsg, type WorkServerMsg } from "./workproto.ts";
 import { isSetupClientType, parseSetupClientMsg, type SetupClientMsg, type SetupServerMsg } from "./setup.ts"; // [w99197bf0-b1] the setup wizard protocol
+import { isProvidersClientType, parseProvidersClientMsg, type ProvidersClientMsg, type ProvidersServerMsg } from "./providers.ts"; // [lc130-p2a] endpoints
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -135,8 +137,24 @@ export type MemberFactsBody =
   | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: true; readonly facts: string; readonly status: MemberFactsStatus; readonly openAssignments: readonly string[]; readonly queuedBriefs: readonly string[]; readonly waitsFor: readonly MemberWaitFact[]; readonly handoffs: readonly string[]; /** [lc98-x14] Waiting briefs from the owner: the server refuses to move them. Absent = none. */ readonly ownerBriefs?: number }
   | { readonly t: "member.facts"; readonly session: string; readonly key: string; readonly ok: false; readonly code: MemberCode };
 
+/** [lc130-c] Home's per-session needs row (design a6 section 2.1): counts and ids only, never question or brief text. */
+export interface NeedsRow {
+  readonly session: string;
+  readonly state: "ok" | "unreadable" | "container";
+  readonly asks: number;
+  readonly results: number;
+  readonly askSince?: number;
+  readonly resultSince?: number;
+  readonly resultId?: string;
+  readonly lead?: { readonly name: string; readonly avatar: string };
+  readonly more?: true;
+  /** Optional current work line (later; plain strings only, never terminal text). */
+  readonly running?: { readonly title: string; readonly member: string };
+}
+
 export type ClientMsg =
   | { t: "list.sub" }
+  | { t: "needs.sub" } // [lc130-c] Home's one server push: at once and on change
   | { t: "tree.sub" | "tree.unsub"; session: string }
   | { t: "term.open"; sid: number; session: string; pane: string; instance: string }
   | { t: "term.control"; sid: number; fill?: "use" | "idle" } // fill present = only for the size
@@ -200,7 +218,8 @@ export type ClientMsg =
   | { t: "template.save"; op: string; id?: string; rev?: number; template: TemplateFields } // [lc94-p7w]
   | { t: "template.delete"; id: string; rev: number } // [lc94-p7w]
   | WorkClientMsg // [lc98-w1c] Team Room 3.0 client messages
-  | SetupClientMsg; // [w99197bf0-b1] the first-run setup wizard client messages
+  | SetupClientMsg // [w99197bf0-b1] the first-run setup wizard client messages
+  | ProvidersClientMsg; // [lc130-p2a] local/custom endpoint commands
 
 export type ErrorCode =
   | "bad_request"
@@ -221,6 +240,7 @@ export type ErrorCode =
 
 export type ServerMsg =
   | { t: "list"; sessions: SessionSummary[] }
+  | { t: "needs"; sessions: NeedsRow[] } // [lc130-c] answer and push of needs.sub (a session without a row was not read)
   | { t: "tree"; tree: SessionTree }
   | { t: "term.frame"; sid: number; seq: number; full: boolean; width: number; height: number; bytes: string }
   | { t: "term.mode"; sid: number; mode: "observe" | "control"; lease?: number; fill?: true }
@@ -234,9 +254,9 @@ export type ServerMsg =
   | ThreadPageFrame
   | FeedFrame
   | ActivityFrame
-  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "extra" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult; extra?: TeamExtraProgress } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets
+  | { t: "session.progress"; name: string; step: "server" | "workspace" | "agent" | "team" | "extra" | "done" | "failed"; code?: ErrorCode; path?: string; why?: TeamWhy | ContainerWhy; container?: true; team?: TeamResult; extra?: TeamExtraProgress; models?: LaunchedModel[] } // [lc35] why widened + the container discriminator: off/cap exist in BOTH why sets; [lc130-c] models: launched refs of a Solo or extra-less start, not persisted
   | { t: "team.catalog"; roles: TeamRole[] | null; lead?: string } // [lc51] the catalogue tells the lead when known
-  | ({ t: "models.list"; state: "ok"; at: number; stale?: true } & ModelList) // [lc90-t2] the top-level list fields parse as ModelList
+  | ({ t: "models.list"; state: "ok"; at: number; stale?: true; problem?: "models_json" } & ModelList) // [lc90-t2] the top-level list fields parse as ModelList; [lc130-p1] problem: models.json failed to load
   | { t: "models.list"; state: "failed"; at: number; providers: readonly []; models: readonly [] }
   | ({ t: "model.state"; session: string; pane: string; current: LinkRef | null; thinking: LinkThinking; busy: boolean; tokens: number | null; pending?: ModelPending } & ModelList) // [lc90-t5b] answer to model.get
   | { t: "model.pending"; session: string; pane: string; id: string; to: LinkRef; when: "settled"; at: number }
@@ -269,7 +289,8 @@ export type ServerMsg =
   | { t: "template.text"; id: string; ok: false; code: TemplateCode }
   | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode }
   | WorkServerMsg // [lc98-w1c] Team Room 3.0 answers and pushes
-  | SetupServerMsg; // [w99197bf0-b1] the first-run setup wizard answers
+  | SetupServerMsg // [w99197bf0-b1] the first-run setup wizard answers
+  | ProvidersServerMsg; // [lc130-p2a] local/custom endpoint answers
 
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
@@ -377,6 +398,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
   if (!isStr(m.t)) return undefined;
   if (isWorkClientType(m.t)) return parseWorkClientMsg(raw); // [lc98-w1c] strict work protocol parser
   if (isSetupClientType(m.t)) return parseSetupClientMsg(raw); // [w99197bf0-b1] strict setup wizard parser
+  if (isProvidersClientType(m.t)) return parseProvidersClientMsg(raw); // [lc130-p2a] strict providers parser
   const sidOk = (v: unknown): v is number => isInt(v) && v >= 0;
 
   switch (m.t) {
@@ -437,7 +459,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
       {
         const team = m.team as Record<string, unknown>;
         const tk = Object.keys(team);
-        if (tk.some((k) => k !== "roles" && k !== "models" && k !== "extras" && k !== "extraModel") || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles","models"?,"extras"?,"extraModel"?])
+        if (tk.some((k) => k !== "roles" && k !== "models" && k !== "extras" && k !== "extraModel" && k !== "extraModels") || !Array.isArray(team.roles)) return undefined; // hasOnlyKeys(team, ["roles","models"?,"extras"?,"extraModel"?,"extraModels"?])
         // [lc94-p13] extras: built-in or personal template ids added after the up step; only-extras teams have roles: []
         let extras: string[] | undefined;
         if (tk.includes("extras")) {
@@ -449,6 +471,12 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
         if (tk.includes("extraModel")) {
           extraModel = validTeamExtraModel(team.extraModel, extras);
           if (extraModel === undefined) return undefined;
+        }
+        // [lc130-c] one model per extra at start (wins over extraModel); only for the chosen extras
+        let extraModels: Record<string, string> | undefined;
+        if (tk.includes("extraModels")) {
+          extraModels = validTeamExtraModels(team.extraModels, extras);
+          if (extraModels === undefined) return undefined;
         }
         let roles: string[] | undefined;
         if (team.roles.length === 0) {
@@ -462,8 +490,8 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
         // [lc51] optional model overrides; {} and bad shapes refuse the WHOLE message, never silently dropped
         let models: Record<string, string> | undefined;
         if (tk.includes("models")) {
-          // [lc94-r11fix F7] no table roles means the lifecycle would drop models silently: refuse it here
-          if (roles.length === 0) return undefined;
+          // [lc130-c correction] a specialists-only team (roles: []) may carry models {lead} only;
+          // validTeamModels with roles [] accepts exactly the lead key. The server refuses an incomplete request.
           models = validTeamModels(team.models, roles);
           if (models === undefined) return undefined;
         }
@@ -472,10 +500,14 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
         if (models !== undefined) parsed.models = models;
         if (extras !== undefined) parsed.extras = extras;
         if (extraModel !== undefined) parsed.extraModel = extraModel;
+        if (extraModels !== undefined) parsed.extraModels = extraModels;
         return container === true
           ? { t: "session.new", name: m.name, cwd: m.cwd, team: parsed, container: true } // [lc40] parsed: team + container together (the lifecycle starts the team inside the container)
           : { t: "session.new", name: m.name, cwd: m.cwd, team: parsed };
       }
+    case "needs.sub":
+      if (!hasOnlyKeys(m, ["t"])) return undefined;
+      return { t: "needs.sub" };
     case "team.catalog":
       if (!hasOnlyKeys(m, ["t"])) return undefined;
       return { t: "team.catalog" };

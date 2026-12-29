@@ -8,7 +8,7 @@ import {
   SETUP_HTTP_MAX_BYTES, SETUP_INSTALLABLES, SETUP_INSTALLABLE_IDS, SETUP_JOB_ANSWER_MAX_BYTES, SETUP_JOB_MAX_BYTES, SETUP_JOB_STEPS_MAX,
   SETUP_BUILTIN_PROVIDERS, SETUP_EXTENSION_PROVIDERS, SETUP_MODELS_MAX, SETUP_PATHS_MAX, SETUP_PLAN_CONFIG_MAX, SETUP_PLAN_DROPPED_MAX, SETUP_PLAN_MAX_BYTES,
   SETUP_PLAN_STEPS_MAX, SETUP_PROVIDERS_MAX, SETUP_PROVIDER_MODELS_MAX, SETUP_REQUEST_MAX_BYTES, SETUP_ROLES_MAX,
-  SETUP_SERVER_MAX_BYTES, SETUP_STATE_MAX_BYTES, SETUP_TEST_MAX_BYTES, SETUP_TEXT_MAX, SETUP_VERSION,
+  SETUP_SERVER_MAX_BYTES, SETUP_STATE_MAX_BYTES, SETUP_TEAM_PRESETS, SETUP_TEST_MAX_BYTES, SETUP_TEXT_MAX, SETUP_VERSION,
   isSetupClientType, normalizeSetupCode, parseSetupAuthAnswer, parseSetupCheckAnswer, parseSetupClaimReq,
   parseSetupClaimRes, parseSetupClientMsg, parseSetupConfirmReq, parseSetupConfirmRes, parseSetupDraft,
   parseSetupErrorAnswer, parseSetupGateInfo, parseSetupJob, parseSetupJobAnswer, parseSetupPlanAnswer,
@@ -25,6 +25,7 @@ const JOB_ID = "0123abcd";
 const SIGNOUT = "setup-0123abcd";
 const CHECKOUT = "setup-check-0123abcd";
 
+type ProviderViewOver = Partial<SetupProviderRow> & Record<string, unknown>;
 const parse = (raw: unknown): unknown => parseSetupClientMsg(JSON.stringify(raw));
 const badClient = (raw: unknown): void => assert.equal(parse(raw), undefined, `setup client must refuse ${JSON.stringify(raw).slice(0, 120)}`);
 const answer = (raw: unknown): unknown => parseSetupServerMsg(JSON.stringify(raw));
@@ -167,6 +168,7 @@ test("client messages: every setup.* round-trips through parseSetupClientMsg", (
     { t: "setup.job" },
     { t: "setup.auth", providers: ["anthropic", "claude-bridge", "ollama-cloud"] },
     { t: "setup.test", model: MODEL, confirm: true },
+    { t: "setup.test", model: MODEL, kind: "tools", confirm: true },
     { t: "setup.finish" },
     { t: "setup.finish", deleteSessions: true },
     { t: "setup.signin", provider: "anthropic" },
@@ -215,6 +217,8 @@ test("client messages: unknown keys, wrong types and the confirm rule refuse", (
   badClient({ t: "setup.test", model: MODEL, confirm: false });
   badClient({ t: "setup.test", model: "bad model", confirm: true });
   badClient({ t: "setup.test", model: MODEL, confirm: true, extra: 1 });
+  badClient({ t: "setup.test", model: MODEL, confirm: true, kind: "other" });
+  badClient({ t: "setup.test", model: MODEL, confirm: true, kind: null });
   badClient({ t: "setup.auth", providers: ["anthropic", "anthropic"] });
   badClient({ t: "setup.auth", providers: ["bad provider"] });
   badClient({ t: "setup.auth", providers: Array.from({ length: 33 }, (_, i) => `p${i}`) });
@@ -347,9 +351,10 @@ test("draft: v, rev, step, finished, features and the 64 KiB raw limit", () => {
 
 // --- 4. check items -------------------------------------------------------------------------
 
-test("check items: the four states are never collapsed; every fix kind round-trips", () => {
+test("check items: the five states are never collapsed; every fix kind round-trips", () => {
   const items: SetupCheckItem[] = [
     { id: "system.node", state: "ok", text: "node 22.18 is installed", step: 1 },
+    { id: "pi-claude-bridge", state: "optional", text: "pi-claude-bridge is not installed (optional)", step: 4 },
     { id: "core.herdr-version", state: "attention", text: "herdr is 0.9.4", step: 2, fix: { kind: "fix", id: "install-pi", confirm: "Install pi 1.12.0 from npm?" } },
     { id: "core.sessionPath", state: "not_checked", text: "pi was not found on the session path", fix: { kind: "permissions", index: 0 } },
     { id: "core.jq", state: "unknown", text: "could not check jq", fix: { kind: "command", text: "sudo apt-get install -y jq" } },
@@ -520,6 +525,45 @@ test("provider rows: built-in statuses, extension statuses (P2), test results an
   ];
   assert.deepEqual(parseSetupAuthAnswer(JSON.stringify({ t: "setup.auth", providers: rows })), { t: "setup.auth", providers: rows });
   for (const s of ["answered", "no_answer", "failed", "not_tested"]) assert.ok(parseSetupAuthAnswer(JSON.stringify({ t: "setup.auth", providers: [provider({ test: s })] })), s);
+});
+
+test("[lc130-p1] provider rows: ProviderView fields, fixed words, endpoint/custom kinds and the models.json problem", () => {
+  const mark = { model: MODEL, word: "login" as const, at: 1_766_000_000_000 };
+  const rows: SetupProviderRow[] = [
+    provider({ id: "openai", name: "OpenAI", status: "not_signed_in", owner: "pi", login: "none", listed: 0, reply: mark, tools: { model: MODEL, word: "ok", at: 1_766_000_001_000, ms: 900 }, envKey: true, ownBaseUrl: true }),
+    provider({ id: "lm", name: "Local lab", kind: "custom", status: "models_available", owner: "pi", login: "key", listed: 1, address: "this_computer" }),
+    provider({ id: "relay-one", name: "Custom endpoint 1", kind: "endpoint", status: "no_models", owner: "relay", login: "none", listed: 0 }),
+  ];
+  const answer = { t: "setup.auth" as const, providers: rows, problem: "models_json" as const };
+  assert.deepEqual(parseSetupAuthAnswer(JSON.stringify(answer)), answer);
+  assert.deepEqual(parseSetupServerMsg(JSON.stringify(answer)), answer);
+  const one = (row: ProviderViewOver, note: string): void =>
+    assert.equal(parseSetupAuthAnswer(JSON.stringify({ t: "setup.auth", providers: [{ ...provider(), ...row }] })), undefined, note);
+  one({ kind: "custom", status: "signed_in" } as unknown as ProviderViewOver, "custom never signed in");
+  one({ kind: "endpoint", status: "not_signed_in" } as unknown as ProviderViewOver, "endpoint never signed in");
+  one({ login: "session" } as unknown as ProviderViewOver, "unknown login");
+  one({ owner: "other" } as unknown as ProviderViewOver, "unknown owner");
+  one({ listed: -1 } as unknown as ProviderViewOver, "listed negative");
+  one({ listed: 2001 } as unknown as ProviderViewOver, "listed too high");
+  one({ reply: { model: MODEL, word: "signed_in", at: 1 } } as unknown as ProviderViewOver, "reply word outside the table");
+  one({ tools: { model: MODEL, word: "ok", at: 1, extra: 1 } } as unknown as ProviderViewOver, "reply mark extra key");
+  one({ reply: { model: MODEL, word: "ok", at: -1 } } as unknown as ProviderViewOver, "reply at negative");
+  one({ address: "loopback" } as unknown as ProviderViewOver, "unknown address class");
+  one({ envKey: false } as unknown as ProviderViewOver, "envKey is only true");
+  one({ ownBaseUrl: false } as unknown as ProviderViewOver, "ownBaseUrl is only true");
+  one({ ownBaseUrl: "yes" } as unknown as ProviderViewOver, "ownBaseUrl must be a boolean");
+  assert.equal(parseSetupAuthAnswer(JSON.stringify({ t: "setup.auth", providers: [provider()], problem: "other" })), undefined, "unknown problem");
+});
+
+test("[lc130-p1] test answer and client: word, kind, legacy result mapping", () => {
+  const m = { t: "setup.test", model: MODEL, kind: "tools", result: "answered", word: "ok", ms: 1200 };
+  assert.deepEqual(parseSetupTestAnswer(JSON.stringify(m)), m);
+  const failed = { t: "setup.test", model: MODEL, kind: "reply", result: "failed", word: "login" };
+  assert.deepEqual(parseSetupTestAnswer(JSON.stringify(failed)), failed);
+  assert.equal(parseSetupTestAnswer(JSON.stringify({ t: "setup.test", model: MODEL, result: "answered", word: "nope", ms: 1 })), undefined, "word outside the table");
+  assert.equal(parseSetupTestAnswer(JSON.stringify({ t: "setup.test", model: MODEL, result: "answered", kind: "other", ms: 1 })), undefined, "unknown kind");
+  assert.equal(parseSetupTestAnswer(JSON.stringify({ t: "setup.test", model: MODEL, result: "answered", word: "ok", ms: 1, x: 1 })), undefined, "extra key");
+  assert.deepEqual(parse({ t: "setup.test", model: MODEL, confirm: true, kind: "tools" }), { t: "setup.test", model: MODEL, confirm: true, kind: "tools" });
 });
 
 test("provider rows: cross statuses refused, testMs only with answered, model/bounds limits", () => {
@@ -746,4 +790,23 @@ test("[w99197bf0-b3a] setup.plan scope herdr and request scope are strict", () =
   assert.deepEqual(parseSetupRequest(JSON.stringify(applyReq)), applyReq);
   assert.equal(parseSetupRequest(JSON.stringify({ v: 1, op: "check", features: [], answers: {}, scope: "herdr" })), undefined, "check has no scope");
   assert.equal(parseSetupRequest(JSON.stringify({ v: 1, op: "plan", features: [], answers: {}, scope: "all" })), undefined, "unknown scope");
+});
+
+test("[lc130-c] SETUP_TEAM_PRESETS includes pair and answers accept it", () => {
+  assert.deepEqual([...SETUP_TEAM_PRESETS], ["small", "medium", "full", "pair", "custom"]);
+  const a = validSetupAnswers({ "team.preset": "pair", "team.roles": ["reviewer"], "team.models": { lead: "anthropic/m", reviewer: "anthropic/m" } });
+  assert.deepEqual(a, { "team.preset": "pair", "team.roles": ["reviewer"], "team.models": { lead: "anthropic/m", reviewer: "anthropic/m" } });
+});
+
+test("[lc130-u3a] draft: setup.intent is one of four words; a draft without it stays valid", () => {
+  const save = (answers: object): unknown => parse({ t: "setup.save", rev: 1, step: 4, features: ["core"], answers });
+  for (const v of ["existing", "provider", "local", "monitor"]) {
+    assert.ok(parseSetupDraft(JSON.stringify(draft({ answers: { "setup.intent": v } }))), v);
+    assert.ok(save({ "setup.intent": v }), v);
+  }
+  for (const v of ["", "sk-SENTINEL-lc130", "Monitor", true, 1, null]) {
+    assert.equal(parseSetupDraft(JSON.stringify(draft({ answers: { "setup.intent": v } }))), undefined, String(v));
+    assert.equal(save({ "setup.intent": v }), undefined, String(v));
+  }
+  assert.ok(parseSetupDraft(JSON.stringify(draft({ answers: {} }))));
 });

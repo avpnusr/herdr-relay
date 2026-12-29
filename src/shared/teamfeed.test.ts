@@ -5,7 +5,7 @@ import {
   THREAD_ENTRY_MAX, THREAD_BUBBLE_MAX, THREAD_PARSER_VERSION, THREAD_BLOCKS_MAX, THREAD_TAIL_BYTES, THREAD_ANSWER_MAX, THREAD_ENTRIES,
   FEED_FIRST_READ_BYTES, FEED_MAX_ENTRIES, FEED_WINDOW_MS, FEED_ANSWER_MAX, CARD_WINDOW_MS,
   LINE_MAX, SCAN_SESSIONS_MAX, SCAN_FILES_MAX, THREAD_PAGE_TAIL_BYTES,
-  isThreadEntry, isFeedEntry, validThreadSwitches, THREAD_SWITCHES_MAX, threadFrame,
+  isThreadEntry, isFeedEntry, validThreadSwitches, THREAD_SWITCHES_MAX, threadFrame, formerThreadFrame, threadPageFrame, type ThreadEntry,
 } from "./teamfeed.ts";
 
 test("constants: the exact shared table", () => {
@@ -378,4 +378,16 @@ test("[w8869] markerUsed keeps set only when it is exactly true; threadFrame and
   const feed = feedFrame("s", { entries: [], models, version: "v" });
   if ("same" in feed) return assert.fail("expected a full feed frame");
   assert.deepEqual(feed.models, [{ pane: "w1:p1", used: { ...base, set: true } }], "the feed frame carries used.set");
+});
+
+test("[lc130-f4] the failure word travels beside the entries, so an older client (closed entry guard) keeps the failed reply", () => {
+  const entries: ThreadEntry[] = [{ k: "you", at: 1, text: "hi" }, { k: "assistant", at: 2, text: "", error: true, why: "offline" }, { k: "assistant", at: 3, text: "", error: true }];
+  for (const frame of [threadFrame("s", "w1:p1", { entries, more: false, version: "v" }), formerThreadFrame("s", "f", { entries, more: false, version: "v" }), threadPageFrame("s", "w1:p1", 9, { entries, more: false })]) {
+    const f = frame as unknown as { entries: unknown[]; failures?: unknown };
+    assert.equal(f.entries.every(isThreadEntry), true);
+    assert.equal(JSON.stringify(f.entries).includes("why"), false);
+    assert.deepEqual(f.failures, [{ at: 2, why: "offline" }]);
+  }
+  assert.equal("failures" in threadFrame("s", "w1:p1", { entries: [{ k: "you", at: 1, text: "hi" }], more: false, version: "v" }), false, "no word, no new key");
+  assert.equal((entries[1] as { why?: string }).why, "offline", "the server's own entries are not changed");
 });

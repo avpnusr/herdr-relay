@@ -4,7 +4,7 @@ import type { BudgetAnswer } from "../../../src/shared/budgets.ts";
 import type { Failover, QuotaGuard } from "../../../src/shared/quotaguard.ts";
 import type { DayUsage } from "../../../src/shared/usageday.ts";
 import type { Meter } from "../meters.ts";
-import { clampPct, guardText, levelOf as usedLevel, resetFrom, usd2, type Level } from "../usageformat.ts";
+import { clampPct, guardText, levelOf as usedLevel, resetFrom, usd2, type Level, unpricedText } from "../usageformat.ts";
 import { isNum, list, rec } from "./loose.ts";
 
 export type UsageLevel = Level;
@@ -44,12 +44,15 @@ function budgetRow(budget: { a: BudgetAnswer } | undefined, session: string | un
   if (row === undefined || row.container === true || !isNum(row.limit) || row.limit <= 0 || !isNum(row.spent)) return [];
   const p = clampPct((row.spent * 100) / row.limit);
   const counting = rec(budget?.a)?.reading === true ? " (still counting)" : "";
-  return [{ id: "budget", label: "Monthly budget", percent: Math.round(p), level: levelOf(p), detail: `$${usd2(row.spent)} of $${usd2(row.limit)} this month${counting}` }];
+  // [lc130-u3c] a month with unpriced replies cannot call this session's missing cost $0.00
+  const spent = row.spent === 0 && unpricedText(rec(budget?.a)?.unpricedReplies as number | undefined) !== undefined ? `No cost recorded · limit $${usd2(row.limit)}` : `$${usd2(row.spent)} of $${usd2(row.limit)}`;
+  return [{ id: "budget", label: "Monthly budget", percent: Math.round(p), level: levelOf(p), detail: `${spent} this month${counting}` }];
 }
 
 const todayRow = (today: { day: DayUsage } | undefined): UsageRow[] => {
-  const total = rec(rec(today)?.day)?.totalUsd;
-  return isNum(total) && total > 0 ? [{ id: "today", label: "Spent today", level: "ok", detail: `$${usd2(total)}` }] : [];
+  const day = rec(rec(today)?.day);
+  const detail = [isNum(day?.totalUsd) && day.totalUsd > 0 ? `$${usd2(day.totalUsd)}` : undefined, unpricedText(isNum(day?.unpricedReplies) ? day.unpricedReplies : undefined)].filter(Boolean).join(" · ");
+  return detail === "" ? [] : [{ id: "today", label: "Spent today", level: "ok", detail }];
 };
 
 function switchRow(quota: { guard: QuotaGuard; failover: Failover } | undefined): UsageRow[] {

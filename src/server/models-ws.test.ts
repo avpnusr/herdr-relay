@@ -1,6 +1,7 @@
 // [lc90-t2] models.list over the real ws server + the solo session.new model field.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { cookieOf, login, start, until, wsOpen, type F, type Frame } from "./http-fixture.ts";
 import type { ModelProbeReply } from "./modelprobe.ts";
 
@@ -92,4 +93,42 @@ test("[lc90-t2] solo session.new model reaches the lifecycle; bad/team/container
   }
   assert.equal(f.lifecycleF.calls.length, before, "none reached the lifecycle");
   assert.equal(f.lifecycleF.newModels.length, 1);
+});
+
+
+test("[lc130-p1] models.list carries problem models_json when the probe reported a broken models.json", async () => {
+  const p = fakeProbe({ state: "ok", at: 1234, problem: "models_json", list: OK_LIST });
+  const f = await start({ models: p.service });
+  const c = await wsOpen(f);
+  c.send({ t: "models.list" });
+  const fr = await c.waitFor((x: Frame) => x.t === "models.list");
+  assert.deepEqual(fr, { t: "models.list", state: "ok", at: 1234, problem: "models_json", ...OK_LIST });
+});
+
+test("[lc130-p1/addition] solo session.new without a model is refused only under modelDefault mode model; pi and unset start", async () => {
+  const f = await start();
+  const c = await wsOpen(f);
+  assert.equal(f.settings.put("modelDefault", { mode: "model", ref: "LocalAI/llama-3" }), "ok");
+  c.send({ t: "session.new", name: "webui-test-7", cwd: "/home/u/dev" });
+  const fr = await c.waitFor((x: Frame) => x.t === "session.progress" && x.name === "webui-test-7");
+  assert.deepEqual(fr, { t: "session.progress", name: "webui-test-7", step: "failed", code: "bad_request", why: "model" });
+  assert.equal(f.lifecycleF.calls.length, 0, "the lifecycle was not called");
+  // "pi" (Pi's default) passes no model and must start
+  assert.equal(f.settings.put("modelDefault", { mode: "pi" }), "ok");
+  c.send({ t: "session.new", name: "webui-test-6", cwd: "/home/u/dev" });
+  await until(() => f.lifecycleF.calls.some((x) => x[0] === "new-done" && x[1] === "webui-test-6"), "the pi-default solo new ran");
+  assert.equal(f.lifecycleF.newModels.some((x) => x.name === "webui-test-6"), false, "no model was passed under pi default");
+  // unset: no model is passed as before
+  assert.equal(f.settings.put("modelDefault", { mode: "unset" }), "ok");
+  c.send({ t: "session.new", name: "webui-test-5", cwd: "/home/u/dev" });
+  await until(() => f.lifecycleF.calls.some((x) => x[0] === "new-done" && x[1] === "webui-test-5"), "the unset solo new ran");
+  assert.equal(f.lifecycleF.newModels.some((x) => x.name === "webui-test-5"), false);
+});
+
+test("[lc130-p1/addition] main passes the live modelDefault getter into createLifecycle", () => {
+  const src = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  const at = src.indexOf("const lifecycle = createLifecycle({");
+  assert.ok(at >= 0);
+  const body = src.slice(at, src.indexOf("});", at));
+  assert.match(body, /modelDefault: \(\) => settings\.get\(\)\.modelDefault/);
 });

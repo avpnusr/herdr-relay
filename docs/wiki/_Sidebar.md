@@ -4,11 +4,15 @@
 
 - [Install](Install.md)
 - [Setup wizard](Setup-wizard.md)
+- [Install pi and providers](Install-pi-and-providers.md)
+- [Provider compatibility](Provider-compatibility.md)
+- [Local models and offline use](Local-models-and-offline.md)
 - [First login and the phone app](First-login-and-phone.md)
 - [FAQ](FAQ.md)
 
 **Everyday use**
 
+- [Home page](Home-page.md)
 - [Team room](Team-room.md)
 - [New assignment](New-assignment.md)
 - [Missions](Missions.md)

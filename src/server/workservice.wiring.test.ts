@@ -57,3 +57,11 @@ test("[lc113-a2] main.ts wires decisionAlerts to the push service, quiet gate, v
   assert.match(ab, /watch: \(n\) => !cfg\.alertIgnoreSessions\.some\(\(p\) => n\.startsWith\(p\)\)/);
   assert.match(main, /decisionAlerts !== undefined \? \{ decisionAlerts \} : \{\}/);
 });
+
+test("[lc130-n] main passes hideSessions into the work service; ws-handler subscribes needs.sub and cleans it on close and logout", () => {
+  const w = main.slice(main.indexOf("const works = createWorkService({"));
+  const body = w.slice(0, w.indexOf("});"));
+  assert.match(body, /hideSessions: cfg\.hideSessions/);
+  assert.match(ws, /case "needs\.sub":/);
+  assert.match(ws, /ctx\.works\.subscribeNeeds\(/);
+});

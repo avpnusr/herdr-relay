@@ -7,6 +7,7 @@ import { startRecheck } from "./recheck.ts";
 const STATE: Record<SetupCheckState, { text: string; mark: string }> = {
   ok: { text: "OK", mark: "✓" },
   attention: { text: "Needs attention", mark: "!" },
+  optional: { text: "Optional", mark: "+" },
   not_checked: { text: "Not checked", mark: "–" },
   unknown: { text: "Could not check", mark: "?" },
 };

@@ -9,6 +9,7 @@ const { parseClientMsg } = await import("../../../src/shared/protocol.ts");
 const { parseModelList } = await import("../../../src/shared/models.ts");
 const { setup } = await import("./setupstore.ts");
 const { presets } = await import("../teampresets.ts");
+const { pendings } = await import("../pendingsetting.ts");
 const { teamState, withFallback, teamFeatures, DEFAULT_TEAM } = await import("./teamlogic.ts");
 const { StepTeam } = await import("./StepTeam.tsx");
 const { StepOptional } = await import("./StepOptional.tsx");
@@ -134,7 +135,8 @@ test("step 5: the preset 'Default team' is saved; one of that name is replaced o
   ui.button(`Save as team preset "${DEFAULT_TEAM}"`)!.props.onClick(ev());
   assert.deepEqual(of("settings.put"), [{ t: "settings.put", key: "teamPresets", value: [{ name: DEFAULT_TEAM, roles: ["backend", "tests", "reviewer"], models: { tests: "anthropic/mine" } }] }]);
   wire();
-  presets.set([{ name: DEFAULT_TEAM, roles: ["backend", "tests", "reviewer"], models: { tests: "anthropic/mine" } }]);
+  assert.match(ui.text(), /Saving the team preset/); // [lc130-u3f] sent is not saved
+  (pendings.get("teamPresets") as { onPush(v: unknown): void }).onPush([{ name: DEFAULT_TEAM, roles: ["backend", "tests", "reviewer"], models: { tests: "anthropic/mine" } }]);
   assert.match(ui.text(), /is saved/);
   presets.set([{ name: "Mine", roles: ["backend"] }, { name: DEFAULT_TEAM, roles: ["backend"] }]);
   sent.length = 0;
@@ -212,8 +214,31 @@ test("step 8: the engine's checks with Change this, the page's own facts, and th
   assert.equal(byId("provider-anthropic")!.state, "not_checked", "no answer yet: not claimed");
   answer({ t: "setup.auth", providers: [{ id: "anthropic", name: "Anthropic", kind: "builtin", status: "signed_in", models: ["anthropic/mine", "anthropic/lead", "anthropic/std"], test: "not_tested" }] });
   assert.equal(byId("provider-anthropic")!.state, "ok");
-  assert.match(byId("provider-anthropic")!.text, /Signed in.*not tested/i);
+  assert.match(byId("provider-anthropic")!.text, /Login saved.*not tested/i);
   assert.deepEqual(byId("test-session")!.fix, { kind: "fix", id: "test-session" });
+});
+
+test("[lc130-u2d] step 8 without a team checks the provider of the saved choice: no old draft answer is needed", async () => {
+  const { pendings } = await import("../pendingsetting.ts");
+  const choose = (v: object) => (pendings.get("modelDefault") as unknown as { onPush(v: unknown): void }).onPush(v);
+  const piList = (p: string, id: string) => ({ ...list, default: { p, id } });
+  const cases: [object, object, string[]][] = [
+    [{ mode: "model", ref: "anthropic/mine" }, list, ["anthropic"]],
+    [{ mode: "pi" }, piList("openai", "x"), ["openai"]],
+    [{ mode: "pi" }, piList("unknown", "unknown"), []],
+    [{ mode: "unset" }, piList("openai", "x"), []],
+  ];
+  try {
+    for (const [def, models, want] of cases) {
+      start({ step: 8, features: ["core"] });
+      choose(def);
+      modelsState.set({ phase: "ok", list: models } as never);
+      const ui = mount(StepVerify, props());
+      ui.tree();
+      assert.deepEqual(of("setup.auth").at(-1)?.providers ?? [], want, JSON.stringify(def));
+      assert.deepEqual(ui.of(CheckRow).map((n) => n.props.item.id).filter((id: string) => id.startsWith("provider-")), want.map((p) => `provider-${p}`));
+    }
+  } finally { choose({ mode: "unset" }); }
 });
 
 test("step 8: Finish securing only at the new address, with the warning; it plans the scope 'secure'", () => {
@@ -388,7 +413,8 @@ test("rev-f3 5: a failed or unanswered test is attention, and the tested model i
 test("rev-f3 6: no check while a run goes on; a check refused as busy is repeated once", (t) => {
   start({ step: 1 });
   let r: any = { ...run, busy: true };
-  const ui = mount(StepSystem, { get run() { return r; } });
+  const finish = { pending: false, ask() {} } as never;
+  const ui = mount(StepSystem, { get view() { return setup.view.get(); }, get run() { return r; }, finish });
   ui.tree();
   assert.equal(of("setup.check").length, 0);
   r = { ...run };
@@ -454,7 +480,8 @@ test("rev-f3 7: an older or unsaved preset is said; the dialog names what it did
   teamCatalog.set(catalog.roles as never);
   const ui = mount(NewSessionDialog, { existing: [], dirs: [], preset: DEFAULT_TEAM, notice: "This differs.", onSubmit: () => {}, onCancel: () => {} });
   assert.match(ui.text(), /This differs\./);
-  assert.match(ui.text(), /Not taken from the preset "Default team": the role Gone, the model gone\/model for Backend developer\./);
+  assert.match(ui.text(), /Not taken from the preset "Default team": the role Gone\./);
+  assert.match(ui.text(), /Choose another model for Backend developer: gone\/model cannot be used here/); // [lc130] the model stays in its slot
 });
 
 test("rev-f3 8: a container team gets no fallback model and no note, and step 8 checks the standard providers", () => {
@@ -675,4 +702,25 @@ test("[r2 page] step 5 names jq only when jq is the reason the team list could n
   assert.match(ui.text(), /The team roles could not be read\./);
   assert.doesNotMatch(ui.text(), /jq/, "a trust refusal does not blame jq");
   wire();
+});
+
+test("[lc130-u3b] where provider switching is chosen it says where prompts and code then go", () => {
+  assert.match(readFileSync(new URL("../QuotaGuardControl.tsx", import.meta.url), "utf8"), /id="quota-failover-note"[^\n]*Your prompts and code then go to Radius\./);
+});
+
+test("[lc130-u3b] the room of the first Solo session offers the sample task until it is hidden; no other room does", async () => {
+  const { firstSolo } = await import("../firstsolo.ts");
+  const { SAMPLE_TASK } = await import("../team.ts");
+  const { CopyButton } = await import("./CheckList.tsx");
+  firstSolo.set("shop");
+  const at = (session: string, agents = 1) => mount(FirstTaskHint, { session, state: "ready", asked: undefined, qa: undefined, agents } as never);
+  const box = (ui: ReturnType<typeof at>) => ui.find((n) => n.props["data-testid"] === "solo-sample");
+  assert.equal(box(at("docs")), undefined);
+  assert.equal(box(at("shop", 3)), undefined, "a team has its own hint");
+  const ui = at("shop");
+  assert.match(text(box(ui)), /send it to pi yourself/);
+  assert.ok(text(box(ui)).includes(SAMPLE_TASK));
+  assert.equal(ui.of(CopyButton)[0]!.props.text, SAMPLE_TASK);
+  ui.button("Hide")!.props.onClick(ev());
+  assert.equal(box(ui), undefined);
 });

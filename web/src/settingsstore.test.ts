@@ -453,8 +453,8 @@ test("an error while a palette set is in flight goes to the palette status; the 
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings" });
   assert.equal(settingsStatus.get().kind, "error", "the palette's flow consumed it");
   assert.equal(orderStatus.get().kind, "saving", "the order is still awaited");
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:order" });
-  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:order" });
+  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (failed)." });
   assert.equal(orderDraft.get(), undefined);
 });
 
@@ -506,8 +506,8 @@ test("the bare `settings` ref goes to the palette line only; it never fails a pe
   applyServerMsg({ t: "error", code: "limit", ref: "settings" }); // e.g. a malformed settings.set: nothing to do with the order
   assert.equal(orderStatus.get().kind, "saving", "the order save is still awaited");
   assert.deepEqual(settingsStatus.get(), { kind: "error", text: "Could not save the setting (limit)." });
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:order" });
-  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:order" });
+  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (failed)." });
 });
 
 test("the order's own keyed error `settings:order` reaches the order flow", () => {
@@ -518,8 +518,8 @@ test("the order's own keyed error `settings:order` reaches the order flow", () =
   beginEdit();
   moveSession("b", -1);
   doneEdit();
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:order" });
-  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:order" });
+  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (failed)." });
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), { kind: "idle" });
 });

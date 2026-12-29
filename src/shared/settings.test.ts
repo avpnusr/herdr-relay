@@ -580,3 +580,42 @@ test("[lc113-a2] parseSettingsFile: 0.4.0-style files load with decisionAlerts o
   assert.deepEqual(extra.settings.decisionAlerts, DEFAULT_DECISION_ALERTS);
   assert.ok(extra.warning);
 });
+
+// --- modelDefault (lc130-c): the Relay default model, unset until chosen ---
+
+test("[lc130-c] modelDefault: default unset, strict three modes, audit the mode only, validated value frozen", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.modelDefault, { mode: "unset" });
+  assert.throws(() => ((DEFAULT_SETTINGS.modelDefault as { mode: string }).mode = "pi"), "the default is frozen");
+  assert.deepEqual(validPut("modelDefault", { mode: "unset" }, { nowMs: 0 }), { key: "modelDefault", value: { mode: "unset" } });
+  assert.deepEqual(validPut("modelDefault", { mode: "pi" }, { nowMs: 0 }), { key: "modelDefault", value: { mode: "pi" } });
+  const m = validPut("modelDefault", { mode: "model", ref: "local/llama-3:8b" }, { nowMs: 0 })!;
+  assert.deepEqual(m, { key: "modelDefault", value: { mode: "model", ref: "local/llama-3:8b" } });
+  assert.throws(() => ((m.value as { ref: string }).ref = "x/y"), "the validated value is frozen");
+  for (const bad of [{ mode: "other" }, { mode: "unset", ref: "local/llama" }, { mode: "pi", x: 1 }, { mode: "model" }, { mode: "model", ref: "nope" }, { mode: "model", ref: "bad provider/x" }, "unset", null, [], 5, { ref: "local/llama" }]) {
+    assert.equal(validPut("modelDefault", bad, { nowMs: 0 }), undefined, JSON.stringify(bad));
+  }
+  assert.deepEqual(auditPut("modelDefault", { mode: "model", ref: "local/llama-3:8b" }), { mode: "model" }, "mode only, never the ref");
+  assert.deepEqual(auditPut("modelDefault", { mode: "unset" }), { mode: "unset" });
+  assert.equal(putEqual("modelDefault", { mode: "unset" }, { mode: "unset" }), true);
+  assert.equal(putEqual("modelDefault", { mode: "unset" }, { mode: "pi" }), false);
+  assert.equal(putEqual("modelDefault", { mode: "model", ref: "local/llama-3:8b" }, { mode: "model", ref: "local/llama-3:8b" }), true);
+  assert.equal(putEqual("modelDefault", { mode: "model", ref: "local/llama-3:8b" }, { mode: "model", ref: "local/other" }), false);
+});
+
+test("[lc130-c] parseSettingsFile reads modelDefault; an invalid value resets only this key with one fixed warning; old files load silently", () => {
+  const r = parseSettingsFile('{"palette":"light","modelDefault":{"mode":"model","ref":"local/llama-3:8b"}}');
+  assert.equal(r.warning, undefined);
+  assert.deepEqual(r.settings.modelDefault, { mode: "model", ref: "local/llama-3:8b" });
+  assert.equal(r.settings.palette, "light");
+  assert.deepEqual(parseSettingsFile('{"modelDefault":{"mode":"pi"}}').settings.modelDefault, { mode: "pi" });
+  const bad = parseSettingsFile('{"palette":"light","modelDefault":{"mode":"model","ref":"bad ref"}}');
+  assert.equal(bad.settings.palette, "light", "the valid palette survives");
+  assert.deepEqual(bad.settings.modelDefault, { mode: "unset" }, "only modelDefault resets");
+  assert.ok(bad.warning && !bad.warning.includes("bad ref"), "one fixed warning, no content echo");
+  const old = parseSettingsFile('{"palette":"contrast","alertDelay":"5"}');
+  assert.equal(old.warning, undefined);
+  assert.deepEqual(old.settings.modelDefault, { mode: "unset" }, "an old file gets unset silently");
+  const r2 = parseSettingsFile(JSON.stringify({ modelDefault: r.settings.modelDefault }));
+  assert.equal(r2.warning, undefined);
+  assert.deepEqual(r2.settings.modelDefault, r.settings.modelDefault);
+});

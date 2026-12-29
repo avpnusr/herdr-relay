@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { SETUP_AUTH_PROVIDERS_MAX, SETUP_PROVIDER_RE, validSetupAnswers, type SetupCheckItem, type SetupClientMsg, type SetupFeatureId, type SetupJob, type SetupProviderRow, type SetupStep } from "../../../src/shared/setup.ts";
 import { containerChoice, containersStatus, requestContainersStatus } from "../containers.ts";
 import { quotaReadings } from "../diagverdict.ts";
+import { knownDefault } from "../modelpicker.ts";
 import { connection, modelsState, requestModels, sessions, sessionsLoaded, usage } from "../store.ts";
-import { presetFrom, presets, saved, savePresets } from "../teampresets.ts";
+import { modelDefault, presetFrom, presets, saved, savePresets } from "../teampresets.ts";
 import { useSignal } from "../useSignal.ts";
 import { ApplyPanel } from "./ApplyPanel.tsx";
 import { useAsk, useCheck, type Run } from "./asks.ts";
 import { CheckList, CheckRow } from "./CheckList.tsx";
+import { finishDraft } from "./Intents.tsx";
 import { FirstTeam } from "./FirstTeam.tsx";
 import { QuestionField } from "./QuestionField.tsx";
 import { setup, type SetupView } from "./setupstore.ts";
@@ -43,7 +45,9 @@ function testSession(job: SetupJob | undefined): Pick<SetupCheckItem, "state" | 
 export function StepVerify({ view, run }: { view: SetupView; run: Run }) {
   const check = useCheck(run);
   const conn = useSignal(connection);
-  const list = useSignal(modelsState)?.list;
+  const models = useSignal(modelsState);
+  const list = models?.list;
+  const def = useSignal(modelDefault);
   const open = useSignal(sessions);
   const loaded = useSignal(sessionsLoaded);
   const known = useSignal(presets);
@@ -59,9 +63,12 @@ export function StepVerify({ view, run }: { view: SetupView; run: Run }) {
   const team = view.features.includes("team");
 
   const inContainer = runsInContainer(a, view.features);
-  const eff = team && catalog !== undefined ? effectiveTeam(teamState(a, catalog.roles), inContainer, catalog.roles, catalog.leadModel, a.defaultModel, list).state : undefined;
+  const got = team && catalog !== undefined ? effectiveTeam(teamState(a, catalog.roles), inContainer, catalog.roles, catalog.leadModel, a.defaultModel, list, def, models?.stale) : undefined;
+  const eff = got?.state;
+  // without a team the saved choice says which model new sessions get [lc130-u2d]; the draft's own answer is the older fallback
+  const solo = def.mode === "model" ? def.ref : def.mode === "pi" ? knownDefault(list) : a.defaultModel;
   // a container team sends no model: the standard ones answer there
-  const wanted = eff === undefined ? [a.defaultModel] : ["lead", ...eff.selected].map((key) => (inContainer ? undefined : eff.models[key]) ?? (key === "lead" ? catalog!.leadModel : catalog!.roles.find((r) => r.key === key)?.model));
+  const wanted = got?.plan !== undefined ? [...got.plan.values()].map((e) => e.ref) : eff === undefined ? [solo] : ["lead", ...eff.selected].map((key) => (inContainer ? undefined : eff.models[key]) ?? (key === "lead" ? catalog!.leadModel : catalog!.roles.find((r) => r.key === key)?.model));
   const used = [...new Set(wanted.filter((m): m is string => m !== undefined))];
   const providers = [...new Set(used.map((m) => m.slice(0, m.indexOf("/"))))].filter((p) => SETUP_PROVIDER_RE.test(p)).slice(0, SETUP_AUTH_PROVIDERS_MAX);
 
@@ -142,7 +149,7 @@ export function StepVerify({ view, run }: { view: SetupView; run: Run }) {
       )}
       {finish.problem !== undefined && <p class="setup-error" role="alert">{errorText(finish.problem, finish.why)}</p>}
       <div class="setup-actions">
-        <button type="button" class="primary" disabled={run.busy || finish.pending} onClick={() => finish.ask({ t: "setup.finish", ...(signIn !== undefined && !keep ? { deleteSessions: true as const } : {}) })}>Finish</button>
+        <button type="button" class="primary" disabled={run.busy || finish.pending} onClick={() => finishDraft(finish.ask, signIn !== undefined && !keep)}>Finish</button>
       </div>
     </>
   );

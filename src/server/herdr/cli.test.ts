@@ -331,10 +331,10 @@ test("agentStart leadName: valid, the argv ends -- --name <session>.lead; invali
 test("[lc90-t2] agentStart solo model: -- --model <id> without a lead name; colon unchanged; bad refuses before spawn", async () => {
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/deepseek-v4.1-flash:1214");
-  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--model", "ollama-cloud/deepseek-v4.1-flash:1214"]);
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--provider", "ollama-cloud", "--model", "deepseek-v4.1-flash:1214"]);
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, "ollama-cloud/glm-5.3");
-  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--model", "ollama-cloud/glm-5.3"]);
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--provider", "ollama-cloud", "--model", "glm-5.3"]);
   for (const bad of ["", "-x", "a b", "a=b", "a\u0000b", "x".repeat(102)]) {
     writeState({ argvLog: join(dir, "argv.jsonl") });
     const n = argvLog().length;
@@ -452,7 +452,7 @@ test("a /proc/<pid>/root shape, a relative path and /etc are refused before any 
 test("[lc51] agentStart: the lead model rides --model after --name; bad shapes refuse before the spawn", async () => {
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead", undefined, "ollama-cloud/glm-5.3");
-  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--model", "ollama-cloud/glm-5.3"]);
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--name", "webui-test-1.lead", "--provider", "ollama-cloud", "--model", "glm-5.3"]);
   // no model = today's tail exactly
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, "webui-test-1.lead");
@@ -465,7 +465,7 @@ test("[lc51] agentStart: the lead model rides --model after --name; bad shapes r
   // [lc90-t2] a model without a lead name is a solo start: -- --model <id>
   writeState({ argvLog: join(dir, "argv.jsonl") });
   await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, "ollama-cloud/glm-5.3");
-  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--model", "ollama-cloud/glm-5.3"]);
+  assert.deepEqual(argvLog().at(-1), ["--session", "webui-test-1", "agent", "start", "pi", "--kind", "pi", "--pane", "w1:p1", "--timeout", "70000", "--", "--provider", "ollama-cloud", "--model", "glm-5.3"]);
 });
 
 test("a failed spawn (EMFILE) rejects with failed and never crashes the process (A1-2)", () => {
@@ -494,4 +494,19 @@ test("[af2-edge A1-8] multi-byte child output split across chunks is decoded cor
   const got = await listSessions(script);
   assert.equal(got[0]!.directory, "/tmp/é");
   assert.equal(got[0]!.socket, "/tmp/é/sock");
+});
+
+test("[lc130-L] agentStart starts pi with the ref's own provider: split at the FIRST slash only", async () => {
+  for (const [ref, tail] of [
+    ["openrouter/openai/gpt-4.1", ["--provider", "openrouter", "--model", "openai/gpt-4.1"]],
+    ["lm/qwen:7b", ["--provider", "lm", "--model", "qwen:7b"]],
+    ["lm/qwen:high", ["--provider", "lm", "--model", "qwen:high"]],
+    ["lm/hf.co/x/y-GGUF:Q4_K_M", ["--provider", "lm", "--model", "hf.co/x/y-GGUF:Q4_K_M"]],
+    ["sonnet", ["--model", "sonnet"]], // no provider named: nothing to pin it to
+    ["lm/", ["--model", "lm/"]],
+  ] as const) {
+    writeState({ argvLog: join(dir, "argv.jsonl") });
+    await agentStart(fakeBin, "webui-test-1", "w1:p1", "pi", 75_000, undefined, undefined, ref);
+    assert.deepEqual(argvLog().at(-1)!.slice(argvLog().at(-1)!.indexOf("--") + 1), tail, ref);
+  }
 });

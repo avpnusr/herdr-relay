@@ -141,6 +141,7 @@ Remove the answers file (it holds paths): `rm "$D/answers.json"`. Then tell the 
 - a failed `loginctl enable-linger` is only a warning: give them the command to run themselves.
 - the token exists only in that first file. A rerun (a killed run, a failed feature) uses a NEW token path in a fresh directory and keeps the first file until the user saved the token. If it is lost, the user runs `node src/server/main.ts rotate` in their own terminal.
 - one check is theirs: create a session from the browser once (`docs/wiki/Install.md`, step 7).
+- for pi sessions and teams they need pi with one provider (a subscription, an API key or a local model): in the app, **Settings > Providers & models** signs in, takes a key or connects a local server, and sets the default model; a first team can be a **Pair** (lead and reviewer). **They** do this: you never ask for, see or type a key or a login. See `docs/wiki/Install-pi-and-providers.md`. The app opens on **Home**, which lists every session and what needs them.
 
 ## 9. Afterwards
 

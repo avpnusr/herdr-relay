@@ -34,15 +34,40 @@ export function probeArgv(o: { refresh: boolean; deadlineMs?: number }): string[
   ];
 }
 
-/** Only the `HERDR-MODELS ` line is parsed; everything else on stdout is ignored. */
-export function parseProbeOutput(text: string): ModelList | undefined {
+/** [lc130-p1] Metadata the probe reports beside the catalogue: a broken models.json (boolean only)
+ *  and the provider ids that extensions registered (for the provider rows). */
+export interface ProbeInfo {
+  readonly list: ModelList;
+  readonly problem?: "models_json";
+  readonly extensions?: readonly string[];
+}
+const PROBE_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+const parseProbeInfo = (text: string): ProbeInfo | undefined => {
   const line = text.split("\n").find((l) => l.startsWith("HERDR-MODELS "));
   if (line === undefined) return undefined;
   try {
-    return parseModelList(JSON.parse(line.slice("HERDR-MODELS ".length)));
+    const raw: unknown = JSON.parse(line.slice("HERDR-MODELS ".length));
+    const list = parseModelList(raw);
+    if (list === undefined || typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const r = raw as Record<string, unknown>;
+    const problem = r.modelsError === true ? { problem: "models_json" as const } : {};
+    let extensions: string[] | undefined;
+    if (Array.isArray(r.extensions)) {
+      const out: string[] = [];
+      for (const x of r.extensions.slice(0, 64)) {
+        if (typeof x === "string" && PROBE_PROVIDER_RE.test(x) && !out.includes(x)) out.push(x);
+      }
+      if (out.length > 0) extensions = out;
+    }
+    return { list, ...problem, ...(extensions !== undefined ? { extensions } : {}) };
   } catch {
     return undefined;
   }
+};
+
+/** Only the `HERDR-MODELS ` line is parsed; everything else on stdout is ignored. */
+export function parseProbeOutput(text: string): ModelList | undefined {
+  return parseProbeInfo(text)?.list;
 }
 
 export type ProbeSpawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -57,7 +82,7 @@ export interface RunProbeOpts {
   env: NodeJS.ProcessEnv;
 }
 
-function runProbe(o: RunProbeOpts): Promise<ModelList | undefined> {
+function runProbe(o: RunProbeOpts): Promise<ProbeInfo | undefined> {
   return new Promise((resolve) => {
     let settled = false;
     let child: ChildProcess | undefined;
@@ -67,7 +92,7 @@ function runProbe(o: RunProbeOpts): Promise<ModelList | undefined> {
     let size = 0;
     let overflow = false;
 
-    const done = (list: ModelList | undefined): void => {
+    const done = (list: ProbeInfo | undefined): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
@@ -99,7 +124,7 @@ function runProbe(o: RunProbeOpts): Promise<ModelList | undefined> {
       });
       child.on("close", () => {
         if (settled || overflow) return;
-        done(parseProbeOutput(Buffer.concat(chunks).toString("utf8")));
+        done(parseProbeInfo(Buffer.concat(chunks).toString("utf8")));
       });
       timer = setTimeout(() => { if (!settled) killAndFail(); }, o.deadlineMs);
     } catch {
@@ -109,7 +134,7 @@ function runProbe(o: RunProbeOpts): Promise<ModelList | undefined> {
 }
 
 export type ModelProbeReply =
-  | { state: "ok"; at: number; stale?: true; list: ModelList }
+  | { state: "ok"; at: number; stale?: true; list: ModelList; problem?: "models_json"; extensions?: readonly string[] }
   | { state: "failed"; at: number };
 
 export interface ModelProbeOpts {
@@ -143,17 +168,21 @@ export function createModelProbe(o: ModelProbeOpts): ModelProbeService {
   const refreshGapMs = o.refreshGapMs ?? REFRESH_GAP_MS;
   const stdoutMax = o.stdoutMax ?? PROBE_STDOUT_MAX;
 
-  let lastGood: { list: ModelList; at: number } | undefined;
+  let lastGood: { list: ModelList; at: number; problem?: "models_json"; extensions?: readonly string[] } | undefined;
   let lastFailAt: number | undefined;
   let lastRefreshAt: number | undefined;
   let stale = false;
-  let inflight: Promise<ModelList | undefined> | undefined;
+  let inflight: Promise<ProbeInfo | undefined> | undefined;
   let inflightRefresh = false;
   let probes = 0;
 
   const reply = (): ModelProbeReply => {
     if (lastGood !== undefined) {
-      return { state: "ok", at: lastGood.at, ...(stale ? { stale: true as const } : {}), list: lastGood.list };
+      return {
+        state: "ok", at: lastGood.at, ...(stale ? { stale: true as const } : {}), list: lastGood.list,
+        ...(lastGood.problem !== undefined ? { problem: lastGood.problem } : {}),
+        ...(lastGood.extensions !== undefined ? { extensions: lastGood.extensions } : {}),
+      };
     }
     return { state: "failed", at: lastFailAt ?? now() };
   };
@@ -161,15 +190,18 @@ export function createModelProbe(o: ModelProbeOpts): ModelProbeService {
   return {
     async get(refresh = false, maxAgeMs?: number): Promise<ModelProbeReply> {
       const t = now();
+      const exact = !refresh && maxAgeMs === 0;
       if (refresh) {
         if (lastRefreshAt !== undefined && t - lastRefreshAt < refreshGapMs) return reply(); // 1 refresh per 30 s
         lastRefreshAt = t;
-      } else {
+      } else if (!exact) {
         if (lastGood !== undefined && t - lastGood.at < (maxAgeMs ?? goodCacheMs)) return reply(); // fresh enough
         if (lastFailAt !== undefined && t - lastFailAt < failCacheMs) return reply(); // failure cached 30 s
       }
       // a normal probe is offline: its list cannot answer a Refresh, so wait and ask again
       while (refresh && inflight !== undefined && !inflightRefresh) await inflight;
+      // [lc130-p2d] maxAge 0 means now: wait for a probe that started before, then ask again
+      if (exact) while (inflight !== undefined) await inflight;
       if (inflight === undefined) {
         probes++;
         inflightRefresh = refresh;
@@ -177,17 +209,21 @@ export function createModelProbe(o: ModelProbeOpts): ModelProbeService {
           systemdRunBin: o.systemdRunBin, sessionPath: o.sessionPath, refresh,
           deadlineMs: refresh ? refreshDeadlineMs : probeDeadlineMs,
           stdoutMax, spawn, env,
-        }).then((list) => {
+        }).then((info) => {
           const doneAt = now();
-          if (list !== undefined) {
-            lastGood = { list, at: doneAt };
+          if (info !== undefined) {
+            lastGood = {
+              list: info.list, at: doneAt,
+              ...(info.problem !== undefined ? { problem: info.problem } : {}),
+              ...(info.extensions !== undefined ? { extensions: info.extensions } : {}),
+            };
             lastFailAt = undefined;
             stale = false;
           } else {
             lastFailAt = doneAt;
             if (lastGood !== undefined) stale = true;
           }
-          return list;
+          return info;
         });
         inflight = p;
         void p.then(() => { if (inflight === p) inflight = undefined; }, () => { if (inflight === p) inflight = undefined; });

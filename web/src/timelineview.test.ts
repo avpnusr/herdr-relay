@@ -75,7 +75,7 @@ test("cardOf: from-to, duration, replies, cost, model, delegated / cancelled", (
   const d = cardOf(bar(at(9), at(9) + MIN, { n: 1, usd: 0, cancelled: true, delegated: true }), lane("g", "pi", { plain: true }));
   assert.equal(d.title, "pi in g");
   assert.equal(d.replies, "1 reply");
-  assert.equal(d.cost, "$0.00");
+  assert.equal(d.cost, "no cost recorded"); // [lc130-u3g] a reply without a price counts 0 dollars there: never shown as $0.00
   assert.equal(d.model, undefined);
   assert.deepEqual(d.flags, ["delegated", "cancelled"]);
   assert.equal("model" in d, false);

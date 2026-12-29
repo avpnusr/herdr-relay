@@ -53,8 +53,8 @@ test("the matching push -> Saved; a push from another device updates the signal;
 test("an error with ref settings:quotaGuard reverts with its own text, never the palette's line or lastError", () => {
   const before = settingsStatus.get();
   setQuotaGuardOn(false);
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:quotaGuard" });
-  assert.deepEqual(quotaGuardStatus.get(), { kind: "error", text: "Could not save the quota guard (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:quotaGuard" });
+  assert.deepEqual(quotaGuardStatus.get(), { kind: "error", text: "Could not save the quota guard (failed)." });
   assert.deepEqual(quotaGuard.get(), { on: true, percent: 97 });
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), before);
@@ -134,8 +134,8 @@ test("failover: the matching push -> Saved; another device's push updates; an in
   }
   const guardBefore = quotaGuardStatus.get();
   setQuotaFailover("off");
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:quotaFailover" });
-  assert.deepEqual(quotaFailoverStatus.get(), { kind: "error", text: "Could not save the failover setting (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:quotaFailover" });
+  assert.deepEqual(quotaFailoverStatus.get(), { kind: "error", text: "Could not save the failover setting (failed)." });
   assert.equal(quotaFailover.get(), "stay");
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(quotaGuardStatus.get(), guardBefore);

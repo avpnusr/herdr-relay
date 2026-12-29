@@ -39,7 +39,7 @@ The pane's pty size is measured with `ptySize(t, pane)` from the harness: `herdr
 | observe shows a 150-character line uncropped on a wide pty (I3) | own throwaway session; pty widened to 200 cols via a controller, 150-char line printed, the observe frame must contain all of it. **Red until the backend observes at a generous width** (observe at the layout estimate, 119, crops it) |
 | behind a TLS reverse proxy on another host name | `harness.startProxied()`: second app instance (`host` = LAN address or 0.0.0.0, `allowExternalBind`, `allowedOrigins: [https://webui.test:<port>]`, `cookieSecure: true`) behind a Node https proxy (self-signed cert from `openssl`, headers incl. Host/Origin/Cookie forwarded unchanged, WebSocket upgrades piped). Chromium maps `webui.test` to 127.0.0.1 with `--host-resolver-rules` (no /etc/hosts). Asserts: login sets the Secure HttpOnly `__Host-hw_session` cookie, session list and tree arrive, read-only terminal shows a marker; direct to the app port: wrong Host 421, foreign Origin 403, missing Origin 403, proxy origin reaches the token check (401) |
 
-Each test cleans up its browser contexts in `afterEach`; `npm run e2e` runs with `--test-concurrency=1 --test-timeout=240000`. Wrap manual runs in `timeout 600` so a hang cannot block a shell.
+Each test cleans up its browser contexts in `afterEach`; `npm run e2e` runs with `--test-concurrency=1 --test-timeout=240000`. Wrap manual runs in `timeout 2400` so a hang cannot block a shell.
 
 Note: the proxied test binds the second app instance to a non-loopback address (that is the point of the test), so for the ~15 s the test runs it listens on the LAN, protected by a fresh random token and the Host/Origin checks. The proxy, its app process, the extra chromium and the temp cert are killed in `stop()` and on exit/signals.
 
@@ -53,18 +53,39 @@ Note: the proxied test binds the second app instance to a non-loopback address (
 
 - herdr closes its API socket after every response: one request per connection (`ping`, `session.snapshot`); only `events.subscribe` stays open. The fake herdr in the unit tests had hidden this.
 - After `session stop` the events socket closes first; the hub must still end in `stopped` (not `disconnected`).
-- Run the suite in the background (`timeout 900 npm run e2e > out.txt &`) when your shell tool has a short command limit; a full run takes about 450 s (7-8 minutes) with all four files.
+- Run the suite in the background (`timeout 2400 npm run e2e > out.txt &`) when your shell tool has a short command limit; a full run of the current suite has over 600 tests and a recent full run of 638 tests took about 22 minutes on the development host (1,334 s), and container rows add their timeouts when an image is present.
 
-`openWorkspace` opens the explicit terminals route `#/s/<session>/terminals`, because the home of a session is its Team room (`#/s/<session>`). No test plants `hw.ui` any more: the Classic design and that key are gone and a stale value is ignored. A test that wants the room goes to `#/s/<session>/room`.
+`openWorkspace` opens the explicit terminals route `#/s/<session>/terminals`, because the home of a session is its Team room (`#/s/<session>`). `#/` is the global Home page and opens no session. No test plants `hw.ui` any more: the Classic design and that key are gone and a stale value is ignored. A test that wants the room goes to `#/s/<session>/room`.
 
 Helpers `openPane` (opens the pane's tab route), `waitMode(page, 'observe'|'control')` (reads `data-mode` of `[data-testid=pane]`), `takeControl`, `typeIn`, `screenText` work on the first pane in `.main`. `guardStreams(context)` is also applied to the proxied test's browser.
+
+## Self-hosting release journeys (lc130)
+
+Real app and real chromium, temp HOME and throwaway herdr sessions unless noted; no live provider. Regular fake pi and stubs are named per row.
+
+| File | Checks |
+|---|---|
+| `tests/e2e/homepage.test.ts` | Home with 0, 1 and 50 sessions: one tap into a room, Back restores filter and scroll, no terminal or per-session work stream from Home, the real server's needs push, diagnostics and connection loss, and the 360 px phone layout |
+| `tests/e2e/home.test.ts` | `#/` is Home, `#/s/<session>` is its room, queue route, push tap (`?reply=<pane>`) focuses the composer without mounting a terminal, and a fresh install starts with the auto palette |
+| `tests/e2e/journey4.test.ts` | Setup failures with a sentinel credential (bad credentials, interrupted setup restored, concurrent edit in two browsers); login form then a cold push tap to the exact reply field; Home keyboard, search and owner order; Start from Home; stale catalogue keeps the last list and offers Refresh |
+| `tests/e2e/setupwizard.test.ts` | First-run wizard from `deploy/setup.sh web` on a fresh HOME (wizardrig stubs for system tools): hostile Origin refused, all eight steps on a 360 px phone (package install, provider test, sign in, team saved, plan, apply and restart, final checks, test session, first team and lead answer), a desktop rerun, an existing install never opens the wizard, and a failed rerun restores the old configuration |
+| `tests/e2e/existingpi.test.ts` | Existing Pi setup: a seeded temp Pi home (login, extension, unrelated settings, pi-intercom), **Use my existing Pi setup**, **Login saved**, reply test **Answered**, Apply and restart, and every seeded Pi file is byte-identical (fake pi and stubs; the fake pi does not read the seeded login and no session is launched) |
+| `tests/e2e/cleanhost.test.ts` | Clean host with one API key: finish setup, Solo and Pair start on the chosen model, the sample task runs, a deliverable opens on desktop and at 360 px, and the reported model matches (fake pi, npm and systemd stubs) |
+| `tests/e2e/keyjourney.test.ts` | Settings key entry, replace, **Manage connection** and **Disconnect…** in a real browser with a fake pi helper and synthetic sentinel keys; keys stay out of Relay's logs and answers |
+| `tests/e2e/mixedproviders.test.ts` | Mixed providers: override one role, add a worker, save and reopen the preset, start on the mix; a model removed from pi's list blocks the saved preset and repair works without silent rerouting (stub team script, fake pi probe list) |
+| `tests/e2e/monitoronly.test.ts` | Monitor only: a clean host with an existing session and no Pi login finishes setup without touching pi or provider settings, lands on Home with the existing session, and later visits stay on Home |
+| `tests/e2e/failurecases.test.ts` | Failure and safety: a provider that answers without calling the tool says **No tool call** and saves no reply mark; replies without a price read **Price unknown** and are counted, never $0.00; a container team with a chosen default model is refused in the dialog before anything is sent (fake pi and stubs, container-ready state injected) |
+| `tests/e2e/localonly.test.ts` | Local-only journey with the **real pi 1.12.0** and a stand-in model server on loopback: list the model, tool test, make it the Relay default, start a Pair, lead answers, server stopped (reply fails where the user looks and the test says so) and server back (the same lead answers); a guard records and refuses every non-loopback connect and lookup. **Skips with one clear line when no managed pi install is found on the host** (`no managed pi install on this host (the journey needs the real pi)`); a skip is not a pass at the release gate |
+| `tests/e2e/upgradev060.test.ts` | Upgrade and rollback with the real v0.6.0 code on the same temp HOME: v0.6.0 data, current writes, v0.6.0 starts and drops `modelDefault`, current reads again; launch plan parity with `modelDefault` unset and v0.6.0 restoring a current backup |
+
+Note: `cleanhost`, `existingpi`, `failurecases`, `mixedproviders`, `monitoronly`, `setupwizard` and `journey4` use stand-ins for pi, npm, systemd, the team script or the model list; `localonly` is the file that needs the real pi install. Its network guard preloads node processes only; non-node children are not covered.
 
 ## Workspace UI tests (`tests/e2e/ui.test.ts`, plan Task 9)
 
 Selectors: `data-testid` `session-row` (`data-session`, `data-state`), `space-row`, `agent-row` (`data-pane`), `tab` (`data-tab`), `status-bar`, `drawer-toggle`; `.cell[data-pane]` inside `.main`/`.grid`; the rest by accessible name (zoom, "Take control", "Go live", "back to tab layout") and `.cell-head`, `.pane-switcher`.
 
 Harness additions: `Throwaway.splitFixture()` (new tab, 2x2 split, panes in reading order), `splitFixture5()` (plus a fifth pane), `Throwaway.widen(pane, cols)` (pty width via a short controller; herdr's split gives ~57 columns), `Throwaway.tab/workspace`, `h.openWorkspace(page, session?)`, `tabUrl()`, `trackWs(page)` (sent/received WebSocket JSON, used to prove "same stream" and "no reshuffle").
-Safety: `openPage()` routes the page's WebSocket and drops any `term.open` for a session that is not a throwaway of this run (`#/` opens the first running session the app lists); dropped names are in `E2EPage.blocked`.
+Safety: `openPage()` routes the page's WebSocket and drops any `term.open` for a session that is not a throwaway of this run (`#/` is Home and opens no stream; explicit session routes can); dropped names are in `E2EPage.blocked`.
 
 | Test | Review focus |
 |---|---|
@@ -78,7 +99,7 @@ Safety: `openPage()` routes the page's WebSocket and drops any `term.open` for a
 | phone width: one pane + switcher, drawer | 5 |
 | phone (I1): herdr `pane focus` elsewhere | shown pane, its chip (`aria-pressed`), chip count and stream (no `term.open`/`term.close`) unchanged; a CONTROLLED pane still accepts typing (`i1-42`). The test waits for a tree push that really carries herdr's new `focusedPane` |
 | desktop (I1): herdr `pane focus` elsewhere | the `.cell.focused` cell and the live set (and stream count) unchanged |
-| `#/` redirects once | `location.replace` (history length), no second redirect after a re-read |
+| `#/s/<s>/terminals` redirects once; `#/` is Home | the terminals route uses `location.replace` (history length, no second redirect after a re-read); `#/` stays at `#/`, shows `home-page` and no `room-page`, and opens no terminal stream |
 | 2x2 grid at 1715x660 with ~105x23 panes (regression of frontend 671eb5f) | the user's case: `splitFixture()` + `widen(pane, 105, 23)` (rows are settable now), output in each pane, the 4th pane 150 columns wide with a 148-column line. For EVERY cell the `.term-frame` fills >= 85% of the stage (`.desk`) in its limiting dimension, the edge margin there is <= 16 px, the controls (Take control / History / Zoom) are inside the `.cell`; the three ~105-column cells have font >= 10 px (row height >= 10 px) and the wide cell, which is width-limited, is fitted on its own (smaller font) without shrinking the others (independent fit). Prints `GRID-FILL` with the measured fonts and frame sizes. Fails on 325ff2d (before 671eb5f: 8 px fonts, 81% fill). Opens with `?fill=off`: the tail view is the fallback of the grid, the fill mode is its own test |
 | single and zoomed views keep their frame | same fixture: zoom font within 8..22 px, frame inside its stage, back button inside the view; single view font 8..18 px, frame inside its stage, ONE title bar, no Zoom button |
 | grid cells show the bottom of the pane (tail view) | same fixture at 1715x660: every cell's `.term-wrap` carries `data-cut` (an integer, "0" = nothing cut); the rows above the clip counted from the `.xterm-rows` children equal `data-cut`; the clip edge lies on a whole row (the offset is a multiple of the row height); the chip text `V of N rows` matches `data-cut` (V = N - cut) and is a button while rows are cut; the last row (the prompt) lies fully inside the clip; the cut is at most 25 % of the rows (except at the 8 px floor); the font is maximal (one step up would overflow the stage width or break the 25 % rule; the cell width and row height at the next font size are measured the way xterm measures them - a hidden span of 32 "W" in the terminal's own font); nothing is clipped horizontally; the frame fills the stage. Prints `GRID-TAIL` with the fonts, cuts, chip texts and sizes. Opens with `?fill=off` (the tail view is the fallback of the grid) |
@@ -119,7 +140,7 @@ These tests use the REAL lifecycle: the app starts herdr servers as transient sy
 (the app's config-root rule since fix round 3: XDG when absolute, else `$HOME/.config`, for socket checks and session dirs alike; before it, a HOME different from the XDG dir failed every new session at the ping step). The config sets `sessionNamePrefix: "webui-test-"` and `sessionPath` = stubs dir first.
 `tests/e2e/stubs/pi` appends a line to `$HOME/pi-started` (`h.piStarts()`), prints a marker and runs `sleep 600` as a CHILD (an `exec` would never become ready). If `$HOME/pi-mode` contains `stuck` (`h.setPiMode("stuck")`) it `exec`s `sleep 80` instead: herdr never sees pi ready and the lifecycle's 75 s agent step ends in `failed: timeout`.
 
-**Parallel runs:** every `node --test` process (so every test file, and `scripts/shoot-ui.mts`) has its own `RUN_ID` (8 hex digits, `harness.ts`); the app's `sessionNamePrefix` is `webui-test-<RUN_ID>-`, all throwaway names (`throwawayName()`) and the guard (`guardSession`, the stream guard in `openPage`) accept only that prefix, units are listed and stopped by their EXACT names (never a glob), and the "nothing left" test and the sweep only look at the run's own prefix. Two `npm run e2e` (or an e2e and the screenshots) can therefore run side by side on one host without killing each other's sessions; tested 4 full runs in 2 parallel pairs, all 38/38. Leftovers of a hard-killed run: see Troubleshooting.
+**Parallel runs:** every `node --test` process (so every test file, and `scripts/shoot-ui.mts`) has its own `RUN_ID` (8 hex digits, `harness.ts`); the app's `sessionNamePrefix` is `webui-test-<RUN_ID>-`, all throwaway names (`throwawayName()`) and the guard (`guardSession`, the stream guard in `openPage`) accept only that prefix, units are listed and stopped by their EXACT names (never a glob), and the "nothing left" test and the sweep only look at the run's own prefix. Two `npm run e2e` (or an e2e and the screenshots) can therefore run side by side on one host without killing each other's sessions; tested in 2 parallel pairs when the suite had 38 tests. Leftovers of a hard-killed run: see Troubleshooting.
 
 Harness additions: `h.home`, `h.mkdir(name)`, `h.piStarts()`, `h.setPiMode()`, `h.sessionList()` (name -> running/default), `h.herdr(name, ...)` (for sessions the app started), `h.testUnits()`, `h.sweep()`. Cleanup (`stop()`, exit and signal handlers) sweeps the sessions of THIS run (unit stop by exact name, `session stop`, `session delete`); other names, including other runs' sessions, are never touched. The lifecycle has a global 2 s cooldown (and 250 ms after an in-mutex refusal): the tests wait `GAP` (2.4 s) before each lifecycle operation.
 
@@ -156,7 +177,7 @@ The lifecycle's ownership proof (`/proc/net/unix` listener row, the unit's cgrou
 | crash (SIGKILL) during a create | no cleanup is possible: the half session (running unit, one pane, stuck stub) stays; the restarted app shows it in the sidebar, a new create works at once (free mutex), and the half session can be stopped and deleted through the UI |
 | nothing left | app unit, session units, sessions, processes and temp dir of the run are gone |
 
-A full `npm run e2e` takes about 5-6 minutes (the stuck-pi test alone waits 75 s for herdr's agent timeout).
+A full `npm run e2e` now takes about 20 to 25 minutes (over 600 tests; the stuck-pi test alone waits 75 s for herdr's agent timeout, and container rows with an image add several minutes).
 
 ## Fill mode (`tests/e2e/fill.test.ts`) and the pane size (`tests/e2e/keepsize.test.ts`) [lc120]
 
@@ -213,7 +234,7 @@ settings file (`settingsFile`) with the alert delay `0` ("Right away"), because 
 | c: subscribe, reload, switch off, subscribe again, test button | one `push.add` (87/22-char keys, `userVisibleOnly`, 65-byte key, permission asked before `subscribe`); On survives a reload; switching off sends `push.remove` then unsubscribes; after subscribing again the test button sends one `push.test`, the fake key cannot be delivered so the row shows its error state (no page banner) and the journal has `push_sent kind:test failed:1`; a `push.test` from another connection right after is refused with `limit` (the test cooldown is server-wide); no endpoint or key in the journal |
 | c2: logout-all | the device is Off afterwards, `push.json` is empty and the app does not subscribe by itself |
 | d: the alert path | with a subscription, `report-agent` working -> idle on the lead pane gives one `push_dropped {why:"viewing"}` and no `push_sent` while the page views that tab (retried once); after a hidden `visibilitychange` the next cycle gives a `push_sent` `kind:finished devices:1 failed:1`, and the journal never contains the endpoint or a key |
-| e: the view frames | `{t:"view", session, tab}` on the lead's tab route, `{t:"view"}` after a hidden `visibilitychange`, the tab again when visible and the owner interacts. There is no "off a tab route" step: the shell resolves `#/` and `#/s/<session>` to a tab at once (that rule is unit-tested in `web/src/viewreport.test.ts`) |
+| e: the view frames | `{t:"view", session, tab}` on the lead's tab route, `{t:"view"}` after a hidden `visibilitychange`, the tab again when visible and the owner interacts. There is no "off a tab route" step: `#/s/<session>` resolves to a tab at once, while `#/` is Home and reports no tab (that rule is unit-tested in `web/src/viewreport.test.ts`) |
 
 The page stubs force `document.hasFocus()` to true in d and e (headless focus is not guaranteed; the view reporter only reports a focused page).
 
@@ -412,9 +433,7 @@ app runs with `HOME=<h.home>`, so the picture store is `<h.home>/.local/share/he
 of the owner is never touched. The upload budget is **per login** (2/s, 6/min), so every test that uploads a picture **logs in for itself**; the
 pages that only read share the harness login. Every page is its own browser **context**, so the per-device switch (`localStorage`) is per page.
 **Every row that needs a picture sets it up itself** (an upload + a `settings.put` over the websocket), so a single row can be run alone
-(`--test-name-pattern "backgrounds \(b\)"`). The home route is only reachable while the session list is missing (the app redirects `#/` to the
-first running session), so the "home" row drops the **list frame** and keeps every other frame: the app really knows the default and still shows
-no session.
+(`--test-name-pattern "backgrounds \(b\)"`). The "home" row uses a live page whose session list never arrives (so the main area stays on the loading frame) while the settings frame arrives: the app really knows the default and still shows no session. (The root route `#/` itself is Home and has no session scope.)
 
 | Test | Checks |
 |---|---|
@@ -551,7 +570,7 @@ Three layers, with different needs:
 
 | Layer | Needs podman? | Where it runs |
 |---|---|---|
-| **Unit rows** (`src/server/container*.test.ts`, `deploy/containers/*.test.ts`) | **No.** A fake podman (`src/server/fakepodman.mjs`: a state file and an argv log) and injected file-system seams over temp `/proc` and cgroup trees stand in; nothing in `npm test` ever starts a container | `npm test` (about 5 minutes for the whole suite now: give the gate more than 300 s) |
+| **Unit rows** (`src/server/container*.test.ts`, `deploy/containers/*.test.ts`) | **No.** A fake podman (`src/server/fakepodman.mjs`: a state file and an argv log) and injected file-system seams over temp `/proc` and cgroup trees stand in; nothing in `npm test` ever starts a container | `npm test` (over 9,000 tests: give the gate a generous timeout) |
 | **Real-podman integration** (`tests/integration/container.test.ts`) | **Yes**, a built image | on demand, from a build copy; **outside** the `npm test` and e2e globs on purpose |
 | **Browser e2e** (`tests/e2e/container.test.ts`, `tests/e2e/container-team.test.ts`) | **Yes**, a built image, plus chromium | **part of the default `npm run e2e` gate** (the glob is `tests/e2e/*.test.ts`): it **skips with one clear line** without podman, the image, cgroup delegation of `cpu memory pids` or a writable `/dev/shm`, and otherwise adds **fifteen rows** with 240-600 s timeouts (several minutes) to the run: the ten solo rows in `container.test.ts` and the five container-TEAM rows in `container-team.test.ts` |
 

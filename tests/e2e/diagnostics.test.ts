@@ -13,7 +13,7 @@ const DESKTOP = { width: 1100, height: 800 };
 const PHONE = { width: 390, height: 800 };
 const OUT = "/tmp/uilook/out";
 const REPO = join(import.meta.dirname, "..", "..");
-const TABS = ["look", "alerts", "quota", "replies", "diagnostics"] as const;
+const TABS = ["look", "alerts", "quota", "replies", "models", "diagnostics"] as const;
 const HEX7 = /^[0-9a-f]{7}$/;
 
 let h: Harness;
@@ -107,19 +107,20 @@ test("b: Refresh is disabled while the ask is in flight, asks again, and the sta
 /** Measurements of the settings tab strip and the panel. */
 async function measure(page: Page) {
   return page.evaluate(() => {
-    const tabs = [...document.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-"]')].map((b) => ({ id: b.dataset.testid!, sw: b.scrollWidth, cw: b.clientWidth, top: b.offsetTop, text: b.textContent }));
+    const tabs = [...document.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-"]')].map((b) => ({ id: b.dataset.testid!, sw: b.scrollWidth, cw: b.clientWidth, top: b.offsetTop, h: b.offsetHeight, text: b.textContent }));
     const el = (sel: string) => document.querySelector<HTMLElement>(sel)!;
     const p = el('[data-testid="settings-panel"]'), body = el(".settings-body"), strip = el(".settings-tabs");
     return { tabs, panel: { sw: p.scrollWidth, cw: p.clientWidth }, body: { sw: body.scrollWidth, cw: body.clientWidth }, strip: { sw: strip.scrollWidth, cw: strip.clientWidth }, doc: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth } };
   });
 }
 type M = Awaited<ReturnType<typeof measure>>;
-const rows = (m: M) => new Set(m.tabs.map((t) => t.top)).size;
+// the harness type predates the sixth tab; at run time the helper only builds the test id from it
+const openTab = (page: Page, id: (typeof TABS)[number]): Promise<void> => openSettingsTab(page, id as Exclude<typeof id, "models">);
 /** The number of tabs in each row, top to bottom. */
 const rowSizes = (m: M): number[] => { const by = new Map<number, number>(); for (const t of m.tabs) by.set(t.top, (by.get(t.top) ?? 0) + 1); return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([, n]) => n); };
 function assertNoOverflow(m: M, what: string): void {
   const note = JSON.stringify(m);
-  assert.equal(m.tabs.length, 5, `${what}: five tab buttons ${note}`);
+  assert.equal(m.tabs.length, 6, `${what}: six tab buttons ${note}`);
   for (const t of m.tabs) assert.ok(t.sw <= t.cw, `${what}: tab ${t.id} label truncated (scrollWidth ${t.sw} > clientWidth ${t.cw}) ${note}`);
   assert.ok(m.strip.sw <= m.strip.cw, `${what}: tab strip overflows ${note}`);
   assert.ok(m.body.sw <= m.body.cw, `${what}: .settings-body overflows ${note}`);
@@ -127,15 +128,15 @@ function assertNoOverflow(m: M, what: string): void {
   assert.ok(m.doc.sw <= m.doc.cw, `${what}: the page overflows ${note}`);
 }
 
-test("c: desktop: the five tabs wrap in balanced rows (3 + 2), nothing overflows on any tab; screenshot", async () => {
+test("c: desktop: the six tabs wrap in balanced rows (3 + 3), nothing overflows on any tab; screenshot", async () => {
   const { page } = await open();
   await openDiagnostics(page, false);
   for (const id of TABS) {
-    await openSettingsTab(page, id);
+    await openTab(page, id);
     const m = await measure(page);
     assertNoOverflow(m, `desktop ${id}`);
-    // [lc85 D7] "Appearance" and "System health" are longer: the tabs wrap to two rows, no row with a single orphan tab
-    assert.deepEqual(rowSizes(m), [3, 2], `desktop ${id}: the tabs wrap 3 + 2 ${JSON.stringify(m.tabs)}`);
+    // [lc85 D7] the tabs wrap to two rows, no row with a single orphan tab
+    assert.deepEqual(rowSizes(m), [3, 3], `desktop ${id}: the tabs wrap 3 + 3 ${JSON.stringify(m.tabs)}`);
   }
   await openSettingsTab(page, "diagnostics");
   await page.screenshot({ path: `${OUT}/diag-desktop.png` });
@@ -147,12 +148,11 @@ for (const xlarge of [false, true]) {
     await openDiagnostics(page, true);
     if (xlarge) assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-ui-text")), "xlarge");
     for (const id of TABS) {
-      await openSettingsTab(page, id);
+      await openTab(page, id);
       const m = await measure(page);
       assertNoOverflow(m, `phone${xlarge ? " xlarge" : ""} ${id}`);
-      // the five tabs fit on one row in the new look (they wrapped before): what matters is that no label is cut and every tab is a finger-sized target
-      assert.ok(rows(m) >= 1, `phone${xlarge ? " xlarge" : ""} ${id}: the tabs are on a row ${JSON.stringify(m.tabs)}`);
-      for (const t of m.tabs) assert.ok(t.cw >= 44, `phone${xlarge ? " xlarge" : ""} ${id}: the tab ${t.id} is a 44 px target (${t.cw})`);
+      assert.deepEqual(rowSizes(m), [2, 2, 2], `phone${xlarge ? " xlarge" : ""} ${id}: the tabs wrap two per row ${JSON.stringify(m.tabs)}`);
+      for (const t of m.tabs) assert.ok(t.cw >= 44 && t.h >= 44, `phone${xlarge ? " xlarge" : ""} ${id}: the tab ${t.id} is a 44 px target (${t.cw}x${t.h})`);
     }
     await openSettingsTab(page, "diagnostics");
     await page.screenshot({ path: `${OUT}/diag-phone${xlarge ? "-xlarge" : ""}.png`, fullPage: false });

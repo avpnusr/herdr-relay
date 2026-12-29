@@ -1,6 +1,7 @@
 // lc64 F0: the shared team-conversation constants, entry types and closed shape guards.
 // Pure and browser-safe: no fs, no process, no timers; the only imports are the browser-safe team.ts model pattern and ids.ts pane check.
 import { TEAM_MODEL_RE } from "./team.ts";
+import { isFailWord, type FailWord } from "./errorwords.ts";
 import { isPaneId } from "../server/ids.ts";
 
 export const THREAD_ENTRY_MAX = 4000;
@@ -23,7 +24,8 @@ export const SCAN_FILES_MAX = 32;
 
 export type ThreadEntry =
   | { k: "you"; at: number; text: string; truncated?: true }
-  | { k: "assistant"; at: number; text: string; truncated?: true; error?: true } // [lc89-s1] error = stopReason "error"; never the error text
+  // [lc89-s1] error = stopReason "error"; never the error text. [lc130-f4] why = one fixed word; on the wire it travels in `failures`, beside the entries (splitFailures)
+  | { k: "assistant"; at: number; text: string; truncated?: true; error?: true; why?: FailWord }
   | { k: "tool"; at: number; name: string; gist?: string }
   | { k: "msg-in"; at: number; id: string; from: string; text: string; truncated?: true }
   | { k: "msg-out"; at: number; id: string; to: string; text: string; truncated?: true };
@@ -204,8 +206,34 @@ export function isFeedEntry(v: unknown): v is FeedEntry {
 
 // --- lc64 F2b: the shared pane.thread frame builder (closed, key-by-key literals) ----------
 
+/** [lc130-f4] Which failed reply (by its time) failed for which reason. */
+export type ThreadFailure = { at: number; why: FailWord };
+
+// A page that was loaded before the server was updated checks entries key by key and drops one it does not know: the word goes beside them, in a frame key that page never reads.
+function splitFailures(entries: ThreadEntry[]): { entries: ThreadEntry[]; failures?: ThreadFailure[] } {
+  const failures: ThreadFailure[] = [];
+  const bare = entries.map((e) => {
+    if (!isRec(e) || e.k !== "assistant" || e.why === undefined) return e;
+    const { why, ...rest } = e;
+    failures.push({ at: e.at, why });
+    return rest;
+  });
+  return failures.length === 0 ? { entries } : { entries: bare, failures };
+}
+
+/** The client's side of splitFailures. `failures` is untrusted: anything but a known word for a failed reply in `entries` is ignored. */
+export function joinFailures(entries: ThreadEntry[], failures: unknown): ThreadEntry[] {
+  if (!Array.isArray(failures) || failures.length === 0) return entries;
+  const words = new Map<unknown, FailWord>();
+  for (const f of failures.slice(-THREAD_ENTRIES)) if (isRec(f) && isFailWord(f.why)) words.set(f.at, f.why);
+  return entries.map((e) => {
+    const why = e.k === "assistant" && e.error === true ? words.get(e.at) : undefined;
+    return why === undefined ? e : { ...e, why };
+  });
+}
+
 export type ThreadFrame =
-  | { t: "pane.thread"; session: string; pane: string; former?: string; entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
+  | { t: "pane.thread"; session: string; pane: string; former?: string; entries: ThreadEntry[]; failures?: ThreadFailure[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true }
   | { t: "pane.thread"; session: string; pane: string; former?: string; same: true; version: string };
 type ThreadFrameOut = Omit<Extract<ThreadFrame, { entries: ThreadEntry[] }>, "pane" | "former"> & { pane?: string; former?: string };
 type ThreadFrameSameOut = Omit<Extract<ThreadFrame, { same: true }>, "pane" | "former"> & { pane?: string; former?: string };
@@ -213,7 +241,7 @@ type ThreadFrameSameOut = Omit<Extract<ThreadFrame, { same: true }>, "pane" | "f
 type ThreadBody = { entries: ThreadEntry[]; more: boolean; version: string; used?: ThreadUsed; home?: ThreadHome; switches?: ThreadSwitch[]; switchesPartial?: true } | { same: true; version: string };
 function threadFrameWith(key: { pane: string } | { former: string }, session: string, a: ThreadBody): ThreadFrame {
   if ("same" in a) return { t: "pane.thread", session, ...key, same: true, version: a.version } as unknown as ThreadFrame;
-  const frame: ThreadFrameOut = { t: "pane.thread", session, ...key, entries: a.entries, more: a.more, version: a.version };
+  const frame: ThreadFrameOut = { t: "pane.thread", session, ...key, ...splitFailures(a.entries), more: a.more, version: a.version };
   if (a.used !== undefined) frame.used = { provider: a.used.provider, model: a.used.model, ...(a.used.set === true ? { set: true as const } : {}) };
   if (a.home !== undefined) frame.home = { provider: a.home.provider, model: a.home.model, at: a.home.at };
   const switches = a.switches !== undefined ? validThreadSwitches(a.switches) : undefined;
@@ -230,10 +258,10 @@ export function formerThreadFrame(session: string, former: string, a: ThreadBody
 
 // --- lc74: the older-messages page frame builder (closed, key-by-key literals) --------------------
 
-export type ThreadPageFrame = { t: "pane.thread.page"; session: string; pane: string; before: number; entries: ThreadEntry[]; more: boolean };
+export type ThreadPageFrame = { t: "pane.thread.page"; session: string; pane: string; before: number; entries: ThreadEntry[]; failures?: ThreadFailure[]; more: boolean };
 
 export function threadPageFrame(session: string, pane: string, before: number, a: { entries: ThreadEntry[]; more: boolean }): ThreadPageFrame {
-  return { t: "pane.thread.page", session, pane, before, entries: a.entries, more: a.more };
+  return { t: "pane.thread.page", session, pane, before, ...splitFailures(a.entries), more: a.more };
 }
 
 // --- lc64 F3c: the shared team.messages feed frame builder (closed, key-by-key literals) ---

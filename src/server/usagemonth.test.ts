@@ -184,7 +184,7 @@ test("a symlink, a foreign-uid file (fake uid seam) and a FIFO are not read", as
   } finally { clean(root); }
 });
 
-test("a cost of NaN, -1, 1001 and a string is ignored", async () => {
+test("a cost of NaN, -1, 1001 and a string is no spend and counts as unpriced", async () => {
   const root = makeRoot();
   try {
     const weird = (v: unknown): string => JSON.stringify({ type: "message", timestamp: iso(NOW - HOUR), message: { role: "assistant", usage: { cost: { total: v } } } }) + "\n";
@@ -193,7 +193,41 @@ test("a cost of NaN, -1, 1001 and a string is ignored", async () => {
       weird(Number.NaN) + weird(-1) + weird(1001) + weird("0.5") + replyLine(NOW - 30 * MIN, 0.1));
     const r = await mk(root).scan();
     assert.equal(spendOf(r, "shop"), 0.1, "only the valid cost counted");
+    assert.equal(r.unpricedReplies, 4, "the four bad prices are unpriced replies");
     assert.equal(r.partial, false, "a hostile cost is not a degradation");
+  } finally { clean(root); }
+});
+
+test("[lc130-b2] error and aborted replies without tokens are not unpriced or spend", async () => {
+  const root = makeRoot();
+  try {
+    const errNoTokens = JSON.stringify({ type: "message", timestamp: iso(NOW - 40 * MIN), message: { role: "assistant", stopReason: "error", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } }) + "\n";
+    const abortNoUsage = JSON.stringify({ type: "message", timestamp: iso(NOW - 35 * MIN), message: { role: "assistant", stopReason: "aborted" } }) + "\n";
+    const abortWithTokens = JSON.stringify({ type: "message", timestamp: iso(NOW - 30 * MIN), message: { role: "assistant", stopReason: "aborted", usage: { output: 5, totalTokens: 5, cost: { total: 0 } } } }) + "\n";
+    const errWithTokens = JSON.stringify({ type: "message", timestamp: iso(NOW - 25 * MIN), message: { role: "assistant", stopReason: "error", usage: { input: 3, output: 2, totalTokens: 5, cost: { total: 0.2 } } } }) + "\n";
+    put(root, "s/a.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) + errNoTokens + abortNoUsage + abortWithTokens + errWithTokens);
+    const r = await mk(root).scan();
+    assert.equal(spendOf(r, "shop"), 0.2, "only the priced reply is money");
+    assert.equal(r.unpricedReplies, 1, "the aborted reply with tokens counts; token-less error and aborted replies do not");
+    assert.equal(r.partial, false);
+  } finally { clean(root); }
+});
+
+test("[lc130-b1] unpriced replies count after the marker, never as spend", async () => {
+  const root = makeRoot();
+  try {
+    const noUsage = JSON.stringify({ type: "message", timestamp: iso(NOW - 40 * MIN), message: { role: "assistant" } }) + "\n";
+    const noCost = JSON.stringify({ type: "message", timestamp: iso(NOW - 35 * MIN), message: { role: "assistant", usage: {} } }) + "\n";
+    const zero = replyLine(NOW - 30 * MIN, 0);
+    const bad = JSON.stringify({ type: "message", timestamp: iso(NOW - 25 * MIN), message: { role: "assistant", usage: { cost: { total: null } } } }) + "\n";
+    put(root, "s/a.jsonl", headerLine("/w", NOW - DAY) + markerLine("shop", NOW - DAY + MIN) +
+      replyLine(NOW - 2 * HOUR, 0.25) + noUsage + noCost + zero + bad + replyLine(MST - HOUR, 0) + // before the month: not counted
+      JSON.stringify({ type: "message", timestamp: iso(NOW - 20 * MIN), message: { role: "tool", usage: { cost: { total: 0 } } } }) + "\n"); // wrong role
+    put(root, "s/b.jsonl", headerLine("/w", NOW - DAY) + replyLine(NOW - 10 * MIN, 0)); // no marker at all
+    const r = await mk(root).scan();
+    assert.equal(spendOf(r, "shop"), 0.25, "only the priced reply is money");
+    assert.equal(r.unpricedReplies, 4, "zero, missing usage, missing cost and bad price count; unattributed and old replies do not");
+    assert.equal(r.partial, false);
   } finally { clean(root); }
 });
 

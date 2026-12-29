@@ -2,6 +2,8 @@
 // reads and the small state file the pi extension obeys. Shared by the server, the client and the extension
 // (the installer copies THIS file), so it imports nothing from src/server. Nothing here trusts its input:
 // every validator returns undefined for anything it does not fully recognise and never throws.
+// Mirrors UNPRICED_REPLIES_MAX in shared/usageday.ts (this file is copied alone by the quota-guard installer).
+export const UNPRICED_REPLIES_MAX = 1_000_000;
 
 /** The same rule as src/server/ids.ts (a test compares the source text). */
 export const SESSION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -55,12 +57,18 @@ export function validBudgets(v: unknown, nowMs: number, fromFile = false): Budge
 export type BudgetRowState = "ok" | "warn" | "paused" | "continued";
 const STATES: readonly unknown[] = ["ok", "warn", "paused", "continued"];
 export interface BudgetRow { session: string; spent: number; limit?: number; state: BudgetRowState; container?: true }
-export interface BudgetAnswer { month: string; reading: boolean; partial: boolean; rows: BudgetRow[] }
+export interface BudgetAnswer {
+  month: string; reading: boolean; partial: boolean; rows: BudgetRow[];
+  /** [lc130-b1] Replies this month without a usable price: a limit cannot see them. Optional for old cached answers. */
+  unpricedReplies?: number;
+}
 
 export function parseBudgetAnswer(raw: unknown): BudgetAnswer | undefined {
   try {
     if (!isRec(raw) || typeof raw.month !== "string" || !MONTH_RE.test(raw.month)) return undefined;
     if (typeof raw.reading !== "boolean" || typeof raw.partial !== "boolean" || !Array.isArray(raw.rows) || raw.rows.length > SESSIONS_MAX) return undefined;
+    const hasUnpriced = Object.hasOwn(raw, "unpricedReplies");
+    if (hasUnpriced && (typeof raw.unpricedReplies !== "number" || !Number.isSafeInteger(raw.unpricedReplies) || raw.unpricedReplies < 0 || raw.unpricedReplies > UNPRICED_REPLIES_MAX)) return undefined;
     const rows: BudgetRow[] = [];
     for (const r of raw.rows) {
       if (!isRec(r) || !onlyKeys(r, ["session", "spent", "limit", "state", "container"])) return undefined;
@@ -72,7 +80,7 @@ export function parseBudgetAnswer(raw: unknown): BudgetAnswer | undefined {
       if (r.container === true) row.container = true;
       rows.push(row);
     }
-    return { month: raw.month, reading: raw.reading, partial: raw.partial, rows };
+    return { month: raw.month, reading: raw.reading, partial: raw.partial, rows, ...(hasUnpriced ? { unpricedReplies: raw.unpricedReplies as number } : {}) };
   } catch { return undefined; }
 }
 

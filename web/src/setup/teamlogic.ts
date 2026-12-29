@@ -1,9 +1,10 @@
 // Step 5's rules (and what step 8 reads from them): which roles, which model each gets, and which features a team needs.
+import { DEFAULT_MODEL_DEFAULT, type EffectiveModel, type ModelDefault } from "../../../src/shared/launchmodels.ts";
 import { startable, type ModelList } from "../../../src/shared/models.ts";
 import type { SetupAnswers, SetupFeatureId, SetupTeamRole } from "../../../src/shared/setup.ts";
 import { validTeamPresets, type TeamPreset } from "../../../src/shared/teampresets.ts";
 import { startReason, refOf } from "../modelpicker.ts";
-import { applyPreset, type PickerState } from "../team.ts";
+import { applyPreset, teamPlan, type PickerState } from "../team.ts";
 
 export const DEFAULT_TEAM = "Default team";
 
@@ -33,9 +34,15 @@ export function withFallback(s: PickerState, roles: readonly SetupTeamRole[], le
   return { state: { ...s, models }, notes };
 }
 
-/** A container team sends no model (the server cannot change one there yet): no fallback and no note. */
-export const effectiveTeam = (own: PickerState, inContainer: boolean, roles: readonly SetupTeamRole[], lead: string, fallback: string | undefined, list: ModelList | undefined): { state: PickerState; notes: Record<string, string> } =>
-  inContainer ? { state: own, notes: {} } : withFallback(own, roles, lead, fallback, list);
+/**
+ * A container team sends no model (the server cannot change one there yet): no fallback and no note. Once a default is chosen [lc130] the launch resolver says what
+ * starts (`plan`) and the state keeps only the owner's choices, so a saved preset holds nothing else.
+ */
+export function effectiveTeam(own: PickerState, inContainer: boolean, roles: readonly SetupTeamRole[], lead: string, fallback: string | undefined, list: ModelList | undefined, def: ModelDefault = DEFAULT_MODEL_DEFAULT, stale?: boolean): { state: PickerState; notes: Record<string, string>; plan?: ReadonlyMap<string, EffectiveModel> } {
+  if (inContainer) return { state: own, notes: {} };
+  if (def.mode === "unset") return withFallback(own, roles, lead, fallback, list);
+  return { state: own, notes: {}, plan: teamPlan({ def, list, stale }, own, roles, lead).team };
+}
 
 export const runsInContainer = (a: SetupAnswers, features: readonly SetupFeatureId[]): boolean => features.includes("containers") && a["team.run"] === "container";
 

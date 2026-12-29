@@ -20,7 +20,7 @@ import { convBody } from "./convview.ts";
 import { avatarUrl } from "./personas.ts";
 import { lostMarkText } from "./readingpos.ts";
 import { personasOf } from "./roomview.ts";
-import { clock, groupHeads, type ThreadItem } from "./threadview.ts";
+import { clock, failText, groupHeads, type ThreadItem } from "./threadview.ts";
 import { convRows } from "./useConvSearch.ts";
 import { useReadingPosition, type ReadPos } from "./useReadingPosition.ts";
 
@@ -185,7 +185,7 @@ export function ConversationView({ session, pane, tree, feed, label, position, f
             return (
               <div key={key} data-row={key} class={`r-conv-b is-${it.who}${it.error === true ? " is-error" : ""}${found(key)}`} data-testid={`conv-bubble-${i}`}>
                 {head && <strong class="r-conv-who" dir="auto">{it.who === "assistant" && face !== undefined && <img class="r-conv-av" src={avatarUrl(face)} alt="" width={28} height={28} draggable={false} />}{it.who === "you" ? you : label}</strong>}
-                {it.error === true && <strong class="r-conv-fail">Reply failed</strong>}
+                {it.error === true && <strong class="r-conv-fail">{failText(it.why, it.tries, it.after)}</strong>}
                 {it.text !== "" && <Markdown text={it.text} copy truncated={it.truncated} />}
                 {it.truncated && <small class="r-conv-note">… (cut)</small>}
                 <div class="r-conv-foot"><Time at={it.at} now={now} />{mark(key, it.at, i)}</div>

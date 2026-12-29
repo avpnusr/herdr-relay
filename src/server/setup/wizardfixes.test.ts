@@ -191,6 +191,91 @@ const checkReq = (answers: Record<string, unknown>): Extract<SetupRequest, { op:
   return req as Extract<SetupRequest, { op: "check" }>;
 };
 
+test("[lc130-b1] missing Claude Bridge and Ollama Cloud read optional, unless a chosen model or preset needs them", { timeout: 60_000 }, async () => {
+  const items = async (fx: Fx, answers: Record<string, unknown> = {}): Promise<Map<string, { state?: string; text?: string }>> => {
+    const chk = await runWizardCheck(fx.ctx, checkReq(answers));
+    assert.ok(chk.ok, chk.ok ? "" : chk.why);
+    if (!chk.ok) return new Map();
+    return new Map(chk.answer.items.map((i) => [i.id, { state: i.state, text: i.text }]));
+  };
+  const settingsOf = (fx: Fx, s: unknown): void => writeFile(join(fx.configDir, "settings.json"), JSON.stringify(s));
+  // nothing chosen: both optional, pi-intercom still a need
+  {
+    const fx = mkFx();
+    const by = await items(fx);
+    assert.equal(by.get("pi-claude-bridge")?.state, "optional");
+    assert.equal(by.get("pi-claude-bridge")?.text, "pi-claude-bridge is not installed (optional)");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "optional");
+    assert.equal(by.get("pi-ollama-cloud")?.text, "pi-ollama-cloud is not installed (optional)");
+    assert.equal(by.get("pi-intercom")?.state, "attention");
+    assert.match(by.get("pi-intercom")?.text ?? "", /teams need it/);
+  }
+  // a chosen default model needs its package only
+  {
+    const fx = mkFx();
+    const by = await items(fx, { defaultModel: "claude-bridge/claude-sonnet-5-6" });
+    assert.equal(by.get("pi-claude-bridge")?.state, "attention");
+    assert.equal(by.get("pi-claude-bridge")?.text, "pi-claude-bridge is not installed");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "optional");
+  }
+  // a saved Relay default model needs its package
+  {
+    const fx = mkFx();
+    settingsOf(fx, { modelDefault: { mode: "model", ref: "ollama-cloud/glm-5.3-flash" } });
+    const by = await items(fx);
+    assert.equal(by.get("pi-ollama-cloud")?.state, "attention");
+    assert.equal(by.get("pi-claude-bridge")?.state, "optional");
+  }
+  // a saved preset whose roles all carry explicit models needs only those packages
+  {
+    const fx = mkFx();
+    settingsOf(fx, { teamPresets: [{ name: "Claude pair", roles: ["backend"], models: { lead: "claude-bridge/claude-opus-5-6", backend: "claude-bridge/claude-sonnet-5-6" } }] });
+    const by = await items(fx);
+    assert.equal(by.get("pi-claude-bridge")?.state, "attention");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "optional");
+  }
+  // a saved preset with role defaults needs both packages
+  {
+    const fx = mkFx();
+    settingsOf(fx, { teamPresets: [{ name: "Team", roles: ["backend"] }] });
+    const by = await items(fx);
+    assert.equal(by.get("pi-claude-bridge")?.state, "attention");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "attention");
+  }
+  // a chosen wizard team preset needs both packages; a chosen team model needs its own
+  {
+    const fx = mkFx();
+    const by = await items(fx, { "team.preset": "full" });
+    assert.equal(by.get("pi-claude-bridge")?.state, "attention");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "attention");
+  }
+  {
+    const fx = mkFx();
+    const by = await items(fx, { "team.models": { backend: "ollama-cloud/deepseek-v4.1-flash:1214" } });
+    assert.equal(by.get("pi-ollama-cloud")?.state, "attention");
+    assert.equal(by.get("pi-claude-bridge")?.state, "optional");
+  }
+  // [lc130-b2] a saved default that is pi or a model means role defaults never use the built-in mix
+  {
+    const fx = mkFx();
+    settingsOf(fx, { modelDefault: { mode: "pi" } });
+    const by = await items(fx, { "team.preset": "pair" });
+    assert.equal(by.get("pi-claude-bridge")?.state, "optional");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "optional");
+  }
+  // an installed team with nothing saved runs the built-in mix and needs both packages
+  {
+    const fx = mkFx();
+    writeFile(join(fx.configDir, "install.json"), JSON.stringify({
+      v: 1, installedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", repoCommit: null, prevCommit: null, remoteUrl: null,
+      features: { core: { installedAt: "2026-01-01T00:00:00.000Z", fingerprint: {} }, team: { installedAt: "2026-01-01T00:00:00.000Z", fingerprint: {} } },
+    }), 0o600);
+    const by = await items(fx);
+    assert.equal(by.get("pi-claude-bridge")?.state, "attention");
+    assert.equal(by.get("pi-ollama-cloud")?.state, "attention");
+  }
+});
+
 test("S8 permissions: fix only the engine-picked folder, go-w only, non-recursive; unsafe entries and stale index refused", { timeout: 60_000 }, async () => {
   const fx = mkFx();
   const safe = join(fx.home, "safe");

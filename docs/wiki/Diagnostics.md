@@ -41,6 +41,12 @@ money is left to spend (an Ollama credit purchase, or a Radius overflow allowanc
 
 **Problems now** appears above the rows when there is something to act on, or when everything it checks is clear. It lists lost sessions with **Open terminals** and blocked agents with **Open agent**. When no agent is blocked, no session is lost, the connection is up and the session list has loaded, it says **No agent is blocked and no session is lost.** The heading is left out while it is still loading. It is the current state only: the browser keeps no history of earlier problems, and there is no communication-health row.
 
+## Summary to share
+
+The **System health** tab also has **Summary to share** with **Show the summary** and **Copy**. It is built on the server from labels, versions, fixed words and dates only: no provider name, id, address, host, path, session, model, key or error text. A local/custom connection appears as `custom endpoint 1`, `custom endpoint 2` and so on (counted by creation time), other providers as `built-in provider 1`, `extension provider 1` or `custom provider 1`; the address column is only the class words **this computer**, **a computer on your network** or **a server on the internet**).
+
+The block starts with `Herdr Relay <version> · pi <version> · model list <ok|failed|models_json>`. Each provider line gives its label, the address class when known, the status word when known, the login word, and `reply test <word|not run> (<YYYY-MM-DD>)` and `tool test ...` from the saved test marks. The last line is `Checks: not read` while the setup checks have not answered, `Failed checks: <ids>` when any check is open, or is left out when all checks passed. The box lists each failed check with **Fix in setup, step N** and each failed test with **Providers & models**, or says **No failed check or test.** If the summary cannot be made it says **The summary could not be made. Try again in a moment.**
+
 ## The rows
 
 - **Disk home / Disk root:** real free, total and used bytes of each distinct filesystem (the root row appears only when `/` and your home are on
@@ -70,5 +76,6 @@ against build:
 ## See also
 
 - [Usage and quota](Usage-and-quota.md): where the quota percentages come from.
+- [Provider compatibility](Provider-compatibility.md): what the provider status and login words mean.
 - [Security model](Security-model.md): what this page reveals and how the version ids are read.
 - [Troubleshooting](Troubleshooting.md)

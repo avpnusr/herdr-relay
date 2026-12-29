@@ -3,6 +3,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { threadFrame, type ThreadEntry, type ThreadSwitch } from "../../src/shared/teamfeed.ts";
+import { failText } from "./room/threadview.ts";
 import type { ServerMsg } from "../../src/shared/protocol.ts";
 import { applyServerMsg } from "./store.ts";
 import { holdThread, threadOf, threads } from "./threadstore.ts";
@@ -65,7 +66,8 @@ test("the drawer draws them: an absent list is not 'no switches', a failed reply
   assert.doesNotMatch(ov, /No switches|no switches recorded/i);
   assert.match(src("room/AgentDrawer.tsx"), /switches: thread\.switches/);
   const conv = src("room/ConversationView.tsx");
-  assert.match(conv, />Reply failed</);
+  assert.match(conv, /class="r-conv-fail">\{failText\(it\.why, it\.tries, it\.after\)\}</); // [lc130-f4] the wording is failText's: fixed, never pi's
+  assert.equal(failText(), "Reply failed");
   assert.match(conv, /it\.text !== "" && </, "no empty body for a reply without text");
   assert.match(src("room/room-drawer.css"), /\.r-conv-b\.is-error/);
 });

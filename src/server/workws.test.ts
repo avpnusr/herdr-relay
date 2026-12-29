@@ -1,9 +1,10 @@
 // lc98-w4e: the ws surface of the work messages (writes, reads, sub/unsub, limiters, ask answers).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cookieOf, login, start, until, wsOpen, type Client, type Frame } from "./http-fixture.ts";
+import { cookieOf, login, req, start, until, wsOpen, type Client, type Frame } from "./http-fixture.ts";
 import type { WorkService } from "./workservice.ts";
 import type { WorkClientMsg, WorkServerMsg } from "../shared/workproto.ts";
+import type { ServerMsg } from "../shared/protocol.ts";
 
 const OP = "0123456789abcdef";
 const CREATE = {
@@ -22,6 +23,9 @@ function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; fail
     closed: [] as { ask: string; text: string }[],
   };
   const subs = new Map<string, (m: Extract<WorkServerMsg, { t: "work.head" }>) => void>();
+  const needsCbs = new Set<(m: Extract<ServerMsg, { t: "needs" }>) => void>();
+  let needsSubs = 0;
+  let needsUnsubs = 0;
   const w: WorkService = {
     known: (s) => (o.known ? o.known(s) : s === "shop"),
     read: async (msg) => {
@@ -58,8 +62,14 @@ function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; fail
     assigns: () => undefined,
     briefCheck: () => undefined,
     artifactLookup: () => undefined,
+    subscribeNeeds: (cb) => {
+      needsSubs += 1;
+      needsCbs.add(cb);
+      cb({ t: "needs", sessions: [] });
+      return () => { needsUnsubs += 1; needsCbs.delete(cb); };
+    },
   };
-  return { w, calls, subs };
+  return { w, calls, subs, needsCbs, needsStats: () => ({ subs: needsSubs, unsubs: needsUnsubs }) };
 }
 
 const results = (c: Client): Frame[] => c.frames.filter((x) => x.t === "work.result");
@@ -271,4 +281,61 @@ test("[lc113-a1] a prompt to a worker pane closes nothing", async () => {
   await until(() => fx.calls.decisions.length === 1, "recordDecision called with the worker pane");
   assert.equal(fx.calls.decisions[0]!.pane, "w1:p2");
   assert.equal(fx.calls.closed.length, 0, "the worker pane closes no question");
+});
+
+// ---------------------------------------------------------------- [lc130-n] needs push over ws
+
+test("[lc130-n] needs.sub without a work service answers error failed and the connection stays usable", async () => {
+  const f = await start();
+  const c = await wsOpen(f);
+  c.send({ t: "needs.sub" });
+  await c.waitFor((x) => x.t === "error" && x.ref === "needs.sub");
+  assert.equal(errOf(c, "needs.sub")!.code, "failed");
+  c.send({ t: "list.sub" });
+  await c.waitFor((x) => x.t === "list");
+});
+
+test("[lc130-n] needs.sub: immediate answer, one subscription per connection (re-sub replaces), pushes from the service arrive, close and logout-all remove it", async () => {
+  const fx = fakeWorks();
+  const f = await start({ works: fx.w });
+  const c = await wsOpen(f);
+  c.send({ t: "needs.sub" });
+  await c.waitFor((x) => x.t === "needs");
+  assert.equal(fx.needsStats().subs, 1);
+  assert.equal(fx.needsCbs.size, 1);
+  const needsCount = () => c.frames.filter((x) => x.t === "needs").length;
+  assert.equal(needsCount(), 1, "the immediate answer");
+  // a push from the service reaches the subscribed socket
+  const cb = [...fx.needsCbs][0]!;
+  cb({ t: "needs", sessions: [{ session: "shop", state: "ok", asks: 1, results: 0, askSince: 5 }] });
+  await until(() => needsCount() === 2, "push arrives");
+  assert.equal((c.frames.filter((x) => x.t === "needs").at(-1)!.sessions as unknown[]).length, 1);
+  // a re-sub replaces the old subscription: the old callback no longer sends
+  c.send({ t: "needs.sub" });
+  await until(() => needsCount() === 3, "replacement immediate answer");
+  assert.equal(fx.needsStats().unsubs, 1);
+  assert.equal(fx.needsCbs.size, 1);
+  assert.equal(fx.needsCbs.has(cb), false, "the replaced callback is unsubscribed");
+  const nextCb = [...fx.needsCbs][0]!;
+  nextCb({ t: "needs", sessions: [] });
+  await until(() => needsCount() === 4, "the new callback still sends");
+  // malformed needs.sub (extra key) is refused by the parser and changes nothing
+  c.send({ t: "needs.sub", session: "shop" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(fx.needsStats().subs, 2, "malformed message never reached the handler");
+
+  // connection close removes the subscription
+  const c2 = await wsOpen(f);
+  c2.send({ t: "needs.sub" });
+  await c2.waitFor((x) => x.t === "needs");
+  assert.equal(fx.needsStats().subs, 3);
+  assert.equal(fx.needsCbs.size, 2);
+  c2.ws.close();
+  await until(() => fx.needsStats().unsubs === 2, "close path unsubscribes");
+  assert.equal(fx.needsCbs.size, 1);
+  // logout-all kill path removes it too
+  const cookie = cookieOf(await login(f));
+  await req(f, "POST", "/api/logout-all", { cookie });
+  await until(() => fx.needsStats().unsubs === 3, "kill path unsubscribes");
+  assert.equal(fx.needsCbs.size, 0);
 });

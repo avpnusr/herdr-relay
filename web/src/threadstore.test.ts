@@ -453,3 +453,14 @@ test("[lc74-fx1] a re-ask from none with no entries keeps none (no loading flick
   frame([E(1)], "v1", P, S, false);
   assert.deepEqual([cur()?.status, cur()?.entries], ["ok", [E(1)]], "an answer with entries then shows them");
 });
+
+test("[lc130-f4] the failure words are put back on their failed replies; anything else in `failures` is ignored", () => {
+  const bad: ThreadEntry = { k: "assistant", at: 2, text: "", error: true };
+  holdThread(S, P);
+  applyServerMsg(threadFrame(S, P, { entries: [E(1), { ...bad, why: "offline" }, { ...bad, at: 3 }], more: false, version: "v1" }) as ServerMsg);
+  assert.deepEqual(cur()?.entries, [E(1), { ...bad, why: "offline" }, { ...bad, at: 3 }]);
+  for (const failures of ["x", [null, 7, { at: 1, why: "offline" }, { at: 3, why: "a <b>provider</b> text" }, { at: "3", why: "offline" }]]) {
+    applyServerMsg({ t: "pane.thread", session: S, pane: P, entries: [E(1), { ...bad, at: 3 }], more: false, version: String(Math.random()), failures } as unknown as ServerMsg);
+    assert.deepEqual(cur()?.entries.slice(-2), [E(1), { ...bad, at: 3 }], JSON.stringify(failures)); // at 1 is a good reply: it gets no word
+  }
+});

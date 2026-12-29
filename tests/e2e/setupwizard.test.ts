@@ -123,7 +123,7 @@ step("step 4: a missing package is installed, a provider answers a test, the def
   await check("pi-claude-bridge is not installed").getByRole("button", { name: "Install pi-claude-bridge" }).click();
   await button("Yes, continue").click();
   await check(/pi-claude-bridge \S+ is installed/).waitFor();
-  await check(/Anthropic[^]*Signed in/).waitFor();
+  await check(/Anthropic[^]*Login saved/).waitFor();
   await button("Test: Claude Code (claude-bridge)").click();
   await button("Yes, send it").click();
   await check("Claude Code (claude-bridge)").filter({ hasText: /Answered/ }).waitFor();

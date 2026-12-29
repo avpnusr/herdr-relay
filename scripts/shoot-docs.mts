@@ -5,12 +5,13 @@
 // modified); the demo app stores its own copy under /tmp/demo. Without the variable the background shots are SKIPPED (a clear line in the log) and every
 // other shot still runs.
 // Writes docs/screenshots/: grid-desktop.png (the Terminals page: sidebar with Team room / Terminals / Worker queue / Ideas, status bar with the four usage chips), spend-limits-desktop.png (the Monthly limits block of the Usage & budget page, invented spend, one row PAUSED), usage-limits-desktop.png (shot last; the whole Usage & budget page with Today by session: Claude 5-hour + 7-day, Ollama session + weekly, OpenAI 5-hour + week, Radius plan credit, each card with its provider mark),
-// sessions-desktop.png, phone-terminal.png, phone-settings.png (Settings > Alerts on a phone, five tabs: push, wait before alert, snooze, quiet hours), phone-snooze.png (the snooze chip
+// sessions-desktop.png, phone-terminal.png, phone-settings.png (Settings > Alerts on a phone, six tabs: push, wait before alert, snooze, quiet hours), phone-snooze.png (the snooze chip
 // beside the Settings rows), phone-quick-replies.png (the reply dialog with its chip row), team-dialog.png and team-confirm.png (the New session dialog with a team; the
-// confirm screen is NEVER confirmed: no team starts), palettes.png (Settings > Look, the Color palette cards, on four 390x640 phones: Auto, Light, Dark, High contrast, a label under each), phone-ideas.png (390x1180 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
+// confirm screen is NEVER confirmed: no team starts), palettes.png (Settings > Look, the Color palette cards, on four 390x690 phones: Auto, Light, Dark, High contrast, a label under each), phone-ideas.png (390x1180 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
 // The Team room shots (scripts/shoot-docs-room.mts; real fake-`pi` panes with planted session files and a planted worker queue): team-room-desktop.png (1440 px: the lead's question, quick replies, reply field, roster cards),
 // team-room-drawer.png (an agent's drawer), command-menu.png (Ctrl+K), team-room-phone.png and team-room-phone-chat.png (390 px), room-queue.png (the Worker queue page).
 // DOCS_ONLY_ROOM=1 runs only the Team room shots (steps 1-10 are skipped), for iterating on them.
+// The work pictures (scripts/shoot-docs-work.mts, at the end): new-assignment-dialog.png, mission-page.png, deliverable-viewer.png, activity-highlights.png, team-member-menu.png, team-add-member.png.
 // The background picture can be made with `node scripts/make-docs-bg.mts /tmp/docs-bg.jpg` (an own neutral picture, no third-party content).
 // The Timeline shots: timeline-desktop.png (1100 px, the planted lanes of the demo shop with a bar's card open) and timeline-phone.png (390 px, the group select on `shop`).
 // With DOCS_BG_PICTURE: background-desktop.png (the 2x2 grid of `shop` with the picture at the "Strong" chip), background-strengths.png (the phone terminal at
@@ -28,7 +29,7 @@
 //   * the panes' shell prompt is `$ ` (own .bashrc), their cwd is /tmp/demo/projects/<name>, the agent output is canned text, the Claude usage is a fake file;
 //   * the real herdr config dir and its sessions are never touched (it prints the real `session list` names before and after as proof).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -389,7 +390,15 @@ try {
     copyFileSync(join(REPO, "team-setup", f), join(stub.dir, f));
     chmodSync(join(stub.dir, f), 0o600);
   }
-  writeFileSync(cfg, JSON.stringify({ port, cookieSecure: false, herdrBin, pushSubject: "mailto:demo@example.com", sessionPath: stub.sessionPath, teamSetupDir: stub.dir, teamAgentCap: 0 }));
+  // the app asks pi for its model list through systemd-run; this stand-in answers it (the catalogue's own models) so the team dialog shows no "could not be read" note
+  const catalog = json(readFileSync(join(stub.dir, "catalog.json"), "utf8")) as { roles: { model: string }[]; lead: { model: string } };
+  const refs = [...new Set([catalog.lead.model, ...catalog.roles.map((r) => r.model)])];
+  const models = refs.map((ref) => ({ p: ref.slice(0, ref.indexOf("/")), id: ref.slice(ref.indexOf("/") + 1), name: ref.slice(ref.indexOf("/") + 1) }));
+  const providers = [...new Set(models.map((m) => m.p))].map((p) => ({ p, name: p, n: models.filter((m) => m.p === p).length }));
+  writeFileSync(join(DEMO, "models.txt"), `HERDR-MODELS ${JSON.stringify({ providers, models })}\n`);
+  const systemdRunBin = join(DEMO, "systemd-run");
+  writeFileSync(systemdRunBin, `#!/bin/sh\ncase "$*" in *modelprobe-ext.ts*) cat '${join(DEMO, "models.txt")}' ;; *) exit 1 ;; esac\n`, { mode: 0o700 });
+  writeFileSync(cfg, JSON.stringify({ port, cookieSecure: false, herdrBin, systemdRunBin, pushSubject: "mailto:demo@example.com", sessionPath: stub.sessionPath, teamSetupDir: stub.dir, teamAgentCap: 0 }));
   const appEnv = { ...demoEnv, HERDR_WEBUI_CONFIG: cfg };
   const main = join(REPO, "src", "server", "main.ts");
   const init = spawnSync(process.execPath, [main, "init"], { env: appEnv, encoding: "utf8", timeout: 30_000 });
@@ -486,7 +495,7 @@ try {
   await p.ctx.close();
 
   // 3) phone: Settings > Notifications (push switched on through the stubbed browser push API, wait before alerting, usage alerts, snooze, quiet hours); a taller phone so the whole section fits
-  const ps = await open(390, 1040, true, 2);
+  const ps = await open(390, 1710, true, 2);
   const p2 = ps;
   await p2.page.goto(tabHash("shop", shop.tab, tl));
   await p2.page.getByTestId("drawer-toggle").waitFor();
@@ -504,8 +513,8 @@ try {
   await p2.page.getByTestId("settings-close").click();
   await p2.ctx.close();
 
-  // 4) the four palettes side by side (Settings > Look, the Color palette cards, on a 390x640 phone, joined by a tiny page with a label under each; the page behind wears the palette; Auto follows the device, a light one here)
-  const q = await open(390, 640, true, 1);
+  // 4) the four palettes side by side (Settings > Look, the Color palette cards, on a 390x690 phone, joined by a tiny page with a label under each; the page behind wears the palette; Auto follows the device, a light one here)
+  const q = await open(390, 690, true, 1);
   await q.page.goto(`${url}/#/s/shop`);
   await q.page.getByTestId("room-page").waitFor();
   const PALETTES = [["auto", "Auto (a light device)"], ["light", "Light"], ["dark", "Dark"], ["contrast", "High contrast"]] as const;
@@ -514,7 +523,7 @@ try {
   for (const [id] of PALETTES) {
     await q.page.getByTestId(`palette-${id}`).click();
     await waitUntil(`palette ${id}`, async () => (await q.page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === id);
-    await q.page.getByTestId(`palette-${id}`).evaluate((e) => e.closest("[data-section]")!.scrollIntoView({ block: "start" })); // the profile card above would push the cards off a 640 px phone
+    await q.page.getByTestId(`palette-${id}`).evaluate((e) => e.closest("[data-section]")!.scrollIntoView({ block: "start" })); // the profile card above would push the cards off a phone this size
     await q.page.mouse.move(2, 2);
     await sleep(1500);
     shots.push((await q.page.screenshot()).toString("base64"));
@@ -522,9 +531,9 @@ try {
   await q.page.getByTestId("palette-auto").click(); // the demo's own default
   await waitUntil("palette auto", async () => (await q.page.evaluate(() => document.documentElement.getAttribute("data-palette"))) === "auto");
   await q.ctx.close();
-  const join3 = await browser.newContext({ viewport: { width: 1650, height: 690 }, deviceScaleFactor: 1 });
+  const join3 = await browser.newContext({ viewport: { width: 1650, height: 740 }, deviceScaleFactor: 1 });
   const jp = await join3.newPage();
-  await jp.setContent(`<body style="margin:0;background:#fff;display:flex;gap:30px">${shots.map((b, i) => `<div style="display:flex;flex-direction:column;align-items:center;gap:8px"><img src="data:image/png;base64,${b}" width="390" height="640"><div style="font:15px system-ui,-apple-system,sans-serif;color:#111">${PALETTES[i]![1]}</div></div>`).join("")}</body>`);
+  await jp.setContent(`<body style="margin:0;background:#fff;display:flex;gap:30px">${shots.map((b, i) => `<div style="display:flex;flex-direction:column;align-items:center;gap:8px"><img src="data:image/png;base64,${b}" width="390" height="690"><div style="font:15px system-ui,-apple-system,sans-serif;color:#111">${PALETTES[i]![1]}</div></div>`).join("")}</body>`);
   await jp.waitForFunction(() => [...document.images].every((i) => i.complete));
   const pal = await jp.screenshot({ path: join(OUT, "palettes.png") });
   console.log(`palettes.png ${(pal.length / 1024).toFixed(0)} KB`);
@@ -726,6 +735,13 @@ try {
   await waitUntil("the planted bars", async () => (await tlp.page.locator('[data-testid="timeline-bar"]').count()) >= 4, 30_000);
   // the picture is the Timeline view itself (as on desktop): the page heading and briefing would show only empty recorded work before the room is seeded
   const tvp = (await tlp.page.getByTestId("timeline-view").boundingBox())!;
+  // the chart opens at "now"; scroll it back so the planted work fills the frame, whatever the time of day
+  await tlp.page.locator('[data-testid="timeline-bar"]').first().evaluate((bar) => {
+    let box = bar.parentElement!;
+    while (box.scrollWidth <= box.clientWidth || !/auto|scroll/.test(getComputedStyle(box).overflowX)) box = box.parentElement!;
+    const right = Math.max(...[...box.querySelectorAll('[data-testid="timeline-bar"]')].map((b) => b.getBoundingClientRect().right));
+    box.scrollLeft -= box.getBoundingClientRect().right - right - 24;
+  });
   const plg = (await tlp.page.locator('[data-testid="timeline-legend"]').boundingBox())!; // the picture ends with the legend (the page below it is empty)
   const ty = Math.max(0, tvp.y);
   await shot(tlp.page, "timeline-phone", { clip: { x: 0, y: ty, width: 390, height: plg.y + plg.height + 4 - ty } });

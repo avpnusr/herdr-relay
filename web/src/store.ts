@@ -1,9 +1,11 @@
 // Client state: tiny signals (no extra dependency) for the session list, the trees and the connection, plus the
 // registry of live terminals. Everything here is a cache that the server's messages refresh (spec: the UI never
 // keeps its own truth). Nothing is persisted: no localStorage, no IndexedDB, terminals are cleared on logout.
+import { parseProvidersServerMsg, type ProvidersServerMsg } from "../../src/shared/providers.ts";
 import type { SetupServerMsg } from "../../src/shared/setup.ts";
 import type { ClientMsg, ErrorCode, ServerMsg, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
-import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validTeamResult, type TeamResult, type TeamRole, type TeamWhy, TEAM_EXTRA_STEP_MS, type TeamExtraPhase } from "../../src/shared/team.ts";
+import { OP_CEILING_MS, TEAM_EXTRA_MS, TEAM_MODEL_RE, TEAM_WHY, validCatalogRoles, validLaunchModels, validTeamResult, type TeamResult, type TeamRole, type TeamWhy, TEAM_EXTRA_STEP_MS, type TeamExtraPhase } from "../../src/shared/team.ts";
+import type { LaunchedModel } from "../../src/shared/launchmodels.ts";
 import { SEQ_MAX } from "../../src/shared/activity.ts";
 import { CONTAINER_WHY, type ContainerWhy } from "../../src/shared/containers.ts";
 import type { Idea } from "../../src/shared/ideas.ts";
@@ -68,6 +70,8 @@ export const PENDING_MAX_TEAM_MS = OP_CEILING_MS + TEAM_EXTRA_MS + 10_000;
 
 /** The result of the last team start that reached `done` (the dialog shows it); the allowlisted shape only. Cleared by dismissProgress, a new new-session and logout. */
 export const teamResult = signal<{ name: string; result: TeamResult } | undefined>(undefined);
+/** [lc130] The launch check of a start without a team result (Solo): asked for against reported. A team's rows are in its result. */
+export const launched = signal<{ name: string; models: LaunchedModel[] } | undefined>(undefined);
 /** The role catalogue the server's team script offers: `undefined` = not asked yet, `null` = teams are off (or the answer was not valid), else the roles. */
 export const teamCatalog = signal<TeamRole[] | null | undefined>(undefined);
 /** [lc51] The lead's default model of the catalogue answer (the old `models` list there is not used any more [lc90-t8]). */
@@ -128,22 +132,24 @@ const setProgress = (name: string, p: Progress | undefined): void => {
 export const dismissProgress = (name: string): void => {
   setProgress(name, undefined);
   if (teamResult.get()?.name === name) teamResult.set(undefined);
+  if (launched.get()?.name === name) launched.set(undefined);
 };
 /**
  * False if nothing was sent (offline). Otherwise the operation shows as pending until the server answers or the socket drops. Without `roles` the message is EXACTLY `{ t, name, cwd }`
  * (byte-identical to before); with roles it carries `team: { roles }` and the pending limit is the team one. `model` is a Solo session's chosen model (never with a team or a container).
  */
-export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>, model?: string, extras?: readonly string[], extraModel?: string): boolean => {
+export const sendNewSession = (name: string, cwd: string, roles?: readonly string[], container?: true, models?: Readonly<Record<string, string>>, model?: string, extras?: readonly string[], extraModel?: string | Readonly<Record<string, string>>): boolean => {
   const more = extras?.length ?? 0;
   const team = (roles !== undefined && roles.length > 0) || more > 0;
   // a request without the container flag or models is byte-identical to before: the literal has NO such key; Solo never carries models
-  const t = team ? { roles: [...(roles ?? [])], ...(models !== undefined && Object.keys(models).length > 0 ? { models: { ...models } } : {}), ...(more > 0 ? { extras: [...extras!], ...(extraModel !== undefined ? { extraModel } : {}) } : {}) } : undefined;
+  const t = team ? { roles: [...(roles ?? [])], ...(models !== undefined && Object.keys(models).length > 0 ? { models: { ...models } } : {}), ...(more > 0 ? { extras: [...extras!], ...(typeof extraModel === "string" ? { extraModel } : extraModel !== undefined ? { extraModels: { ...extraModel } } : {}) } : {}) } : undefined;
   const msg: ClientMsg = t !== undefined
     ? (container === true ? { t: "session.new", name, cwd, team: t, container: true } : { t: "session.new", name, cwd, team: t })
     : container === true ? { t: "session.new", name, cwd, container: true } : model !== undefined ? { t: "session.new", name, cwd, model } : { t: "session.new", name, cwd };
   if (!send(msg)) return false;
   finished.set(undefined);
   teamResult.set(undefined);
+  launched.set(undefined);
   setProgress(name, { step: "server" });
   watch(name, team ? PENDING_MAX_TEAM_MS + more * TEAM_EXTRA_STEP_MS : PENDING_MAX_MS); // the server's ceiling grows per specialist
   return true;
@@ -283,6 +289,9 @@ export const containersHooks: { status?(raw: unknown): void; error?(code: ErrorC
 /** activity.ts registers its handlers here (activity feed spec: a tiny head after every append; same reason as settingsHooks; lc54: the list, its errors and the down hook went with the feed screen). */
 export const activityHooks: { head?(newest: number): void; reset?(): void } = {};
 
+/** needs.ts registers its handlers here ([lc130] Home's push of questions and results). `msg` gets the raw wire value and validates it itself. */
+export const needsHooks: { msg?(raw: unknown): void; error?(code: ErrorCode): void; inFlight?(): boolean; reset?(): void } = {};
+
 /** diag.ts registers its handlers here (Diagnostics tab [lc49]: a snapshot per ask; same reason as settingsHooks). `snapshot` gets an already validated Diag. */
 /** `inFlight`: a diag ask is waiting for its answer. `error(code, bare)`: `bare` = the refusal carried no ref (an OLD server that does not know diag.get answers a bare bad_request). */
 /** usagetoday.ts registers its handlers here (the Quota tab's "today by session" [lc50]; same shape as diagHooks). `snapshot` gets an already validated DayUsage. */
@@ -299,6 +308,8 @@ export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare
 
 /** setup/setupstore.ts registers here (the setup wizard): every setup.* answer, which it parses itself; same reason as workHooks. */
 export const setupHooks: { msg?(m: SetupServerMsg): void; down?(): void; reset?(): void } = {};
+/** [lc130-u2b] the last providers.* answer; the form that asked compares it with what was there before. */
+export const providersAnswer = signal<ProvidersServerMsg | undefined>(undefined);
 
 /** ideas.ts registers its handlers here (same reason as settingsHooks: it imports this file). */
 export const ideasHooks: { push?(m: { session: string; items: Idea[]; doneTotal: number; skipped: number; state: "ok" | "too_large" }): void; error?(ref: string | undefined, code: ErrorCode): void; reset?(): void; down?(): void } = {};
@@ -430,6 +441,8 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.step === "done") {
         const r = m.team === undefined ? undefined : validTeamResult(m.team);
         if (r !== undefined) teamResult.set({ name: m.name, result: r }); // BEFORE `finished`: whoever reacts to the finish sees the result
+        const models = m.models === undefined ? undefined : validLaunchModels(m.models);
+        if (models !== undefined) launched.set({ name: m.name, models });
         setProgress(m.name, undefined);
         finished.set(m.name);
         return;
@@ -460,6 +473,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === "member.check" || m.ref === "member.remove") { memberRemoveHooks.error?.(m.ref, m.code); return; } // [lc94-p12] the remove dialog's own lines
       if (m.ref === "team.order" || m.ref?.startsWith("member.")) { memberOpHooks.error?.(m.ref, m.code); return; } // [lc94-p10b] the member controls' own lines
       if (m.ref === "members.get" || m.ref?.startsWith("members:")) { membersHooks.error?.(m.ref); return; } // [lc94-p11a] the subscription limit: the "+" says so itself
+      if (m.ref === undefined && m.code === "bad_request" && needsHooks.inFlight?.()) { needsHooks.error?.(m.code); return; } // [lc130] an old server does not know needs.sub: the newest message, so asked before the other skew checks
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberAddHooks.inFlight?.()) { memberAddHooks.error?.(m.code); return; } // the running add: its own dialog, never the banner
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberOpHooks.inFlight?.()) { memberOpHooks.error?.(undefined, m.code); return; } // [lc94-p10b] a running edit or team operation
       if (m.ref === undefined && (m.code === "bad_request" || m.code === "limit") && memberRemoveHooks.inFlight?.()) { memberRemoveHooks.error?.(undefined, m.code); return; } // [lc94-p12]
@@ -467,6 +481,7 @@ export function applyServerMsg(m: ServerMsg): void {
       if (m.ref === undefined && m.code === "bad_request" && templatesHooks.inFlight?.()) { templatesHooks.error?.(undefined, m.code); return; } // an old server, or a write it would not read
       if (m.ref === undefined && m.code === "bad_request" && membersHooks.inFlight?.()) { membersHooks.error?.(undefined); return; } // an old server does not know members.get; asked first of the skew checks, as it is the newest message
       if (m.ref === "containers") { containersHooks.error?.(m.code); return; } // a refused containers.status (the 4/s limiter): never the banner, never failInFlight (it would end an open New/Start of a HOST session)
+      if (m.ref === "needs.sub") { needsHooks.error?.(m.code); return; } // [lc130] Home's own lines
       if (m.ref === "diag") { diagHooks.error?.(m.code); return; } // a refused diag.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, so it never ends an open dialog and never reaches lastError
       if (m.ref === "timeline.get") { timelineHooks.error?.(m.code); return; } // a refused timeline.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
       if (m.ref === "budget.get") { budgetHooks.error?.(m.code); return; } // a refused budget.get (the 4/s limiter or a malformed ask): BEFORE failInFlight, like usage.today
@@ -485,8 +500,15 @@ export function applyServerMsg(m: ServerMsg): void {
       lastError.set({ code: m.code, ...(m.ref !== undefined ? { ref: m.ref } : {}) });
       return;
     }
+    case "providers.discover": case "providers.preview": case "providers.connect": case "providers.refs": case "providers.detach": case "providers.summary": case "providers.error":
+      // ws.ts only reads JSON: the strict parser decides here, and an unreadable answer still ends the wait
+      providersAnswer.set(parseProvidersServerMsg(JSON.stringify(m)) ?? { t: "providers.error", code: "failed" });
+      return;
     case "setup.state": case "setup.check": case "setup.plan": case "setup.job": case "setup.auth": case "setup.test": case "setup.error":
       setupHooks.msg?.(m);
+      return;
+    case "needs":
+      needsHooks.msg?.(m.sessions);
       return;
     case "settings":
       settingsHooks.push?.(m.settings);
@@ -595,6 +617,10 @@ export function setConnection(c: "up" | "down"): void {
   for (const h of [...terminals.values()]) h.onConnection?.(c === "up");
 }
 
+/** What Home shows again when you come back to it [lc130]: memory only. */
+export const homeView: { query: string; filter: HomeFilter; all: boolean; scroll: number } = { query: "", filter: "all", all: false, scroll: 0 };
+export type HomeFilter = "all" | "running" | "working" | "needs";
+
 /** Logout or an expired login: nothing of this login survives (spec: frames never persist, terminals cleared). */
 export function resetOnLogout(): void {
   const handles = [...terminals.values()];
@@ -607,12 +633,14 @@ export function resetOnLogout(): void {
   transport = undefined;
   sessions.set([]);
   sessionsLoaded.set(false);
+  Object.assign(homeView, { query: "", filter: "all", all: false, scroll: 0 });
   trees.set(new Map());
   lastError.set(undefined);
   for (const n of [...pendingTimers.keys()]) stopTimer(n);
   progress.set(new Map());
   finished.set(undefined);
   teamResult.set(undefined);
+  launched.set(undefined);
   teamCatalog.set(undefined);
   teamMeta.set(undefined);
   catalogDone();
@@ -624,6 +652,7 @@ export function resetOnLogout(): void {
   ideasHooks.reset?.();
   activityHooks.reset?.();
   diagHooks.reset?.();
+  needsHooks.reset?.();
   dayHooks.reset?.();
   budgetHooks.reset?.();
   queueHooks.reset?.();
@@ -637,6 +666,7 @@ export function resetOnLogout(): void {
   membersHooks.reset?.();
   workHooks.reset?.();
   setupHooks.reset?.();
+  providersAnswer.set(undefined);
   memberAddHooks.reset?.();
   templatesHooks.reset?.();
   memberOpHooks.reset?.(); memberRemoveHooks.reset?.();

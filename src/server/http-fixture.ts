@@ -2,6 +2,7 @@
 // port, a controllable fake Hub and fake StreamManager, a real Audit collector.
 // The real hub/stream manager are covered by hub.test.ts / streams.test.ts.
 import type { SetupService } from "./setupservice.ts";
+import type { ProvidersService } from "./providers/service.ts";
 import { after } from "node:test";
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -26,6 +27,7 @@ export const fakeDay = (): DayUsage => ({
   rows: [ { names: ["backend", "lead"], usd: 1 }, { names: ["frontend"], usd: 0.25 } ],
   otherUsd: 0,
   partial: false,
+  unpricedReplies: 0,
 });
 /** [lc49 T4] the fixture's fake diag collector: a fixed GOOD snapshot (all fields, 7-hex), no paths. */
 export const fakeDiag = (): Diag => ({
@@ -331,7 +333,7 @@ export interface PushF {
   failWrites(on: boolean): void; // toggle the store's disk write (tests the failed-revoke audit)
 }
 
-export async function start(over: { setup?: SetupService; works?: WorkService; promptLimiter?: PromptLimiter; hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
+export async function start(over: { setup?: SetupService; providers?: ProvidersService; providerKey?: import("./providers/keylogin.ts").KeyLoginService; allowedOrigins?: string[]; works?: WorkService; promptLimiter?: PromptLimiter; hideSessions?: readonly string[]; limits?: Partial<Limits>; cookieSecure?: boolean; settings?: SettingsStore; usage?: UsageService; push?: PushService; views?: ViewRegistry; team?: TeamService; models?: { get(refresh?: boolean, maxAgeMs?: number): Promise<ModelProbeReply> }; modelLink?: ModelLinkService; /** [lc94-p5a] the membership surface: undefined = members.get answers manageable off */ members?: MemberOps; /** [lc94-p7w] the templates surface: undefined = templates.* answer off */ templates?: TemplatesService; ideas?: IdeasStore; backgrounds?: BackgroundStore; activity?: ActivityStore; uploads?: UploadStore; /** [T17] the container feature: undefined by default (the host-only fixture, byte for byte) */ containers?: import("./containers.ts").Containers; /** [lc44 P2d] the Conversation view: undefined = pane.conversation answers no_conversation */ conversation?: { reader: import("./conversation.ts").ConversationReader; root: string; thread?: import("./threadservice.ts").ThreadService; feed?: import("./feedservice.ts").FeedService; activity?: import("./activityservice.ts").ActivityService };
 /** [lc49 T4] the diagnostics collector: undefined by default (the surface off, byte for byte) */ diag?: () => Diag;
 /** [lc50 T4] today's usage collector: undefined by default (the surface off, byte for byte) */ usageToday?: () => Promise<DayUsage>;
   /** [lc54 B6] the timeline: undefined by default (the surface off, byte for byte) */ timeline?: (range: TimelineRange) => Promise<TimelineAnswer>;
@@ -412,7 +414,7 @@ export async function start(over: { setup?: SetupService; works?: WorkService; p
   });
   const server = createServer({
     hub: hubF.hub, streams: streamsF.mgr, lifecycle: lifecycleF.lifecycle, audit, settings, usage, authDir,
-    allowedHosts: [HOST], allowedOrigins: [ORIGIN], staticDir,
+    allowedHosts: [HOST], allowedOrigins: over.allowedOrigins ?? [ORIGIN], staticDir,
     cookieSecure: over.cookieSecure, limits: over.limits, now: () => clock.t,
     push, views, team, models, modelLink, ideas, backgrounds, activity, uploads,
     ...(over.containers !== undefined ? { containers: over.containers } : {}), // [T17] the pass-through
@@ -429,6 +431,8 @@ export async function start(over: { setup?: SetupService; works?: WorkService; p
     ...(over.works !== undefined ? { works: over.works } : {}), // [lc98-w4e] the work.* pass-through
     ...(over.promptLimiter !== undefined ? { promptLimiter: over.promptLimiter } : {}), // [lc98-w4e]
     ...(over.setup !== undefined ? { setup: over.setup } : {}), // [w99197bf0-b4] the setup.* surface
+    ...(over.providers !== undefined ? { providers: over.providers } : {}), // [lc130-p2a] the providers.* surface
+    ...(over.providerKey !== undefined ? { providerKey: over.providerKey } : {}), // [lc130-p3] the key route
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

@@ -8,6 +8,7 @@ import { lockBehind } from "../room/useModalLock.ts";
 import { buttonClass } from "../ui/uiview.ts";
 import { MISSION_NAME_MAX, TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, steerDraft, titleOf, type AssignForm } from "./assignlogic.ts";
 import { FaceImg } from "./parts.tsx";
+import { SAMPLE_TASK } from "../team.ts";
 import { safeTitle, type AssignmentDraft, type AssignmentInitial, type LeadChoice, type MemberChoice, type MissionChoice, type Priority, type Start } from "./types.ts";
 
 export interface AssignmentDialogProps {
@@ -83,6 +84,10 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
             What should the team accomplish?
             <textarea class="w-brief" rows={3} data-testid="assign-text" maxLength={TEXT_TOTAL_MAX} value={f.text} onInput={(e) => patch({ text: value(e) })} />
           </label>
+          {initial.sample === true && f.text === "" && (
+            // the button leaves with the empty text: the focus goes to what it filled
+            <button type="button" data-testid="assign-sample" onClick={() => { patch({ text: SAMPLE_TASK }); root.current?.querySelector<HTMLElement>("textarea")?.focus(); }}>Use the sample task</button>
+          )}
 
           <div class="w-field">
             <span id="w-assign-to">Assign to</span>

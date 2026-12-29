@@ -3,6 +3,7 @@
 // (stdout/stderr) is never propagated; failures surface as Error with a code
 // message ("failed" | "not_found").
 import { TEAM_MODEL_RE } from "../../shared/team.ts";
+import { splitLaunchRef } from "../../shared/launchmodels.ts";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
@@ -333,9 +334,12 @@ export async function agentStart(bin: string, session: string, pane: string, nam
   if (model !== undefined && !TEAM_MODEL_RE.test(model)) throw new Error("failed");
   const herdrTimeout = timeoutMs - 5_000;
   if (!(herdrTimeout > 3_000) || herdrTimeout > 300_000) throw new Error("failed"); // herdr's own floor and cap
+  // [lc130] the ref's provider rides its own flag, so pi never sends the id to another provider
+  const ref = model === undefined ? undefined : splitLaunchRef(model);
+  const modelArgs = model === undefined ? [] : ref === undefined ? ["--model", model] : ["--provider", ref.provider, "--model", ref.id];
   const tail = leadName === undefined
-    ? (model === undefined ? [] : ["--", "--model", model])
-    : ["--", "--name", leadName, ...(model !== undefined ? ["--model", model] : [])];
+    ? (model === undefined ? [] : ["--", ...modelArgs])
+    : ["--", "--name", leadName, ...modelArgs];
   const { stdout, stderr, code } = await run(bin, ["--session", session, "agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", String(herdrTimeout), ...tail], timeoutMs, reach?.root, reach?.dataDir);
   if (code !== 0) throw failure(code, stdout, stderr);
 }

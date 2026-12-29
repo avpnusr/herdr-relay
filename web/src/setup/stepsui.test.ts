@@ -5,13 +5,14 @@ import { readFileSync } from "node:fs";
 
 const { all, ev, mount, settle, text } = await import("./uiharness.ts");
 
-const { connection, modelsState, sessions, setTransport } = await import("../store.ts");
+const { connection, modelsState, sessions, setTransport, usage, UNKNOWN_USAGE } = await import("../store.ts");
 const { parseClientMsg } = await import("../../../src/shared/protocol.ts");
 const { setup } = await import("./setupstore.ts");
 const { StepSystem } = await import("./StepSystem.tsx");
 const { StepHerdr } = await import("./StepHerdr.tsx");
 const { StepNetwork } = await import("./StepNetwork.tsx");
-const { StepProviders, Provider } = await import("./StepProviders.tsx");
+const { StepProviders } = await import("./StepProviders.tsx");
+const { Provider, Providers } = await import("../providers/Providers.tsx");
 const { ApplyPanel } = await import("./ApplyPanel.tsx");
 const { CheckList } = await import("./CheckList.tsx");
 const { QuestionField } = await import("./QuestionField.tsx");
@@ -39,8 +40,10 @@ function echoSave() {
   const m = of("setup.save").at(-1);
   answer({ t: "setup.state", installed: [], draft: { v: 1, rev: m.rev + 1, step: m.step, features: m.features, answers: m.answers } });
 }
+/** What step 4 hands the shared provider rows. */
+const providersProps = (items: object[] = []) => ({ items: items as never[], again: "", beforeSignIn: () => setup.flush(), open: (href: string) => { (globalThis as unknown as { location: { hash: string } }).location.hash = href; } });
 /** The props a step gets from SetupPage, read anew on every render. */
-const props = () => ({ get view() { return view(); }, run });
+const props = () => ({ get view() { return view(); }, run, finish: { pending: false, ask() {} } as never });
 
 test("step 1: pi is named before any check, with what needs it and what works without; then the checks", () => {
   start();
@@ -226,9 +229,9 @@ const rowsOf = (status: object = {}) => [
 
 test("step 4: asks the fixed providers plus those of the model list and another one typed; packages have their install rows", () => {
   start({ step: 4 });
-  const ui = mount(StepProviders, props());
+  const ui = mount(Providers, providersProps());
   ui.tree();
-  assert.deepEqual(of("setup.auth").at(-1).providers, ["anthropic", "openai-codex", "openai", "claude-bridge", "ollama-cloud"]);
+  assert.deepEqual(of("setup.auth").at(-1).providers, ["anthropic", "openai-codex", "openai", "openrouter", "claude-bridge", "ollama-cloud"]);
   assert.deepEqual(of("models.list"), [{ t: "models.list", refresh: true }]);
   ui.find((n) => n.props.id === "setup-provider")!.props.onInput(ev("bad id"));
   ui.button("Add")!.props.onClick(ev());
@@ -237,20 +240,23 @@ test("step 4: asks the fixed providers plus those of the model list and another 
   ui.button("Add")!.props.onClick(ev());
   ui.tree();
   assert.equal(of("setup.auth").at(-1).providers.at(-1), "groq");
+  const step = mount(StepProviders, props());
+  step.tree();
   checks(item("pi-intercom", { step: 4, fix: { kind: "fix", id: "install-pi-intercom" } }), item("jq", { step: 1 }));
-  assert.deepEqual(ui.of(CheckList)[0]!.props.items.map((i: { id: string }) => i.id), ["pi-intercom"]);
+  assert.deepEqual(step.of(CheckList)[0]!.props.items.map((i: { id: string }) => i.id), ["pi-intercom"]);
 });
 
 test("step 4: Sign in only where the package is there, opens the terminal once the server's session is listed", async () => {
   start({ step: 4, sessions: { signIn: "setup-00000001" } });
   const place = { hash: "#/setup" };
   (globalThis as unknown as { location: unknown }).location = place;
-  const ui = mount(StepProviders, props());
+  const given = providersProps();
+  const ui = mount(Providers, given);
   ui.tree();
   answer({ t: "setup.auth", providers: rowsOf({ status: "no_models", models: [] }) });
   const row = (id: string) => ui.of(Provider).find((n) => n.props.row.id === id)!.props;
   assert.deepEqual([row("anthropic").signIn, row("claude-bridge").signIn, row("ollama-cloud").signIn], [true, false, false]);
-  checks(item("pi-ollama-cloud", { step: 4, state: "ok" }));
+  given.items = [item("pi-ollama-cloud", { step: 4, state: "ok" })] as never[];
   assert.equal(row("ollama-cloud").signIn, true);
   sessions.set([{ name: "setup-00000001", state: "running" }] as never);
   row("anthropic").onSignIn();
@@ -270,53 +276,49 @@ test("step 4: a row never says Signed in for an extension; Test costs money, so 
   const got: string[] = [];
   const bare = { signingIn: false, testing: false, blocked: false, onSignIn() {}, onTest: (m: string) => { got.push(m); } };
   const ext = mount(Provider, { ...bare, row: rowsOf()[2] as never, signIn: true });
-  assert.match(ext.text(), /Models available/);
+  assert.match(ext.text(), /Login not verified/);
   assert.doesNotMatch(ext.text(), /Signed in/);
   assert.match(ext.text(), /\/login ollama-cloud/);
-  assert.match(ext.text(), /Not tested/);
+  assert.match(ext.text(), /Not verified/);
   ext.find((n) => n.type === "select")!.props.onChange(ev("ollama-cloud/b"));
-  ext.button("Test")!.props.onClick(ev());
-  assert.match(ext.text(), /Sends one short message to ollama-cloud\/b\. It counts against your plan or costs a very small amount\./);
+  ext.button("Test reply")!.props.onClick(ev());
+  assert.match(ext.text(), /Sends one short message to ollama-cloud\/b\. It is a real request: it counts against your plan or costs a very small amount\./);
   assert.deepEqual(got, []);
   ext.button("Yes, send it")!.props.onClick(ev());
   assert.deepEqual(got, ["ollama-cloud/b"]);
   const bridge = mount(Provider, { ...bare, row: rowsOf()[1] as never, signIn: false });
   assert.match(bridge.text(), /run it in a terminal/);
   assert.equal(bridge.button("Sign in"), undefined);
-  assert.equal(bridge.button("Test"), undefined, "no model, nothing to test");
+  assert.equal(bridge.button("Test reply") ?? bridge.button("Test tools"), undefined, "no model, nothing to test");
 });
 
-test("step 4: one test at a time, its answer is shown, and the default model is saved as provider/id", () => {
+test("step 4: one test at a time and its answer is shown in its row", () => {
   start({ step: 4 });
-  const ui = mount(StepProviders, props());
+  const ui = mount(Providers, providersProps());
   ui.tree();
   answer({ t: "setup.auth", providers: rowsOf() });
   const row = () => ui.of(Provider).find((n) => n.props.row.id === "ollama-cloud")!.props;
-  row().onTest("ollama-cloud/a");
-  assert.deepEqual(of("setup.test"), [{ t: "setup.test", model: "ollama-cloud/a", confirm: true }]);
+  row().onTest("ollama-cloud/a", "reply");
+  assert.deepEqual(of("setup.test"), [{ t: "setup.test", model: "ollama-cloud/a", kind: "reply", confirm: true }]);
   assert.deepEqual([row().testing, row().blocked], [true, true]);
   answer({ t: "setup.test", model: "ollama-cloud/a", result: "answered", ms: 1200 });
-  assert.deepEqual([row().testing, row().blocked, row().tested], [false, false, { model: "ollama-cloud/a", text: "Answered in 1.2 s" }]);
-  row().onTest("ollama-cloud/a");
+  ui.tree();
+  assert.deepEqual([row().testing, row().blocked, row().row.reply.word, row().row.reply.ms], [false, false, "ok", 1200]);
+  row().onTest("ollama-cloud/a", "reply");
   answer({ t: "setup.error", code: "limit", ref: "setup.test" });
   assert.equal(row().blocked, false);
-  assert.match(ui.text(), /Too soon/);
-  const button = ui.find((n) => n.props.testid === "setup-model")!;
-  button.props.onClick(ev());
-  ui.find((n) => typeof n.props.onPick === "function")!.props.onPick({ p: "ollama-cloud", id: "a", name: "A" });
-  assert.equal(view().answers.defaultModel, "ollama-cloud/a");
+  assert.match(row().problem, /Too soon/);
 });
 
 test("guard: steps 1-4 store nothing in the browser, write no style attribute and render no HTML", () => {
-  for (const f of ["StepSystem.tsx", "StepHerdr.tsx", "StepNetwork.tsx", "StepProviders.tsx", "ApplyPanel.tsx", "RunView.tsx", "asks.ts", "steplogic.ts"]) {
+  for (const f of ["StepSystem.tsx", "Intents.tsx", "StepHerdr.tsx", "StepNetwork.tsx", "StepProviders.tsx", "../providers/Providers.tsx", "../providers/ModelChoice.tsx", "ApplyPanel.tsx", "RunView.tsx", "asks.ts", "steplogic.ts"]) {
     assert.doesNotMatch(readFileSync(new URL(f, import.meta.url), "utf8"), /localStorage|sessionStorage|indexedDB|document\.cookie|\bstyle=|innerHTML|dangerouslySet/, f);
   }
 });
 
 test("the terminals page of the wizard's sign-in session has the way back; other sessions do not", () => {
   const page = readFileSync(new URL("../TerminalsPage.tsx", import.meta.url), "utf8");
-  assert.match(page, /SETUP_SIGNIN_SESSION_RE\.test\(session\) && \(/);
-  assert.match(page, /href=\{setupHref\}>Back to setup</);
+  assert.match(page, /SETUP_SIGNIN_SESSION_RE\.test\(session\) && <SignInBar session=\{session\} \/>/); // [lc130-u3b] the way itself: signinway.test.ts
 });
 
 // ---- the F2 review (w99197bf0-f2-rev1) ----
@@ -325,33 +327,31 @@ const { RunView } = await import("./RunView.tsx");
 const { CheckList: List, CheckRow } = await import("./CheckList.tsx");
 const authRows = () => answer({ t: "setup.auth", providers: rowsOf() });
 
-test("rev-f2 1: a test result belongs to the model that was tested, not to the row", () => {
+test("rev-f2 1: a test result names the model that was tested, not the one now picked", () => {
   const bare = { signingIn: false, testing: false, blocked: false, signIn: false, onSignIn() {}, onTest() {} };
-  const ui = mount(Provider, { ...bare, row: rowsOf()[2] as never, tested: { model: "ollama-cloud/a", text: "Answered in 1.2 s" } });
-  assert.match(ui.text(), /Answered in 1\.2 s/);
+  const ui = mount(Provider, { ...bare, row: { ...rowsOf()[2], reply: { model: "ollama-cloud/a", word: "ok", at: 1, ms: 1200 } } as never });
   ui.find((n) => n.type === "select")!.props.onChange(ev("ollama-cloud/b"));
-  assert.doesNotMatch(ui.text(), /Answered/);
-  assert.match(ui.text(), /Not tested/);
+  assert.match(ui.text(), /Answered in 1\.2 s · ollama-cloud\/a/);
 });
 
 test("rev-f2 2: a dropped connection ends an open request, and one request's refusal is not forgotten by another's", () => {
   start({ step: 4 });
-  const ui = mount(StepProviders, props());
+  const ui = mount(Providers, providersProps());
   ui.tree();
   authRows();
   const row = () => ui.of(Provider).find((n) => n.props.row.id === "ollama-cloud")!.props;
-  row().onTest("ollama-cloud/a");
+  row().onTest("ollama-cloud/a", "reply");
   assert.equal(row().blocked, true);
   connection.set("down");
   ui.tree();
   assert.equal(row().blocked, false);
-  assert.match(ui.text(), /Not connected/);
+  assert.match(row().problem, /Not connected/);
   connection.set("up");
-  row().onTest("ollama-cloud/a");
+  row().onTest("ollama-cloud/a", "reply");
   answer({ t: "setup.error", code: "limit", ref: "setup.test" });
   answer({ t: "setup.error", code: "busy", ref: "setup.check" });
   assert.equal(row().blocked, false, "still refused");
-  assert.match(ui.text(), /Too soon/);
+  assert.match(row().problem, /Too soon/);
 
   const r = mount(() => useRun(), {});
   const get = () => r.tree() as ReturnType<typeof useRun>;
@@ -441,7 +441,7 @@ test("rev-f2 8: a refused sign in does not send the user to the old terminal lat
   const place = { hash: "#/setup" };
   (globalThis as unknown as { location: unknown }).location = place;
   sessions.set([{ name: "setup-00000001", state: "running" }] as never);
-  const ui = mount(StepProviders, props());
+  const ui = mount(Providers, providersProps());
   ui.tree();
   authRows();
   ui.of(Provider).find((n) => n.props.row.id === "anthropic")!.props.onSignIn();
@@ -530,11 +530,11 @@ test("rev-f2 14: the focus does not fall to the page after Test is cancelled or 
   const dom = (n: any) => ({ focus: () => focused.push(n.type === "li" ? "row" : n.props.id ?? text(n)) });
   const bare = { signingIn: false, testing: false, blocked: false, signIn: false, onSignIn() {}, onTest() {} };
   const p = mount(Provider, { ...bare, row: rowsOf()[2] as never }, dom);
-  p.button("Test")!.props.onClick(ev()); p.tree();
+  p.button("Test reply")!.props.onClick(ev()); p.tree();
   p.button("Cancel")!.props.onClick(ev()); p.tree();
-  p.button("Test")!.props.onClick(ev()); p.tree();
+  p.button("Test reply")!.props.onClick(ev()); p.tree();
   p.button("Yes, send it")!.props.onClick(ev()); p.tree();
-  assert.deepEqual(focused, ["Yes, send it", "Test", "Yes, send it", "row"]);
+  assert.deepEqual(focused, ["Yes, send it", "Test reply", "Yes, send it", "row"]);
   focused.length = 0;
   start({ step: 2, answers: { "core.sessionPath": ["/a", "/b"] } });
   const h2 = mount(StepHerdr, props(), dom);
@@ -565,4 +565,41 @@ test("[r2 page] pressing Apply hides the previous failed job card until the new 
   assert.equal(get().job, undefined, "the old failed card is hidden as soon as Apply is pressed");
   answer({ t: "setup.job", job: job("b".repeat(8), "running") });
   assert.equal(get().job?.state, "running", "the new job is shown when it arrives");
+});
+
+test("[lc130-u2c] step 4 of a new install (setup.sh web records core) offers no 'keep'; leaving it saves Pi's default, a rerun saves nothing", async () => {
+  const { pendings } = await import("../pendingsetting.ts");
+  const { ModelChoice } = await import("../providers/ModelChoice.tsx");
+  const { StepNav } = await import("./StepNav.tsx");
+  const enter = (rerun: boolean) => {
+    start({ step: 4 });
+    answer({ t: "setup.state", installed: ["core"], draft: { v: 1, rev: 2, step: 4, features: ["core"], answers: {}, ...(rerun ? { rerun: true } : {}) } });
+    (pendings.get("quotaFailover") as unknown as { onReset(lost: boolean): void }).onReset(false);
+    usage.set({ ...UNKNOWN_USAGE }); // a connected page has had its usage push
+    for (const [k, v] of [["modelDefault", { mode: "unset" }], ["teamPresets", []]] as const) {
+      const p = pendings.get(k) as unknown as { onReset(lost: boolean): void; onPush(v: unknown): void };
+      p.onReset(false);
+      p.onPush(v);
+    }
+    sent.length = 0;
+  };
+  const puts = () => of("settings.put").map((m) => m.value);
+  const nav = () => mount(SetupPage, {}).of(StepNav)[0]!.props;
+  enter(false);
+  assert.equal(mount(StepProviders, props()).of(ModelChoice)[0]!.props.existing, false);
+  // [lc130-u3e] step 4 says that switching is off, only where it is so
+  const SAID = /does not switch agents to another provider/;
+  assert.match(mount(StepProviders, props()).text(), SAID);
+  usage.set({ ...UNKNOWN_USAGE, radius: { state: "ok" } } as never);
+  assert.doesNotMatch(mount(StepProviders, props()).text(), SAID, "Radius in use: it stays on");
+  for (const leave of [(n: any) => n.onStep(5), (n: any) => n.onStep(3), (n: any) => n.onClose()]) {
+    enter(false);
+    leave(nav());
+    assert.deepEqual(puts(), [{ mode: "pi" }, "off"]); // [lc130-u3b] provider switching starts off
+  }
+  enter(true);
+  assert.equal(mount(StepProviders, props()).of(ModelChoice)[0]!.props.existing, true);
+  assert.doesNotMatch(mount(StepProviders, props()).text(), SAID, "a rerun changes nothing by itself");
+  nav().onStep(5);
+  assert.deepEqual(puts(), []);
 });

@@ -2,7 +2,7 @@
 // no hub — the caller passes the scan's DirSpend list and the running panes' cwds. Only
 // names and dollar amounts are used; a hostile path never becomes a name, it just fails to
 // match and lands in Other.
-import { DAY_MONEY_MAX, DAY_NAME_MAX, DAY_NAMES_MAX, DAY_ROWS_MAX, type DayUsage, type DirSpend } from "../shared/usageday.ts";
+import { DAY_MONEY_MAX, DAY_NAME_MAX, DAY_NAMES_MAX, DAY_ROWS_MAX, UNPRICED_REPLIES_MAX, type DayUsage, type DirSpend } from "../shared/usageday.ts";
 
 export interface PaneDirs { session: string; cwds: string[] } // from hub.tree(name): the pane cwds of one session
 
@@ -51,7 +51,7 @@ export const panesOfHost = (
 };
 
 export function createDayMapper(o?: { now?: () => number }): {
-  map(dirs: DirSpend[], panes: PaneDirs[], partial: boolean): DayUsage;
+  map(dirs: DirSpend[], panes: PaneDirs[], partial: boolean, unpricedReplies?: number): DayUsage;
   /** [lc50 T4c] background feed of the seen-today memory (a 60 s timer): a session that ran and
    * stopped BEFORE anyone opened the tab still owns its spend. map() calls it first. */
   observe(panes: PaneDirs[]): void;
@@ -82,7 +82,7 @@ export function createDayMapper(o?: { now?: () => number }): {
     }
   };
 
-  const map = (dirs: DirSpend[], panes: PaneDirs[], partial: boolean): DayUsage => {
+  const map = (dirs: DirSpend[], panes: PaneDirs[], partial: boolean, unpricedReplies = 0): DayUsage => {
     observe(panes); // the memory half first (T4c): map's behaviour is unchanged
     const t = now();
     // CURRENT keys win: pane cwd -> names (one key can carry several sessions)
@@ -150,8 +150,11 @@ export function createDayMapper(o?: { now?: () => number }): {
     const outRows = rows.map((r) => ({ names: r.names, usd: cap(r.usd) }));
     const outOther = cap(otherUsd);
     const outTotal = cap(totalUsd);
+    const count = typeof unpricedReplies === "number" && Number.isFinite(unpricedReplies) && unpricedReplies > 0 ? Math.floor(unpricedReplies) : 0;
+    const outUnpriced = Math.min(count, UNPRICED_REPLIES_MAX);
+    if (count > outUnpriced) clamped = true;
     if (clamped) partial = true;
-    return { totalUsd: outTotal, rows: outRows, otherUsd: outOther, partial };
+    return { totalUsd: outTotal, rows: outRows, otherUsd: outOther, partial, unpricedReplies: outUnpriced };
   };
 
   return { map, observe };

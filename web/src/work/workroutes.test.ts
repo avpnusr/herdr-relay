@@ -31,12 +31,12 @@ test("route: hostile or malformed missions and deliverables hashes go home", () 
 
 test("nav: a session the server can show resolves to the page (no tree needed), any other is empty", () => {
   for (const state of ["running", "disconnected"] as const) {
-    assert.deepEqual(resolveRoute(parseRoute("#/s/a/missions"), new Map(), [sum("a", state)], []), { kind: "missions", session: "a" });
-    assert.deepEqual(resolveRoute(parseRoute("#/s/a/deliverables/0f9a8b7c"), new Map(), [sum("a", state)], undefined), { kind: "deliverables", session: "a", id: "0f9a8b7c" });
+    assert.deepEqual(resolveRoute(parseRoute("#/s/a/missions"), new Map(), [sum("a", state)]), { kind: "missions", session: "a" });
+    assert.deepEqual(resolveRoute(parseRoute("#/s/a/deliverables/0f9a8b7c"), new Map(), [sum("a", state)]), { kind: "deliverables", session: "a", id: "0f9a8b7c" });
   }
   for (const h of ["#/s/a/missions", "#/s/a/deliverables"]) {
-    assert.deepEqual(resolveRoute(parseRoute(h), new Map(), [sum("a", "stopped")], []), { kind: "empty" }, h);
-    assert.deepEqual(resolveRoute(parseRoute(h), new Map(), [], []), { kind: "empty" }, h);
+    assert.deepEqual(resolveRoute(parseRoute(h), new Map(), [sum("a", "stopped")]), { kind: "empty" }, h);
+    assert.deepEqual(resolveRoute(parseRoute(h), new Map(), []), { kind: "empty" }, h);
     assert.match(emptyMessage(parseRoute(h), [sum("a", "stopped")]), /Session a is stopped/);
   }
 });
@@ -44,7 +44,7 @@ test("nav: a session the server can show resolves to the page (no tree needed), 
 test("selection, sidebar and phone bar: the page is current, Team room is not, the phone bar has no item for it", () => {
   for (const [hash, testid, key] of [["#/s/a/missions/m-1a2b3c4d", "nav-missions", "missions"], ["#/s/a/deliverables", "nav-deliverables", "deliverables"]] as const) {
     const route = parseRoute(hash);
-    const sel = selectionOf(route, resolveRoute(route, new Map(), [sum("a")], []), new Map());
+    const sel = selectionOf(route, resolveRoute(route, new Map(), [sum("a")]), new Map());
     assert.deepEqual(sel, { session: "a", [key]: true });
     assert.deepEqual(workspaceEntries({ session: "a", state: "running", sel }).filter((e) => e.current).map((e) => e.testid), [testid]);
     assert.equal(phoneCurrentOf(sel), undefined);
@@ -72,15 +72,15 @@ test("queue entry: #/s/x/queue/<8 hex> shows the room's queue and keeps the id i
   assert.deepEqual(parseRoute("#/s/a/queue/0f9a8b7c"), { name: "queue", session: "a", id: "0f9a8b7c" });
   assert.deepEqual(parseRoute(queueItemHref("a", "0f9a8b7c")), { name: "queue", session: "a", id: "0f9a8b7c" });
   for (const h of ["#/s/a/queue/", "#/s/a/queue/0f9a8b7", "#/s/a/queue/0F9A8B7C", "#/s/a/queue/0f9a8b7c/x", "#/s/../queue/0f9a8b7c"]) assert.deepEqual(parseRoute(h), { name: "home" }, h);
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/queue/0f9a8b7c"), new Map(), [sum("a")], []), { kind: "room", session: "a", view: "queue", item: "0f9a8b7c" }); // [lc98-f6, G2] the page opens that assignment
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/queue/0f9a8b7c"), new Map(), [sum("a", "stopped")], []), { kind: "empty" });
-  assert.equal(resolveRoute(parseRoute("#/s/a/queue"), new Map(), [sum("a")], []).kind, "redirect", "the old bookmark still redirects");
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/queue/0f9a8b7c"), new Map(), [sum("a")]), { kind: "room", session: "a", view: "queue", item: "0f9a8b7c" }); // [lc98-f6, G2] the page opens that assignment
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/queue/0f9a8b7c"), new Map(), [sum("a", "stopped")]), { kind: "empty" });
+  assert.equal(resolveRoute(parseRoute("#/s/a/queue"), new Map(), [sum("a")]).kind, "redirect", "the old bookmark still redirects");
 });
 
 test("route: the library keeps its filters in the address, also while one deliverable is open [lc98-f3]", () => {
   assert.deepEqual(parseRoute("#/s/a/deliverables?state=ready&q=x%26y"), { name: "deliverables", session: "a", query: "state=ready&q=x%26y" });
   assert.deepEqual(parseRoute(deliverablesHref("a", "00000000", "type=pdf")), { name: "deliverables", session: "a", id: "00000000", query: "type=pdf" });
   assert.equal(deliverablesHref("a", undefined, ""), "#/s/a/deliverables");
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/deliverables?state=ready"), new Map(), [sum("a")], []), { kind: "deliverables", session: "a", query: "state=ready" });
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/deliverables?state=ready"), new Map(), [sum("a")]), { kind: "deliverables", session: "a", query: "state=ready" });
   assert.match(read("../Shell.tsx"), /<DeliverablesPage session=\{resolved\.session\} id=\{resolved\.id\} query=\{resolved\.query\}/);
 });

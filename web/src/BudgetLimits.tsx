@@ -6,6 +6,7 @@ import { PUT_TABLE } from "../../src/shared/settings.ts";
 import { BAD_LIMIT, BUDGET_ANSWER_MS, budgetAnswer, budgetPending, budgetsStatus, budgetsValue, budgetState, continueThisMonth, enableLimit, formView, pokeBudgets, putLimit, raiseLimit, rowView, startBudgets, trackOutcome, type Follow, type FormMode } from "./budgets.ts";
 import { nowMs } from "./clock.ts";
 import { landOn } from "./usagepage.ts";
+import { unpricedText } from "./usageformat.ts";
 import { useSignal } from "./useSignal.ts";
 
 /** `land`: the session an alert tap named, given once the page above is settled; its row gets the focus once the answer is there. */
@@ -62,6 +63,7 @@ export function BudgetLimitsControl({ land, onLanded }: { land?: string | undefi
     if (draft === undefined) landOn(row ?? document.getElementById("usage-h-limits"));
     onLanded?.();
   }, [land, a === undefined]);
+  const unpriced = unpricedText(a?.unpricedReplies);
   const loop = state === "noanswer" ? "No answer: the server is busy, or older than this app (restart it)" : a === undefined ? "Loading" : "";
   const after = follow !== undefined && st.kind === "saved"
     ? follow.done ?? (follow.late || state === "noanswer" ? { text: "Saved. The session's state is not confirmed yet.", kind: "idle" } : { text: "Saved. Checking the session…", kind: "saving" })
@@ -70,7 +72,8 @@ export function BudgetLimitsControl({ land, onLanded }: { land?: string | undefi
 
   return (
     <div ref={root} class="usage-block budget-limits" data-testid="budget-limits">
-      <p class="usage-small">List-price estimate, not a bill.</p>
+      <p class="usage-small">List-price estimate, not a bill. A limit cannot stop a model without a price.</p>
+      {unpriced !== undefined && <p class="usage-small">{`This month, ${unpriced}.`}</p>}
       {a !== undefined && a.reading && <p class="usage-small">Still reading the session files, totals may be low.</p>}
       {a !== undefined && a.partial && <p class="usage-small">Incomplete: some files could not be read, totals may be low.</p>}
       {a?.rows.map((row) => {
@@ -82,7 +85,8 @@ export function BudgetLimitsControl({ land, onLanded }: { land?: string | undefi
         return (
           <div key={row.session} class="budget-row" data-testid="budget-row" data-session={row.session} role="group" aria-label={row.session}>
             <span class="budget-name">{row.session}</span>
-            <span class="budget-spent">{`$${v.spent}`}</span>
+            {/* [lc130-u3c] the answer counts unpriced replies for all sessions together: a row without priced cost may be one of them */}
+            <span class="budget-spent">{row.spent === 0 && unpriced !== undefined ? "No cost recorded" : `$${v.spent}`}</span>
             {row.container !== true && (
               <input
                 class="budget-input" type="text" inputMode="decimal" data-testid="budget-input" aria-label={`Monthly limit in USD for ${row.session}`}

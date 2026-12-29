@@ -6,7 +6,7 @@
 
 The **settings** button in the sidebar footer (in the drawer on a phone) opens a **panel over the current view**: a right-hand panel on a desktop, a full-screen sheet on a phone. It is not a page: every terminal and control underneath stays alive, and a change shows live on the real terminals.
 
-The panel has **five tabs** along the top:
+The panel has **six tabs** along the top:
 
 | Tab | Sections |
 |---|---|
@@ -14,11 +14,12 @@ The panel has **five tabs** along the top:
 | **Alerts** | **Alerts for the lead agent**, **Snooze alerts**, **Alert when the lead asks a question**, **Alert when a result needs approval**, **Wait before alerting**, **Quiet hours** |
 | **Quota** | a link to **Usage & budget** (the quotas, today's spend and the monthly limits), **Alert when a usage limit is nearly used up**, **Pause agents near the quota limit** |
 | **Replies** | **Quick replies** |
+| **Providers & models** | **Default model** (which model new sessions and teams use), **Providers** (login, listed models, reply and tool tests, sign in, **Enter API key**), **Local and custom models** (**Add local Ollama**, **Add LM Studio, vLLM or another server**, **Manage connection**) |
 | **System health** | the verdict, the machine numbers and the versions (see [Diagnostics](Diagnostics.md)) |
 
 Only the chosen tab is drawn. **Appearance** is the first tab; the choice is not kept, so the panel always opens on **Appearance**. A control that lives in another tab takes you there: a tap on the alert chip in the top bar opens **Alerts**. A usage ring in the top bar does not open the panel: it shows its own popover with a link to the **Usage & budget** page.
 
-This page covers your name and picture, the palette, the text size and the backgrounds, all on **Appearance**. The other tabs are on their own pages (see below).
+This page covers your name and picture, the palette, the text size and the backgrounds, all on **Appearance**, and the **Providers & models** tab. The other tabs are on their own pages (see below).
 
 The whole app has **one design**, the Team look: a warm off-white page with white cards, soft borders, a blue accent and a sans-serif type. The palette only changes its colors. There is no second design to switch to. In **Appearance**, **Color palette** shows one card per palette, the chosen one marked.
 
@@ -76,13 +77,43 @@ The pictures below show the result behind the terminals, the three strengths sid
 
 ![The Settings panel on a phone: the Background section with the scope (This session: shop), the choice (My picture), the four preset swatches, the picture buttons, the strength chips, the button for this device and the notes](../screenshots/phone-background-settings.png)
 
+## Providers and models
+
+The **Providers & models** tab holds the one model choice and the provider rows; setup step 4 uses the same controls.
+
+**Choose the default model**
+
+1. Open **Settings > Providers & models**, row **Default model**. Under the heading **Which model should new sessions use?** choose one:
+   - **Keep the current model mix** (only on an existing install): every team role keeps its standard model, a Solo start uses pi's default, and nothing changes from older versions. This is `modelDefault: unset`.
+   - **Use Pi's default (usually <provider/id>)**: pi is started without a model flag for new sessions and team agents. A team uses pi's listed default at start; this is what a new install gets.
+   - **Use this model in Relay**: press **Choose a model** (or the model button when one is already chosen) and pick a provider and model. Every agent without an explicit choice of its own starts on this model.
+2. The change is saved at once as `modelDefault` in `settings.json` and reaches every open browser. pi's own default model is never changed.
+3. Changing away from **Keep the current model mix** when a saved team preset has open roles (roles without a saved model) first lists those presets and the roles that would change; **Use it** saves the new choice, **Cancel** leaves it as it was.
+4. A hint under the choice says that with a default chosen here, teams cannot start in container sessions; choose **Keep the current model mix** to run container teams again. A model that pi no longer lists blocks a start until you choose another one or keep the mix.
+
+**Check providers and tests**
+
+1. Row **Providers** shows the same rows as setup step 4: a provider mark, a login word, the listed models, two test words and a hint line with Relay's billing word and where prompts and code go.
+   - Built-in providers read **Login saved (API key)** or **Login saved (subscription)**, never "Signed in"; extension, custom and endpoint providers read **Login not verified**, and a custom provider with a key reads **Set up in pi**. After a refused login test the row adds **The last test was refused: sign in, then test again**.
+   - The model count reads **N models listed**, **No models listed** or **Model list not read**.
+   - The billing line is fixed guidance, not a provider reading: **Billed per use**, **Uses your plan**, **Billed per use as extra usage, not from your Claude plan**, **Usually billed per use** or **Billing not known**. The destination line says **Prompts and code go to <provider>.**, **... to your server on this computer / the server on your network / that server on the internet.**, or **... where the `claude` program sends them.** See [Provider compatibility](Provider-compatibility.md).
+   - If a key exists only in the environment of Relay's service, the row says Relay does not use it and points to `/login <id>` in pi.
+2. **Test reply** and **Test tools** are separate and start at **Not verified** (or show the saved mark). Pick a model in **Model to test** when the provider lists more than one. Press **Test reply** or **Test tools**; each asks first and **Yes, send it** runs it. The reply test sends one short message; the tool test asks the model to call the harmless `relay_check` tool once in an empty temporary folder. A passing result shows **Answered in X s** or **Tool call worked** with the model and time; a failure is a fixed word: **No answer in 60 s: check the provider, then test again**, **Login refused: sign in again**, **Model not found: choose another model**, **Not reachable: check that the provider runs and the network**, **No tool call: choose a model with tool support**, **Rate limit reached: wait, then test again**, **No credit left: add credit or choose another provider**, or **Failed: try this model in pi to see why**. Provider text and pi errors are never shown or logged.
+3. Limits: one test at a time, at most 60 seconds each, at least 10 seconds apart, at most 20 per hour for the server. A test never retries by itself.
+4. A provider from another extension that pi does not know has its reply test run with your installed extensions (the confirm says so) and shows **Tool support not verified** instead of a tool test. A provider that lists no models is not offered a test.
+5. **Sign in** appears for built-in providers whose state could be read and for extension providers with listed models (there is no package check in Settings). It starts or reuses a sign-in session and sends `/login <id>`; **Claude Code (claude-bridge)** uses the `claude` login and has no Sign in button. An extension provider with no listed models has no Sign in button in Settings; sign in from pi. A custom provider has no Sign in button. A Relay local/custom connection shows **Sign in** only while its row lists no models or its last test was refused for login.
+6. **Another provider** adds a provider id (letters, digits and `. _ -`, at most 40 characters) to the rows; **Check again** refreshes the states and the model list.
+7. **Test marks survive a restart.** The last reply and tool mark per provider (model, fixed word, time, milliseconds) is kept in `~/.config/herdr-webui/provider-marks.json` (mode `0600`, at most 64 providers and 64 KiB, no secret, provider name or model response). A missing, corrupt, foreign-owned or others-readable file is ignored. A mark older than seven days adds **Old result: test again**. Saving a new key clears that provider's marks and asks pi for a fresh model list.
+8. **Enter API key** appears on OpenAI, Anthropic, OpenRouter and on a Relay local/custom connection. It asks pi's own login to save the key (1024 characters at most, no spaces, no `$`, no leading `!`). The field is cleared when you cancel or leave; the page never shows the key again. The confirm says pi keeps it as plain text in `~/.pi/agent/auth.json` on the Relay computer, where your user and agents running as you can read it, and that it does not go into containers. If a login is already saved, Relay asks for the key again and then asks **Replace the saved ...? It cannot be brought back.** The browser refuses to send a key over plain `http://` from another computer; use a browser on the Relay computer or an `https://` proxy on that computer. A refusal is a fixed sentence (wrong folder, unsafe or foreign-owned pi files, an `auth.json` others can read, a provider base URL moved in `models.json`, a key pi asks more than a key for, or a login changed while you were entering). A successful save says **Key saved. Use Test reply to check that it works.**
+9. **Local and custom models** sits under the rows. **Add local Ollama** fills in `Ollama (local)` and `http://localhost:11434/v1`; **Add LM Studio, vLLM or another server** opens an empty form. Fill in the name, server address, whether it needs a key, the model id (or **Find models**), the context window, press **Preview** and then **Yes, connect**. **Find models** sends no key, no proxy and follows no redirects. Relay writes only its own block into pi's `models.json` and refuses comments, invalid JSON, a symlink or a file others can read. A key is entered afterwards with **Enter API key** on its row or `/login <id>` in pi. **Manage connection** opens **Change or repair**, **Disconnect…** and the list of default, preset, template and running sessions that use it. See [Local models and offline use](Local-models-and-offline.md).
+
 ## Where settings live
 
 The quick answer to "is this setting shared by my devices?":
 
-- **On the server, shared by all your devices:** your name and picture, the palette, the wait before alerting, the order of the sessions, the quick replies, the snooze, the quiet hours, the usage alert, the two opt-in question and result alert switches, the quota guard, the quota failover, the backgrounds, the session icons and the monthly spend limits. A change reaches every open browser live, also after a dropped connection.
+- **On the server, shared by all your devices:** your name and picture, the palette, the wait before alerting, the order of the sessions, the quick replies, the snooze, the quiet hours, the usage alert, the two opt-in question and result alert switches, the quota guard, the quota failover, the backgrounds, the session icons, the monthly spend limits, your saved team presets and the Relay default model (`modelDefault`). A change reaches every open browser live, also after a dropped connection.
 - **In your browser, per device:** the sidebar width (`hw.sidebar`), the text-size choices (`hw.uitext`, `hw.termtext`), the switch **Show backgrounds on this device** (`hw.bgoff`), the drawer and reading preferences (`hw.drawertab`, `hw.readmode`, `hw.longmessages`), **Robot animation** (`hw.anim`), the roster view and **Show models** choices (`hw.roster.view`, `hw.roster.models`), bookmarks and read markers, the two activity cursors (IndexedDB `hw-activity`) and the login cookie. The service worker's cache holds the rendered page, which carries the palette name (harmless).
-- The file on the server is `settings.json`, next to `config.json` in `~/.config/herdr-webui/`. A **missing** file is the normal first run (defaults: auto, 2 min). A corrupt, oversize, unreadable or unknown-valued file gives the defaults plus one [journal](Home.md#journal) line that never contains the content. The server writes the file about one second after a change. It is one JSON object with one key per setting: `owner`, `palette`, `alertDelay`, `sessionOrder`, `quickReplies`, `snooze`, `quietHours`, `usageAlert`, `decisionAlerts`, `quotaGuard`, `quotaFailover`, `backgrounds`, `sessionIcons` and `budgets` (the monthly spend limits per session).
+- The file on the server is `settings.json`, next to `config.json` in `~/.config/herdr-webui/`. A **missing** file is the normal first run (defaults: auto, 2 min). A corrupt, oversize, unreadable or unknown-valued file gives the defaults plus one [journal](Home.md#journal) line that never contains the content. The server writes the file about one second after a change. It is one JSON object with one key per setting: `owner`, `palette`, `alertDelay`, `sessionOrder`, `quickReplies`, `snooze`, `quietHours`, `usageAlert`, `decisionAlerts`, `quotaGuard`, `quotaFailover`, `backgrounds`, `sessionIcons`, `budgets` (the monthly spend limits per session), `teamPresets` and `modelDefault` (`{ mode: "unset" }`, `{ mode: "pi" }` or `{ mode: "model", ref: "<provider>/<id>" }`).
 
 ## Text size
 
@@ -138,6 +169,7 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 - **Alerts** (alerts for the lead agent, snooze, **Alert when the lead asks a question**, **Alert when a result needs approval**, wait before alerting, quiet hours): see [Notifications and activity](Notifications-and-activity.md). Snooze sits right under the alerts switch, because it is the one you want quickly.
 - **Quota** (a link to **Usage & budget**, the usage alert and the quota guard): see [Usage and quota](Usage-and-quota.md).
 - **Replies** (quick replies): see [Replying to agents](Replying-to-agents.md).
+- **Providers & models** (the default model for new sessions and the provider rows): see **Providers and models** above.
 - **System health** (the verdict, the machine numbers and the versions): see [Diagnostics](Diagnostics.md).
 
 ## Settings
@@ -156,6 +188,7 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 | Long messages | Folded, Expanded | Folded | browser, this device |
 | Alert when the lead asks a question | On, Off | Off | server, all devices |
 | Alert when a result needs approval | On, Off | Off | server, all devices |
+| Default model (`modelDefault`) | Keep the current model mix, Use Pi's default, Use this model in Relay | Keep the current model mix (existing install); a new install saves Use Pi's default | server, all devices |
 
 ## Details for operators
 
@@ -166,5 +199,8 @@ Two controls in **Settings > Appearance**, section **Text size**, both per devic
 
 - [Terminals: reading, control and history](Terminals-fill-and-control.md)
 - [Notifications and activity](Notifications-and-activity.md)
+- [Install pi and providers](Install-pi-and-providers.md)
+- [Provider compatibility](Provider-compatibility.md)
+- [Local models and offline use](Local-models-and-offline.md)
 - [Security model](Security-model.md)
 - [Configuration reference](Configuration-reference.md)

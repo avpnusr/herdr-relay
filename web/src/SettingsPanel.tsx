@@ -16,6 +16,7 @@ import { DiagnosticsTab } from "./DiagnosticsTab.tsx";
 import { AskAlertControl, ResultAlertControl } from "./DecisionAlertControl.tsx";
 import { OwnerControl } from "./OwnerControl.tsx";
 import { ANIM_LABELS, ANIM_LEVELS, animLevel, DRAWER_TAB_LABELS, DRAWER_TABS, drawerTabPref, LONG_MESSAGES, LONG_MESSAGES_LABELS, longMessages, READ_MODE_LABELS, READ_MODES, readMode, setAnimLevel, setDrawerTabPref, setLongMessages, setReadMode } from "./room/convprefs.ts";
+import { SettingsModelChoice, SettingsProviders } from "./providers/SettingsRows.tsx";
 import { QuickRepliesEditor } from "./QuickRepliesEditor.tsx";
 import { flushQuick } from "./quickreplies.ts";
 import { AlertPreview, QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
@@ -185,6 +186,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "conversation", title: "Agent drawer", rows: [{ id: "drawer-tab", title: "Opens on", Control: DrawerTabControl }, { id: "read-mode", title: "Conversation detail", Control: ReadModeControl }, { id: "long", title: "Long messages", Control: LongMessagesControl }] },
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
   { id: "usage", title: "Usage", rows: [{ id: "page", title: "Quotas, today and limits", Control: UsagePageLink }] }, // the guard and the alert rows join this tab through ROW_TAB (settingstabs.ts)
+  { id: "providers", title: "Providers & models", rows: [{ id: "default-model", title: "Default model", Control: SettingsModelChoice }, { id: "providers", title: "Providers", Control: SettingsProviders }] },
   { id: "diagnostics", title: "System health", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 
@@ -203,7 +205,7 @@ export function SettingsPanel() {
   }, []);
   useLayoutEffect(() => () => flushQuick(), []); // the panel closing (Esc, Close, navigation alike) sends a pending quick-reply change at once
   useLayoutEffect(() => { // synchronous: a key pressed the moment the panel shows must already work. Escape closes the panel wherever the focus is (the background is inert, so it may sit on <body>)
-    const on = (e: KeyboardEvent) => { if (e.key === "Escape") handlePanelKey(e); };
+    const on = (e: KeyboardEvent) => { if (e.key === "Escape" && !(e.target as Element | null)?.closest?.(".mp")) handlePanelKey(e); }; // the model picker's Escape goes one step back
     document.addEventListener("keydown", on, true);
     return () => document.removeEventListener("keydown", on, true);
   }, []);

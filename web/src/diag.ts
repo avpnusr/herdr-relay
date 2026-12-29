@@ -79,9 +79,15 @@ export function ageText(nowMs: number, thenMs: number): string {
   return s < 172_800 ? "1 day ago" : `${Math.floor(s / 86_400)} days ago`;
 }
 
-/** Starts the loop (asks at once); returns the disposer. A second call replaces the first. */
+/** Starts the loop (asks at once) for the first user; later users only count [lc130]: Home and the Diagnostics tab may both need it. The disposer is idempotent; the last one stops the loop. */
+let users = 0;
+let generation = 0; // the logout reset invalidates the disposers of the old users
 export function startDiag(): () => void {
-  stopDiag();
+  users++;
+  const gen = generation;
+  let released = false;
+  const release = (): (() => void) => () => { if (released || gen !== generation) return; released = true; if (--users === 0) stopDiag(); };
+  if (active) return release();
   active = true;
   const begin = (): void => { if (diagEnv.visible()) ask(); schedule(); };
   offs = [
@@ -93,8 +99,7 @@ export function startDiag(): () => void {
   ];
   stopped = false;
   begin();
-  const mine = offs;
-  return () => { if (offs === mine) stopDiag(); };
+  return release();
 }
 
 function stopDiag(): void {
@@ -113,4 +118,4 @@ diagHooks.snapshot = (diag) => {
 };
 diagHooks.error = (_code, bare) => { if (bare) giveUp(); else settle(); }; // a refusal with ref diag (limit / bad request): keep the last snapshot, the next tick asks again; a BARE bad_request is an old server: "No answer"
 diagHooks.inFlight = () => inFlight;
-diagHooks.reset = () => { stopDiag(); stopped = false; diagSnapshot.set(undefined); diagState.set("idle"); };
+diagHooks.reset = () => { users = 0; generation++; stopDiag(); stopped = false; diagSnapshot.set(undefined); diagState.set("idle"); };

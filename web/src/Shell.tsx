@@ -55,20 +55,12 @@ import { connect, type Connection } from "./ws.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { useAttention } from "./useAttention.ts";
 import { useNow } from "./useNow.ts";
+import { useHash } from "./useHash.ts";
+import { HomePage } from "./HomePage.tsx";
 import { useMedia } from "./usemedia.ts";
 import { MoreSheet } from "./MoreSheet.tsx";
 import { useSignal } from "./useSignal.ts";
 import { realEnv, startViewReporter } from "./viewreport.ts";
-
-function useHash(): string {
-  const [hash, setHash] = useState(location.hash);
-  useEffect(() => {
-    const on = () => setHash(location.hash);
-    addEventListener("hashchange", on);
-    return () => removeEventListener("hashchange", on);
-  }, []);
-  return hash;
-}
 
 export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onLogout(all: boolean): void; onExpired(): void }) {
   const hash = useHash();
@@ -159,7 +151,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const order = useSignal(sessionOrder);
   const orderKnown = useSignal(settingsLoaded);
   useEffect(() => syncDraft(), [list]); // a session that appears or vanishes while the order is edited
-  const resolved = loaded ? resolveRoute(route, all, list, orderKnown ? order : undefined) : ({ kind: "wait" } as const);
+  const resolved = loaded || route.name === "home" ? resolveRoute(route, all, list) : ({ kind: "wait" } as const); // Home draws its frame before the list arrives
   const to = resolved.kind === "redirect" && resolved.hash !== hash ? resolved.hash : undefined;
   // A push tap (`?reply=<pane>`): the marker moves into memory and out of the address bar at once, BEFORE any redirect below applies (a newer tap replaces an older marker).
   useEffect(() => {
@@ -292,6 +284,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
           : resolved.kind === "deliverables" ? <DeliverablesPage session={resolved.session} id={resolved.id} query={resolved.query} />
           : resolved.kind === "timeline" ? <ActivityPage activity={resolved.activity} query={resolved.query} />
           : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} /> : resolved.kind === "setup" ? <SetupPage />
+          : resolved.kind === "home" ? <HomePage sessions={list} order={order} trees={all} progress={prog} now={now} loaded={loaded && orderKnown} up={conn === "up"} phone={phone} onStart={start} onNew={() => setNewOpen(true)} />
           : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}
       </div>

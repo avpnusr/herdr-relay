@@ -48,3 +48,15 @@ test("[lc51] the catalogue answer carries the lead only when known", async () =>
   assert.ok(!("lead" in fr2), "an old script: no lead key");
   assert.ok(!("models" in fr2), "no allowlist either");
 });
+
+test("[lc130-p1] the catalogue answer carries each role's access when the script reports it", async () => {
+  const withAccess = [
+    { key: "architect", model: "anthropic/a", lane: "designs", available: true, access: "read" },
+    { key: "backend", model: "anthropic/b", lane: "builds", available: true, access: "write" },
+  ];
+  const f = await start({ team: { enabled: () => true, catalog: async () => withAccess as never } as never });
+  const c = await wsOpen(f);
+  c.send({ t: "team.catalog" });
+  const fr = await c.waitFor((x: Frame) => x.t === "team.catalog");
+  assert.deepEqual(fr.roles, withAccess);
+});

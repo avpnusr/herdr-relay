@@ -4,7 +4,7 @@
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
 .settings-head h2 { margin: 0; font-size: var(--fs-lg); color: var(--accent); }
 .settings-tabs { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-4) 0; border-bottom: 1px solid var(--line); }
-.settings-tabs button { flex: 1 1 auto; min-width: 0; min-height: var(--tap); padding: 0 var(--space-2); border-radius: var(--radius-sm) var(--radius-sm) 0 0; border-bottom-color: transparent; overflow: visible; text-overflow: clip; white-space: nowrap; } /* five tabs: whole labels, the bar wraps to two rows on a phone */
+.settings-tabs button { flex: 1 1 auto; min-width: 0; min-height: var(--tap); padding: 0 var(--space-2); border-radius: var(--radius-sm) var(--radius-sm) 0 0; border-bottom-color: transparent; overflow: visible; text-overflow: clip; white-space: nowrap; } /* whole labels: the bar wraps to more rows */
 .settings-tabs button[aria-selected="true"] { background: var(--sel); color: var(--on-sel); border-color: var(--accent); }
 .settings-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
 .settings-section .section-head { margin: 0 0 var(--space-2); }
@@ -41,7 +41,7 @@
 .settings-head { padding: var(--space-4) var(--space-5) var(--space-3); border-bottom: 0; }
 .settings-head h2 { font-size: var(--fs-xl); font-weight: 750; letter-spacing: -.02em; color: var(--fg); }
 .settings-tabs { flex-wrap: wrap; gap: var(--space-1); padding: 0 var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
-.settings-tabs button { flex: 1 1 30%; min-width: min-content; white-space: nowrap; min-height: max(var(--tap), 2.25rem); padding: 0 var(--space-2); border-radius: var(--radius-pill); border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
+.settings-tabs button { flex: 1 1 30%; min-width: min-content; white-space: nowrap; min-height: max(var(--tap), 2.25rem); padding: 0 var(--space-1); border-radius: var(--radius-pill); border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
 .settings-tabs button[aria-selected="true"] { background: var(--sel); color: var(--on-sel); border-color: transparent; }
 .settings-body { padding: var(--space-4) var(--space-5); gap: var(--space-5); }
 .settings-section .section-head { margin: 0 0 var(--space-3); padding: 0 var(--space-1); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -66,7 +66,8 @@
   .settings-panel { top: 0; right: 0; bottom: 0; left: 0; width: 100%; border: 0; border-radius: 0; }
   .settings-head { padding: var(--space-4) var(--space-4) var(--space-3); }
   .settings-tabs { padding: 0 var(--space-4) var(--space-3); }
-  .settings-tabs button { min-height: 2.75rem; padding: 0 var(--space-1); }
+  /* six tabs, two per row; at the largest text size "Providers & models" takes two lines, or one tab would stand alone */
+  .settings-tabs button { flex-basis: 40%; white-space: normal; min-height: 2.75rem; padding: 0 var(--space-1); }
   .settings-body { padding: var(--space-4); }
   .settings-panel button, .settings-panel :is(input, select) { min-height: max(var(--tap), 2.75rem); }
 }
@@ -198,7 +199,7 @@
 .team-choice:has(input:checked) { background: var(--sel); color: var(--on-sel); border-color: var(--accent); }
 .team-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-picker { display: flex; flex-direction: column; gap: var(--space-2); }
-.team-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); } /* [lc90] three equal cards; the row stretches them to one height */
+.team-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)); gap: var(--space-2); } /* [lc90] equal cards; the row stretches them to one height */
 .team-preset { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--space-1); min-width: 0; min-height: var(--tap); margin: 0; padding: var(--space-2) var(--space-1); text-align: center; white-space: normal; overflow-wrap: anywhere; }
 .team-preset .r-av { width: 3rem; height: 3rem; object-fit: contain; }
 .team-preset-name { font-weight: 700; }
@@ -225,4 +226,16 @@
 .team-row-key, .team-row-lane, .team-row-note { font-size: var(--fs-xs); color: var(--muted); }
 .team-row-lane, .team-row-note { overflow-wrap: anywhere; }
 .team-lines { margin: 0; padding-left: var(--space-4); overflow-wrap: anywhere; } /* the confirm screen: one line per agent */
+.team-lines .error { margin: 0; } /* [lc130] a row that runs another model stays in line with the others */
+.team-wrong, .team-sample { display: flex; flex-direction: column; gap: var(--space-2); }
+.team-wrong p, .team-sample p { margin: 0; }
+.team-sample-text { border-left: 3px solid var(--line-strong); padding-left: var(--space-3); overflow-wrap: anywhere; user-select: all; }
 
+/* [lc130-u2a] provider rows (setup step 4 and Settings) */
+.prov-head { display: flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0; overflow-wrap: anywhere; --mark-size: 1.25rem; }
+.prov-tests { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--fs-sm); }
+.prov-tests dt { color: var(--muted); }
+.prov-tests dd { margin: 0; overflow-wrap: anywhere; }
+.prov-affected { margin: 0; padding-left: var(--space-4); overflow-wrap: anywhere; }
+.settings-row .setup-check p { margin: 0; }
+.settings-row .setup-question select { min-height: var(--tap); }

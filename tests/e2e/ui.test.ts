@@ -270,10 +270,13 @@ test("#/s/<s>/terminals redirects once to the focused tab", async () => {
   assert.equal(decodeURIComponent(await hashOf(page)), `#/s/${t.name}/t/${t.tab}`);
   assert.equal(await page.evaluate(() => history.length), 2);
 
-  // the root route resolves to the room of the first running session (maybe the user's: openPage blocks streams on it)
+  // the root route is Home: it stays at #/ and opens no terminal stream (maybe the user's: openPage blocks streams on it)
   const other = await open();
   await other.page.goto(`${h.url}/#/`);
-  await waitUntil("a room route", async () => /^#\/s\/[^/]+\/room$/.test(await hashOf(other.page)), 15_000);
+  await other.page.getByTestId("home-page").waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(decodeURIComponent(await hashOf(other.page)), "#/", "the root route stays on Home");
+  assert.equal(await other.page.getByTestId("room-page").count(), 0, "Home does not redirect to a room");
+  assert.deepEqual(opened(other.log).filter((o) => o.pane !== undefined), [], "Home opens no terminal stream");
   assert.deepEqual(other.blocked.filter((s) => s.startsWith(PREFIX)), [], "no throwaway stream was blocked");
 });
 

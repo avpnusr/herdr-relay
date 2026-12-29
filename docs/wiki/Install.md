@@ -18,6 +18,7 @@ and it starts new sessions as small systemd units of your user manager.
 | [Node.js](https://nodejs.org) | **22.18 or newer** (it runs the `.ts` files directly) | the server and the build |
 | npm | comes with Node | installing packages and building the client |
 | [herdr](https://herdr.dev) | **0.9.5** (protocol 22), usually `~/.local/bin/herdr` | the sessions themselves |
+| [pi](https://pi.dev) | **1.12.0** (the web wizard can install it) | the agent in sessions started from the browser |
 | A modern browser | iOS 16.4+ or Android Chrome for push | the UI |
 
 Without cgroup v2 or a running user manager the app still shows your sessions, but it refuses to **start** one from the browser (the answer is `failed`
@@ -29,7 +30,7 @@ The runtime npm packages are only `ws`, `@xterm/xterm` and `web-push`. Everythin
 
 ### 2. The setup wizard (recommended)
 
-**First start in the browser.** On a machine without a login token, `deploy/setup.sh web` installs the app (running `npm ci --ignore-scripts` and building a release on a fresh clone), writes a first config, starts the service and prints the address and a one-time setup code valid for 60 minutes. Open the address (it prints an `ssh -L` line when the address is loopback), enter the code, save the login token the page shows once, and follow the eight steps: system checks, herdr and service, access and network, providers and models, agents and teams, optional features, review and apply, final check. Every step, button, limit and what the wizard cannot do is in [Setup wizard](Setup-wizard.md#first-start-in-the-browser). With `--origin https://...` it starts with an https address; `--local` resets an external bind to loopback and warns that the cookie is not limited to https.
+**First start in the browser.** On a machine without a login token, `deploy/setup.sh web` installs the app (running `npm ci --ignore-scripts` and building a release on a fresh clone), writes a first config, starts the service and prints the address and a one-time setup code valid for 60 minutes. Open the address (it prints an `ssh -L` line when the address is loopback), enter the code, save the login token the page shows once, and follow the eight steps: system checks (with four ways to start: existing pi setup, connect a provider, run a local model, or monitor existing sessions), herdr and service, access and network, providers and models, agents and teams, optional features, review and apply, final check. Every step, button, limit and what the wizard cannot do is in [Setup wizard](Setup-wizard.md#first-start-in-the-browser); the providers, local models and first team are walked through in [Install pi and providers](Install-pi-and-providers.md). With `--origin https://...` it starts with an https address; `--local` resets an external bind to loopback and warns that the cookie is not limited to https.
 
 **herdr's pi integration.** The conversation, activity and team feed need `herdr integration install pi` (without it herdr reports no pi session). The web wizard checks it in step 2 and offers **Add herdr's pi integration**; the `team` feature installs it too, and the last step checks it again.
 
@@ -61,6 +62,8 @@ deploy/setup.sh install --yes --features core,quota --no-start --token-file ~/we
 Exit codes: 0 done, 1 refused or a core step failed (a failed `npm ci`, release build or switch, unit step or restart included), 2 usage error, a refusal for lack of a consent token or of a login token (non-interactive), a misplaced option or config directory, 3 applied but a non-core feature failed (also a risky feature selected without its consent token) or the final verification failed, 130 interrupted. Every option, every question with a risk, the update flow and its rollback are in [Setup wizard](Setup-wizard.md).
 
 **With an AI agent instead of a terminal:** a running Claude Code or pi can do these steps for you from [INSTALL-WITH-AN-AGENT.md](../../INSTALL-WITH-AN-AGENT.md). It uses the same wizard, asks you for every choice and for a yes to every risk, and never reads your login token.
+
+Neither the terminal wizard nor the agent route ever asks for a default model: such an install keeps the built-in model mix until you choose a default in **Settings > Providers & models**.
 
 The wizard never installs a proxy and has no uninstaller. If you prefer to see every step, the manual path below does the same.
 
@@ -204,6 +207,8 @@ Your herdr sessions keep running while the web UI restarts.
 
 **First upgrade to fixed releases.** Until the first `deploy` (or `update` with this version), the service keeps running from the checkout, and pulling the code alone changes nothing in the running service. Before that first deploy, note the running commit (`git rev-parse HEAD` in the checkout, or the version in `status`/Diagnostics): the first deploy has no `previous` release, so a failed first start returns to the checkout, which is already at the new code you pulled. The normal update is `deploy/setup.sh deploy` (builds `HEAD`, switches `app/current`, reinstalls the unit, restarts and verifies). `deploy/setup.sh deploy --no-restart` switches `app/current` only and needs a restart; on a first deploy it also tells you to run `deploy/install.sh` first, because the unit still points at the checkout.
 
+**Upgrading from 0.6.x (0.6.0 or 0.6.1).** The two earlier 0.6.x releases share the same behaviour; only the logo and pictures, the agent install prompt and the version number differ, and they upgrade the same way. Both notice the new **Home** start page at `#/` and the sixth Settings tab **Providers & models**, keep their model behaviour (`modelDefault: unset`) until you choose a Relay default, and count replies without a recorded price as **N replies: price unknown** and never show `$0.00` for them, a total without a priced reply reading **Price unknown** (see [Setup wizard](Setup-wizard.md#update)). Upgrading rewrites nothing: pi now starts with `--provider P --model ID`, so a hand-written ref such as `anthropic/x` needs `openrouter/anthropic/x` when only an OpenRouter login exists. New provider records and test marks (`providers.json`, `provider-marks.json`) appear only when you use those features and are not in backups. Rolling back to 0.6.x (0.6.0 or 0.6.1) ignores `modelDefault` while it runs; if it drops it on a settings change, choose it again after upgrading. Your pi files (keys in `auth.json`, local connections in `models.json`) belong to pi and stay through a rollback. The full upgrade and rollback notes are under **Update** in [Setup wizard](Setup-wizard.md#update).
+
 **By hand:**
 
 1. In the checkout: `git pull`, then `npm ci --ignore-scripts`, also when the lock file did not change: a release copies `node_modules` as they are.
@@ -219,11 +224,11 @@ Your herdr sessions keep running while the web UI restarts.
    [updating the image](Container-sessions-setup.md#updating-the-image)).
 7. A phone app that looks stale: close it and open it again.
 
-**Upgrade note: the queue log rotates.** From this version on the server rotates the worker queue log by itself when it grows: closed work moves into archive segments next to it (`queue/archive/<session>/NNNNNN.jsonl`) and the live log keeps the open work, the newest finished assignments and the holds, waits and asks. The service reads both, so history, missions and the queue page stay as they are; the installed `herdr-queue` CLI reads only the live log and must be installed first (step 3 above). The backup now includes the queue log, its archive and the work log, but not the handed-in files; an older version cannot restore such a backup ([Backup and restore](Backup-and-restore.md)).
+**The queue log rotates.** The server rotates the worker queue log by itself when it grows: closed work moves into archive segments next to it (`queue/archive/<session>/NNNNNN.jsonl`) and the live log keeps the open work, the newest finished assignments and the holds, waits and asks. The service reads both, so history, missions and the queue page stay as they are; the installed `herdr-queue` CLI reads only the live log and must be installed first (step 2 above). The backup includes the queue log, its archive and the work log, but not the handed-in files; an older version cannot restore such a backup ([Backup and restore](Backup-and-restore.md)).
 
 ## pi and its add-ons
 
-Neither wizard installs the optional packages and skills below, with one exception: the **web wizard** can install [pi](https://pi.dev) itself and three pi packages on their own install buttons, each after one confirm naming the exact version and source from the public registry: `pi-intercom` (needed for teams), `pi-claude-bridge` and `pi-ollama-cloud`. Nothing else below is installed for you. The project needs pi itself, and pi installs its own add-ons: `pi install <source>` adds one, `pi list` shows what you have, `pi update --extensions` reconciles them. The packages below are the ones the author runs. Only the first row is needed by a project feature; the rest give you the same working style.
+Neither wizard installs the optional packages and skills below, with one exception: the **web wizard** can install [pi](https://pi.dev) itself and three pi packages on their own install buttons, each after one confirm naming the exact version and source from the public registry: `pi-intercom` (needed for teams), `pi-claude-bridge` and `pi-ollama-cloud`. It can also connect a local OpenAI-compatible server or a custom endpoint (written into pi's `models.json`) and save an API key through pi's own login (kept in pi's `auth.json`). Nothing else below is installed for you. The project needs pi itself, and pi installs its own add-ons: `pi install <source>` adds one, `pi list` shows what you have, `pi update --extensions` reconciles them. The packages below are the ones the author runs. Only the first row is needed by a project feature; the rest give you the same working style.
 
 | Package (`pi install ...`) | What it gives you | Needed for |
 |---|---|---|
@@ -255,7 +260,7 @@ Two things to know:
   `~/.config/systemd/user/herdr-webui.service` and run `systemctl --user daemon-reload`. Then delete the checkout, `~/.config/herdr-webui`,
   `~/.local/share/herdr-webui` and `~/.cache/herdr-webui`. If you installed the extras, remove `~/.pi/agent/extensions/quota-guard`, `~/.pi/agent/extensions/model-switch`,
   `~/.pi/agent/extensions/usage-export` and the `herdr-ideas` and `herdr-queue` commands. For container sessions see
-  [the container uninstall](Container-sessions-setup.md#uninstall-container-sessions). Your herdr sessions are not touched.
+  [the container uninstall](Container-sessions-setup.md#uninstall-container-sessions). pi's own files (`~/.pi/agent/auth.json`, `models.json`, its packages) are pi's and are not removed: use **Disconnect…** under **Settings > Providers & models** before deleting Relay if you want Relay's entries and local/custom provider names gone from pi, and `/logout` in pi for keys. Your herdr sessions are not touched.
 
 ## Settings
 
@@ -272,6 +277,9 @@ The keys you need for an install (all keys: [Configuration reference](Configurat
 ## See also
 
 - [Setup wizard](Setup-wizard.md)
+- [Install pi and providers](Install-pi-and-providers.md)
+- [Provider compatibility](Provider-compatibility.md)
+- [Local models and offline use](Local-models-and-offline.md)
 - [First login and phone](First-login-and-phone.md)
 - [Configuration reference](Configuration-reference.md)
 - [Security model](Security-model.md)

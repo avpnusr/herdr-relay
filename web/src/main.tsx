@@ -4,6 +4,7 @@ import { logout, type LogoutResult, probeAuth, probeDelay } from "./auth.ts";
 import { startAutoUpdate } from "./autoupdate.ts";
 import { Login } from "./Login.tsx";
 import { SetupGate } from "./setup/SetupGate.tsx";
+import { openSetupOnce } from "./setup/SetupPage.tsx";
 import { Shell } from "./Shell.tsx";
 import { openHashOf, push } from "./pushstore.ts";
 import { resetOnLogout } from "./store.ts";
@@ -58,7 +59,7 @@ function App() {
     end();
   };
 
-  if (gate !== undefined) return <SetupGate expired={gate.expired} onDone={(ok) => { setGate(undefined); setAuthed(ok); }} />;
+  if (gate !== undefined) return <SetupGate expired={gate.expired} onDone={(ok) => { if (ok) openSetupOnce(); setGate(undefined); setAuthed(ok); }} />;
   if (authed === null) return <div class="boot">{offline ? "Server unreachable, retrying…" : "Checking login…"}</div>;
   if (!authed) return <Login after={after} alertsOff={alertsOff} onLogin={() => { setAfter(undefined); setAlertsOff(false); setAuthed(true); }} />;
   return <Shell browsers={browsers} onLogout={onLogout} onExpired={onExpired} />;

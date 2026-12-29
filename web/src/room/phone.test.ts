@@ -5,13 +5,19 @@ import { moreBadge, phoneCurrentOf, phoneNavItems, teamBadge, teamLabel } from "
 
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf8");
 
-test("phoneNavItems: Team, Chat, Ideas in order, hrefs from the route helpers, one current item; More is the component's own button [lc67 T6]", () => {
+test("phoneNavItems: Home, Team, Chat, Ideas in order, hrefs from the route helpers, one current item; More is the component's own button [lc67 T6, lc130]", () => {
   const items = phoneNavItems("acme", "team");
-  assert.deepEqual(items.map((i) => [i.id, i.label]), [["team", "Team"], ["chat", "Chat"], ["ideas", "Ideas"]]);
-  assert.deepEqual(items.map((i) => i.href), ["#/s/acme/room", "#/s/acme/room/messages", "#/s/acme/ideas"]);
+  assert.deepEqual(items.map((i) => [i.id, i.label]), [["home", "Home"], ["team", "Team"], ["chat", "Chat"], ["ideas", "Ideas"]]);
+  assert.deepEqual(items.map((i) => i.href), ["#/", "#/s/acme/room", "#/s/acme/room/messages", "#/s/acme/ideas"]);
   assert.equal(items.filter((i) => i.current === true).map((i) => i.id).join(), "team");
   for (const c of ["chat", "ideas"] as const) assert.equal(phoneNavItems("acme", c).filter((i) => i.current === true).map((i) => i.id).join(), c);
   assert.equal(phoneNavItems("acme", undefined).filter((i) => i.current === true).length, 0, "no current item on the queue, the timeline, the terminals ...");
+});
+
+test("[lc130] on Home the bar has Home only (no arbitrary session's Team, Chat or Ideas), and so it does without a session", () => {
+  assert.deepEqual(phoneNavItems("acme", "home"), [{ id: "home", label: "Home", href: "#/", current: true }]);
+  assert.deepEqual(phoneNavItems(undefined, undefined), [{ id: "home", label: "Home", href: "#/" }]);
+  assert.equal(phoneCurrentOf({ home: true }), "home");
 });
 
 test("phoneCurrentOf: the room is Team, its messages are Chat, ideas are Ideas, the queue (reached from More) has no item [lc67 T6]", () => {
@@ -88,7 +94,7 @@ test("source: PhoneNav has the ids, the label and no style attribute; More is th
   assert.match(nav, /<Icon name="more" \/><span>More<\/span>/);
   assert.match(nav, /moreBadge\(queueOpenCount\(q, session\)\)/);
   assert.match(nav, /aria-label=\{badge === undefined \? undefined : `More, \$\{badge\} open in the worker queue`\}/);
-  assert.match(nav, /session === undefined \? \[\] : phoneNavItems\(session, current\)/, "no session: More alone");
+  assert.match(nav, /const items = phoneNavItems\(session, current\);/, "no session: Home and More");
   assert.doesNotMatch(nav, /openPanel|onClassic|setUiMode|room-pnav-settings|room-pnav-classic/);
   assert.doesNotMatch(nav, /\sstyle=|innerHTML/);
   assert.throws(() => read("SessionPicker.tsx"), "SessionPicker.tsx is deleted");

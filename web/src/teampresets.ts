@@ -3,6 +3,8 @@
 import { TEAM_MODEL_RE, type TeamRole } from "../../src/shared/team.ts";
 import { TEAM_PRESET_NAME_MAX, TEAM_PRESETS_MAX, validTeamPresets, type TeamPreset } from "../../src/shared/teampresets.ts";
 import { createPending, type PendingStatus } from "./pendingsetting.ts";
+import { DEFAULT_MODEL_DEFAULT, type ModelDefault } from "../../src/shared/launchmodels.ts";
+import { PUT_TABLE } from "../../src/shared/settings.ts";
 import type { Signal } from "./store.ts";
 import { modelsToSend, pickedRoles, type PickerState } from "./team.ts";
 
@@ -15,6 +17,17 @@ const pending = createPending<List>({
 });
 
 export const presets: Signal<List> = pending.value;
+
+// [lc130] the Relay default model: unset (also what an old server never sends) = as before. It lives here because the presets' meaning depends on it.
+const defaultPending = createPending<ModelDefault>({
+  key: "modelDefault", noun: "the default model", initial: DEFAULT_MODEL_DEFAULT,
+  encode: (v) => ({ t: "settings.put", key: "modelDefault", value: v }),
+  equal: PUT_TABLE.modelDefault.equal,
+});
+export const modelDefault: Signal<ModelDefault> = defaultPending.value;
+export const modelDefaultStatus: Signal<PendingStatus> = defaultPending.status;
+/** A default is chosen: every choice is kept, even one equal to the role table. */
+const explicit = (): boolean => modelDefault.get().mode !== "unset";
 export const presetStatus: Signal<PendingStatus> = pending.status;
 
 /** False = nothing sent: the list is unknown, invalid, unchanged (the server would not answer) or the socket is down. */
@@ -28,14 +41,15 @@ export function savePresets(next: readonly TeamPreset[]): boolean {
 export function presetFrom(name: string, state: PickerState, catalog: readonly TeamRole[], menus: boolean, old?: TeamPreset): TeamPreset {
   const roles = pickedRoles(state, catalog);
   const kept = Object.entries(old?.models ?? {}).filter(([key]) => key === "lead" || roles.includes(key));
-  const models = menus ? modelsToSend(state, catalog) : kept.length > 0 ? Object.fromEntries(kept) : undefined;
+  const shown = explicit() ? Object.fromEntries(Object.entries(state.models).filter(([key]) => key === "lead" || roles.includes(key))) : modelsToSend(state, catalog) ?? {};
+  const models = menus ? (Object.keys(shown).length > 0 ? shown : undefined) : kept.length > 0 ? Object.fromEntries(kept) : undefined;
   return { name: name.trim(), roles, ...(models !== undefined ? { models } : {}) };
 }
 
-/** `models` undefined = no list to check against (loading, failed): the preset keeps its models, shown as "not checked". */
-export interface Offered { models: readonly string[] | undefined; lead?: string }
+export interface Offered { lead?: string | undefined }
 export interface Applied { state: PickerState; skippedRoles: string[]; skippedModels: { key: string; model: string }[] }
 
+/** A preset's model stays in its slot even when pi no longer lists it: the launch screen marks it and blocks Start [lc130]. Skipped only: a lead model where the server names no lead. */
 export function applySaved(p: TeamPreset, catalog: readonly TeamRole[], offered: Offered): Applied {
   const usable = (key: string): boolean => catalog.some((r) => r.key === key && r.available);
   const selected = p.roles.filter(usable);
@@ -44,11 +58,11 @@ export function applySaved(p: TeamPreset, catalog: readonly TeamRole[], offered:
   for (const key of ["lead", ...selected]) {
     const model = p.models !== undefined && Object.hasOwn(p.models, key) ? p.models[key]! : undefined;
     const def = key === "lead" ? offered.lead : catalog.find((r) => r.key === key)!.model;
-    if (model === undefined || model === def) continue;
-    if (def !== undefined && TEAM_MODEL_RE.test(model) && (offered.models === undefined || offered.models.includes(model))) models[key] = model;
+    if (model === undefined || (model === def && !explicit())) continue;
+    if (def !== undefined && TEAM_MODEL_RE.test(model)) models[key] = model;
     else skippedModels.push({ key, model });
   }
-  return { state: { selected, models }, skippedRoles: p.roles.filter((k) => !usable(k)), skippedModels };
+  return { state: { selected, models, ...(Object.keys(models).length > 0 ? { saved: { ...models } } : {}) }, skippedRoles: p.roles.filter((k) => !usable(k)), skippedModels };
 }
 
 /** Replaces the preset of that name in place, else appends. */

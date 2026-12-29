@@ -31,7 +31,7 @@ test("[lc51 T7] three preset buttons with aria-pressed from presetOf; a click ap
   assert.match(picker, /PRESET_CARDS\.map\(/);
   assert.match(picker, /<button\s+key=\{c\.id\} type="button"[^>]*data-testid=\{`team-preset-\$\{c\.id\}`\}[^>]*aria-pressed=\{preset === c\.id \? "true" : "false"\}/);
   assert.match(picker, /onChange\(applyPreset\(c\.id, catalog\)\)/);
-  assert.match(picker, /const preset = presetOf\(state, catalog\);/);
+  assert.match(picker, /const preset = presetOf\(mix \? \{ \.\.\.state, models: \{\} \} : state, catalog\);/);
 });
 
 test("[lc51 T7] one checkbox row per catalogue role; an unavailable role is disabled and says why", () => {
@@ -68,7 +68,7 @@ test("the dialog: catalogue requested in the mount effect, Team choice only for 
   assert.ok(dialog.indexOf("team-confirm") < dialog.indexOf("onSubmit(n, d, r)") || dialog.indexOf("setConfirming(true)") < dialog.indexOf("send(name, dir, roles, wantContainer"));
   assert.match(dialog, /if \(team\) setConfirming\(true\)/);
   assert.match(dialog, /formProblems\(name, dir, existing, team\)/);
-  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, models, undefined, chosen, extraModel\)\}/, "only the confirm button sends a team (with the container choice and the models)");
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, teamModels, undefined, chosen, extraModel\)\}/, "only the confirm button sends a team (with the container choice and the models)");
   assert.match(dialog, /ph === "done" && submitted !== undefined && closeOnDone\(submitted\.roles, submitted\.extras\)/);
   assert.match(dialog, /location\.hash = sessionHref\(submitted\.name\); onCancel\(\)/, "Solo still navigates and closes");
 });
@@ -110,17 +110,17 @@ test("[lc51 T7] phone: a row stacks its menu under the name (no overflow at 390 
   assert.match(readFileSync(new URL("./modelpicker.css", import.meta.url), "utf8"), /\.team-row \.mp-button\s*{[^}]*max-width:\s*100%/);
   assert.match(css, /\.team-row-pick\s*{[^}]*flex:\s*1 1 12rem/);
   assert.match(css, /\.team-row-lane, \.team-row-note\s*{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.team-presets\s*{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/, "[lc90] three equal cards, also at 390 px");
+  assert.match(css, /\.team-presets\s*{[^}]*grid-template-columns:\s*repeat\(auto-fit, minmax\(min\(100%, 6\.5rem\), 1fr\)\)/, "[lc90, lc130] equal cards, two to four a row");
   assert.match(css, /\.team-choice input\s*{[^}]*position:\s*absolute[^}]*opacity:\s*0/, "the mode chips keep their hidden-but-focusable input");
   assert.doesNotMatch(css.match(/\.team-choice input\s*{[^}]*}/)?.[0] ?? "", /display:\s*none|visibility:\s*hidden/);
 });
 
 test("[lc51 T6, lc90-t8] the dialog: models go out only for a team; the confirm screen lists every role with its model", () => {
   assert.match(dialog, /const meta = useSignal\(teamMeta\);/);
-  assert.match(dialog, /confirmView\(roles, models, catalog \?\? \[\], meta\?\.lead, chosen, extraModel\)/);
+  assert.match(dialog, /confirmView\(roles, teamModels, catalog \?\? \[\], meta\?\.lead, chosen, explicit \? undefined : picker\.extraModel, explicit \? plan : undefined\)/);
   assert.match(dialog, /view\.lines\.map\(\(l, i\) => <li key=\{i\}>\{l\}<\/li>\)/, "the lines are text nodes");
-  assert.match(dialog, /models\?: Record<string, string>; model\?: string; extras\?: TemplateChoice\[\]; extraModel\?: string \}/);
-  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} list=\{list\} lead=\{meta\?\.lead\} onModel=\{wantContainer \? undefined : openPicker\} specialists=\{specialists\} extras=\{chosen\.map\(\(t\) => t\.id\)\} onExtras=\{setExtras\} \/>/);
+  assert.match(dialog, /models\?: Record<string, string>; model\?: string; extras\?: TemplateChoice\[\]; extraModel\?: string \| Record<string, string> \}/);
+  assert.match(dialog, /<TeamPicker catalog=\{catalog\} state=\{picker\} onChange=\{setPicker\} list=\{list\} lead=\{meta\?\.lead\} effective=\{everyone\} onModel=\{wantContainer \? undefined : openPicker\} specialists=\{specialists\} extras=\{chosen\.map\(\(t\) => t\.id\)\} onExtras=\{setExtras\} \/>/);
   assert.doesNotMatch(dialog, /\sstyle=|dangerouslySetInnerHTML|innerHTML/);
 });
 

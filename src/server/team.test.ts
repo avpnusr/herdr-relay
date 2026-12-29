@@ -781,3 +781,30 @@ test("[lc90-t2] prepare: a stale or failed list leaves only the defaults; no lis
   assertEqualsOk(await mNo.prepare(["backend"], { backend: "claude-bridge/claude-opus-5-5" }));
 });
 const assertEqualsOk = (r: Awaited<ReturnType<ReturnType<typeof createTeamService>["prepare"]>>) => assert.ok(r.ok && r.models === undefined);
+
+test("[lc130-L] prepare strict: a table default must be listed too; refs name every picked role's model", async () => {
+  const cat = catalogueJson();
+  const roleDefault = parseRolesJson(cat)!.roles.find((r) => r.key === "backend")!.model;
+  const listedSvc = make({ spawn: fakeSpawn(() => ({ code: 0, stdout: cat, truncated: false })).spawn as never, models: { get: async () => ({ state: "ok" as const, at: 1_000_000, list: modelRows(["ollama-cloud/glm-5.3"]) }) } }).svc;
+  const loose = await listedSvc.prepare(["backend"], { backend: roleDefault });
+  assert.ok(loose.ok, "unset: the role table default passes unlisted, as before");
+  assert.deepEqual(loose.ok && loose.refs, { backend: roleDefault });
+  const strict = await listedSvc.prepare(["backend"], { backend: roleDefault }, true);
+  assert.ok(!strict.ok && strict.why === "model", "strict: the default is not startable here");
+  const chosen = await listedSvc.prepare(["backend"], { backend: "ollama-cloud/glm-5.3" }, true);
+  assert.ok(chosen.ok);
+  assert.deepEqual(chosen.ok && chosen.refs, { backend: "ollama-cloud/glm-5.3" });
+});
+
+test("[lc130-L3] piDefault: pi's listed default as a ref; none, unknown or no fresh list answers undefined", async () => {
+  const ask = async (def: unknown, state = "ok") => {
+    const list = { ...modelRows(["lm/m1"]), ...(def !== undefined ? { default: def } : {}) };
+    const { svc } = make({ spawn: fakeSpawn(() => ({ code: 0, stdout: catalogueJson(), truncated: false })).spawn as never, models: { get: async () => ({ state, at: 1_000_000, list } as never) } });
+    return svc.piDefault!();
+  };
+  assert.equal(await ask({ p: "lm", id: "m1" }), "lm/m1");
+  assert.equal(await ask({ p: "openrouter", id: "openai/gpt-4.1" }), "openrouter/openai/gpt-4.1");
+  assert.equal(await ask(undefined), undefined, "no default");
+  assert.equal(await ask({ p: "unknown", id: "unknown" }), undefined, "pi's spelling for none");
+  assert.equal(await ask({ p: "lm", id: "m1" }, "failed"), undefined, "no list");
+});

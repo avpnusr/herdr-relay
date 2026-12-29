@@ -196,8 +196,8 @@ test("guard: the wizard stores nothing in the browser and writes no style attrib
   }
 });
 
-test("the wizard is asked for once the socket is up, and opens by itself only for an unfinished draft entered at home", async () => {
-  const { useSetupOpener } = await import("./SetupPage.tsx");
+test("the wizard is asked for once the socket is up, and opens by itself only once, after the login with the setup code, for an unfinished first-run draft entered at home", async () => {
+  const { openSetupOnce, useSetupOpener } = await import("./SetupPage.tsx");
   const { setup } = await import("./setupstore.ts");
   const replaced: string[] = [];
   (globalThis as unknown as { location: unknown }).location = { replace: (x: string) => replaced.push(x) };
@@ -211,16 +211,24 @@ test("the wizard is asked for once the socket is up, and opens by itself only fo
     for (const f of h.effects) f();
   };
   run("home", "open");
+  assert.deepEqual(replaced, [], "[lc130-u3a] a later visit of the root stays on Home");
+  openSetupOnce();
+  run("home", "open");
   assert.deepEqual(replaced, ["#/setup"]);
+  run("home", "open");
+  assert.equal(replaced.length, 1, "once: the next visit of the root stays on Home");
+  openSetupOnce();
   run("home", "finished");
   run("home", null);
   run("room", "open");
   replaced.length = 0;
   // [t1-r 1] a first-run draft opens by itself even when install.json already lists core
+  openSetupOnce();
   run("home", "open", ["core"]);
   assert.deepEqual(replaced, ["#/setup"]);
   replaced.length = 0;
   // [t1-r 1] a rerun draft carries the marker and never opens by itself
+  openSetupOnce();
   run("home", "open", ["core"], true);
   assert.equal(replaced.length, 0, "a rerun draft never opens the wizard by itself");
 });
@@ -363,4 +371,12 @@ test("rev1-8: the wizard sends setup.get once the socket is up; 'Save and close'
     await settle();
     assert.equal(place.hash, "#/");
   } finally { setTransport(undefined); setup.hooks.reset(); }
+});
+
+test("[lc130-b1] an optional package reads as optional, not as something to attend to, and keeps its install button", () => {
+  const item = { id: "pi-ollama-cloud", state: "optional" as const, text: "pi-ollama-cloud is not installed (optional)", fix: { kind: "fix" as const, id: "install-pi-ollama-cloud" as const } };
+  const row = mount(CheckRow, { item, onFix() {} });
+  assert.match(row.text(), /Optional.*not installed \(optional\)/s);
+  assert.doesNotMatch(row.text(), /Needs attention/);
+  assert.ok(row.button("Install pi-ollama-cloud"));
 });

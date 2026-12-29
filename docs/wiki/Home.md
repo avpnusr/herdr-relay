@@ -15,11 +15,11 @@ The app has one design, in light, dark and high contrast.
 
 herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user. It is built for working from machines that have no terminal, above all a phone.
 
-A session opens on its [Team room](Team-room.md): a summary of how the team is doing, the request that needs you at the top, and a card per agent with its face, the logo of its model provider and its state (`working`, `blocked`, `done` or `idle`). Under **Terminals** you see every tab and every pane. You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
+The app opens on the [Home page](Home-page.md): every session, what needs you and the machine's health. A session opens on its [Team room](Team-room.md): a summary of how the team is doing, the request that needs you at the top, and a card per agent with its face, the logo of its model provider and its state (`working`, `blocked`, `done` or `idle`). Under **Terminals** you see every tab and every pane. You can read the live terminals, answer an agent with one tap, and get a push alert when the lead agent of a session needs you or has finished.
 
 From the browser you can also give the team work ([New assignment](New-assignment.md)), follow it as a [mission](Missions.md), and read and approve what it hands in ([Deliverables](Deliverables.md)).
 
-The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, assignments, reports, bookmarks, settings tabs and ideas) and the usage rings. The sidebar lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
+The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens the command menu: pages, sessions, agents, assignments, reports, bookmarks, settings tabs and ideas) and the usage rings. The sidebar starts with **Home** and lists the sessions, the pages of the selected session, its team, and at its foot **Usage & budget**, **Settings**, **Diagnostics**, the connection state and the **Account** menu.
 
 ## The three promises
 
@@ -30,12 +30,12 @@ The top bar has the session switcher, a **Search** button (**Ctrl/Cmd+K** opens 
 ## Quick start
 
 1. Get the code: `git clone <your clone URL> herdr-webui && cd herdr-webui`.
-2. Run the setup wizard: `deploy/setup.sh`. It asks what you want, prints one plan, installs it and shows your login token **once** (put it into a password manager). Later, `deploy/setup.sh update` brings the install up to date and `deploy/setup.sh status` shows what is installed. Details: [Setup wizard](Setup-wizard.md).
-3. Open `http://127.0.0.1:8787` and sign in with the token.
+2. On a first start, run `deploy/setup.sh web`. It builds and starts the app, prints the address and a one-time setup code valid for 60 minutes. Open the address, enter the code and save the login token the page shows once. The eight steps check the machine, set up access, install pi and its add-ons, connect a provider or a local model, choose the default model and start your first team from **Pair**. Every step is in [Setup wizard](Setup-wizard.md#first-start-in-the-browser); the pi, provider and Pair details are in [Install pi and providers](Install-pi-and-providers.md).
+3. Open the address the command printed (`http://127.0.0.1:8787` for a local start), sign in with the token and start on Home. Later, `deploy/setup.sh update` brings the install up to date and `deploy/setup.sh status` shows what is installed.
 4. For a phone: put HTTPS in front of the service, open the address on the phone and add the app to the Home Screen.
 5. Optional: in **Settings > Alerts** switch on the alerts.
 
-Prefer to do every step yourself (build, token, config, service)? The manual path is under "By hand" on [Install](Install.md). The full steps (systemd unit, HTTPS, updating) are there too.
+Prefer the terminal wizard? `deploy/setup.sh` does the same checks and installs the same features without the browser steps; it does not install pi or the three pi packages. To do every step yourself (build, token, config, service), see "By hand" on [Install](Install.md). The full steps (systemd unit, HTTPS, updating) are there too.
 
 ## Where to find what
 
@@ -43,11 +43,15 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 
 - [Install](Install.md): requirements, the wizard, doing it by hand, the service, HTTPS, updating.
 - [Setup wizard](Setup-wizard.md): `deploy/setup.sh` install, update, status and adopt; every option, consent token and exit code.
+- [Install pi and providers](Install-pi-and-providers.md): install pi and its add-ons, connect a provider or local model, choose the default model and start a team from **Pair**.
+- [Provider compatibility](Provider-compatibility.md): the providers Relay knows by name, what each row says, and what has been tested with stand-ins rather than a real provider.
+- [Local models and offline use](Local-models-and-offline.md): connect Ollama, LM Studio, vLLM or another OpenAI-compatible server, remove it again, and stop pi's own startup network calls.
 - [First login and the phone app](First-login-and-phone.md): the token, the Home Screen app, phone tips.
 - [FAQ](FAQ.md): short answers to the first questions.
 
 **Everyday use**
 
+- [Home page](Home-page.md): what opens when, all sessions, filters, Needs you, health and spend, stopped, disconnected and incompatible sessions, phone use, and what "cannot be checked" means.
 - [Team room](Team-room.md): the home of a session: the team summary, the requests that need you (also the lead's questions with answer buttons, results ready for your review and the active missions), a card per agent with its face and state, live collaboration between the agents, and their conversations.
 - [New assignment](New-assignment.md): hand work to the lead or directly to teammates from the browser: the brief, priority, an optional mission and reviewer, and your approval; edit, reassign, cancel, stop or assign again.
 - [Missions](Missions.md): a larger goal with an objective and success criteria, the assignments that work towards it, progress, blockers, decisions, results and estimated cost.
@@ -63,14 +67,14 @@ Prefer to do every step yourself (build, token, config, service)? The manual pat
 **Stay informed**
 
 - [Usage and quota](Usage-and-quota.md): the Claude, Ollama, Radius and OpenAI meters, the **Usage & budget** page, the quota guard, usage alerts.
-- [Diagnostics](Diagnostics.md): the System health tab - one verdict with reasons, the real machine numbers, and the four versions.
+- [Diagnostics](Diagnostics.md): the System health tab - one verdict with reasons, the real machine numbers, a redacted provider summary to copy, and the four versions.
 - [Notifications and activity](Notifications-and-activity.md): push alerts (also the two opt-in alerts for a question of the lead and a result that needs approval), snooze and quiet hours, the activity log and the icon badge.
 - [Activity: highlights, timeline and missions](Work-timeline.md): three views over recorded work and pi session files: Highlights (briefing and expandable entries), Timeline (who worked when, handoffs and alerts on one chart) and By mission.
 - [Spend limits](Spend-limits.md): a monthly budget per herdr session; at the limit its agents pause and you get a push alert, until you continue.
 
 **Personalize**
 
-- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): light, dark or high contrast (or the device's choice), text size, pictures behind the terminals.
+- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): the six Settings tabs - Appearance (palette, text size, backgrounds, profile), Alerts, Quota, Replies, **Providers & models** (default model and provider setup) and System health - with the design in light, dark, high contrast or the device's choice.
 
 **Container sessions**
 

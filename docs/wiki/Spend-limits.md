@@ -10,13 +10,13 @@ On the **Usage & budget** page (a usage ring in the top bar links to it) the blo
 - At **100 %** the session is **paused** and you get one push alert; it ends "Tap to open its limit." and a tap opens that session's row under **Monthly limits** (or the **Monthly limits** heading if the row is not there). The pause is **soft**: a turn that is already running ends normally, and each **new** turn of every agent of that session waits. The pi status line says `budget: paused (herdr-webui) - open Usage & budget to continue`.
 - The pause ends when you **raise or clear the limit**, tap **Raise limit and resume** or **Continue without limit this month** on the row, or the month changes (spend starts again at the 1st).
 
-The amount is pi's own **list-price estimate** of each reply (the same figure as in [Today by session](Usage-and-quota.md)), not a bill. The data comes from the session files that pi writes in `~/.pi/agent/sessions`, read on the server, read-only.
+The amount is pi's own **list-price estimate** of each reply (the same figure as in [Today by session](Usage-and-quota.md)), not a bill. A reply without a usable price is counted as price unknown, never as `$0.00`: the block lists **N replies: price unknown**, a row with no priced spend shows **No cost recorded**, and the note says **A limit cannot stop a model without a price**. The data comes from the session files that pi writes in `~/.pi/agent/sessions`, read on the server, read-only.
 
 ![The Monthly limits block of the Usage & budget page with invented spend: trading-bot is over its limit of 150 and shows PAUSED with the buttons Raise limit and resume and Continue without limit this month, shop is at 87.40 of 150 and shows ok, default and docs have no limit](../screenshots/spend-limits-desktop.png)
 
 ## Set it up (once)
 
-1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It now installs a third extension, the **budget guard**, next to the quota guard and the usage exporter. The [Setup wizard](Setup-wizard.md) does the same in its `quota` step.
+1. On the host run `bash deploy/quota-guard/install.sh` from your checkout. It installs a third extension, the **budget guard**, next to the quota guard and the usage exporter. The [Setup wizard](Setup-wizard.md) does the same in its `quota` step.
 2. **Restart your running pi sessions** (or `/reload`). Only a pi that loaded the extension writes the marker that tells the server which herdr session it belongs to, and only such a pi obeys a pause. Spend of a pi started before the install is not attributed.
 3. Counting starts when the guard is installed, so the **first month under-counts**.
 
@@ -38,6 +38,7 @@ The amount is pi's own **list-price estimate** of each reply (the same figure as
 - **A long model call can overshoot.** The check happens before a turn starts, so a very long turn can spend more than the limit before it is held.
 - **The server must run.** The pause is a file the server keeps fresh. If the server is down for 10 minutes the file counts as stale and **nothing is held**. A restart reads the files again in the background. This month's totals are kept in a small file, so a restart does not lower them or lift a pause; spend made while the server was down counts once the read reaches it.
 - **Not counted:** the spend of a pi sub-agent run unless it carries the marker, spend of container sessions, and spend of pis started before the install or not restarted since.
+- **Replies without a usable price** are listed as **N replies: price unknown**, never as dollar spend. A session whose replies have no price shows **No cost recorded** and is not paused by its limit.
 - **Incomplete reads** (a very large file, too many files, an unreadable folder) say so in the block and can make the totals too low.
 - A session name is the key. A new session with the same name adds to the same total.
 - **A total never goes down within a month.** The server keeps the highest reading per session, also after session files are deleted. To correct a wrong total, stop the server, delete `spend-floor.json` (in `~/.cache/herdr-webui` by default) and start it again.

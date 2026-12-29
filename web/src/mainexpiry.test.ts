@@ -23,6 +23,7 @@ const FAKES: Record<string, string> = {
   "./Login.tsx": "export const Login=()=>null",
   "./Shell.tsx": "export const Shell=()=>null",
   "./setup/SetupGate.tsx": "export const SetupGate=()=>null",
+  "./setup/SetupPage.tsx": "export const openSetupOnce=()=>{globalThis.hwMain.calls.push('first login')}",
 };
 registerHooks({
   resolve(spec, context, next) {
@@ -110,4 +111,8 @@ test("[w99197bf0-f1] a server in setup mode shows the unlock screen, not the log
   assert.deepEqual(hw.calls, []);
   view.props.onDone(true);
   assert.equal(render().props.browsers, 0, "logged in: the app");
+});
+
+test("[lc130-u3a] only a login that came out of the setup-code screen lets the wizard open by itself", () => {
+  assert.match(readFileSync(new URL("./main.tsx", import.meta.url), "utf8"), /<SetupGate [^>]*onDone=\{\(ok\) => \{ if \(ok\) openSetupOnce\(\);/);
 });

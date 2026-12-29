@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { childEnv } from "./herdr/env.ts";
 import { wizardValues } from "./setup/wizardvalues.ts";
 import {
-  SETUP_BUILTIN_PROVIDERS, SETUP_CHECK_MAX_BYTES, SETUP_CHECK_SESSION_RE, SETUP_DRAFT_MAX_BYTES, SETUP_ERROR_WHY_MAX,
+  SETUP_CHECK_MAX_BYTES, SETUP_CHECK_SESSION_RE, SETUP_DRAFT_MAX_BYTES, SETUP_ERROR_WHY_MAX,
   SETUP_FEATURES, SETUP_JOB_MAX_BYTES, SETUP_PATH_RE, SETUP_PERSONA_RE, SETUP_PLAN_MAX_BYTES, SETUP_SIGNIN_SESSION_RE,
   parseSetupCheckAnswer, parseSetupDraft, parseSetupJob, parseSetupPlanAnswer, parseSetupRequest, parseSetupStateAnswer, validSetupAnswers,
   type SetupAnswers, type SetupClientMsg, type SetupDraft, type SetupErrorCode, type SetupFeatureId, type SetupJob, type SetupPlan,
@@ -22,6 +22,8 @@ import type { Hub } from "./hub.ts";
 import type { Lifecycle } from "./lifecycle.ts";
 import type { ModelProbeReply } from "./modelprobe.ts";
 import type { ProviderCheck } from "./providercheck.ts";
+import { providerFacts } from "../shared/providers.ts";
+import type { ModelDefault } from "../shared/launchmodels.ts";
 import type { CatalogRole } from "./team.ts";
 
 const DROP_MARKER = "drop-logins";
@@ -54,6 +56,8 @@ export interface SetupServiceDeps {
   lifecycle: Pick<Lifecycle, "newSession" | "stopSession" | "deleteSession">;
   models: { get(refresh?: boolean): Promise<ModelProbeReply> };
   providers: ProviderCheck;
+  /** [lc130-s1b] The Relay default model, for preferring its ref and pi's default in setup.auth. */
+  modelDefault?: () => ModelDefault;
   /** The release's own team catalogue (teamSetupDir is not set before the first apply). */
   catalogue: { catalog(): Promise<CatalogRole[] | null>; leadModel(): Promise<string | undefined> };
   audit: Audit;
@@ -500,15 +504,26 @@ export function createSetupService(d: SetupServiceDeps): SetupService {
       case "setup.auth": {
         const reply = await d.models.get();
         const a = basis().answers;
-        const prefer = [a.defaultModel, ...Object.values(a["team.models"] ?? {})].filter((x): x is string => x !== undefined);
-        return conn.send({ t: "setup.auth", providers: await d.providers.rows(m.providers, reply.state === "ok" ? reply.list : undefined, prefer) });
+        const md = d.modelDefault?.();
+        const chosen = md?.mode === "model" ? md.ref : undefined;
+        const def = reply.state === "ok" ? reply.list.default : undefined;
+        const piDefault = def !== undefined && def.p !== "unknown" && def.id !== "unknown" ? `${def.p}/${def.id}` : undefined;
+        // [lc130-s1b] chosen Relay default and pi's listed default first, then the old answer and team models
+        const prefer = [...new Set([chosen, piDefault, a.defaultModel, ...Object.values(a["team.models"] ?? {})].filter((x): x is string => x !== undefined))];
+        const modelsProblem = reply.state === "ok" && reply.problem === "models_json";
+        const providers = await d.providers.rows(m.providers, reply.state === "ok" ? reply.list : undefined, prefer, {
+          ...(reply.state === "ok" && reply.extensions !== undefined ? { extensions: reply.extensions } : {}),
+          ...(modelsProblem ? { modelsProblem: true as const } : {}),
+        });
+        return conn.send({ t: "setup.auth", providers, ...(modelsProblem ? { problem: "models_json" as const } : {}) });
       }
       case "setup.test": {
         const reply = await d.models.get();
-        const r = await d.providers.test(m.model, reply.state === "ok" ? reply.list : undefined);
+        const kind = m.kind ?? "reply";
+        const r = await d.providers.test(m.model, reply.state === "ok" ? reply.list : undefined, kind);
         if (!r.ok) return error(r.code, r.why);
-        d.audit.log("setup_test", { model: m.model, result: r.result }, conn.fp);
-        return conn.send({ t: "setup.test", model: m.model, result: r.result, ...(r.ms !== undefined ? { ms: r.ms } : {}) });
+        d.audit.log("setup_test", { model: m.model, kind, result: r.word }, conn.fp);
+        return conn.send({ t: "setup.test", model: m.model, kind, result: r.result, word: r.word, ...(r.ms !== undefined ? { ms: r.ms } : {}) });
       }
       case "setup.signin": {
         if (signing) return error("busy");
@@ -517,8 +532,9 @@ export function createSetupService(d: SetupServiceDeps): SetupService {
           const id = m.provider;
           // `/login <unknown>` opens a list of OTHER providers (P3); claude-bridge uses its own program's login
           const reply = await d.models.get();
-          let known = id !== "claude-bridge" && ((SETUP_BUILTIN_PROVIDERS as readonly string[]).includes(id)
-            || (reply.state === "ok" && reply.list.providers.some((p) => p.p === id)) || d.providers.extensionDir(id) !== undefined);
+          const facts = providerFacts(id);
+          let known = id !== "claude-bridge" && (facts?.signIn === "pi"
+            || (reply.state === "ok" && reply.list.providers.some((p) => p.p === id)) || d.providers.extensionDir(id) !== undefined || (reply.state === "ok" && reply.extensions?.includes(id) === true));
           if (!known && id !== "claude-bridge") known = ["signed_in", "not_signed_in"].includes(await d.providers.authStatus(id));
           if (!known) return error("not_found", id === "claude-bridge" ? "sign in with the claude program itself" : "pi does not know this provider");
           let name = wizardSessions().signIn;
@@ -549,7 +565,9 @@ export function createSetupService(d: SetupServiceDeps): SetupService {
       }
       case "setup.finish": {
         const draft = readDraft();
-        writeDraft({ v: 1, rev: (draft?.rev ?? 0) + 1, step: 8 as SetupStep, finished: true, ...(draft?.rerun === true ? { rerun: true as const } : {}), features: draft?.features ?? installed(), answers: draft?.answers ?? current() });
+        const answers = { ...(draft?.answers ?? current()) };
+        delete answers["setup.intent"];
+        writeDraft({ v: 1, rev: (draft?.rev ?? 0) + 1, step: 8 as SetupStep, finished: true, ...(draft?.rerun === true ? { rerun: true as const } : {}), features: draft?.features ?? installed(), answers });
         let deleted = 0;
         if (m.deleteSessions === true) {
           const left: SetupSessions = {};

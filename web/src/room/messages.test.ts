@@ -27,11 +27,11 @@ test("route: #/s/x/room/messages round trips; queue and the bare room are unchan
 });
 test("nav and selection: messages resolves like queue for a live session and sets roomMessages (not roomQueue)", () => {
   const trees = new Map<string, SessionTree>();
-  const r = resolveRoute(parseRoute("#/s/a/room/messages"), trees, [sum("a")], undefined);
+  const r = resolveRoute(parseRoute("#/s/a/room/messages"), trees, [sum("a")]);
   assert.deepEqual(r, { kind: "room", session: "a", view: "messages" });
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/messages"), trees, [{ ...sum("a"), state: "stopped" }], undefined), { kind: "empty" });
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/messages"), trees, [{ ...sum("a"), state: "stopped" }]), { kind: "empty" });
   assert.deepEqual(selectionOf(parseRoute("#/s/a/room/messages"), r, trees), { session: "a", room: true, roomMessages: true });
-  assert.deepEqual(selectionOf(parseRoute("#/s/a/room/queue"), resolveRoute(parseRoute("#/s/a/room/queue"), trees, [sum("a")], undefined), trees), { session: "a", room: true, roomQueue: true });
+  assert.deepEqual(selectionOf(parseRoute("#/s/a/room/queue"), resolveRoute(parseRoute("#/s/a/room/queue"), trees, [sum("a")]), trees), { session: "a", room: true, roomQueue: true });
 });
 test("sidebar: Messages comes right after Worker queue; Team room is not current under messages, Messages is", () => {
   const e = navEntries({ session: "a", state: "running", sel: { session: "a", room: true, roomMessages: true } });
@@ -44,7 +44,7 @@ test("sidebar: Messages comes right after Worker queue; Team room is not current
   assert.match(read("../sidebarview.ts"), /\["nav-messages", "chat"\]/); // the workspace entries carry their icon [lc67 T4a]
 });
 test("phone bar [lc67 T6]: Team, Chat, Ideas; Shell takes the current item from phoneCurrentOf and stays <= 320 lines", () => {
-  assert.deepEqual(phoneNavItems("a", "team").map((x) => x.id), ["team", "chat", "ideas"]);
+  assert.deepEqual(phoneNavItems("a", "team").map((x) => x.id), ["home", "team", "chat", "ideas"]);
   const shell = read("../Shell.tsx");
   assert.match(shell, /const phoneCurrent = phoneCurrentOf\(sel\);/);
   assert.ok(shell.split("\n").length <= 320);

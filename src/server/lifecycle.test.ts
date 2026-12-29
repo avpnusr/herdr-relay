@@ -21,6 +21,7 @@ import type { ModelProbeReply } from "./modelprobe.ts";
 
 // --- fixture -----------------------------------------------------------------------------------
 
+import { validLaunchModels } from "../shared/team.ts";
 const summary = (name: string, state: SessionState): SessionSummary => ({
   name, state, directory: "/d", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 },
 });
@@ -127,7 +128,7 @@ const bootSocketServer = async (state: Record<string, unknown>) => {
   throw new Error("socket server did not come up");
 };
 
-const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService; memberWiring?: { teamStarted(name: string): void; sessionDeleted(name: string): void }; members?: { add(input: never): Promise<unknown> }; templates?: { state(): Promise<unknown>; text(id: string): Promise<unknown> }; leftovers?: SessionLeftovers } = {}) => {
+const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; realPing?: boolean; team?: TeamService; memberWiring?: { teamStarted(name: string): void; sessionDeleted(name: string): void }; members?: { add(input: never): Promise<unknown> }; templates?: { state(): Promise<unknown>; text(id: string): Promise<unknown> }; leftovers?: SessionLeftovers; modelDefault?: "unset" | "pi" | "model"; containers?: true } = {}) => {
   const cfg = {
     herdrBin: "/usr/bin/herdr", systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl",
     sessionPath: "/usr/bin:/bin", sessionNamePrefix: o.prefix ?? "", teamAgentCap: 30,
@@ -154,6 +155,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
   const fl = {
     listHang: false, spawnFail: false, spawnErr: "", unitActive: true,
     hold: undefined as Promise<void> | undefined, // when set, the list step waits for it
+    stopGate: undefined as Promise<void> | undefined, // when set, the cli session stop waits for it
     unitStates: undefined as Array<{ active: boolean; mainPid: number }> | undefined, // scripted sequence, else unitActive
     pingFails: 0, pingNever: false, // the fake socket answers after N failed pings, or never
     pingProtocol: 22, // what the fake pong claims
@@ -222,7 +224,7 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
       if (fl.agentFail) throw new Error(fl.agentFail);
     },
     deleteSession: async (_bin: string, name: string) => { calls.push("deleteSession"); deleteCalls.push(name); if (fl.deleteFail) throw new Error("failed"); },
-    stopSession: async (_bin: string, name: string) => { calls.push("cliStop"); stopCalls.push(name); if (fl.cliStopFail) throw new Error(fl.cliStopFail); },
+    stopSession: async (_bin: string, name: string) => { calls.push("cliStop"); stopCalls.push(name); if (fl.stopGate) await fl.stopGate; if (fl.cliStopFail) throw new Error(fl.cliStopFail); },
     unitNameFor: (name: string, rand?: () => string) => `herdr-webui-${name}-${rand?.() ?? "0123abcd"}.service`,
   };
   const audit = {
@@ -240,6 +242,8 @@ const mk = (o: { prefix?: string; seqUnits?: boolean; env?: NodeJS.ProcessEnv; r
     ...(o.members !== undefined ? { members: o.members as never } : {}),
     ...(o.templates !== undefined ? { templates: o.templates as never } : {}),
     ...(o.leftovers !== undefined ? { leftovers: o.leftovers } : {}),
+    ...(o.containers ? { containers: { mode: () => undefined } as never } : {}), // only what runs before the team checks
+    ...(o.modelDefault !== undefined ? { modelDefault: () => (o.modelDefault === "model" ? { mode: "model", ref: "lm/m1" } : { mode: o.modelDefault }) as never } : {}),
     ...(o.realPing ? {} : {
       ping: async () => {
         calls.push("ping");
@@ -962,9 +966,7 @@ test("[lc90-t4f] no chosen model asks no probe", async () => {
 test("[lc90-t2] solo session.new model reaches agentStart as the solo model with no lead name", async () => {
   const f = mk({ team: withModels(async () => listed("ollama-cloud/deepseek-v4.1-flash:1214")) });
   const p = f.lc.newSession({ name: "webui-test-1", cwd: "/home/u/dev", model: "ollama-cloud/deepseek-v4.1-flash:1214" }, f.P, "fp-1");
-  await until(() => f.hub.listCount() > 0, "the done wait subscribes");
-  f.hub.emitList([summary("webui-test-1", "running")]);
-  f.hub.emitTree("webui-test-1", tree("webui-test-1"));
+  await finishNew(f, [lcPane("w1:p1", "pi", "ollama-cloud/deepseek-v4.1-flash:1214")]);
   await p;
   assert.deepEqual(f.agentModels, [{ model: "ollama-cloud/deepseek-v4.1-flash:1214" }], "solo model, no lead name, colon unchanged");
   assert.ok(!("leadName" in f.agentModels[0]!), "no lead name for a solo start");
@@ -1102,9 +1104,9 @@ const extraTeam = (log: string[], startCode = 0) => {
   } as unknown as TeamService;
   return team;
 };
-const finishNew = async (f: ReturnType<typeof mk>) => {
+const finishNew = async (f: ReturnType<typeof mk>, panes: Array<ReturnType<typeof lcPane>> = []) => {
   await until(() => f.hub.listCount() > 0, "the done wait subscribes");
-  const t = tree("webui-test-1");
+  const t = { ...tree("webui-test-1"), panes: Object.fromEntries(panes.map((p) => [p.paneId, p])) } as SessionTree;
   f.hub.state.summaries = [summary("webui-test-1", "running")];
   f.hub.state.trees["webui-test-1"] = t;
   f.hub.emitList([summary("webui-test-1", "running")]);
@@ -1211,7 +1213,7 @@ test("[lc94-p20] B2: extraModel overrides every extra's template model; invalid 
   const f = mk({ team: extraTeam([]), templates, members: members as never });
   f.dirs.add(cwd); f.enterable.add(cwd);
   const p = f.lc.newSession({ name: "webui-test-1", cwd, team: { roles: [], extras: ["backend-developer", "frontend"], extraModel: "anthropic/big" } }, f.P, "fp-1");
-  await finishNew(f);
+  await finishNew(f, [lcPane("w1:p2", "frontend2", "anthropic/big"), lcPane("w1:p3", "backend2", "anthropic/big")]);
   await p;
   assert.deepEqual(adds.map((x) => x.model), ["anthropic/big", "anthropic/big"]);
 });
@@ -1556,4 +1558,268 @@ test("[lc102] containers switched off: a session of the mode file still counts a
   const r = leftoverRig('{"session":"webui-test-9"}', { containerModes: { "webui-test-9": { backend: "podman", dir: "/a" } } });
   await assert.rejects(r.newTeam(), (e: Error & { why?: string }) => e.why === "state_exists");
   assert.equal(existsSync(r.file), true);
+});
+
+// --- [lc130-L] the exact model: refuse gaps, carry every ref, check what pi reports ------------
+const lcRefs = ["lm/m1", "lm/m2", "openrouter/openai/gpt-4.1", "lm/qwen:high"];
+const lcTeam = (log: unknown[][] = []) => ({
+  ...extraTeam([]),
+  modelListed: async (m: string) => lcRefs.includes(m),
+  prepare: async (roles: readonly string[], models?: Record<string, string>, strict?: boolean) => {
+    log.push(["prepare", [...roles], models, strict]);
+    return {
+      ok: true as const, roles: [...roles], lead: models?.lead ?? "lm/m1",
+      refs: Object.fromEntries(roles.map((k) => [k, models?.[k] ?? "lm/m2"])),
+      ...(models !== undefined ? { models: Object.fromEntries(Object.entries(models).filter(([k]) => k !== "lead")) } : {}),
+    };
+  },
+}) as unknown as TeamService;
+const lcMembers = (adds: Array<Record<string, unknown>> = []) => ({
+  add: async (input: { op: string; form: Record<string, unknown> }) => {
+    adds.push(input.form);
+    return { op: input.op, ok: true, key: input.form.template === "frontend" ? "frontend2" : "backend2", confirmed: true };
+  },
+});
+const lcCwd = () => {
+  const cwd = tmpDir("lc130-L-");
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  realDirs.push(cwd);
+  return cwd;
+};
+const lcPane = (paneId: string, agentName: string | undefined, ref?: string) => ({
+  paneId, tabId: "w1:t1", workspaceId: "w1", cwd: "/", title: "",
+  ...(agentName !== undefined ? { agentName } : {}),
+  ...(ref !== undefined ? { reported: { provider: ref.slice(0, ref.indexOf("/")), model: ref.slice(ref.indexOf("/") + 1) } } : {}),
+});
+/** Runs session.new to its end; the hub shows `panes`, and the launch check's 250 ms polls are driven. */
+const lcRun = async (f: ReturnType<typeof mk>, req: Record<string, unknown>, panes: Array<ReturnType<typeof lcPane>> = []) => {
+  const cwd = lcCwd();
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  let settled = false;
+  const out = f.lc.newSession({ name: "webui-test-1", cwd, ...req } as never, f.P, "fp-1")
+    .then(() => undefined, (e: Error & { why?: string; container?: true }) => e)
+    .finally(() => { settled = true; });
+  await until(() => settled || f.hub.listCount() > 0, "the done wait subscribes");
+  const t = { ...tree("webui-test-1"), panes: Object.fromEntries(panes.map((p) => [p.paneId, p])) } as SessionTree;
+  f.hub.state.summaries = [summary("webui-test-1", "running")];
+  f.hub.state.trees["webui-test-1"] = t;
+  f.hub.emitList([summary("webui-test-1", "running")]);
+  f.hub.emitTree("webui-test-1", t);
+  const from = f.clock.t;
+  for (let i = 0; i < 400 && !settled; i++) {
+    for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+    f.clock.t += 250;
+    f.timers.fire(250);
+  }
+  return { error: await out, waited: f.clock.t - from, done: f.progress.filter((p) => p.step === "done").at(-1) };
+};
+
+test("[lc130-L] pi or model default: a team missing any model is refused before anything starts", async () => {
+  const { templates } = extraTemplates();
+  for (const mode of ["pi", "model"] as const) {
+    for (const [what, team] of [
+      ["no models at all", { roles: ["backend"] }],
+      ["no lead", { roles: ["backend"], models: { backend: "lm/m1" } }],
+      ["no role", { roles: ["backend", "tests"], models: { lead: "lm/m1", backend: "lm/m1" } }],
+      ["specialists only, no lead", { roles: [], extras: ["frontend"], extraModel: "lm/m1" }],
+      ["an extra without one", { roles: [], extras: ["frontend", "backend-developer"], models: { lead: "lm/m1" }, extraModels: { frontend: "lm/m1" } }],
+      ["a bad extraModels", { roles: ["backend"], extras: ["frontend"], models: { lead: "lm/m1", backend: "lm/m1" }, extraModels: { other: "lm/m1" } }],
+      ["an unlisted extra", { roles: [], extras: ["frontend"], models: { lead: "lm/m1" }, extraModel: "lm/gone" }],
+    ] as const) {
+      const f = mk({ team: lcTeam(), templates, members: lcMembers() as never, modelDefault: mode });
+      const r = await lcRun(f, { team });
+      assert.deepEqual([r.error?.message, r.error?.why, f.spawnCalls.length], ["bad_request", "model", 0], `${mode}: ${what}`);
+    }
+  }
+});
+
+test("[lc130-L] pi or model default: a complete team passes strict to prepare; a container team is refused with its reason; Solo is not touched here", async () => {
+  const log: unknown[][] = [];
+  const f = mk({ team: lcTeam(log), modelDefault: "pi" });
+  const r = await lcRun(f, { team: { roles: ["backend"], models: { lead: "lm/m1", backend: "lm/m2" } } }, [lcPane("w1:p1", "lead", "lm/m1"), lcPane("w1:p2", "backend", "lm/m2")]);
+  assert.equal(r.error, undefined);
+  assert.equal(log[0]![3], true, "prepare is strict");
+  for (const mode of ["pi", "model"] as const) {
+    const c = mk({ team: lcTeam(), modelDefault: mode, containers: true });
+    const cr = await lcRun(c, { container: true, team: { roles: ["backend"], models: { lead: "lm/m1", backend: "lm/m1" } } });
+    assert.deepEqual([cr.error?.message, cr.error?.why, cr.error?.container, c.spawnCalls.length], ["bad_request", "model", true, 0], mode);
+  }
+  const solo = mk({ team: lcTeam(), modelDefault: "pi" });
+  const sr = await lcRun(solo, {});
+  assert.equal(sr.error, undefined, "a Solo start without a model is the message handler's business");
+  assert.deepEqual(solo.agentModels, [{}]);
+  assert.equal(sr.waited < 20_000, true, "no known default here: no wait");
+  assert.deepEqual(sr.done!.models, [{ key: "solo", want: "default", state: "not_reported" }]);
+});
+
+test("[lc130-L] unset: a team without models starts as before, prepare not strict", async () => {
+  const log: unknown[][] = [];
+  const f = mk({ team: lcTeam(log), modelDefault: "unset" });
+  const r = await lcRun(f, { team: { roles: ["backend"] } }, [lcPane("w1:p1", "lead", "lm/m1"), lcPane("w1:p2", "backend", "lm/m2")]);
+  assert.equal(r.error, undefined);
+  assert.equal(log[0]![3], false);
+});
+
+test("[lc130-L] specialists only: models.lead starts the lead, extraModels reaches each Add (over extraModel)", async () => {
+  const { templates } = extraTemplates();
+  const adds: Array<Record<string, unknown>> = [];
+  const f = mk({ team: lcTeam(), templates, members: lcMembers(adds) as never });
+  const r = await lcRun(f, { team: { roles: [], extras: ["frontend", "backend-developer"], models: { lead: "openrouter/openai/gpt-4.1" }, extraModel: "lm/m1", extraModels: { frontend: "lm/qwen:high" } } },
+    [lcPane("w1:p1", undefined, "openrouter/openai/gpt-4.1"), lcPane("w1:p2", "frontend2", "lm/qwen:high"), lcPane("w1:p3", "backend2", "lm/m2")]);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(f.agentModels, [{ model: "openrouter/openai/gpt-4.1" }]);
+  assert.deepEqual(adds.map((a) => [a.template, a.model]), [["frontend", "lm/qwen:high"], ["backend-developer", "lm/m1"]]);
+  assert.deepEqual(r.done!.team!.models, [
+    { key: "lead", want: "openrouter/openai/gpt-4.1", got: "openrouter/openai/gpt-4.1", state: "same" },
+    { key: "frontend", want: "lm/qwen:high", got: "lm/qwen:high", state: "same" }, // the template id, not the member key
+    { key: "backend-developer", want: "lm/m1", got: "lm/m2", state: "different" },
+  ]);
+  for (const [what, team] of [
+    ["an unlisted lead", { roles: [], extras: ["frontend"], models: { lead: "lm/gone" } }],
+    ["a role key", { roles: [], extras: ["frontend"], models: { backend: "lm/m1" } }],
+  ] as const) {
+    const g = mk({ team: lcTeam(), templates, members: lcMembers() as never });
+    const bad = await lcRun(g, { team });
+    assert.deepEqual([bad.error?.message, bad.error?.why, g.spawnCalls.length], ["bad_request", "model", 0], what);
+  }
+});
+
+test("[lc130-L] the launch check: team lead and roles; nothing reported is not_reported after 20 s", async () => {
+  const f = mk({ team: lcTeam() });
+  const r = await lcRun(f, { team: { roles: ["backend", "tests"] } }, [lcPane("w1:p1", "lead", "lm/m1"), lcPane("w1:p2", "backend", "lm/m1"), lcPane("w1:p3", "tests")]);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.done!.team!.models, [
+    { key: "lead", want: "lm/m1", got: "lm/m1", state: "same" },
+    { key: "backend", want: "lm/m2", got: "lm/m1", state: "different" },
+    { key: "tests", want: "lm/m2", state: "not_reported" },
+  ]);
+  assert.ok(r.waited >= 20_000, `waited ${r.waited}`);
+});
+
+test("[lc130-L] the launch check: Solo with a model reports on session.progress; a container team is not checked", async () => {
+  const f = mk({ team: lcTeam() });
+  const r = await lcRun(f, { model: "lm/m1" }, [lcPane("w1:p1", "pi", "lm/m2")]);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.done!.models, [{ key: "solo", want: "lm/m1", got: "lm/m2", state: "different" }]);
+});
+
+test("[lc130-L] Stop during the launch check ends it at once and no model states are sent", async () => {
+  const f = mk({ team: lcTeam() });
+  const cwd = lcCwd();
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, model: "lm/m1" }, f.P, "fp-1");
+  await finishNew(f);
+  for (let j = 0; j < 30; j++) await new Promise((r) => setImmediate(r));
+  const stop = f.lc.stopSession("webui-test-1", "webui-test-1", "fp-1");
+  for (let i = 0; i < 4; i++) { for (let j = 0; j < 10; j++) await new Promise((r) => setImmediate(r)); f.clock.t += 250; f.timers.fire(250); }
+  await stop;
+  await p;
+  const done = f.progress.filter((x) => x.step === "done").at(-1)!;
+  assert.equal("models" in done, false);
+  assert.deepEqual(f.stopCalls, ["webui-test-1"]);
+});
+
+// --- [lc130-L3] review fixes: the check holds no lock, pi's default is checked, template ids ----
+test("[lc130-L3] a specialist whose template id is also a picked role keeps its member key: no key twice", async () => {
+  const { templates } = extraTemplates();
+  const f = mk({ team: lcTeam(), templates, members: lcMembers() as never });
+  const r = await lcRun(f, { team: { roles: ["frontend"], extras: ["frontend"], extraModel: "lm/m1" } },
+    [lcPane("w1:p1", "lead", "lm/m1"), lcPane("w1:p2", "frontend", "lm/m2"), lcPane("w1:p3", "frontend2", "lm/m1")]);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.done!.team!.models!.map((m) => [m.key, m.state]), [["lead", "same"], ["frontend", "same"], ["frontend2", "same"]]);
+  assert.ok(validLaunchModels(r.done!.team!.models), "the client's parser takes it");
+});
+
+const pass = async (f: ReturnType<typeof mk>, ms: number) => {
+  for (let i = 0; i < ms / 250; i++) {
+    for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+    f.clock.t += 250;
+    f.timers.fire(250);
+  }
+  for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+};
+/** A Solo start with a model whose pane never reports: left inside its launch check. */
+const inCheck = async (f: ReturnType<typeof mk>, req: Record<string, unknown> = { model: "lm/m1" }) => {
+  const cwd = lcCwd();
+  f.dirs.add(cwd); f.enterable.add(cwd);
+  const state = { settled: false };
+  const p = f.lc.newSession({ name: "webui-test-1", cwd, ...req } as never, f.P, "fp-1").finally(() => { state.settled = true; });
+  await finishNew(f, [lcPane("w1:p1", "pi")]);
+  for (let j = 0; j < 30; j++) await new Promise((r) => setImmediate(r));
+  return { p, state, done: () => f.progress.filter((x) => x.step === "done").at(-1) };
+};
+const busy = (f: ReturnType<typeof mk>, name: string) => f.lc.withMutex(name, async () => "free").then((v) => v, (e: Error) => e.message);
+
+test("[lc130-L3] the launch check holds no lock: other operations are not busy while it waits, and no cooldown follows it", async () => {
+  const f = mk({ team: lcTeam() });
+  const c = await inCheck(f);
+  await pass(f, 2_250); // the ordinary 2 s cooldown of a finished start
+  assert.equal(c.state.settled, false, "still waiting for the report");
+  assert.equal(await busy(f, "webui-test-2"), "free");
+  await pass(f, 20_000);
+  await c.p;
+  assert.deepEqual(c.done()!.models, [{ key: "solo", want: "lm/m1", state: "not_reported" }]);
+  assert.equal(await busy(f, "webui-test-2"), "free", "the cooldown is not armed a second time");
+});
+
+test("[lc130-L3] the start that was checked frees nothing it no longer holds", async () => {
+  const f = mk({ team: lcTeam() });
+  const c = await inCheck(f);
+  await pass(f, 2_250);
+  let letGo!: () => void;
+  const stopped = new Promise<void>((r) => { letGo = r; });
+  f.fl.stopGate = stopped;
+  const stop = f.lc.stopSession("webui-test-1", "webui-test-1", "fp-1"); // holds the name while herdr stops
+  await pass(f, 500);
+  await c.p; // the check ended with the Stop, and the start op is over
+  assert.equal("models" in c.done()!, false);
+  await pass(f, 2_250); // past any cooldown: only the name's owner may answer busy
+  assert.equal(await busy(f, "webui-test-1"), "busy", "the Stop still owns the name");
+  letGo();
+  await stop;
+});
+
+test("[lc130-L3] logout-all ends a running launch check", async () => {
+  const f = mk({ team: lcTeam() });
+  const c = await inCheck(f);
+  await f.lc.cancelTeams();
+  await pass(f, 500);
+  assert.equal(c.state.settled, true);
+  assert.equal("models" in c.done()!, false);
+});
+
+test("[lc130-L3] Solo under pi's default: checked against the listed default, no model passed", async () => {
+  const withDefault = (ref: string | undefined, asked: string[] = []) => ({ ...lcTeam(), piDefault: async () => { asked.push("piDefault"); return ref; } }) as unknown as TeamService;
+  for (const [what, def, reported, want] of [
+    ["same", "lm/m1", "lm/m1", [{ key: "solo", want: "lm/m1", got: "lm/m1", state: "same" }]],
+    ["different", "lm/m1", "lm/m2", [{ key: "solo", want: "lm/m1", got: "lm/m2", state: "different" }]],
+    ["no known default", undefined, "lm/m2", [{ key: "solo", want: "default", state: "not_reported" }]],
+    ["a default pi does not list", "lm/gone", "lm/m2", [{ key: "solo", want: "default", state: "not_reported" }]],
+  ] as const) {
+    const f = mk({ team: withDefault(def), modelDefault: "pi" });
+    const r = await lcRun(f, {}, [lcPane("w1:p1", "pi", reported)]);
+    assert.equal(r.error, undefined, what);
+    assert.deepEqual(f.agentModels, [{}], `${what}: nothing is passed to pi`);
+    assert.deepEqual(r.done!.models, want, what);
+    assert.ok(validLaunchModels(r.done!.models), what);
+    assert.ok(r.waited < 20_000, `${what}: no wait for an expectation that does not exist`);
+  }
+  for (const mode of ["unset", "model"] as const) {
+    const asked: string[] = [];
+    const f = mk({ team: withDefault("lm/m1", asked), modelDefault: mode });
+    const r = await lcRun(f, {}, [lcPane("w1:p1", "pi", "lm/m2")]);
+    assert.deepEqual(["models" in r.done!, asked], [false, []], mode);
+  }
+});
+
+test("[lc130-L3] Stop while pi's default is still being looked up: not limit, and no states are sent", async () => {
+  let answer!: (ref: string) => void;
+  const team = { ...lcTeam(), piDefault: () => new Promise<string>((r) => { answer = r; }) } as unknown as TeamService;
+  const f = mk({ team, modelDefault: "pi" });
+  const c = await inCheck(f, {});
+  await f.lc.stopSession("webui-test-1", "webui-test-1", "fp-1");
+  answer("lm/m1");
+  await pass(f, 500);
+  assert.equal(c.state.settled, true);
+  assert.equal("models" in c.done()!, false);
 });

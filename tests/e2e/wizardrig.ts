@@ -21,14 +21,18 @@ export interface Rig {
   url: string;
   port: number;
   base: string;
+  /** the rig's state dir: stub logs, models file, login marker, badcred marker */
+  stateDir: string;
   home: string;
   code: string;
   /** the next `systemctl restart` leaves the app down (once) */
   failNextStart(): void;
   read(path: string): string;
-  log(name: "app" | "engine" | "systemctl" | "web" | "pi-input"): string;
+  log(name: "app" | "engine" | "systemctl" | "web" | "pi-input" | "pi"): string;
   /** herdr against the temp config only */
   herdr(...args: string[]): string;
+  /** the herdr binary the rig runs (copied into its bin folder) */
+  herdrBin: string;
   cleanup(): void;
 }
 
@@ -52,7 +56,12 @@ function runtimePackages(): string[] {
 
 const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
 
-export async function startRig(): Promise<Rig> {
+export interface RigOptions {
+  /** Journey 1/3/4 clean first run: no existing Pi login; one OpenAI API key saved by pi's /login; full pi 1.12 events; reports its model to herdr. */
+  clean?: boolean;
+}
+
+export async function startRig(opts: RigOptions = {}): Promise<Rig> {
   process.umask(0o002); // the default of a Debian login: a release built with it must still pass the server's trust checks
   const base = mkdtempSync(join(tmpdir(), "hw-wz-"));
   const [home, bin, state, repo, webdist] = ["home", "bin", "state", "checkout", "webdist"].map((d) => join(base, d)) as [string, string, string, string, string];
@@ -77,7 +86,20 @@ export async function startRig(): Promise<Rig> {
   assert.equal(built.status, 0, `the web build failed: ${built.stderr.slice(-800)}`);
   rmSync(join(repo, "node_modules"));
   writeFileSync(join(state, "packages"), runtimePackages().join("\n") + "\n");
-  writeFileSync(join(state, "models"), `HERDR-MODELS ${JSON.stringify(PROBE_MODELS)}\n`);
+  const clean = opts.clean === true;
+  const cleanModels = {
+    default: { p: "openai", id: "gpt-5.2" },
+    providers: [{ p: "openai", name: "OpenAI", n: 2 }],
+    models: [
+      { p: "openai", id: "gpt-5.2", name: "GPT 5.2", ctx: 400_000, reasoning: true },
+      { p: "openai", id: "gpt-5.2-mini", name: "GPT 5.2 mini", ctx: 128_000 },
+    ],
+  };
+  writeFileSync(join(state, "models"), clean ? `HERDR-MODELS ${JSON.stringify({ providers: [], models: [] })}\n` : `HERDR-MODELS ${JSON.stringify(PROBE_MODELS)}\n`);
+  if (clean) {
+    writeFileSync(join(state, "clean"), "1\n");
+    writeFileSync(join(state, "openai-models"), `HERDR-MODELS ${JSON.stringify(cleanModels)}\n`);
+  }
 
   const stub = (name: string, body: string) => { writeFileSync(join(bin, name), body, { mode: 0o755 }); chmodSync(join(bin, name), 0o755); };
   const S = sh(state);
@@ -173,6 +195,101 @@ exec /usr/bin/systemctl "$@"
 
   // pi: installed as npm installs it, a link in the bin folder; the version, the sign-in status, package installs, the test call; anything else is an interactive pi whose process is named `pi`
   mkdirSync(join(base, "pi-package"), { mode: 0o755 });
+  if (clean) {
+    stub("../pi-package/cli", `#!/bin/bash
+echo "$*" >> ${S}/pi.log
+case "$1" in
+  --version) echo 1.12.0; exit 0 ;;
+  auth)
+    p=; prev=; for a; do [ "$prev" = --provider ] && p=$a; prev=$a; done
+    if [ "$p" = openai ] && [ -f ${S}/openai-key ]; then
+      if [ -f ${S}/badcred ]; then echo '{"status":"invalid","provider":"openai","reason":"invalid_state"}'; exit 2; fi
+      echo '{"status":"ready","provider":"openai","authType":"api_key"}'; exit 0
+    fi
+    case $p in
+      claude-bridge|ollama-cloud) echo '{"status":"not_ready","reason":"provider_not_found"}' ;;
+      *) echo '{"status":"not_ready","provider":"'"$p"'","reason":"credentials_not_configured"}' ;;
+    esac; exit 0 ;;
+  install)
+    spec=\${2#npm:}; name=\${spec%@*}; ver=\${spec##*@}; d="$HOME/.pi/agent/npm/node_modules/$name"
+    mkdir -p "$d"; printf '{"name":"%s","version":"%s"}' "$name" "$ver" > "$d/package.json"; exit 0 ;;
+esac
+p=; m=; prev=; json=0; for a; do [ "$prev" = --provider ] && p=$a; [ "$prev" = --model ] && m=$a; [ "$prev" = --mode ] && [ "$a" = json ] && json=1; prev=$a; done
+if [ $json = 1 ]; then
+  if [ -z "$p" ]; then p=\${m%%/*}; m=\${m#*/}; fi
+  now=\$(/usr/bin/date +%s%3N)
+  iso=\$(/usr/bin/date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  msg_start() { printf '{"type":"message_start","message":{"role":"%s","provider":"%s","model":"%s","stopReason":null,"timestamp":%s,"content":[]}}\\n' "$1" "$2" "$3" "$now"; }
+  msg_end() { printf '{"type":"message_end","message":{"role":"%s","provider":"%s","model":"%s","stopReason":"%s","timestamp":%s,"content":%s%s}}\\n' "$1" "$2" "$3" "$4" "$now" "$5" "$6"; }
+  printf '{"type":"session","version":3,"id":"e1","timestamp":"%s","cwd":"%s"}\\n' "$iso" "$PWD"
+  echo '{"type":"agent_start"}'
+  echo '{"type":"turn_start"}'
+  if [ -f ${S}/badcred ]; then
+    msg_start assistant "$p" "$m"
+    msg_end assistant "$p" "$m" error '[{"type":"text","text":"login required: token expired"}]' ',"errorMessage":"login required: token expired"'
+    echo '{"type":"agent_end","messages":[],"willRetry":false}'
+    exit 0
+  fi
+  tool=0; case "$*" in *relay_check*) tool=1 ;; esac
+  if [ $tool = 1 ]; then
+    msg_start assistant "$p" "$m"
+    msg_end assistant "$p" "$m" toolUse '[{"type":"toolCall","id":"tc-relay-check","name":"relay_check","arguments":{}}]' ''
+    echo '{"type":"tool_execution_start","toolCallId":"tc-relay-check","toolName":"relay_check","args":{}}'
+    printf '{"type":"message_start","message":{"role":"toolResult","toolCallId":"tc-relay-check","toolName":"relay_check","timestamp":%s,"content":[]}}\\n' "$now"
+    printf '{"type":"message_end","message":{"role":"toolResult","toolCallId":"tc-relay-check","toolName":"relay_check","content":[{"type":"text","text":"maple"}],"details":{},"isError":false,"timestamp":%s}}\\n' "$now"
+    echo '{"type":"tool_execution_end","toolCallId":"tc-relay-check","toolName":"relay_check","isError":false,"result":{"content":[{"type":"text","text":"maple"}]}}'
+    msg_start assistant "$p" "$m"
+    msg_end assistant "$p" "$m" stop '[{"type":"text","text":"The word is maple."}]' ''
+  else
+    msg_start assistant "$p" "$m"
+    printf '{"type":"message_update","message":{"role":"assistant","provider":"%s","model":"%s","timestamp":%s},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"OK"}}\\n' "$p" "$m" "$now"
+    msg_end assistant "$p" "$m" stop '[{"type":"text","text":"OK"}]' ''
+  fi
+  echo '{"type":"agent_end","messages":[],"willRetry":false}'
+  exit 0
+fi
+# interactive pi (clean first run): report the session and its model to herdr when one was passed
+if [ -n "$p" ] && [ -n "$m" ] && [ -n "$HERDR_PANE_ID" ] && [ -n "$HERDR_SOCKET_PATH" ]; then
+  d="$HOME/.pi/agent/sessions"; mkdir -p "$d"; chmod 700 "$HOME/.pi/agent" "$d" 2>/dev/null
+  sf="$d/e1-$(printf '%s' "$HERDR_PANE_ID" | tr ':/' '__').jsonl"
+  iso=\$(/usr/bin/date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  printf '{"type":"session","version":3,"id":"e1","timestamp":"%s","cwd":"%s"}\\n' "$iso" "$PWD" > "$sf"; chmod 600 "$sf"
+  h=\$(printf '%s' "$sf" | /usr/bin/sha256sum | /usr/bin/cut -c1-16)
+  ms=\$(/usr/bin/date +%s%3N)
+  /usr/bin/jq -cn --arg pane "$HERDR_PANE_ID" --arg path "$sf" --argjson ms "$ms" \
+    '{id:("herdr:pi:session:"+($ms|tostring)+":e1"),method:"pane.report_agent_session",params:{pane_id:$pane,source:"herdr:pi",agent:"pi",seq:($ms*1000),session_start_source:"startup",agent_session_path:$path}}' \
+    | /usr/bin/timeout 1 /usr/bin/socat - UNIX-CONNECT:"$HERDR_SOCKET_PATH" >/dev/null 2>&1 || true
+  /usr/bin/jq -cn --arg pane "$HERDR_PANE_ID" --arg p "$p" --arg m "$m" --arg h "$h" --argjson ms "$ms" \
+    '{id:("herdr-relay:model:"+($ms|tostring)),method:"pane.report_metadata",params:{pane_id:$pane,source:"herdr-relay:model",seq:($ms*1000+1),tokens:{relay_provider:$p,relay_model:$m,relay_session:$h}}}' \
+    | /usr/bin/timeout 1 /usr/bin/socat - UNIX-CONNECT:"$HERDR_SOCKET_PATH" >/dev/null 2>&1 || true
+fi
+# pi's empty input box: the server delivers a task only when it sees one
+rule=; for _ in $(seq 30); do rule+='─'; done
+box() { printf '%s\\n\\n%s\\n' "$rule" "$rule"; }
+printf 'STUB PI READY\\n'; box
+while IFS= read -r line; do
+  printf '%s\\n' "$line" >> ${S}/pi-input.log
+  case "$line" in
+    "/login openai")
+      mkdir -p "$HOME/.pi/agent"; chmod 700 "$HOME/.pi/agent"
+      printf '{"openai":{"type":"api_key","key":"sk-SENTINEL-lc130-api-key-1e7c4a90"}}\\n' > "$HOME/.pi/agent/auth.json"; chmod 600 "$HOME/.pi/agent/auth.json"
+      : > ${S}/openai-key
+      cp ${S}/openai-models ${S}/models
+      printf 'LOGIN SAVED\\n'
+      ;;
+    "GO "*": "*)
+      task="\${line#GO }"; task="\${task%%:*}"
+      mkdir -p .herdr-team/reports; chmod 700 .herdr-team .herdr-team/reports 2>/dev/null
+      printf 'FIRST-TASK-REPORT\\nRead the README and checked the setup steps.\\n' > .herdr-team/reports/first-task.md
+      chmod 600 .herdr-team/reports/first-task.md
+      "$HOME/.local/bin/herdr-queue" done "$task" --summary "the health check is in" --report first-task.md >> ${S}/pi-input.log 2>&1
+      ;;
+  esac
+  printf 'STUB PI GOT: %s\\n' "$line"
+  box
+done
+`);
+  } else {
   stub("../pi-package/cli", `#!/bin/bash
 echo "$*" >> ${S}/pi.log
 case "$1" in
@@ -188,9 +305,10 @@ case "$1" in
     spec=\${2#npm:}; name=\${spec%@*}; ver=\${spec##*@}; d="$HOME/.pi/agent/npm/node_modules/$name"
     mkdir -p "$d"; printf '{"name":"%s","version":"%s"}' "$name" "$ver" > "$d/package.json"; exit 0 ;;
 esac
-ref=; prev=; json=0; for a; do [ "$prev" = --model ] && ref=$a; [ "$prev" = --mode ] && [ "$a" = json ] && json=1; prev=$a; done
+p=; m=; prev=; json=0; for a; do [ "$prev" = --provider ] && p=$a; [ "$prev" = --model ] && m=$a; [ "$prev" = --mode ] && [ "$a" = json ] && json=1; prev=$a; done
 if [ $json = 1 ]; then
-  printf '{"type":"message_end","message":{"role":"assistant","provider":"%s","model":"%s","stopReason":"stop"}}\\n{"type":"agent_end"}\\n' "\${ref%%/*}" "\${ref#*/}"
+  if [ -z "$p" ]; then p=\${m%%/*}; m=\${m#*/}; fi
+  printf '{"type":"message_end","message":{"role":"assistant","provider":"%s","model":"%s","stopReason":"stop"}}\\n{"type":"agent_end"}\\n' "$p" "$m"
   exit 0
 fi
 # pi's empty input box: the server delivers a task only when it sees one
@@ -205,6 +323,7 @@ while IFS= read -r line; do
   box
 done
 `);
+  }
   symlinkSync(join(base, "pi-package", "cli"), join(bin, "pi"));
   cpSync(realHerdr, join(bin, "herdr")); // herdr's installer puts a plain binary there
   writeFileSync(join(home, ".bashrc"), `export PATH=${bin}:$PATH\nPS1='e2e$ '\n`);
@@ -260,10 +379,10 @@ done
     assert.ok(web.status === 0 && code !== undefined, `setup.sh web failed (${web.status}):\n${web.out.slice(-1500)}`);
     const log: Rig["log"] = (name) => { try { return readFileSync(join(state, `${name}.log`), "utf8"); } catch { return ""; } };
     return {
-      url: `http://127.0.0.1:${port}`, port, base, home, code: code!,
+      url: `http://127.0.0.1:${port}`, port, base, stateDir: state, home, code: code!,
       failNextStart: () => writeFileSync(join(state, "fail-start"), ""),
       read: (p) => readFileSync(join(home, p), "utf8"),
-      log, herdr,
+      log, herdr, herdrBin: join(bin, "herdr"),
       cleanup: () => { process.off("exit", onExit); cleanup(); },
     };
   } catch (err) {

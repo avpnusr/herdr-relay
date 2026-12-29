@@ -9,7 +9,7 @@ import { asksOf } from "./room/askview.ts";
 import type { Route } from "./route.ts";
 import type { SessionSummary as Summary } from "../../src/shared/protocol.ts";
 
-export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; roomDecisions?: true; missions?: true; deliverables?: true; timeline?: true; usage?: true }
+export interface Selection { session?: string; workspaceId?: string; tab?: string; pane?: string; ideas?: true; room?: true; roomQueue?: true; roomMessages?: true; roomDecisions?: true; missions?: true; deliverables?: true; timeline?: true; usage?: true; home?: true }
 
 const real = (t: SessionTree | undefined): t is SessionTree => t !== undefined && t.instance !== "";
 
@@ -34,7 +34,7 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
   }
   if (route.name === "usage") return { usage: true }; // like the timeline: no session is highlighted
   if (route.name === "timeline") return { timeline: true }; // no session is highlighted; the sidebar's timeline row is the current page
-  return route.name === "home" ? {} : { session: route.session };
+  return route.name === "home" ? { home: true } : { session: route.session };
 }
 
 /** A session the navigation and the server's lists can show: running or disconnected. */
@@ -43,7 +43,7 @@ export const showable = (sessions: readonly SessionSummary[], name: string | und
 
 /**
  * The session the navigation points at [lc76-p3]: the selected one; on a page without one (Activity, Usage) the last one shown while it is still showable,
- * else the first running one (the home route's rule, so it waits for the owner's order). `Selection` is untouched: nothing gets marked current.
+ * else the first running one (it waits for the owner's order, so the links do not jump). `Selection` is untouched: nothing gets marked current.
  */
 export function navSession(selected: string | undefined, last: string | undefined, sessions: readonly SessionSummary[], order: readonly string[] | undefined): string | undefined {
   if (selected !== undefined) return selected;

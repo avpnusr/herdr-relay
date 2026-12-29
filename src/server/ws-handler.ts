@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
 import { ERROR_CODES, modelRef, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import { isSetupClientType, type SetupClientMsg, type SetupClientType } from "../shared/setup.ts";
+import { isProvidersClientType, type ProvidersClientMsg, type ProvidersClientType } from "../shared/providers.ts";
+import type { ProvidersService } from "./providers/service.ts";
 import type { SetupService } from "./setupservice.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
 import type { LinkRef } from "../shared/modellink.ts";
@@ -160,6 +162,7 @@ const HISTORY_IN_FLIGHT_MAX = 2; // concurrent pane.read replies per connection 
 const IDEA_MAX_SUBS = 4; // ideas subscriptions per connection (ideas view spec)
 const IDEA_SUB_PER_SEC = 4; // ideas.sub per connection per second: a sub FOLDS a list, so a flood must not (M2b)
 const ACTIVITY_LIST_PER_SEC = 4; // activity.list per connection per second: a list is a ~100 KB worst-case memory snapshot (200 x 512 B)
+const NEEDS_SUB_PER_SEC = 4; // [lc130-n] needs.sub per connection per second: an answer builds one row per visible session
 /** A wire note: '' or whitespace-only clears with '', anything else must normalise under 200. */
 const ideaNote = (raw: string): string | "bad" => (raw.trim() === "" ? "" : normalizeIdeaText(raw, IDEA_NOTE_MAX)) ?? "bad";
 const SETTING_SET_PER_SEC = 5; // settings.set per connection per second: a flood must not spam the journal or the disk
@@ -260,6 +263,8 @@ export function runConnection(ws: WebSocket, ctx: {
   team: TeamService; // the team start feature (start team spec)
   /** [w99197bf0-b4] the setup wizard's service; absent = every setup.* answers failed. */
   setup?: SetupService;
+  /** [lc130-p2a] the endpoint/providers service; absent = every providers.* answers failed. */
+  providers?: ProvidersService;
   /** [w99197bf0-b4] the Origin of this socket's upgrade request (already checked). */
   origin: string;
   /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
@@ -338,6 +343,7 @@ export function runConnection(ws: WebSocket, ctx: {
   let settingsUnsub: (() => void) | undefined;
   let usageUnsub: (() => void) | undefined; // SPIKE usage meters
   let headUnsub: (() => void) | undefined; // activity feed spec: ONE head listener per connection
+  let needsUnsub: (() => void) | undefined; // [lc130-n] ONE needs subscription per connection
   // [lc35 T18] per-connection containers.status budget (fixed 4/s window, like activity.list)
   let containersWindowStart = 0;
   let containersCount = 0;
@@ -367,6 +373,8 @@ export function runConnection(ws: WebSocket, ctx: {
   };
   // the SHARED ask window for activity.list and activity.clear (fixed 4/s, like the message budget)
   const activityAskAllowed = askWindow("activity", ACTIVITY_LIST_PER_SEC);
+  // [lc130-n] Home needs.sub has its OWN small window (an answer reads every visible session's records)
+  const needsSubAllowed = askWindow("needs.sub", NEEDS_SUB_PER_SEC);
   // [lc49] diag.get has its OWN counter, never shared with the activity window
   const diagAskAllowed = askWindow("diag", 4);
   // [lc50] usage.today has its OWN counter, never shared with the diag or activity windows
@@ -455,6 +463,8 @@ export function runConnection(ws: WebSocket, ctx: {
     settingsUnsub?.();
     usageUnsub?.();
     headUnsub?.();
+    needsUnsub?.();
+    needsUnsub = undefined;
     ctx.views.clear(viewId);
     for (const u of treeUnsubs.values()) u();
     treeUnsubs.clear();
@@ -549,12 +559,26 @@ export function runConnection(ws: WebSocket, ctx: {
       void ctx.setup.handle(m as SetupClientMsg, { fp: ctx.browserFp, origin: ctx.origin, send });
       return;
     }
+    if (isProvidersClientType(m.t)) {
+      if (ctx.providers === undefined) return send({ t: "providers.error", code: "failed", ref: m.t as ProvidersClientType });
+      const ref = m.t as ProvidersClientType;
+      void ctx.providers.handle(m as ProvidersClientMsg, { fp: ctx.browserFp, send }).catch(() => send({ t: "providers.error", code: "failed", ref }));
+      return;
+    }
     switch (m.t) {
       case "list.sub":
         listUnsub?.();
         listUnsub = hub.onList((sessions) => send({ t: "list", sessions: shown(sessions) }));
         send({ t: "list", sessions: shown(hub.sessions()) });
         return;
+      case "needs.sub": {
+        // [lc130-n] Home's needs push: answered at once, ONE subscription per connection (a re-sub replaces it), no unsub
+        if (ctx.works === undefined) return send({ t: "error", code: "failed", ref: "needs.sub" });
+        if (!needsSubAllowed()) return;
+        needsUnsub?.();
+        needsUnsub = ctx.works.subscribeNeeds((m) => send(m));
+        return;
+      }
       case "tree.unsub":
       case "tree.sub": {
         if (m.t === "tree.sub" && treeUnsubs.size >= limits.maxTreeSubs) {
@@ -1150,7 +1174,7 @@ export function runConnection(ws: WebSocket, ctx: {
         // [lc51] the answer also carries the built-in allowlist and the lead default - lead only when known.
         const leadP = async (): Promise<string | undefined> => ctx.team.leadModel?.();
         void Promise.all([ctx.team.catalog(), leadP().catch(() => undefined)]).then(
-          ([roles, lead]) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available }) => ({ key, model, lane, available })),
+          ([roles, lead]) => send({ t: "team.catalog", roles: roles === null ? null : roles.map(({ key, model, lane, available, access }) => ({ key, model, lane, available, ...(access !== undefined ? { access } : {}) })),
             ...(roles !== null && lead !== undefined ? { lead } : {}) }),
           () => send({ t: "team.catalog", roles: null }),
         );
@@ -1168,7 +1192,7 @@ export function runConnection(ws: WebSocket, ctx: {
         const refresh = m.refresh === true;
         void ctx.models.get(refresh).then(
           (r) => r.state === "ok"
-            ? send({ t: "models.list", state: "ok", at: r.at, ...(r.stale ? { stale: true as const } : {}), ...r.list })
+            ? send({ t: "models.list", state: "ok", at: r.at, ...(r.stale ? { stale: true as const } : {}), ...(r.problem !== undefined ? { problem: r.problem } : {}), ...r.list })
             : send({ t: "models.list", state: "failed", at: r.at, providers: [], models: [] }),
           () => send({ t: "models.list", state: "failed", at: ctx.now(), providers: [], models: [] }),
         );
@@ -1597,6 +1621,12 @@ export function runConnection(ws: WebSocket, ctx: {
         // progress failed with a code IS the error channel - also for pre-flight
         // refusals (busy/forbidden/exists/limit): the name is known, so the dialog
         // can attribute it. Only parse failures and the message budget stay bare.
+        // [lc130-p1/L] with a chosen Relay model default, a Solo request without a model is incomplete.
+        // Under "pi" Solo passes no model and starts (design section 3; correction from Ada/lead).
+        if (m.t === "session.new" && m.team === undefined && m.model === undefined && (m as { container?: true }).container !== true && ctx.settings.get().modelDefault.mode === "model") {
+          send({ t: "session.progress", name: m.name, step: "failed", code: "bad_request", why: "model" });
+          return;
+        }
         let sawFailed = false;
         const prog = (p: SessionProgress) => {
           if (p.step === "failed") sawFailed = true;
@@ -1662,6 +1692,7 @@ export function runConnection(ws: WebSocket, ctx: {
         const r = raw as Record<string, unknown>;
         // [w99197bf0-b4] the wizard's page waits per request: a malformed one is answered in its own shape
         if (raw && typeof raw === "object" && typeof r.t === "string" && isSetupClientType(r.t)) return send({ t: "setup.error", code: "bad_request", ref: r.t as SetupClientType });
+        if (raw && typeof raw === "object" && typeof r.t === "string" && isProvidersClientType(r.t)) return send({ t: "providers.error", code: "bad_request", ref: r.t as ProvidersClientType });
         if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("term.") && Number.isSafeInteger(r.sid) && (r.sid as number) >= 0) ref = String(r.sid);
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("settings.")) {
           // settings.put routes to its key, a malformed order to settings:order, anything else stays bare

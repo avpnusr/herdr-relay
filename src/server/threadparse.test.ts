@@ -180,3 +180,44 @@ test("[lc89-s1] an error reply with text is still marked error; normal replies h
     { k: "tool", at: AT, name: "read", gist: "/a" },
   ]);
 });
+
+// [lc130-f4] the errorMessage texts pi 1.12.0 really wrote (measured against a fake server on 127.0.0.1), and the one word each becomes
+const failedWith = (errorMessage: unknown) => JSON.stringify({ type: "message", timestamp: TS, message: { role: "assistant", stopReason: "error", content: [], errorMessage } });
+test("[lc130-f4] a failed reply carries one fixed word from pi's error, and nothing of the error text", () => {
+  const cases: [string, string | undefined][] = [
+    ["Connection error.: connect ECONNREFUSED 127.0.0.1:21047", "offline"],
+    ["Connection error.: getaddrinfo ENOTFOUND no-such-host.invalid", "offline"],
+    ["Connection error.", "offline"],
+    ["terminated: other side closed (UND_ERR_SOCKET)", "offline"],
+    ['401: {"message":"Incorrect API key provided: sk-SEN****.","type":"invalid_request_error","code":"invalid_api_key"}', "login"],
+    ['resp API error (401): {"message":"Incorrect API key provided: sk-SEN****.","code":"invalid_api_key"}', "login"],
+    ['401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}', "login"],
+    ['403: {"message":"You do not have access to this resource","type":"permission_error","code":null}', "login"],
+    ["OAuth refresh failed for anthropic", "login"],
+    ['404: {"message":"The model `o404` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}', "model_missing"],
+    ["404 \"model 'olm404' not found\"", "model_missing"],
+    ['404 {"type":"error","error":{"type":"not_found_error","message":"model: a404"}}', "model_missing"],
+    ['402: {"message":"Insufficient credits. Add more using https://openrouter.ai/credits","type":"insufficient_quota","code":402}', "no_credit"],
+    ['429: {"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}', "no_credit"],
+    ['400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}', "no_credit"],
+    ['429: {"message":"Quota exceeded for quota metric \'Generate Content API requests per minute\' and limit \'10\' per minute","type":"rate_limit_exceeded"}', "rate_limited"],
+    ['429: {"message":"You exceeded your current quota. Please retry in 30s.","type":"rate_limit_exceeded"}', "rate_limited"],
+    ['429: {"message":"Rate limit reached for requests per minute.","type":"requests","code":"rate_limit_exceeded"}', "rate_limited"],
+    ['429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed the rate limit for your organization"}}', "rate_limited"],
+    ['500: {"message":"The server had an error while processing your request.","type":"server_error","code":null}', undefined],
+    ['529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', undefined],
+    ["400 this model does not support tools", undefined], // the test calls have this word; a reply in the room does not
+    ["something odd", undefined],
+  ];
+  for (const [message, want] of cases) {
+    const out = parseThread([failedWith(message)]);
+    assert.deepEqual(out, [{ k: "assistant", at: AT, text: "", error: true, ...(want !== undefined ? { why: want } : {}) }], message);
+  }
+});
+test("[lc130-f4] a hostile errorMessage or a reply that did not fail gets no word; only the start of a long text is read", () => {
+  for (const bad of [undefined, null, 7, ["Connection error."], { message: "Connection error." }, " ".repeat(5000) + "Connection error."]) {
+    assert.deepEqual(parseThread([failedWith(bad)]), [{ k: "assistant", at: AT, text: "", error: true }]);
+  }
+  const fine = JSON.stringify({ type: "message", timestamp: TS, message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }], errorMessage: "Connection error." } });
+  assert.deepEqual(parseThread([fine]), [{ k: "assistant", at: AT, text: "ok" }]);
+});

@@ -258,7 +258,7 @@ export function createBudgetService(d: BudgetServiceDeps): { get(): Promise<Budg
     // limited first: paused, then the rest; each group by name; the 200 cap can only cut unlimited rows
     limited.sort((a, b) => (a.state === "paused" ? -1 : 1) - (b.state === "paused" ? -1 : 1) || (a.session < b.session ? -1 : 1));
     unlimited.sort((a, b) => (a.session < b.session ? -1 : 1));
-    return { month: snap.month, reading: snap.reading, partial: snap.partial, rows: [...limited, ...unlimited].slice(0, 200) };
+    return { month: snap.month, reading: snap.reading, partial: snap.partial, rows: [...limited, ...unlimited].slice(0, 200), unpricedReplies: snap.unpricedReplies };
   };
 
   return {

@@ -263,7 +263,8 @@ test("g: the answer carries names and dollars only: no path", async () => {
   await openUsage(page); // [lc67 C2-T1b] the readouts live on the Usage & budget page now
   await waitUntil("a usage.day frame", () => log.received.some((m) => m.t === "usage.day"), 20_000);
   const frame = log.received.filter((m) => m.t === "usage.day").at(-1) as { day: Day };
-  assert.deepEqual(Object.keys(frame.day).sort(), ["otherUsd", "partial", "rows", "totalUsd"], "only the four keys");
+  assert.deepEqual(Object.keys(frame.day).sort(), ["otherUsd", "partial", "rows", "totalUsd", "unpricedReplies"], "only the five keys");
+  assert.equal(typeof (frame.day as { unpricedReplies?: unknown }).unpricedReplies, "number", "a count, nothing else");
   const text = JSON.stringify(frame);
   assert.doesNotMatch(text, /\//, `no path in the answer: ${text}`);
   assert.ok(!text.includes(OTHER_CWD), "the planted directory never leaves the server");

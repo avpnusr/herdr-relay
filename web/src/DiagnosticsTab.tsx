@@ -6,6 +6,7 @@ import { nowMs } from "./clock.ts";
 import { ageText, diagSnapshot, diagState, refreshDiag, startDiag } from "./diag.ts";
 import { agentTotals, diskLine, gb, gitLines, queueLine, quotaReadings, uptimeText, verdict, versionSummary, nextStep, type Level, type VersionSummary } from "./diagverdict.ts";
 import { closePanelThen } from "./panelstate.ts";
+import { DiagSummary } from "./providers/DiagSummary.tsx";
 import { queueAnswer } from "./queueview.ts";
 import { connection, sessions, trees, usage } from "./store.ts";
 import { useNow } from "./useNow.ts";
@@ -17,8 +18,8 @@ import { roomHref, setupHref, terminalsHref } from "./route.ts";
 import { rerunSetup } from "./setup/setupstore.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 
-const LEVEL_TEXT: Record<Level, string> = { ready: "Ready", busy: "Busy", notready: "Not ready", unknown: "Unknown" };
-const SUMMARY_TEXT: Record<VersionSummary, string> = {
+export const LEVEL_TEXT: Record<Level, string> = { ready: "Ready", busy: "Busy", notready: "Not ready", unknown: "Unknown" };
+export const SUMMARY_TEXT: Record<VersionSummary, string> = {
   restart: "A newer release is deployed but not running yet, restart needed",
   rebuild: "The web build is not from the running code, rebuild and restart",
   reload: "Reload this app",
@@ -133,6 +134,7 @@ export function DiagnosticsTab() {
         <Row label="Uptime" value={d === undefined ? NA : uptimeText(d.uptimeS)} />
       </dl>
       <p><DiagLink href={setupHref} go={rerunSetup}>Run setup again</DiagLink></p>
+      <DiagSummary />
       <div class="diag-versions" data-testid="diag-versions">
         <dl class="diag-list">
           <Row label="Server running" value={versions.running ?? NA} />

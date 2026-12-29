@@ -4,8 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isSessionName as idsIsSessionName } from "../server/ids.ts";
+import { UNPRICED_REPLIES_MAX as DAY_UNPRICED_REPLIES_MAX } from "./usageday.ts";
 import {
-  DEFAULT_BUDGETS, LIMIT_MAX, SESSIONS_MAX, SESSION_NAME_RE, STATE_MAX_BYTES, isSessionName, monthKey, monthStart,
+  DEFAULT_BUDGETS, LIMIT_MAX, SESSIONS_MAX, SESSION_NAME_RE, STATE_MAX_BYTES, UNPRICED_REPLIES_MAX, isSessionName, monthKey, monthStart,
   parseBudgetAnswer, parseBudgetStateFile, serializeBudgetStateFile, validBudgets,
   FLOOR_MAX_BYTES, FLOOR_NAMES_MAX, SPENT_MAX, parseSpendFloor, serializeSpendFloor,
 } from "./budgets.ts";
@@ -95,6 +96,20 @@ test("parseBudgetAnswer: round-trips a good answer and refuses the bad ones", ()
   assert.equal(parseBudgetAnswer(answer({ month: "2026-13" })), undefined);
   assert.equal(parseBudgetAnswer(answer({ reading: "no" })), undefined);
   assert.equal(parseBudgetAnswer(null), undefined);
+});
+
+test("[lc130-b1] parseBudgetAnswer: unpricedReplies is optional for old data and a bounded count when present", () => {
+  assert.equal(UNPRICED_REPLIES_MAX, DAY_UNPRICED_REPLIES_MAX, "the shared bound is mirrored for the standalone installer");
+  const old = parseBudgetAnswer(answer());
+  assert.ok(old !== undefined);
+  assert.equal("unpricedReplies" in old, false, "old cached data stays readable and the count stays absent");
+  const withCount = parseBudgetAnswer(answer({ unpricedReplies: 7 }));
+  assert.ok(withCount !== undefined && withCount.unpricedReplies === 7);
+  assert.equal(parseBudgetAnswer(answer({ unpricedReplies: 0 }))?.unpricedReplies, 0);
+  assert.equal(parseBudgetAnswer(answer({ unpricedReplies: 1_000_000 }))?.unpricedReplies, 1_000_000);
+  for (const v of [-1, 1.5, NaN, Infinity, 1_000_001, "2", null]) {
+    assert.equal(parseBudgetAnswer(answer({ unpricedReplies: v })), undefined, `unpricedReplies ${String(v)} refused`);
+  }
 });
 
 const state = (over: Record<string, unknown> = {}) => ({ v: 1, at: NOW, month: "2026-12", paused: ["alpha"], notified: { alpha: { month: "2026-12", warn: true, reached: false } }, ...over });

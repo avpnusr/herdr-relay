@@ -25,7 +25,13 @@ export default function (pi: any): void {
         p, name: reg.getProviderDisplayName(p), n: models.filter((m: any) => m.p === p).length,
       }));
       const def = ctx.model ? { default: { p: ctx.model.provider, id: ctx.model.id } } : {};
-      emit(`HERDR-MODELS ${JSON.stringify({ ...def, providers, models })}\n`);
+      // [lc130-p1] only that models.json failed to load (a boolean, never its text) and which providers
+      // an extension registered (ids only): no path, secret or provider error text leaves pi.
+      const modelsError = typeof reg.getError === "function" && reg.getError() !== undefined;
+      const exts: string[] = typeof reg.getRegisteredProviderIds === "function"
+        ? [...reg.getRegisteredProviderIds()].filter((x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 40)
+        : [];
+      emit(`HERDR-MODELS ${JSON.stringify({ ...def, providers, models, ...(modelsError ? { modelsError: true } : {}), ...(exts.length > 0 ? { extensions: exts } : {}) })}\n`);
     } finally {
       process.exit(0); // in finally: pi catches handler errors and would run the next extension
     }

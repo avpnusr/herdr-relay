@@ -20,11 +20,15 @@ function tree(name: string, over: Partial<SessionTree> = {}): SessionTree {
   };
 }
 const trees = (...t: SessionTree[]) => new Map(t.map((x) => [x.name, x]));
-const go = (hash: string, t: ReadonlyMap<string, SessionTree>, s: SessionSummary[], ...order: [(readonly string[] | undefined)?]) => resolveRoute(parseRoute(hash), t, s, order.length === 0 ? [] : order[0]); // an explicit undefined must reach resolveRoute
+const go = (hash: string, t: ReadonlyMap<string, SessionTree>, s: SessionSummary[]) => resolveRoute(parseRoute(hash), t, s);
 
-test("home resolves to the first running session's ROOM as a redirect [lc63 T6]", () => {
-  const r = go("#/", trees(tree("b", { focusedTabId: "w1:t2" })), [sum("a", "stopped"), sum("b")]);
-  assert.deepEqual(r, { kind: "redirect", hash: roomHref("b") });
+test("[lc130] home is Home itself: never a redirect or a wait, whatever the sessions and the order", () => {
+  for (const [name, t, list] of [
+    ["running sessions", trees(tree("a"), tree("b")), [sum("a"), sum("b")]],
+    ["only one", trees(tree("a")), [sum("a")]],
+    ["stopped only", trees(), [sum("a", "stopped")]],
+    ["none", trees(), []],
+  ] as const) for (const hash of ["#/", "", "#/attention", "#/nonsense"]) assert.deepEqual(go(hash, t, [...list]), { kind: "home" }, `${name} ${hash}`);
 });
 
 test("the terminals route (no tab in the url) uses the lead tab, then focusedTabId, then the first tab", () => {
@@ -34,8 +38,6 @@ test("the terminals route (no tab in the url) uses the lead tab, then focusedTab
 });
 
 test("no running session gives empty; a stopped or unknown session in the url gives empty too", () => {
-  assert.deepEqual(go("#/", trees(), [sum("a", "stopped"), sum("b", "incompatible")]), { kind: "empty" });
-  assert.deepEqual(go("#/", trees(), []), { kind: "empty" });
   assert.deepEqual(go("#/s/a/terminals", trees(), [sum("a", "stopped")]), { kind: "empty" });
   assert.deepEqual(go("#/s/gone/t/w1:t1", trees(), [sum("a")]), { kind: "empty" });
 });
@@ -116,32 +118,17 @@ test("with several lead-like tabs the first one in tree order wins; an explicit 
 
 const withBlocked = (name: string, blocked: number): SessionSummary => ({ ...sum(name), counts: { idle: 0, working: 0, blocked, done: 0, unknown: 0 } });
 
-test("home with an order opens the first RUNNING session of that order, even when another has blocked agents", () => {
-  const list = [withBlocked("a", 0), withBlocked("b", 5), sum("c", "stopped")];
-  assert.deepEqual(go("#/", trees(tree("a"), tree("b")), list, []), { kind: "redirect", hash: roomHref("b") }, "automatic: blocked first");
-  assert.deepEqual(go("#/", trees(tree("a"), tree("b")), list, ["c", "a", "b"]), { kind: "redirect", hash: roomHref("a") }, "the stopped c is skipped, a wins over blocked b");
-});
-
-test("home with the settings not loaded (order undefined) waits; every other route is unaffected", () => {
-  assert.deepEqual(go("#/", trees(tree("a")), [sum("a")], undefined), { kind: "wait" });
-  assert.deepEqual(go("#/", trees(), [], undefined), { kind: "wait" });
-  assert.deepEqual(go("#/s/a/terminals", trees(tree("a")), [sum("a")], undefined), { kind: "redirect", hash: tabHref("a", "w1:t1") });
-  assert.deepEqual(go("#/s/a/t/w1:t1", trees(tree("a")), [sum("a")], undefined), { kind: "view", session: "a", tab: "w1:t1" });
-});
-
-test("timeline: #/timeline (and the old #/activity) is its own view, NEVER a redirect to the first session and never a wait (running session present, none, order unknown, no trees)", () => {
+test("timeline: #/timeline (and the old #/activity) is its own view and never waits (running session present, none, no trees)", () => {
   const t1 = tree("a");
-  for (const [name, t, s, order] of [
-    ["a running session", trees(t1), [sum("a")], [] as readonly string[] | undefined],
-    ["no sessions", trees(), [] as SessionSummary[], [] as readonly string[] | undefined],
-    ["order not loaded", trees(t1), [sum("a")], undefined],
-    ["empty tree map with a session", trees(), [sum("a")], [] as readonly string[] | undefined],
-    ["only a stopped session", trees(), [sum("a", "stopped")], [] as readonly string[] | undefined],
+  for (const [name, t, s] of [
+    ["a running session", trees(t1), [sum("a")]],
+    ["no sessions", trees(), [] as SessionSummary[]],
+    ["empty tree map with a session", trees(), [sum("a")]],
+    ["only a stopped session", trees(), [sum("a", "stopped")]],
   ] as const) {
-    assert.deepEqual(go("#/timeline", t, [...s], order), { kind: "timeline" }, name);
-    assert.deepEqual(go("#/activity", t, [...s], order), { kind: "timeline", activity: true }, `${name} (Highlights)`);
+    assert.deepEqual(go("#/timeline", t, [...s]), { kind: "timeline" }, name);
+    assert.deepEqual(go("#/activity", t, [...s]), { kind: "timeline", activity: true }, `${name} (Highlights)`);
   }
-  assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects to the first running session");
 });
 
 test("queue bookmark: #/s/<s>/queue redirects to the room's queue (running or disconnected, no tree needed); stopped, incompatible and unknown give empty [lc63 T6]", () => {
@@ -163,17 +150,13 @@ test("room route: a running or disconnected session resolves WITHOUT its tree; s
   assert.deepEqual(go("#/s/gone/room", trees(), [sum("a")]), { kind: "empty" });
 });
 
-test("the entry points open the room: `#/` (first running session) and `#/s/<s>` redirect to it WITHOUT waiting for a tree; stopped and unknown give empty; `#/` still waits for the order", () => {
+test("`#/s/<s>` opens its room WITHOUT waiting for a tree; stopped and unknown give empty [lc63 T6]", () => {
   const t = trees(tree("a"), tree("b"));
-  assert.deepEqual(go("#/", t, [sum("a", "stopped"), sum("b")]), { kind: "redirect", hash: roomHref("b") });
   assert.deepEqual(go("#/s/a", t, [sum("a")]), { kind: "redirect", hash: roomHref("a") });
   assert.deepEqual(go("#/s/a", trees(), [sum("a")]), { kind: "redirect", hash: roomHref("a") }, "the room needs no tree");
   assert.deepEqual(go("#/s/a", trees(), [sum("a", "disconnected")]), { kind: "redirect", hash: roomHref("a") }, "a disconnected session is not stuck on Loading");
-  assert.deepEqual(go("#/", trees(), [sum("a")]), { kind: "redirect", hash: roomHref("a") });
-  assert.deepEqual(go("#/", trees(), [sum("a", "stopped")]), { kind: "empty" });
   assert.deepEqual(go("#/s/a", t, [sum("a", "stopped")]), { kind: "empty" });
   assert.deepEqual(go("#/s/gone", t, [sum("a")]), { kind: "empty" });
-  assert.deepEqual(go("#/", t, [sum("b")], undefined), { kind: "wait" }, "the order is not known yet");
 });
 
 test("the tab routes and the legacy route are unchanged; the terminals route is the explicit terminals entry (lead tab / focused tab / empty / wait)", () => {
@@ -188,7 +171,7 @@ test("the tab routes and the legacy route are unchanged; the terminals route is 
 
 test("resolveRoute has no ui parameter any more; nav.ts does not import the preference", () => {
   const src = readFileSync(new URL("./nav.ts", import.meta.url), "utf8");
-  assert.match(src, /order: readonly string\[\] \| undefined\): Resolved/);
+  assert.match(src, /sessions: SessionSummary\[\]\): Resolved/);
   assert.doesNotMatch(src, /UiMode|room\/pref|\bui\b ===|\bui:/);
   assert.doesNotMatch(src, /kind: "queue"/, "the Classic queue page is gone");
 });
@@ -221,25 +204,23 @@ test("pushTapPending: only a tab route carrying a ?reply marker [lc63 T10]; the 
   assert.match(shell, /const view = resolved\.kind === "view" && !pushTapPending\(route\) \? resolved : undefined;/);
 });
 
-test("usage: #/usage is its own view like the timeline, NEVER a redirect to the first session and never a wait [lc67 C2-T1a]", () => {
+test("usage: #/usage is its own view like the timeline and never waits [lc67 C2-T1a]", () => {
   const t1 = tree("a");
-  for (const [name, t, s, order] of [
-    ["a running session", trees(t1), [sum("a")], [] as readonly string[] | undefined],
-    ["no sessions", trees(), [] as SessionSummary[], [] as readonly string[] | undefined],
-    ["order not loaded", trees(t1), [sum("a")], undefined],
-    ["empty tree map with a session", trees(), [sum("a")], [] as readonly string[] | undefined],
-    ["only a stopped session", trees(), [sum("a", "stopped")], [] as readonly string[] | undefined],
-  ] as const) assert.deepEqual(go("#/usage", t, [...s], order), { kind: "usage" }, name);
-  assert.equal(go("#/", trees(t1), [sum("a")]).kind, "redirect", "GUARD: home still redirects");
+  for (const [name, t, s] of [
+    ["a running session", trees(t1), [sum("a")]],
+    ["no sessions", trees(), [] as SessionSummary[]],
+    ["empty tree map with a session", trees(), [sum("a")]],
+    ["only a stopped session", trees(), [sum("a", "stopped")]],
+  ] as const) assert.deepEqual(go("#/usage", t, [...s]), { kind: "usage" }, name);
 });
 
 test("usage: the landing target of an alert tap is carried through, without a tree or a redirect [lc113-a9]", () => {
-  assert.deepEqual(resolveRoute({ name: "usage", limit: "shop" }, new Map(), [], undefined), { kind: "usage", limit: "shop" });
-  assert.deepEqual(resolveRoute({ name: "usage", meter: "ollama" }, new Map(), [], undefined), { kind: "usage", meter: "ollama" });
-  assert.deepEqual(resolveRoute({ name: "usage" }, new Map(), [], undefined), { kind: "usage" });
+  assert.deepEqual(resolveRoute({ name: "usage", limit: "shop" }, new Map(), []), { kind: "usage", limit: "shop" });
+  assert.deepEqual(resolveRoute({ name: "usage", meter: "ollama" }, new Map(), []), { kind: "usage", meter: "ollama" });
+  assert.deepEqual(resolveRoute({ name: "usage" }, new Map(), []), { kind: "usage" });
 });
 
 test("[w99197bf0-f1] the wizard needs no session and is never redirected", async () => {
   const { resolveRoute } = await import("./nav.ts");
-  assert.deepEqual(resolveRoute({ name: "setup" }, new Map(), [], undefined), { kind: "setup" });
+  assert.deepEqual(resolveRoute({ name: "setup" }, new Map(), []), { kind: "setup" });
 });

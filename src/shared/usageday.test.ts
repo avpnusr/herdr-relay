@@ -11,6 +11,7 @@ const day = (over: Partial<DayUsage> = {}): DayUsage => ({
   rows: [row(), row({ names: ["sess-b"], usd: 2.25 })],
   otherUsd: 0,
   partial: false,
+  unpricedReplies: 0,
   ...over,
 });
 const KEYS = (o: object) => JSON.stringify(o); // exact key comparison for the drop test
@@ -21,7 +22,7 @@ test("a good object round-trips: exactly the known keys, nothing more", () => {
   const withExtra = { ...day(), extra: "x", rows: [ { names: ["s"], usd: 1, nope: true } ] };
   const p = parseDayUsage(withExtra)!;
   assert.deepEqual(p, day({ rows: [row({ names: ["s"], usd: 1 })] }), "extra keys are not copied");
-  assert.equal(KEYS(p), KEYS({ totalUsd: 3.75, rows: [ { names: ["s"], usd: 1 } ], otherUsd: 0, partial: false }));
+  assert.equal(KEYS(p), KEYS({ totalUsd: 3.75, rows: [ { names: ["s"], usd: 1 } ], otherUsd: 0, partial: false, unpricedReplies: 0 }));
   assert.equal("extra" in p, false);
 });
 
@@ -53,6 +54,19 @@ test("names: 1..8 non-empty strings of at most 128 chars, sorted - each refusal 
   assert.equal(parseDayUsage(day({ rows: [row({ names: ["a", "b", "c", "d", "e", "f", "g", "h"] })] }))?.rows[0]?.names.length, 8, "positive control: 8 names");
   assert.equal(parseDayUsage(bad(["b", "a"])), undefined, "unsorted names refused");
   assert.equal(parseDayUsage(day({ rows: [row({ names: ["a", "b"] })] })) !== undefined, true, "positive control: sorted names");
+});
+
+test("[lc130-b1] unpriced replies: optional for old cached answers, a bounded count when present", () => {
+  const old = { totalUsd: 0, rows: [], otherUsd: 0, partial: false };
+  const pOld = parseDayUsage(old);
+  assert.ok(pOld !== undefined, "old cached data without the field stays readable");
+  assert.equal("unpricedReplies" in pOld, false, "an absent count stays absent, never invented as 0");
+  assert.equal(parseDayUsage({ ...old, unpricedReplies: 0 })?.unpricedReplies, 0, "positive control: 0 passes");
+  assert.equal(parseDayUsage({ ...old, unpricedReplies: 12 })?.unpricedReplies, 12);
+  assert.equal(parseDayUsage({ ...old, unpricedReplies: 1_000_000 })?.unpricedReplies, 1_000_000, "the cap passes");
+  for (const v of [-1, 1.5, NaN, Infinity, 1_000_001, "2", null]) {
+    assert.equal(parseDayUsage({ ...old, unpricedReplies: v }), undefined, `unpricedReplies ${String(v)} refused`);
+  }
 });
 
 test("partial is required and boolean; missing rows refuse too", () => {

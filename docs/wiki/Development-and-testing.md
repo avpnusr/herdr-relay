@@ -15,7 +15,7 @@ and **container tests** (a real Podman and a real systemd user manager). This pa
 ```bash
 npm ci --ignore-scripts      # install the packages
 npm run build                # build the checkout's client into dist/web (a release is built by deploy/setup.sh deploy)
-npm test                     # unit tests (src, deploy, web, scripts); takes about 5 minutes
+npm test                     # unit tests (src, deploy, web, scripts); takes several minutes (over 9,000 tests)
 npm run e2e                  # browser tests against a throwaway herdr session
 npm run dev                  # the Vite dev server for the client
 npx tsc --noEmit             # type check
@@ -41,8 +41,8 @@ real Chromium (through `playwright-core`) against a **throwaway herdr session**.
 The harness starts `herdr --session webui-test-<id> server`, creates a temporary config (a free port, `cookieSecure: false`), runs `init` to get a
 token, logs in once through the API and reuses the cookie. Afterwards it stops and deletes every throwaway session it made and removes its temp
 directory, also on a crash or Ctrl-C. **Safety:** every herdr call is checked first and refused unless the session is named `webui-test-<letters/digits>`,
-so the tests never touch your real sessions. Wrap manual runs in `timeout 900` so a hang cannot block your shell, and run one file with
-`node --test --test-concurrency=1 --test-timeout=240000 tests/e2e/<file>.test.ts`. A full run takes several minutes.
+so the tests never touch your real sessions. Wrap manual runs in `timeout 2400` so a hang cannot block your shell, and run one file with
+`node --test --test-concurrency=1 --test-timeout=240000 tests/e2e/<file>.test.ts`. A full run is about 20 to 25 minutes (over 600 tests, plus the container rows' timeouts when an image is present).
 
 The table of every test and what it checks is in [docs/e2e.md](../e2e.md).
 
@@ -114,12 +114,12 @@ checkout** that you built there (see the container tests above), then copy the n
 (cd "$D" && timeout 600 node scripts/shoot-docs.mts)       # D is the build copy; the pictures land in $D/docs/screenshots
 ```
 
-The script does not make `team-add-member.png` and `team-member-menu.png`: they come from a separate run with real herdr and pi against a local fake model (the add form and a My team row menu).
+The Home and Setup pictures (`home-desktop.png`, `setup-*-desktop.png`, `phone-home.png`, `phone-setup-*.png`) come from `node scripts/shoot-docs-setup.mts`, which needs no server or herdr; the avatar animations come from `scripts/shoot-docs-avatars.mts <existing output dir>`.
 
 For the background pictures set `DOCS_BG_PICTURE=<path to a JPEG>`; the file is only read. Without it those shots are skipped and the rest still run. `node scripts/make-docs-bg.mts /tmp/docs-bg.jpg` draws a neutral picture for that. The Team room pictures (`team-room-*.png`, `command-menu.png`, `room-queue.png`) come from
 `scripts/shoot-docs-room.mts`: it starts fake `pi` agents (a `sleep` named `pi`) in the demo herdr, plants their session files and a worker queue, and shoots the room;
 `DOCS_ONLY_ROOM=1` runs only those shots. With `DOCS_THEMES_DIR=<dir>` it also saves the desktop room as `light.png` and `dark.png` for the blended `team-room-themes.png`.
-The Team Room 3.0 pictures (`new-assignment-dialog.png`, `mission-page.png`, `deliverable-viewer.png`, `activity-highlights.png`) come from `scripts/shoot-docs-work.mts`,
+The Team Room 3.0 pictures (`new-assignment-dialog.png`, `mission-page.png`, `deliverable-viewer.png`, `activity-highlights.png`, `team-member-menu.png`, `team-add-member.png`) come from `scripts/shoot-docs-work.mts`,
 called at the end of `shoot-docs.mts`: it seeds the demo home with a mission, assignments, deliverables and queue events through the product's file rules, restarts the demo app and shoots them. A full run takes a few minutes.
 
 ### Where things are

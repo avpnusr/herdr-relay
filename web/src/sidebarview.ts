@@ -38,6 +38,9 @@ export interface WorkspaceEntry extends NavEntry { icon: IconName }
 type NavInput = Parameters<typeof navEntries>[0];
 const WORKSPACE: readonly [id: string, icon: IconName][] = [["open-room", "team"], ["nav-missions", "flag"], ["nav-messages", "chat"], ["nav-queue", "queue"], ["nav-deliverables", "copy"], ["nav-ideas", "ideas"]];
 
+/** Home, all sessions [lc130]: global, so not one of the selected session's entries. */
+export const homeEntry = (sel: Selection): WorkspaceEntry => ({ testid: "nav-home", label: "Home", icon: "home", href: "#/", current: sel.home === true });
+
 /** Team room, Missions, Conversations, Worker queue, Deliverables, Ideas (only for a session the server can show) and Activity, the work timeline (global: always there). */
 export function workspaceEntries(o: NavInput): WorkspaceEntry[] {
   const by = new Map(navEntries(o).map((e) => [e.testid, e]));

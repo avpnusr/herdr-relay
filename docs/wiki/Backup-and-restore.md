@@ -17,7 +17,7 @@ The purpose is to **move herdr-webui to a new host, or to another machine, quick
 
 Both commands run **on the host**, in the checkout of the service. There is **no web endpoint**: nothing is downloaded through the browser, and no secret ever travels over the network.
 
-The commands are new. If your build does not know them, update the checkout first.
+If your build does not know these commands, update the checkout first.
 
 ## What is inside the file
 
@@ -26,7 +26,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 **Always inside:**
 
 - `config.json`: the service configuration
-- `settings.json`: your settings (palettes, text size, order, backgrounds, session icons, the alert choices including the two opt-in question and result switches, the monthly spend limits). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
+- `settings.json`: your settings (palettes, text size, order, backgrounds, session icons, the alert choices including the two opt-in question and result switches, the monthly spend limits, your saved team presets and the Relay default model). The state file of the pause (`budget-state.json`) is not inside: the server writes it again on its own
 - the ideas files of every session
 - the activity log (the alerts behind the timeline markers)
 - the pictures in the picture store (backgrounds, session icons and your own picture), up to **40 MiB** per backup; each picture beyond the limit is listed as left out ("left out: the pictures are over their size limit")
@@ -52,6 +52,8 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 - the container assets (`container-assets/`)
 - the caches (`~/.cache/herdr-webui/`)
 - the signing agent and the ideas CLI (installed code and sockets, not state)
+- Relay's provider records and test marks (`providers.json`, `provider-marks.json`): after a restore, reconnect local/custom servers and test providers again
+- pi's own files (`~/.pi/agent/auth.json`, `~/.pi/agent/models.json`): provider keys and local connections live there, pi manages them and Relay's backup does not include them. On the new host sign in or enter keys again and reconnect local servers; a Relay local/custom connection Relay wrote into `models.json` needs its connection record too
 
 **The Claude credentials are not copied.** The path stays in the configuration, but the secret behind it stays on the old host. **Log in to Claude again on the new host.**
 
@@ -98,7 +100,8 @@ The passphrase and the key derived from it live in the memory of the command onl
 8. Start the service.
 9. If you use the quota guard or spend limits: re-run `deploy/quota-guard/install.sh` and restart the pi sessions.
 10. Log in to Claude again (the credentials were not copied).
-11. On the **old** host: stop or disable the service. See [Two hosts at once](#two-hosts-at-once).
+11. Providers and local models: pi's keys and `models.json` and Relay's connections and test marks are not in the backup. Sign in or enter the API keys again, reconnect any Relay local/custom server (it needs the connection record to show **Manage connection**), and run the tests again. See [Install pi and providers](Install-pi-and-providers.md) and [Local models and offline use](Local-models-and-offline.md).
+12. On the **old** host: stop or disable the service. See [Two hosts at once](#two-hosts-at-once).
 
 ### Two hosts at once
 

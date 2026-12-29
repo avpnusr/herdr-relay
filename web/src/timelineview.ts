@@ -102,7 +102,7 @@ export function cardOf(b: TimelineBar, l: TimelineLane): Card {
     when: `${fmtClock(b.s)}-${fmtClock(b.e)}`,
     duration: fmtDuration(b.e - b.s),
     replies: `${b.n} ${b.n === 1 ? "reply" : "replies"}`,
-    cost: `$${usd2(b.usd)}`,
+    cost: b.usd === 0 ? "no cost recorded" : `$${usd2(b.usd)}`, // [lc130-u3g] a reply without a price counts 0 dollars here
     ...(b.model !== undefined ? { model: b.model } : {}),
     flags: [...(b.delegated ? ["delegated"] : []), ...(b.cancelled ? ["cancelled"] : [])],
   };

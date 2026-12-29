@@ -72,7 +72,7 @@ import { roomState } from "./roomstate.ts";
 
 test("nav.ts: no `ui` parameter at all [lc63 T6]", () => {
   assert.doesNotMatch(read("../nav.ts"), /UiMode/);
-  assert.match(read("../nav.ts"), /order: readonly string\[\] \| undefined\): Resolved/);
+  assert.match(read("../nav.ts"), /sessions: SessionSummary\[\]\): Resolved/);
 });
 
 test("a card does not show the task of a worker that was relaunched since the brief was sent", () => {

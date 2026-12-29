@@ -11,6 +11,7 @@ import { DEFAULT_SESSION_ICONS, validSessionIcons, type SessionIcons } from "./s
 import { DEFAULT_BUDGETS, validBudgets, type Budgets } from "./budgets.ts";
 import { DEFAULT_TEAM_PRESETS, validTeamPresets, type TeamPreset } from "./teampresets.ts";
 import { DEFAULT_OWNER, validOwner, type Owner } from "./owner.ts";
+import { DEFAULT_MODEL_DEFAULT, validModelDefault, type ModelDefault } from "./launchmodels.ts";
 
 export const PALETTE_IDS = ["auto", "light", "dark", "contrast"] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
@@ -57,6 +58,7 @@ export interface PutValues {
   budgets: Budgets; // [lc55] monthly spend limits per herdr session
   teamPresets: readonly TeamPreset[]; // [lc85-e2] saved team presets
   owner: Owner; // [lc90-t3] owner name and avatar picture
+  modelDefault: ModelDefault; // [lc130-c] the Relay default model: unset = v0.6.0 behaviour
 }
 export type PutKey = keyof PutValues;
 
@@ -146,6 +148,12 @@ export const PUT_TABLE: { readonly [K in PutKey]: PutDef<PutValues[K]> } = {
     valid: (v) => validOwner(v),
     equal: (a, b) => a.name === b.name && a.avatar === b.avatar,
     audit: (v) => ({ name: v.name === "" ? 0 : 1, avatar: v.avatar === "" ? 0 : 1 }), // presence only, never the name or the v
+  },
+  modelDefault: {
+    default: DEFAULT_MODEL_DEFAULT,
+    valid: (v) => validModelDefault(v),
+    equal: (a, b) => a.mode === b.mode && (a.mode !== "model" || (b.mode === "model" && a.ref === b.ref)),
+    audit: (v) => ({ mode: v.mode }), // the mode only, never the ref
   },
 };
 

@@ -44,6 +44,9 @@ export interface Pending<T> {
 /** Every created helper, by key (the settings:<key> router and the push feeder look it up here). It is filled by import side effects: a pending that is only imported by a lazily loaded chunk would miss the first `settings` push, so every module that creates one is imported eagerly (Shell -> SettingsPanel / StatusBar / ReplyDialog). */
 export const pendings = new Map<string, Pending<never>>();
 
+/** [lc130-u3f] Longer than the server's refusal window (2 settings writes a second per login, shared by all keys). */
+const RETRY_MS = 1100;
+
 export function createPending<T>(o: PendingOpts<T>): Pending<T> {
   const safetyMs = o.safetyMs ?? 5000;
   const status = signal<PendingStatus>({ kind: "idle" });
@@ -54,20 +57,27 @@ export function createPending<T>(o: PendingOpts<T>): Pending<T> {
   let safety: ReturnType<typeof setTimeout> | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let producer: (() => T | undefined) | undefined;
-  const stopSafety = (): void => { clearTimeout(safety); safety = undefined; };
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let retried = false;
+  const stopSafety = (): void => { clearTimeout(safety); clearTimeout(retry); safety = retry = undefined; };
   const cancelScheduled = (): void => { clearTimeout(debounce); debounce = undefined; };
   const revert = (): void => { if (!hold) value.set(confirmed); };
   const giveUp = (text: string): void => { pending = undefined; stopSafety(); revert(); status.set({ kind: "error", text }); };
 
-  function save(v: T): boolean {
-    stopSafety();
-    cancelScheduled();
-    status.set({ kind: "saving" }); // BEFORE the send: whatever observes the message already sees the state
-    if (!hold) value.set(v);
+  function transmit(v: T): boolean {
     if (!send(o.encode(v))) { pending = undefined; revert(); status.set({ kind: "error", text: "Not connected." }); return false; }
     pending = { v };
     safety = setTimeout(() => { safety = undefined; if (pending !== undefined) giveUp("Not confirmed"); }, safetyMs);
     return true;
+  }
+
+  function save(v: T): boolean {
+    stopSafety();
+    cancelScheduled();
+    retried = false;
+    status.set({ kind: "saving" }); // BEFORE the send: whatever observes the message already sees the state
+    if (!hold) value.set(v);
+    return transmit(v);
   }
 
   const run = (): void => { const v = producer?.(); if (v !== undefined) save(v); };
@@ -96,6 +106,15 @@ export function createPending<T>(o: PendingOpts<T>): Pending<T> {
     },
     onError(code) {
       if (pending === undefined) return false;
+      if (code === "limit") { // [lc130-u3f] a fast owner: wait once and send the same value again
+        if (retry !== undefined) return true; // the refusal of an earlier send of this key: the waiting resend covers it
+        if (!retried) {
+          retried = true;
+          stopSafety();
+          retry = setTimeout(() => { retry = undefined; if (pending !== undefined) transmit(pending.v); }, RETRY_MS);
+          return true;
+        }
+      }
       giveUp(`Could not save ${o.noun} (${code}).`);
       return true;
     },

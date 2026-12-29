@@ -209,7 +209,7 @@ has "managed role is listed" "designer"
 has "managed role shows the record model" "rec/designer"
 fxrun "$SMALL" relaunch designer --session T --dir "$PROJ" --dry-run
 rc0 "managed role: relaunch --dry-run exits 0"
-has "managed role starts with record model/thinking" "--model rec/designer --thinking medium --name T.designer"
+has "managed role starts with record model/thinking" "--provider rec --model designer --thinking medium --name T.designer"
 has "managed role gets read-only tools from access" "--tools read,grep,find,ls,intercom,hand_in"
 has "managed role uses prompts/<key>.md rebuilt from the key" "--append-system-prompt $TEAMS/prompts/designer.md"
 fxrun "$SMALL" down --session T --dir "$PROJ" --yes
@@ -222,10 +222,10 @@ mk_fixture
 put_record '.members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"read",model:"rec/table-model",thinking:"low",prompt:{from:"persona",persona:"explorer"},promptRev:1,state:"active",joinedAt:1}] | .order=["builder"]'
 fxrun "$SMALL" relaunch builder --session T --dir "$PROJ" --dry-run
 rc0 "table key with record: relaunch --dry-run exits 0"
-has "record wins model/thinking" "--model rec/table-model --thinking low --name T.builder"
+has "record wins model/thinking" "--provider rec --model table-model --thinking low --name T.builder"
 has "record persona wins over the table" "--append-system-prompt $TMP/agents/explorer.md"
 has "record access read wins: no write tools" "--tools read,grep,find,ls,intercom,hand_in"
-hasnt "no table model for the recorded key" "ollama-cloud/deepseek-v4.1-flash:1214"
+hasnt "no table model for the recorded key" "--model deepseek-v4.1-flash:1214"
 
 echo "# record trust: symlink, loose mode, foreign owner, bad schema, oversize"
 mk_fixture
@@ -397,6 +397,17 @@ i=0; while [ "$i" -lt 50 ] && ! grep -q '^server ' "$TMP/fd3.log" 2>/dev/null; d
 grep -qx 'systemd-run CLOSED' "$TMP/fd3.log" && ok "systemd-run call closes fd 3" || bad "fd 3 reached systemd-run: $(tr '\n' ' ' < "$TMP/fd3.log")"
 grep -qx 'server CLOSED' "$TMP/fd3.log" && ok "setsid server does not inherit fd 3" || bad "fd 3 reached the setsid herdr server: $(tr '\n' ' ' < "$TMP/fd3.log")"
 
+echo "# [lc130] the lead of a created session counts: its provider's roles are not started"
+rm -rf "$TMP/fx" "$TMP/proj-npl"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-npl"
+run env FAKE_DIR="$FD" FAKE_CWD="$TMP/proj-npl" REAL_FAKE_HERDR="$HERE/fakebin/herdr" FD3_LOG="$TMP/fd3.log" FAKE_UNKNOWN=lm \
+  PATH="$TMP/fd3check:$HERE/fakebin:$TMP/bin:$PATH" HERDR_BIN="$TMP/fd3check/herdr" \
+  "$SMALL" up --create-session T --dir "$TMP/proj-npl" --model lead=lm/a --model explorer=lm/b
+rcN "unknown lead provider: up exits non-zero"
+has "unknown lead provider: said for the lead" "FAIL  lead: pi does not know the provider lm (install its package or choose another model)"
+has "unknown lead provider: said for its other role" "FAIL  explorer: pi does not know the provider lm "
+grep -q ' agent start explorer ' "$FAKE_HERDR_LOG" && bad "the role of the lead's unknown provider was started" || ok "the role of the lead's unknown provider is not started"
+has "another provider still starts" "OK    builder "
+
 echo "# B27: a foreign record member is treated as not in the record"
 mk_fixture
 put_record '.members=[{key:"gate",name:"Gate",avatar:"kit",role:"Gate",access:"read",model:"rec/gate",thinking:"low",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1,foreign:true}] | .order=["gate"]'
@@ -416,7 +427,7 @@ rm -f "$PROJ/.herdr-team/state.json"
 put_record '.members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"read",model:"rec/builder",thinking:"low",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1,foreign:true}] | .order=["builder"]'
 fxrun "$SMALL" plan --session T --dir "$PROJ" --roles builder
 rc0 "B27: foreign table key does not override the table"
-has "B27: table model used for a foreign key" "--model ollama-cloud/deepseek-v4.1-flash:1214"
+has "B27: table model used for a foreign key" "--provider ollama-cloud --model deepseek-v4.1-flash:1214"
 hasnt "B27: foreign record tools not applied to a table key" "--tools read,grep,find,ls,intercom,hand_in"
 
 echo "# P1-3: a record from another dir/prefix is ignored"
@@ -425,7 +436,7 @@ rm -f "$PROJ/.herdr-team/state.json"
 put_record '.dir="/other/project" | .members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"read",model:"rec/builder",thinking:"low",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1}] | .order=["builder"]'
 fxrun "$SMALL" plan --session T --dir "$PROJ" --roles builder
 rc0 "P1-3: record with another dir is ignored (plan exits 0)"
-has "P1-3: table model planned" "--model ollama-cloud/deepseek-v4.1-flash:1214"
+has "P1-3: table model planned" "--provider ollama-cloud --model deepseek-v4.1-flash:1214"
 hasnt "P1-3: record tools not applied" "--tools read,grep,find,ls,intercom,hand_in"
 mk_fixture
 rm -f "$PROJ/.herdr-team/state.json"
@@ -596,7 +607,7 @@ jq --arg sf "$SF" '. + {agent_session:{kind:"path",source:"flag",value:$sf}}' "$
 fxrun "$SMALL" relaunch --keep builder --session T --dir "$PROJ" --dry-run
 rc0 "relaunch --keep dry-run exits 0"
 has "relaunch --keep passes --session" "--session $SF"
-has "relaunch --keep keeps the flags" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.builder"
+has "relaunch --keep keeps the flags" "--provider ollama-cloud --model deepseek-v4.1-flash:1214 --thinking high --name T.builder"
 mk_fixture
 OUTSF="$TMP/outside/s.jsonl"; mk_session_file "$OUTSF" "$PROJ"
 jq --arg sf "$OUTSF" '. + {agent_session:{kind:"path",source:"flag",value:$sf}}' "$FD/agent/builder" > "$FD/x" && mv "$FD/x" "$FD/agent/builder"
@@ -610,7 +621,7 @@ jq --arg sf "$MISS" '. + {agent_session:{kind:"path",source:"flag",value:$sf}}' 
 fxrun "$SMALL" relaunch --keep builder --session T --dir "$PROJ" --dry-run
 rc0 "relaunch --keep: missing session file starts without --session"
 hasnt "relaunch --keep missing file omits --session" "--session $MISS"
-has "relaunch --keep missing file still starts pi" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.builder"
+has "relaunch --keep missing file still starts pi" "--provider ollama-cloud --model deepseek-v4.1-flash:1214 --thinking high --name T.builder"
 mk_fixture
 SF="$HOME/.pi/agent/sessions/proj/dead.jsonl"; mk_session_file "$SF" "$PROJ"
 put_record '.members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"write",model:"rec/builder",thinking:"high",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1,sessionFile:"'"$SF"'"}] | .order=["builder"]'
@@ -632,7 +643,7 @@ fxrun "$SMALL" set-model builder claude-bridge/new-model --session T --dir "$PRO
 rc0 "set-model exits 0"
 [ "$(jq -r '.roles.builder.model' "$PROJ/.herdr-team/state.json")" = "claude-bridge/new-model" ] && ok "set-model writes roles.<key>.model" || bad "set-model state model wrong"
 fxrun "$SMALL" relaunch builder --session T --dir "$PROJ" --dry-run
-has "set-model value used by later relaunch" "--model claude-bridge/new-model"
+has "set-model value used by later relaunch" "--provider claude-bridge --model new-model"
 before="$(cat "$PROJ/.herdr-team/state.json")"
 fxrun "$SMALL" set-model builder "bad model" --session T --dir "$PROJ"
 rcN "set-model: bad model refused"
@@ -697,7 +708,7 @@ mk_prompt builder
 jq '.roles.builder.model="claude-bridge/state-model"' "$PROJ/.herdr-team/state.json" > "$PROJ/x" && mv "$PROJ/x" "$PROJ/.herdr-team/state.json"
 fxrun "$SMALL" relaunch builder --session T --dir "$PROJ" --dry-run
 rc0 "R4: owner-saved record model relaunch dry-run exits 0"
-has "R4: record model still wins without modelRecorded" "--model rec/record-model"
+has "R4: record model still wins without modelRecorded" "--provider rec --model record-model"
 has "R4: message names the record model" "the team record still says rec/record-model"
 mk_fixture
 put_record '.members=[{key:"builder",name:"Builder",avatar:"kit",role:"Builder",access:"write",model:"rec/record-model",thinking:"high",prompt:{from:"own"},promptRev:1,state:"active",joinedAt:1,modelRecorded:true}] | .order=["builder"]'
@@ -705,7 +716,7 @@ mk_prompt builder
 jq '.roles.builder.model="claude-bridge/state-model"' "$PROJ/.herdr-team/state.json" > "$PROJ/x" && mv "$PROJ/x" "$PROJ/.herdr-team/state.json"
 fxrun "$SMALL" relaunch builder --session T --dir "$PROJ" --dry-run
 rc0 "R4: modelRecorded member relaunch dry-run exits 0"
-has "R4: state.json model wins for a seeded member" "--model claude-bridge/state-model"
+has "R4: state.json model wins for a seeded member" "--provider claude-bridge --model state-model"
 hasnt "R4: no record-wins warning for modelRecorded member" "the team record still says"
 
 echo "# R5: status skips adopt on a busy lock and still prints the table"
@@ -1165,7 +1176,7 @@ echo "# R3 / R4 / R5 / R9a"
 mk_fixture; members "$(mem designer active)"; mk_prompt designer; add_role designer 6 agent
 fxrun "$SMALL" relaunch designer --model designer=prov/other --session T --dir "$PROJ" --dry-run
 rc0 "R3: relaunch --model for an added member"
-has "R3: the given model is used" "--model prov/other"
+has "R3: the given model is used" "--provider prov --model other"
 mk_fixture; sj '.rename={builder:"maker"} | .selected_roles=["explorer","builder","tests","reviewer"] | .roles.maker=.roles.builder | del(.roles.builder)'
 mv "$FD/agent/builder" "$FD/agent/maker"; aj maker '.name="maker"'
 wrap_run env WRAP_EDITOR=empty "$SMALL" member-remove maker --session T --dir "$PROJ"

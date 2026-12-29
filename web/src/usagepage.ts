@@ -3,7 +3,7 @@ import type { BudgetAnswer, Budgets } from "../../src/shared/budgets.ts";
 import type { DayUsage } from "../../src/shared/usageday.ts";
 import type { Meter, MeterState } from "./meters.ts";
 import { meterRows } from "./meters.ts";
-import { usd2, type Row } from "./usageformat.ts";
+import { usd2, type Row, unpricedText } from "./usageformat.ts";
 import { providerKey, type MarkKey } from "./ui/providermark.ts";
 import type { Tone } from "./ui/uiview.ts";
 
@@ -52,11 +52,19 @@ export function summaryStats(day: DayUsage | undefined, month: BudgetAnswer | un
   const paused = month?.rows.filter((r) => r.state === "paused").length ?? 0;
   const money = (n: number): string => `$${usd2(n)}`;
   const sum = (ns: number[]): number => ns.reduce((a, b) => a + b, 0);
+  // [lc130-u3c] a total without a single priced reply is unknown, not $0.00
+  const unpricedDay = unpricedText(day?.unpricedReplies);
+  const unpricedMonth = unpricedText(month?.unpricedReplies);
+  const spentMonth = month === undefined ? 0 : sum(month.rows.map((r) => r.spent));
+  const and = (note: string, unpriced: string | undefined): string => (unpriced === undefined ? note : `${note} · ${unpriced}`);
   return [
-    { id: "today", label: "Estimated today", value: day === undefined ? "—" : money(day.totalUsd), note: day === undefined ? missing(dayDead) : `Since midnight${day.partial ? " · incomplete" : ""}` },
     {
-      id: "month", label: "This month, estimated", value: known ? money(sum(month.rows.map((r) => r.spent))) : "—",
-      note: month === undefined ? missing(monthDead) : !known ? "Not available" : `Since the 1st, sessions the budget guard counts${month.partial || month.reading ? " · incomplete" : ""}`,
+      id: "today", label: "Estimated today", value: day === undefined ? "—" : unpricedDay !== undefined && !(day.totalUsd > 0) ? "Price unknown" : money(day.totalUsd),
+      note: day === undefined ? missing(dayDead) : and(`Since midnight${day.partial ? " · incomplete" : ""}`, unpricedDay),
+    },
+    {
+      id: "month", label: "This month, estimated", value: unpricedMonth !== undefined && !(spentMonth > 0) ? "Price unknown" : known ? money(spentMonth) : "—",
+      note: month === undefined ? missing(monthDead) : !known && unpricedMonth === undefined ? "Not available" : and(`Since the 1st, sessions the budget guard counts${month.partial || month.reading ? " · incomplete" : ""}`, unpricedMonth),
     },
     {
       id: "limits", label: "Monthly limits", value: saved === undefined ? "—" : limits.length === 0 ? "No limit set" : money(sum(limits)),

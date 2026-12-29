@@ -155,7 +155,7 @@ test("buttonNote: not checked without a list; gone and not startable named; a de
   assert.equal(buttonNote(undefined, "x/y", true), undefined);
   assert.equal(buttonNote(LIST, OPUS, false), undefined);
   assert.equal(buttonNote(LIST, "x/y", false), "Not in pi's list: choose another.");
-  assert.equal(buttonNote(LIST, "x/y", true), "Not in pi's list right now: pi may start a different model.");
+  assert.equal(buttonNote(LIST, "x/y", true), "Not in pi's list right now: it may not start or not answer.");
   assert.equal(buttonNote(LIST, undefined, true), undefined);
 });
 
@@ -510,12 +510,11 @@ test("dialog: 'Use this path' keeps the solo model", () => {
   assert.deepEqual(d.calls.at(-1), ["shop", "/srv/shop", undefined, undefined, undefined, OPUS]);
 });
 
-test("saved preset: without a list it keeps its models; with one, a model that is gone is named", () => {
+test("saved preset: a model that is gone stays in its slot, so the launch screen can mark it", () => {
   const preset = { name: "mine", roles: ["backend"], models: { backend: "x/gone", lead: OPUS } };
-  assert.deepEqual(applySaved(preset, ROLES, { models: undefined, lead: SONNET }).state.models, { lead: OPUS, backend: "x/gone" });
-  const checked = applySaved(preset, ROLES, { models: [OPUS, SONNET], lead: SONNET });
-  assert.deepEqual(checked.state.models, { lead: OPUS });
-  assert.deepEqual(checked.skippedModels, [{ key: "backend", model: "x/gone" }]);
+  const got = applySaved(preset, ROLES, { lead: SONNET });
+  assert.deepEqual(got.state.models, { lead: OPUS, backend: "x/gone" });
+  assert.deepEqual(got.skippedModels, []);
 });
 
 test("the form hidden behind the picker is really hidden (base.css makes every form a flex box)", () => {

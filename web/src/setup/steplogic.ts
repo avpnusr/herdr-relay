@@ -25,7 +25,7 @@ export const itemsFor = (step: SetupStep, items: SetupCheckItem[]): SetupCheckIt
 
 export function providerStatus(r: SetupProviderRow): string {
   if (r.kind === "extension") return r.status === "models_available" ? "Models available" : r.status === "could_not_check" ? "Could not check" : "No models listed";
-  return r.status === "signed_in" ? "Signed in" : r.status === "not_signed_in" ? "Not signed in" : "Could not check";
+  return r.status === "signed_in" ? "Login saved" : r.status === "not_signed_in" ? "No login saved" : "Could not check"; // the check refreshes no token: saved is all it knows
 }
 
 const PACKAGES: Record<string, string> = { "claude-bridge": "pi-claude-bridge", "ollama-cloud": "pi-ollama-cloud" };
@@ -34,6 +34,9 @@ export const packageOf = (provider: string): string | undefined => PACKAGES[prov
 /** `/login <id>` only for a provider pi knows: an unknown id opens a list of OTHER providers. */
 export function canSignIn(r: SetupProviderRow, items: SetupCheckItem[]): boolean {
   if (r.signInProgram !== undefined) return false; // that program's own login
+  // Relay's endpoint: pi lists no model until its key is saved, and a refused test needs a new one; `/login <id>` finds it [lc130-u2f]
+  if (r.kind === "endpoint") return r.status === "no_models" || r.reply?.word === "login" || r.tools?.word === "login";
+  if (r.kind === "custom") return false; // the owner's own models.json entry
   if (r.kind === "builtin") return r.status !== "could_not_check";
   const pkg = packageOf(r.id);
   return r.status === "models_available" || (pkg !== undefined && items.some((i) => i.id === pkg && i.state === "ok"));

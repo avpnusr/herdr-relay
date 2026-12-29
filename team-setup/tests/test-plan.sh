@@ -19,6 +19,7 @@ case "\$*" in
     if [ -n "\${FAKE_DIR:-}" ] && [ -n "\$pane" ] && grep -qs "\"pane_id\":\"\$pane\"" "\$FAKE_DIR"/agent/* 2>/dev/null; then
       printf '──────\n\n──────\n'
     else
+      cat "\${FAKE_DIR:-/nonexistent}/screen_\${pane//:/_}" 2>/dev/null
       printf 'user@host:~\$ \n'
     fi
     exit 0 ;;
@@ -51,9 +52,9 @@ for t in design build verify; do has "full: tab $t" "--label $t"; done
 cnt "full: 3 right splits" 3 'pane split .*--direction right'
 cnt "full: 4 down splits (the build tab is a 2x2 with senior)" 4 'pane split .*--direction down'
 cnt "full: read-only roles use the allowlist (5)" 5 '--tools read,grep,find,ls,intercom,hand_in'
-cnt "full: --provider-qualified models" 10 '--model (claude-bridge|ollama-cloud)/'
-has "full: backend model" "ollama-cloud/deepseek-v4.1-flash:1214"
-has "full: architect model" "claude-bridge/claude-opus-5-6"
+cnt "full: --provider-qualified models" 10 '--provider (claude-bridge|ollama-cloud) --model '
+has "full: backend model" "--provider ollama-cloud --model deepseek-v4.1-flash:1214"
+has "full: architect model" "--provider claude-bridge --model claude-opus-5-6"
 [ "$(grep -o -- '--append-system-prompt' <<<"$out" | wc -l)" = 30 ] && ok "full: persona, team rules and project rules per agent" || bad "full: append-system-prompt count"
 has "full: persona path" "$TMP/agents/security-reviewer.md"
 has "full: team rules path" "--append-system-prompt $TMP/proj/.herdr-team/team.md"
@@ -93,10 +94,10 @@ has "rename: new intercom name" "--name T.api"
 hasnt "rename: old intercom name gone" "--name T.backend"
 has "rename: agent name is the new role" "agent start api --kind pi"
 has "rename: persona unchanged" "backend-developer.md"
-has "model override by renamed key" "ollama-cloud/other-model"
-has "model override by role" "ollama-cloud/t-model"
+has "model override by renamed key" "--provider ollama-cloud --model other-model "
+has "model override by role" "--provider ollama-cloud --model t-model "
 HERDR_TEAM_MODEL_SECREV="claude-bridge/x-model" run "$FULL" plan --session T --dir "$TMP/proj"
-has "env model override" "claude-bridge/x-model"
+has "env model override" "--provider claude-bridge --model x-model "
 run "$FULL" plan --session T --dir "$TMP/proj" --prefix proj
 has "prefix replaces the session name in intercom names" "--name proj.backend"
 HERDR_SESSION=T2 run "$FULL" plan --dir "$TMP/proj"
@@ -146,9 +147,9 @@ bad_calls=$(grep -vE ' (status --json|session list --json|workspace list|pane ge
 echo "# --model lead"
 run "$SMALL" plan --create-session T --dir "$TMP/proj" --model lead=claude-bridge/lead-model
 rc0 "--model lead= is accepted"
-has "--model lead= reaches the lead start" "--name T.lead --model claude-bridge/lead-model"
+has "--model lead= reaches the lead start" "--name T.lead --provider claude-bridge --model lead-model"
 HERDR_TEAM_MODEL_LEAD=claude-bridge/env-lead run "$SMALL" plan --create-session T --dir "$TMP/proj"
-has "HERDR_TEAM_MODEL_LEAD env" "--model claude-bridge/env-lead"
+has "HERDR_TEAM_MODEL_LEAD env" "--provider claude-bridge --model env-lead"
 
 run "$SMALL" plan --create-session T --dir "$TMP/proj" --no-scaffold
 hasnt "--no-scaffold without a project.md loads none (workers and lead)" ".herdr-team/project.md"
@@ -197,11 +198,11 @@ run "$FULL" plan --session T --dir "$TMP/proj" --roles backend,senior
 rc0 "plan --roles backend,senior exits 0"
 has "senior has an agent start line" "agent start senior --kind pi"
 has "senior gets its intercom name" "--name T.senior"
-has "senior model" "--model claude-bridge/claude-sonnet-5-6 --thinking high --name T.senior"
+has "senior model" "--provider claude-bridge --model claude-sonnet-5-6 --thinking high --name T.senior"
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=ollama-cloud/glm-5.3
-has "up --dry-run shows the overridden model in the plan" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
+has "up --dry-run shows the overridden model in the plan" "--provider ollama-cloud --model glm-5.3 --thinking high --name T.backend"
 run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend
-has "positive control: without --model the plan shows the table model" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
+has "positive control: without --model the plan shows the table model" "--provider ollama-cloud --model deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 mv "$TMP/agents/security-reviewer.md" "$TMP/agents/sr.bak"
 run env -u HERDR_SESSION "$FULL" roles --json
 rc0 "roles --json with a missing persona still exits 0"
@@ -388,7 +389,7 @@ rm -f "$PROJ2/.herdr-team/project.md" "$PROJ2/.herdr-team/team.md"
 fxrun "$SMALL" relaunch tests --force --session T --dir "$PROJ2" --dry-run
 has "relaunch --force takes a busy worker" "PLAN  quit pi in w1:p4"
 fxrun "$SMALL" relaunch builder --model builder=ollama-cloud/other --session T --dir "$PROJ2" --dry-run
-has "relaunch honours --model" "--model ollama-cloud/other"
+has "relaunch honours --model" "--provider ollama-cloud --model other"
 fxrun "$SMALL" relaunch --model nonesuch=a/b --session T --dir "$PROJ2" --dry-run
 rcN "relaunch --model for an unknown role is an error"
 fxrun "$SMALL" relaunch nonesuch --session T --dir "$PROJ2" --dry-run
@@ -438,7 +439,7 @@ fxrun "$SMALL" relaunch builder explorer --force --session T --dir "$PROJ2" --dr
 rc0 "persona/tools in state.json are ignored"
 hasnt "no persona from state.json" "/etc/passwd"
 has "persona comes from the role table" "$TMP/agents/backend-developer.md"
-has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --model ollama-cloud/glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/team.md --tools read,grep,find,ls,intercom,hand_in"
+has "read-only allowlist comes from the role table" "agent start explorer --kind pi --pane w1:p2 --timeout 90000 -- --provider ollama-cloud --model glm-5.3-flash --thinking low --name T.explorer --append-system-prompt $TMP/agents/explorer.md --append-system-prompt $PROJ2/.herdr-team/team.md --tools read,grep,find,ls,intercom,hand_in"
 fx_new; sj '.session="other"'
 fxrun "$SMALL" status --session T --dir "$PROJ2"; rcN "state of another session refused"
 fx_new; sj '.variant="full"'
@@ -649,16 +650,16 @@ ST="$PROJ2/.herdr-team/state.json"
 [ "$(jq -r '.roles.senior.model' "$ST")" = "claude-bridge/claude-sonnet-5-6" ] && ok "state records the table model of a role without an override" || bad "state senior model: $(jq -c .roles.senior "$ST")"
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
 rc0 "relaunch --dry-run exits 0"
-has "relaunch without --model reuses the recorded model" "--model ollama-cloud/glm-5.3 --thinking high --name T.backend"
+has "relaunch without --model reuses the recorded model" "--provider ollama-cloud --model glm-5.3 --thinking high --name T.backend"
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run --model backend=ollama-cloud/glm-5.3-flash
-has "relaunch --model wins over the recorded one" "--model ollama-cloud/glm-5.3-flash --thinking high --name T.backend"
+has "relaunch --model wins over the recorded one" "--provider ollama-cloud --model glm-5.3-flash --thinking high --name T.backend"
 sj '.roles.backend.model = "bad model;rm"'
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
 rc0 "relaunch with a malformed recorded model exits 0"
-has "a malformed recorded model falls back to the table model" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
+has "a malformed recorded model falls back to the table model" "--provider ollama-cloud --model deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 sj 'del(.roles.backend.model)'
 fxrun "$FULL" relaunch backend --session T --dir "$PROJ2" --dry-run
-has "an old state without a model falls back to the table model (positive control)" "--model ollama-cloud/deepseek-v4.1-flash:1214 --thinking high --name T.backend"
+has "an old state without a model falls back to the table model (positive control)" "--provider ollama-cloud --model deepseek-v4.1-flash:1214 --thinking high --name T.backend"
 # [lc51 t2c] a state from before the senior role (no selected_roles, no senior pane) is a 9-role team: nothing may need senior-developer.md
 rm -f "$TMP/agents/senior-developer.md"
 sj 'del(.selected_roles) | del(.roles.senior)'
@@ -905,6 +906,57 @@ for bk in fakedate fakedate2 fakejq; do
   cnt "started ($bk): every role is handled" 4 '^OK    (explorer|builder|tests|reviewer) '
   [ "$(jq '[.roles[] | has("started")] | any' "$TMP/proj-sm3/.herdr-team/state.json")" = false ] && ok "started ($bk): no mark written" || bad "started ($bk): $(jq -c '[.roles[].started]' "$TMP/proj-sm3/.herdr-team/state.json")"
 done
+
+echo "# [lc130] pi gets the ref's provider as its own flag (split at the first slash)"
+run "$FULL" plan --session T --dir "$TMP/proj" --create-session T
+cnt "provider flag: every agent start (10 roles + lead) names the provider" 11 'agent start .*--provider (claude-bridge|ollama-cloud) --model [^ /]+ '
+cnt "provider flag: no joined ref left on a pi command line" 0 'agent start .*--model (claude-bridge|ollama-cloud)/'
+run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=openrouter/openai/gpt-4.1
+has "id with a slash: only the first slash splits" "--provider openrouter --model openai/gpt-4.1 --thinking high"
+run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=lm/hf.co/x/y-GGUF:Q4_K_M
+has "id with slashes and a tag" "--provider lm --model hf.co/x/y-GGUF:Q4_K_M --thinking high"
+run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend --model backend=lm/qwen:high
+has "id ending in :high" "--provider lm --model qwen:high --thinking high"
+HERDR_TEAM_MODEL_BACKEND=sonnet run "$FULL" up --dry-run --session T --dir "$TMP/proj" --roles backend
+has "a ref without a slash stays a bare --model" "agent start backend --kind pi --pane <pane:crew:1> --timeout 90000 -- --model sonnet "
+
+echo "# [lc130] a provider pi does not know: said once, not retried, its other roles skipped"
+NP="ollama-cloud: pi does not know the provider ollama-cloud (install its package or choose another model)"; NP="${NP#ollama-cloud: }"
+starts() { grep -cE " agent start $1 " "$FAKE_HERDR_LOG"; }
+np_up() { rm -rf "$TMP/fx" "$TMP/proj-np"; mkdir -p "$FD/pane" "$FD/agent" "$TMP/proj-np"; NPD="$TMP/proj-np"
+  run env FAKE_DIR="$FD" "$@" "$SMALL" up --session T --dir "$TMP/proj-np" --model reviewer=lm/m1; }
+np_up FAKE_UNKNOWN=ollama-cloud
+rcN "unknown provider: up exits non-zero"
+[ "$(starts explorer)" = 1 ] && ok "unknown provider: one start, no retry" || bad "explorer starts: $(starts explorer)"
+[ "$(starts builder)$(starts tests)" = 00 ] && ok "unknown provider: no start for its other roles" || bad "builder/tests starts: $(starts builder)/$(starts tests)"
+for k in explorer builder tests; do has "unknown provider: the line for $k" "FAIL  $k: $NP"; done
+hasnt "unknown provider: no second FAIL line" "pi did not start"
+has "unknown provider: another provider still starts" "OK    reviewer "
+[ "$(jq -c '[.roles.explorer.started, .roles.builder.started]' "$NPD/.herdr-team/state.json")" = '[null,null]' ] && ok "unknown provider: nothing recorded as started" || bad "started recorded: $(jq -c .roles "$NPD/.herdr-team/state.json")"
+np_up FAKE_UNKNOWN=ollama-cloud FAKE_WRAP=1
+[ "$(starts explorer)$(starts builder)" = 10 ] && ok "a wrapped message is still found" || bad "wrapped: $(starts explorer)/$(starts builder)"
+np_up FAKE_FAIL_AGENT=explorer
+[ "$(starts explorer)$(starts builder)" = 21 ] && ok "another failure: two tries, the others start" || bad "other failure: $(starts explorer)/$(starts builder)"
+# an old message still on the screen is not this start's: retried as before
+np_up FAKE_FAIL_AGENT=explorer
+EP="$(jq -r .roles.explorer.pane "$NPD/.herdr-team/state.json")"
+printf 'Error: Unknown provider "ollama-cloud". Use --list-models\n' > "$FD/screen_${EP//:/_}"
+run env FAKE_DIR="$FD" FAKE_FAIL_AGENT=explorer "$SMALL" up --session T --dir "$NPD" --model reviewer=lm/m1
+[ "$(starts explorer)" = 2 ] && ok "a stale message on the screen: still two tries" || bad "stale: $(starts explorer)"
+hasnt "a stale message is not reported" "$NP"
+# relaunch: the second role of that provider is not quit for a start that cannot work
+np_up FAKE_NONE=1
+rc0 "relaunch setup: up"
+BP="$(jq -r .roles.builder.pane "$NPD/.herdr-team/state.json")"
+rm -f "$FD/agent/explorer"
+run env FAKE_DIR="$FD" FAKE_UNKNOWN=ollama-cloud "$SMALL" relaunch explorer builder --session T --dir "$NPD"
+rcN "unknown provider: relaunch fails"
+has "unknown provider: relaunch says it for the second role" "FAIL  builder: $NP"
+nolog "unknown provider: the second role's running pi is not quit" "pane send-text $BP /quit"
+
+echo "# [lc130] one provider is enough: personas name no model, the lead rules do not demand several"
+if grep -lE '^(model|thinking):|runs on (opus|sonnet|glm)' "$ROOT"/personas/*.md >/dev/null; then bad "a persona still names a model or thinking level"; else ok "no persona names a model or thinking level"; fi
+grep -qF 'different model families when available' "$ROOT/templates/lead.md" && ok "lead rules: model families when available" || bad "lead.md still demands different model families"
 
 echo "# shell hygiene"
 for f in "$FULL" "$SMALL" "$ROOT"/lib/herdr-team-lib.sh "$ROOT"/tests/*.sh; do

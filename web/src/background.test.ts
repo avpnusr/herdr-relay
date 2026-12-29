@@ -140,8 +140,8 @@ test('"inherit" removes only that entry; on the default scope it does nothing (n
 test("an error with ref settings:backgrounds reverts with its own text, never the palette's line or lastError", () => {
   const before = settingsStatus.get();
   saveChoice({ kind: "session", name: "a" }, preset(1));
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:backgrounds" });
-  assert.deepEqual(backgroundsStatus.get(), { kind: "error", text: "Could not save the background (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:backgrounds" });
+  assert.deepEqual(backgroundsStatus.get(), { kind: "error", text: "Could not save the background (failed)." });
   assert.deepEqual(plain(backgrounds.get()), plain(DEFAULT_BACKGROUNDS));
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), before);

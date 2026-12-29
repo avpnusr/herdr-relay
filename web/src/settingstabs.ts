@@ -1,11 +1,12 @@
 // Pure rules of the settings tabs [lc46 U4]: which tab holds which row, and which tab a section request opens.
-export type TabId = "look" | "alerts" | "quota" | "replies" | "diagnostics";
+export type TabId = "look" | "alerts" | "quota" | "replies" | "models" | "diagnostics";
 
 export const TABS: readonly { id: TabId; title: string; sections: readonly string[] }[] = [
   { id: "look", title: "Appearance", sections: ["you", "appearance", "text", "background", "conversation"] },
   { id: "alerts", title: "Alerts", sections: ["notifications"] },
   { id: "quota", title: "Quota", sections: ["usage"] },
   { id: "replies", title: "Replies", sections: ["quickreplies"] },
+  { id: "models", title: "Providers & models", sections: ["providers"] },
   { id: "diagnostics", title: "System health", sections: ["diagnostics"] },
 ];
 

@@ -169,9 +169,9 @@ describe("model picker, group 1: provider then model", () => {
     await sleep(2600); // lifecycle global 2 s cooldown
     await dlg.getByTestId("new-session-submit").click();
     await waitUntil("the solo session to run", () => h.sessionList()[name]?.running === true, 60_000);
-    await waitUntil("the pi stub argv to record the chosen model", () => piArgLines(h).length > before && piArgLines(h).slice(before).some((l) => l.includes("--model ollama-cloud/glm-5.3")), 30_000);
+    await waitUntil("the pi stub argv to record the chosen model", () => piArgLines(h).length > before && piArgLines(h).slice(before).some((l) => l.includes("--provider ollama-cloud --model glm-5.3")), 30_000);
     const added = piArgLines(h).slice(before);
-    assert.ok(added.some((l) => l.includes("--model ollama-cloud/glm-5.3")), `the server passed the chosen model to pi: ${JSON.stringify(added)}`);
+    assert.ok(added.some((l) => l.includes("--provider ollama-cloud --model glm-5.3")), `the server passed the chosen model to pi: ${JSON.stringify(added)}`);
     const frames = log.sent.filter((m) => m.t === "session.new" && m.name === name);
     assert.equal(frames.length, 1, "one session.new frame");
     assert.equal(frames[0]!.model, "ollama-cloud/glm-5.3", "the wire frame carries the chosen model");

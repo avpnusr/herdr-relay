@@ -11,6 +11,7 @@ import { firstUnusedAvatar, usedByText, type UsedFace } from "./avatarpicker.ts"
 import { findModel, refOf, splitRef } from "./modelpicker.ts";
 import { memberAddHooks, send, signal } from "./store.ts";
 import { personaIn } from "./members.ts";
+import { modelDefault } from "./teampresets.ts";
 import { onTemplates, saveTemplate, templates, wantText, type TemplateEvent } from "./templatestate.ts";
 
 export interface AddFields { name: string; avatar: AvatarId; role: string; description: string; model?: string; text: string }
@@ -117,8 +118,8 @@ export function openCopy(session: string, m: MemberView, used: readonly UsedFace
   addShown.set(true);
   return true;
 }
-/** "Try again" for a specialist that did not join [lc94-p13w]: Add with its template chosen. An unfinished form is shown instead, never overwritten. */
-export function openTemplate(session: string, choice: TemplateChoice, used: readonly UsedFace[]): void {
+/** "Try again" for a specialist that did not join [lc94-p13w]: Add with its template chosen, and the model the start used when it had one. An unfinished form is shown instead, never overwritten. */
+export function openTemplate(session: string, choice: TemplateChoice, used: readonly UsedFace[], model?: string): void {
   const a = adding.get();
   if (a !== undefined && a.phase !== "joined" && (a.phase === "sending" || isDirty(a))) {
     adding.set({ ...a, kept: true });
@@ -128,6 +129,8 @@ export function openTemplate(session: string, choice: TemplateChoice, used: read
   discardAdd();
   openAdd(session, used);
   chooseTemplate(choice, used);
+  const fresh = adding.get();
+  if (model !== undefined && fresh !== undefined) adding.set({ ...fresh, fields: { ...fresh.fields, model }, base: { ...fresh.base, model } }); // preselected, not a change to lose
 }
 /** The copied member's instructions arrived, or could not be read. */
 export function takeCopyText(session: string, key: string, r: { text?: string; code?: MemberCode }): void {
@@ -183,7 +186,8 @@ export function chooseTemplate(choice: TemplateChoice | undefined, used: readonl
     : {
       name: takenName(choice.name, taken) ? freeName(choice.name, taken) : choice.name,
       avatar: usedByText(used, choice.avatar) === undefined ? choice.avatar : firstUnusedAvatar(used),
-      role: choice.role, description: choice.description ?? "", model: choice.model, text: "",
+      // [lc130] a built-in's model is the role table's: once a default is chosen only a personal template (it has a rev) brings its own
+      role: choice.role, description: choice.description ?? "", model: choice.rev !== undefined || modelDefault.get().mode === "unset" ? choice.model : undefined, text: "",
     };
   const fields: AddFields = { ...a.fields };
   for (const k of FIELDS) if (k !== "text" && a.fields[k] === a.base[k]) Object.assign(fields, { [k]: next[k] });
@@ -352,9 +356,14 @@ export function problemsOf(f: Readonly<AddFields>, model: string | undefined, ta
   return out;
 }
 
+/** The default of a member added later: the Relay default model when one is chosen [lc130], else pi's. */
+const defaultRef = (list: ModelList | undefined): string | undefined => {
+  const d = modelDefault.get();
+  return d.mode === "model" ? d.ref : list?.default !== undefined ? refOf(list.default) : undefined;
+};
 /** An unanswered or running request keeps the model it was sent with, as long as the owner chose none. */
 const modelOf = (a: Adding, list: ModelList | undefined): string | undefined =>
-  a.fields.model ?? (a.phase === "sending" || a.phase === "lost" ? a.sent?.model : undefined) ?? (list?.default !== undefined ? refOf(list.default) : undefined);
+  a.fields.model ?? (a.phase === "sending" || a.phase === "lost" ? a.sent?.model : undefined) ?? defaultRef(list);
 /** This form is the request already on its way, or possibly done: the team then lists the new name itself, so nothing about it is checked again. */
 const isSent = (a: Adding, model: string | undefined): boolean =>
   (a.phase === "sending" || a.phase === "lost") && model !== undefined && a.sent?.form === JSON.stringify(formFor(a, model));

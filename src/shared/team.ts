@@ -37,13 +37,21 @@ export type TeamReason = "timeout" | "script_failed" | "stopped";
 export type TeamRoleAccess = "read" | "write";
 export interface TeamRole { key: string; model: string; lane: string; available: boolean; access?: TeamRoleAccess }
 // [lc94-p13] extras: template ids (built-in outside the table, or a personal one), added one after the other
-export interface TeamRequest { roles: string[]; models?: Record<string, string>; extras?: string[]; extraModel?: string } // [lc51] optional model overrides; [lc94-p20] one model for the extras
+export interface TeamRequest { roles: string[]; models?: Record<string, string>; extras?: string[]; extraModel?: string; extraModels?: Record<string, string> } // [lc51] optional model overrides; [lc94-p20] one model for the extras; [lc130-c] extraModels: one per extra, wins over extraModel
 export const TEAM_MEMBER_CODES = ["off", "container", "no_lead", "many_leads", "busy", "rate", "cap", "full", "model", "name", "text", "changed", "working", "open_work", "lead", "gone", "start_failed", "not_confirmed", "pane_busy", "pane_text", "failed"] as const;
 export type TeamExtraCode = (typeof TEAM_MEMBER_CODES)[number];
 export interface TeamExtraResult { id: string; ok: boolean; key?: string; code?: TeamExtraCode; confirmed?: boolean }
 export type TeamExtraPhase = "start" | "done" | "failed";
 export interface TeamExtraProgress { id: string; phase: TeamExtraPhase; key?: string; code?: TeamExtraCode }
-export interface TeamResult { started: number; failed: string[]; reason?: TeamReason; extras?: TeamExtraResult[] }
+// [lc130-c] one slot's launched model; kept here (not launchmodels.ts) so installed programs that copy team.ts
+// need no extra file [lc130-cf]. launchmodels.ts re-exports it.
+export interface LaunchedModel {
+  key: string;
+  want: string;
+  got?: string;
+  state: "same" | "different" | "not_reported";
+}
+export interface TeamResult { started: number; failed: string[]; reason?: TeamReason; extras?: TeamExtraResult[]; models?: LaunchedModel[] } // [lc130-c] models: the launched refs, not persisted
 
 const LANE_BAD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u; // controls, format (bidi, zero-width, word-joiner) and line/paragraph separators (m8)
 
@@ -104,6 +112,54 @@ export function validTeamExtraModel(v: unknown, extras: readonly string[] | unde
   return typeof v === "string" && TEAM_MODEL_RE.test(v) ? v : undefined;
 }
 
+/** [lc130-c] One model per extra at start: keys must be the chosen extras, values TEAM_MODEL_RE. */
+export function validTeamExtraModels(v: unknown, extras: readonly string[] | undefined): Record<string, string> | undefined {
+  if (extras === undefined || extras.length === 0) return undefined;
+  if (typeof v !== "object" || v === null || Array.isArray(v) || Object.getPrototypeOf(v) !== Object.prototype) return undefined;
+  const r = v as Record<string, unknown>;
+  const keys = Object.keys(r);
+  if (keys.length < 1 || keys.length > TEAM_EXTRAS_MAX) return undefined;
+  const out: Record<string, string> = {};
+  for (const k of keys) {
+    if (!extras.includes(k)) return undefined;
+    const val = r[k];
+    if (typeof val !== "string" || !TEAM_MODEL_RE.test(val)) return undefined;
+    out[k] = val;
+  }
+  return out;
+}
+
+/** [lc130-c] Launched models of a team start or a Solo start: key, want, optional got, consistent state. */
+export const TEAM_LAUNCH_MODELS_MAX = TEAM_MEMBERS_MAX + 1; // lead + 24 members
+export function validLaunchModels(v: unknown): LaunchedModel[] | undefined {
+  if (!Array.isArray(v) || v.length > TEAM_LAUNCH_MODELS_MAX) return undefined;
+  const out: LaunchedModel[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < v.length; i++) {
+    if (!Object.hasOwn(v, String(i))) return undefined;
+    const raw: unknown = v[i];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const m = raw as Record<string, unknown>;
+    const keys = Object.keys(m);
+    if (keys.some((k) => k !== "key" && k !== "want" && k !== "got" && k !== "state")) return undefined;
+    if (typeof m.key !== "string" || !TEAM_EXTRA_ID_RE.test(m.key) || seen.has(m.key)) return undefined;
+    if (typeof m.want !== "string" || !TEAM_MODEL_RE.test(m.want)) return undefined;
+    if (m.state !== "same" && m.state !== "different" && m.state !== "not_reported") return undefined;
+    const hasGot = Object.hasOwn(m, "got");
+    if (m.state === "not_reported") {
+      if (hasGot) return undefined;
+    } else {
+      if (!hasGot || typeof m.got !== "string" || !TEAM_MODEL_RE.test(m.got)) return undefined;
+      if ((m.got === m.want) !== (m.state === "same")) return undefined;
+    }
+    seen.add(m.key);
+    const row: LaunchedModel = { key: m.key, want: m.want, state: m.state };
+    if (hasGot) row.got = m.got as string;
+    out.push(row);
+  }
+  return out;
+}
+
 const EXTRA_CODES = new Set<string>(TEAM_MEMBER_CODES);
 function validExtraResult(v: unknown, seen: Set<string>): TeamExtraResult | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
@@ -137,7 +193,7 @@ const REASONS = new Set<TeamReason>(["timeout", "script_failed", "stopped"]);
 export function validTeamResult(v: unknown): TeamResult | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  const allowed = ["started", "failed", "reason", "extras"];
+  const allowed = ["started", "failed", "reason", "extras", "models"];
   if (Object.keys(r).some((k) => !allowed.includes(k))) return undefined;
   if (!Number.isSafeInteger(r.started) || (r.started as number) < 0 || (r.started as number) > TEAM_MAX_ROLES) return undefined;
   if (!Array.isArray(r.failed) || r.failed.length > TEAM_MAX_ROLES) return undefined;
@@ -162,9 +218,15 @@ export function validTeamResult(v: unknown): TeamResult | undefined {
       extras.push(x);
     }
   }
+  let models: LaunchedModel[] | undefined;
+  if (r.models !== undefined) {
+    models = validLaunchModels(r.models);
+    if (models === undefined) return undefined;
+  }
   const out: TeamResult = { started: r.started as number, failed: [...r.failed as string[]] };
   if (reason !== undefined) out.reason = reason;
   if (extras !== undefined) out.extras = extras;
+  if (models !== undefined) out.models = models;
   return out;
 }
 

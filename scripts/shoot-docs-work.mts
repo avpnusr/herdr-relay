@@ -10,6 +10,7 @@ import { putBytes } from "../src/server/blobstore.ts";
 import { appendQueue, queueDir } from "../src/server/queuefile.ts";
 import { briefText, writeBrief } from "../src/server/workbrief.ts";
 import { workDir } from "../src/server/workstore.ts";
+import { plantRoomFiles } from "./shoot-docs-room.mts";
 import { encodeQueueEvent, type QueueEvent } from "../src/shared/queue.ts";
 import { encodeWorkEvent, type WorkEvent } from "../src/shared/work.ts";
 
@@ -135,6 +136,10 @@ export async function shootWorkDocs(k: WorkDocsCtx): Promise<void> {
     })),
     former: [], history: [],
   }), { mode: 0o600 });
+  // a member with own instructions needs its prompt file, or the app's team gate refuses every change (no Edit and Remove in the member menu)
+  const prompts = join(teamDir, "prompts");
+  ensureDir(prompts);
+  for (const p of people) writeFileSync(join(prompts, `${p.key}.md`), `You are the ${p.role.toLowerCase()} of the shop team.\n`, { mode: 0o600 });
   const localBin = join(k.demo, ".local", "bin");
   ensureDir(localBin);
   const stub = join(localBin, "herdr-queue");
@@ -353,6 +358,23 @@ export async function shootWorkDocs(k: WorkDocsCtx): Promise<void> {
     await page.setViewportSize({ width: 1280, height: Math.ceil(Math.max(700, Math.min(1200, ah))) });
     await k.sleep(300);
     await k.shot(page, "activity-highlights");
+    // the team itself: the menu of one member in My team, and the Add team member window with a built-in specialist chosen
+    const docsPane = state.roles["docs"]!.pane;
+    plantRoomFiles(k.demo, project); // removed above for the work pictures: without them the room cards say "? model"
+    await page.setViewportSize({ width: 1440, height: 1100 }); // tall: the whole sidebar, My team included, without scrolling
+    await page.goto(`${k.url}/#/s/${session}/room`);
+    await page.getByTestId(`side-team-${docsPane}`).waitFor({ state: "visible", timeout: 30_000 });
+    await page.getByTestId(`side-team-${docsPane}`).hover();
+    await page.getByTestId(`team-row-menu-${docsPane}`).click();
+    await page.getByTestId("member-menu-remove").waitFor({ timeout: 15_000 });
+    await k.shot(page, "team-member-menu");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("team-add").click();
+    const add = page.getByTestId("member-dialog");
+    await add.waitFor({ state: "visible", timeout: 20_000 });
+    await add.locator("label", { hasText: "Researcher" }).first().click();
+    await page.mouse.move(2, 2);
+    await k.shot(page, "team-add-member");
   } finally {
     await ctx.close().catch(() => undefined);
   }

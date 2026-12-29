@@ -841,9 +841,12 @@ test("[lc94-p13] parseClientMsg: session.new team extras (with roles, empty role
   ok(JSON.stringify(withExtras), withExtras);
   const onlyExtras: ClientMsg = { ...base, team: { roles: [], extras: ["my-template"] } } as ClientMsg;
   ok(JSON.stringify(onlyExtras), onlyExtras);
-  // [lc94-r11fix F7] models are refused with roles: [] (they would be silently dropped)
-  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m" } } }));
+  // [lc130-c correction] a specialists-only team (roles: []) may carry models {lead} only (design a2);
+  // any other model key is still refused, never silently dropped
+  ok(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m" } } }),
+    { ...base, team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m" } } } as ClientMsg);
   bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { backend: "anthropic/m" } } }));
+  bad(JSON.stringify({ ...base, team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m", backend: "anthropic/m" } } }));
   // old shapes unchanged
   ok(JSON.stringify({ ...base, team: { roles: ["backend"] } }), { ...base, team: { roles: ["backend"] } } as ClientMsg);
   // no empty roles without extras

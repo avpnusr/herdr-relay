@@ -61,5 +61,6 @@ export function spendOf(today: { day: DayUsage; at: number } | undefined, nowMs:
   const day = today && nowMs - today.at <= SPEND_STALE_MS ? today.day : undefined;
   if (day === undefined || !Number.isFinite(day.totalUsd) || !(day.totalUsd > 0)) return undefined;
   const usd = `$${usd2(day.totalUsd)}`;
-  return { amount: day.partial ? `${usd}+` : usd, aria: `Estimated spending today: ${day.partial ? "at least " : ""}${usd}` };
+  const more = day.partial || (day.unpricedReplies ?? 0) > 0; // [lc130-u3c] replies without a price are not in the total
+  return { amount: more ? `${usd}+` : usd, aria: `Estimated spending today: ${more ? "at least " : ""}${usd}` };
 }

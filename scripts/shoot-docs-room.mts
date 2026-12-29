@@ -190,6 +190,7 @@ export function plantQueue(hd: Hd, demo: string, session: string, proj: string, 
     assign("b0000003", "reviewer", "r1-pricing-review", "Review the pricing rules", 40, "review"),
     { t: "done", task: "r1-pricing-review", worker: "reviewer", by: "worker", ts: now - 22 * MIN, summary: "Two nits, nothing blocking", verdict: "approved" },
     { t: "wait", worker: "docs", on: "backend", text: "the discount endpoint", dir, by: "worker", ts: now - 8 * MIN },
+    { t: "ask", id: "a0000009", text: LEAD_QUESTION, options: ["continue", "yes", "no", "run the tests"], dir, ts: now - 2 * MIN }, // the answer options and the decision inbox of the room
   ];
   for (const e of events) if (appendQueue(q, session, e) !== "ok") throw new Error(`seeding the demo queue failed at ${e.t}`);
 }

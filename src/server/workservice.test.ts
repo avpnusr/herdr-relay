@@ -11,11 +11,11 @@ import { putBytes, readBlob } from "./blobstore.ts";
 import { rotateQueue } from "./queuerotate.ts";
 import { createWorkService, workFileType, type WorkServiceDeps } from "./workservice.ts";
 import { createDecisionAlerts, type DecisionAlert } from "./decisionalerts.ts";
-import { workDecisionCandidates } from "./workviews.ts";
+import { workDecisionCandidates, workNeeds } from "./workviews.ts";
 import { parseRecord, type Member, type TeamRecord } from "../shared/members.ts";
 import { paneGen } from "./hub.ts";
 import { parseWorkServerMsg } from "../shared/workproto.ts";
-import type { PaneNode, SessionTree } from "../shared/protocol.ts";
+import type { NeedsRow, PaneNode, ServerMsg, SessionTree } from "../shared/protocol.ts";
 import { QUEUE_PER_WORKER, encodeQueueEvent, foldQueue, type Assign, type QueueEvent } from "../shared/queue.ts";
 import type { WorkEvent } from "../shared/work.ts";
 import { revisionDigestInput, revisionsOf } from "../shared/work.ts";
@@ -2065,4 +2065,368 @@ test("[af2] a subscribed session that was off the list hears of the change at it
   fx.sessions.push({ name: "shop", state: "running" });
   svc.tick(["shop"]);
   assert.equal(heads.length, before + 1);
+});
+
+// ---------------------------------------------------------------- [lc130-n] needs push
+
+type NeedsMsg = Extract<ServerMsg, { t: "needs" }>;
+const needsOf = (msg: NeedsMsg, session: string): NeedsRow | undefined => msg.sessions.find((r) => r.session === session);
+const waitNeeds = async (cond: () => boolean, note: string): Promise<void> => {
+  for (let i = 0; i < 2000; i++) {
+    if (cond()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.fail(note);
+};
+const settleNeeds = async (): Promise<void> => { for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve)); };
+
+test("[lc130-n] needs.sub: one row per visible session, counts equal the inbox, hidden absent, container state, stopped session included", async () => {
+  const fx = mkFx();
+  const br = seedBrief(fx, "wready01", "# Ready\n");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "add", id: "a2000001", worker: "backend", brief: br.path, task: "wready01", dir: fx.proj, by: "lead", ts: fx.now - 5_000, title: "Ready task", approval: true }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "sent", id: "a2000001", ts: fx.now - 4_000 }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "done", task: "wready01", worker: "backend", by: "worker", ts: fx.now - 2_000 }), "ok");
+  addAssign(fx, { id: "b2000002", task: "wopen001", sent: true, worker: "backend", title: "Open task" });
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now - 3_000 }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", text: "Second?", task: "w22222222", dir: fx.proj, ts: fx.now - 1_000 }), "ok");
+  const b = seedBrief(fx, "wold0001", "# Old\n");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "add", id: "b1000001", worker: "backend", brief: b.path, task: "wold0001", dir: fx.proj, by: "lead", ts: fx.now, title: "Old task" }), "ok");
+  // files for the hidden session exist but it must never appear
+  assert.equal(appendQueue(fx.qdir, "webui-test-9", { t: "ask", id: "3333cccc", text: "Hidden?", task: "w33333333", dir: fx.proj, ts: fx.now }), "ok");
+  fx.sessions = [
+    { name: "shop", state: "running" },
+    { name: "old", state: "stopped" },
+    { name: "box", state: "running" },
+    { name: "webui-test-9", state: "running" },
+  ];
+  const svc = createWorkService({ ...fx.deps, hideSessions: ["webui-test-"], isContainer: (s) => s === "box" });
+  const wire = await svc.read({ t: "work.decisions", session: "shop" });
+  if (!("t" in wire) || wire.t !== "work.decisions" || wire.state !== "ok") throw new Error("type");
+  let got: NeedsMsg | undefined;
+  const unsub = svc.subscribeNeeds((m) => { got = m; });
+  await waitNeeds(() => got !== undefined, "answered");
+  assert.ok(got, "answered");
+  assert.deepEqual(got.sessions.map((r) => r.session), ["box", "old", "shop"], "visible sessions only, sorted");
+  const shop = needsOf(got, "shop")!;
+  assert.equal(shop.state, "ok");
+  assert.equal(shop.asks, wire.asks.length + (wire.unpaired ?? 0));
+  assert.equal(shop.asks, 2);
+  assert.equal(shop.results, wire.results.length);
+  assert.equal(shop.results, 1);
+  assert.equal(shop.resultId, wire.results[0]!.id);
+  assert.equal(shop.askSince, fx.now - 3_000);
+  assert.equal(shop.resultSince, wire.results[0]!.at);
+  assert.deepEqual(shop.lead, wire.lead);
+  assert.deepEqual(shop.running, { title: "Open task", member: "N backend" });
+  assert.deepEqual(needsOf(got, "box"), { session: "box", state: "container", asks: 0, results: 0 });
+  const old = needsOf(got, "old")!;
+  assert.equal(old.state, "ok");
+  assert.equal(old.asks, 0);
+  assert.equal(got.sessions.some((r) => r.session === "webui-test-9"), false, "hidden session never listed");
+  // a hidden-only roster answers an empty list, never the hidden session
+  fx.sessions = [{ name: "webui-test-9", state: "running" }];
+  const svc2 = createWorkService({ ...fx.deps, hideSessions: ["webui-test-"] });
+  let empty: NeedsMsg | undefined;
+  const unsubEmpty = svc2.subscribeNeeds((m) => { empty = m; });
+  await waitNeeds(() => empty !== undefined, "empty roster answered");
+  unsubEmpty();
+  assert.deepEqual(empty, { t: "needs", sessions: [] });
+  unsub();
+});
+
+test("[lc130-n] needs includes unpaired questions in the ask count (same builder as the inbox)", async () => {
+  const fx = mkFx();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  // the recorded lead no longer matches the tree: the inbox counts it as unpaired, not listed
+  fx.tree.panes["w1:p1"]!.gen = paneGen("term_other");
+  const svc = createWorkService(fx.deps);
+  const d = await svc.read({ t: "work.decisions", session: "shop" });
+  if (!("t" in d) || d.t !== "work.decisions" || d.state !== "ok") throw new Error("type");
+  assert.equal(d.asks.length, 0);
+  assert.equal(d.unpaired, 1);
+  let got: NeedsMsg | undefined;
+  const unsub = svc.subscribeNeeds((m) => { got = m; });
+  await waitNeeds(() => got !== undefined, "answered");
+  const row = needsOf(got!, "shop")!;
+  assert.equal(row.asks, 1, "unpaired asks counted");
+  assert.equal(row.asks, d.asks.length + (d.unpaired ?? 0));
+  assert.equal(row.askSince, undefined, "no listed ask age for an unpaired question");
+  unsub();
+});
+
+test("[lc130-n] needs: no push without a change, none on an observed status change; a record change pushes once", async () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "a2000001", task: "wopen001", sent: true });
+  let rec: TeamRecord = fx.rec;
+  const svc = createWorkService({ ...fx.deps, record: (s) => (s === "shop" ? rec : null) });
+  const got: NeedsMsg[] = [];
+  const unsub = svc.subscribeNeeds((m) => { got.push(m); });
+  await waitNeeds(() => got.length === 1, "initial answer");
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(got.length, 1, "unchanged record: no push");
+  fx.tree.panes["w1:p5"]!.status = "working"; // observed reason only: not the record digest
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(got.length, 1, "pane status change: no push");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]);
+  await waitNeeds(() => got.length === 2, "a record change pushes once");
+  assert.equal(needsOf(got[1]!, "shop")!.asks, 1);
+  assert.equal(needsOf(got[1]!, "shop")!.askSince, fx.now);
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(got.length, 2, "nothing changed since: no repeat");
+  rec = { ...fx.rec, lead: { ...fx.rec.lead, name: "Milo Two" } };
+  svc.tick(["shop"]);
+  await waitNeeds(() => got.length === 3, "a team record change pushes");
+  assert.deepEqual(needsOf(got[2]!, "shop")!.lead, { name: "Milo Two", avatar: fx.rec.lead.avatar });
+  unsub();
+});
+
+test("[lc130-n] needs: recomputes only when the digest changes and stops with the last subscriber", async () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "a2000001", task: "wopen001", sent: true });
+  let builds = 0;
+  const svc = createWorkService({ ...fx.deps, needsRow: (input) => { builds += 1; return workNeeds(input); } });
+  const a: NeedsMsg[] = [];
+  const b: NeedsMsg[] = [];
+  const unsubA = svc.subscribeNeeds((m) => { a.push(m); });
+  const unsubB = svc.subscribeNeeds((m) => { b.push(m); });
+  await waitNeeds(() => a.length === 1 && b.length === 1, "both subscribers answered");
+  assert.equal(builds, 1, "a second subscriber answers from the cache, no rebuild");
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(builds, 1, "unchanged digest: not rebuilt");
+  fx.tree.panes["w1:p5"]!.status = "working";
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(builds, 1, "observed reason change: not rebuilt");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]);
+  await waitNeeds(() => a.length === 2 && b.length === 2, "a digest change rebuilds once");
+  assert.equal(builds, 2);
+  unsubA();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", text: "Second?", task: "w22222222", dir: fx.proj, ts: fx.now + 1 }), "ok");
+  svc.tick(["shop"]);
+  await waitNeeds(() => b.length === 3, "one subscriber left: still rebuilt");
+  assert.equal(builds, 3);
+  assert.equal(a.length, 2, "unsubscribed connection gets nothing");
+  unsubB();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "3333cccc", text: "Third?", task: "w33333333", dir: fx.proj, ts: fx.now + 2 }), "ok");
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(builds, 3, "no subscriber: no recompute");
+  const c: NeedsMsg[] = [];
+  const unsubC = svc.subscribeNeeds((m) => { c.push(m); });
+  await waitNeeds(() => c.length === 1, "new subscriber answered");
+  assert.equal(builds, 4, "a new subscriber computes fresh");
+  assert.equal(needsOf(c[0]!, "shop")!.asks, 3);
+  unsubC();
+});
+
+test("[lc130-n] needs: an unreadable session has state unreadable (never a silent zero) and does not break the others", async () => {
+  const fx = mkFx();
+  const b = seedBrief(fx, "wold0001", "# Old\n");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "add", id: "b1000001", worker: "backend", brief: b.path, task: "wold0001", dir: fx.proj, by: "lead", ts: fx.now, title: "Old task" }), "ok");
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  const historyFor = Object.assign(
+    (session: string) => fx.history(session),
+    fx.history,
+    { readSync: (session: string) => (session === "shop" ? bareHistory([], true) : fx.history.readSync(session)) },
+  ) as unknown as WorkServiceDeps["history"];
+  const svc = createWorkService({ ...fx.deps, history: historyFor });
+  let got: NeedsMsg | undefined;
+  const unsub = svc.subscribeNeeds((m) => { got = m; });
+  await waitNeeds(() => got !== undefined, "answered");
+  assert.equal(needsOf(got!, "shop")!.state, "unreadable");
+  assert.deepEqual(needsOf(got!, "shop"), { session: "shop", state: "unreadable", asks: 0, results: 0 });
+  assert.equal(needsOf(got!, "old")!.state, "ok", "another session still readable");
+  unsub();
+});
+
+test("[lc130-n] needs: a stopped session is computed once on first subscribe and not rebuilt by later ticks", async () => {
+  const fx = mkFx();
+  const b = seedBrief(fx, "wold0001", "# Old\n");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "add", id: "b1000001", worker: "backend", brief: b.path, task: "wold0001", dir: fx.proj, by: "lead", ts: fx.now, title: "Old task" }), "ok");
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  let builds: string[] = [];
+  const svc = createWorkService({ ...fx.deps, needsRow: (input) => { builds.push(input.session); return workNeeds(input); } });
+  const got: NeedsMsg[] = [];
+  const unsub = svc.subscribeNeeds((m) => { got.push(m); });
+  await waitNeeds(() => got.length === 1, "first subscribe answered");
+  assert.deepEqual(builds.sort(), ["old", "shop"], "both computed on first subscribe");
+  assert.equal(needsOf(got[0]!, "old")!.state, "ok");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "ask", id: "1111aaaa", text: "Old ask?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  svc.tick(["shop"]); // "old" is stopped, not in live
+  await settleNeeds();
+  assert.equal(builds.includes("old"), true);
+  assert.equal(builds.filter((s) => s === "old").length, 1, "the stopped session was not rebuilt");
+  assert.equal(got.length, 1, "no push from a stopped session change");
+  unsub();
+});
+
+test("[lc130-cf] needs: a cached row expires when its oldest question passes 72 h, like the inbox", async () => {
+  const fx = mkFx();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Old?", task: "w11111111", dir: fx.proj, ts: fx.now - (ASK_MAX_AGE_MS - 10_000) }), "ok");
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "2222bbbb", text: "Newer?", task: "w22222222", dir: fx.proj, ts: fx.now }), "ok");
+  const svc = createWorkService(fx.deps);
+  const got: NeedsMsg[] = [];
+  const unsub = svc.subscribeNeeds((m) => { got.push(m); });
+  await waitNeeds(() => got.length === 1, "answered");
+  assert.equal(needsOf(got[0]!, "shop")!.asks, 2);
+  assert.equal(needsOf(got[0]!, "shop")!.askSince, fx.now - (ASK_MAX_AGE_MS - 10_000));
+  // 11 s later the older ask is past 72 h: the inbox leaves it out, so the cached row must drop it too
+  fx.now += 11_000;
+  const d = await svc.read({ t: "work.decisions", session: "shop" });
+  if (!("t" in d) || d.t !== "work.decisions" || d.state !== "ok") throw new Error("type");
+  assert.equal(d.asks.length, 1, "the inbox lists only the fresh ask");
+  svc.tick(["shop"]);
+  await waitNeeds(() => got.length === 2, "the expired row pushes a new answer");
+  const row = needsOf(got[1]!, "shop")!;
+  assert.equal(row.asks, 1);
+  assert.equal(row.asks, d.asks.length + (d.unpaired ?? 0));
+  assert.equal(row.askSince, fx.now - 11_000, "the oldest counted age moves to the newer ask");
+  // no further change: another tick does not push (the rebuilt row is cached again)
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(got.length, 2);
+  unsub();
+});
+
+test("[lc130-cf] needs: an unpaired question expires too; a stopped session's cached row expires on the tick", async () => {
+  const fx = mkFx();
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Old?", task: "w11111111", dir: fx.proj, ts: fx.now - (ASK_MAX_AGE_MS - 5_000) }), "ok");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "ask", id: "2222bbbb", text: "Older?", task: "w22222222", dir: fx.proj, ts: fx.now - (ASK_MAX_AGE_MS - 5_000) }), "ok");
+  fx.tree.panes["w1:p1"]!.gen = paneGen("term_other"); // no live lead: unpaired questions
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  const svc = createWorkService(fx.deps);
+  const got: NeedsMsg[] = [];
+  const unsub = svc.subscribeNeeds((m) => { got.push(m); });
+  await waitNeeds(() => got.length === 1, "answered");
+  assert.equal(needsOf(got[0]!, "shop")!.asks, 1);
+  assert.equal(needsOf(got[0]!, "old")!.asks, 1);
+  fx.now += 6_000;
+  svc.tick(["shop"]);
+  await waitNeeds(() => got.length === 2, "expired rows pushed");
+  assert.equal(got.length, 2);
+  assert.equal(needsOf(got[1]!, "shop")!.asks, 0);
+  assert.equal(needsOf(got[1]!, "old")!.asks, 0, "a stopped session's cached row expires as well");
+  unsub();
+});
+
+test("[lc130-r1b] needs: a new subscriber does not swallow a change for existing subscribers", async () => {
+  const fx = mkFx();
+  addAssign(fx, { id: "a2000001", task: "wopen001", sent: true });
+  const svc = createWorkService(fx.deps);
+  const a: NeedsMsg[] = [];
+  const b: NeedsMsg[] = [];
+  const unsubA = svc.subscribeNeeds((m) => { a.push(m); });
+  await waitNeeds(() => a.length === 1, "first subscriber answered");
+  assert.equal(needsOf(a[0]!, "shop")!.asks, 0);
+  assert.equal(appendQueue(fx.qdir, "shop", { t: "ask", id: "1111aaaa", text: "Which one?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  const unsubB = svc.subscribeNeeds((m) => { b.push(m); });
+  await waitNeeds(() => b.length === 1, "second subscriber answered");
+  await waitNeeds(() => a.length === 2, "the change also reaches the existing subscriber");
+  assert.equal(needsOf(a[1]!, "shop")!.asks, 1);
+  assert.equal(needsOf(b[0]!, "shop")!.asks, 1);
+  unsubA();
+  unsubB();
+});
+
+test("[lc130-r1b] needs: a new visit refreshes a stopped session while another subscriber stays", async () => {
+  const fx = mkFx();
+  const b = seedBrief(fx, "wold0001", "# Old\n");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "add", id: "b1000001", worker: "backend", brief: b.path, task: "wold0001", dir: fx.proj, by: "lead", ts: fx.now, title: "Old task" }), "ok");
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  const svc = createWorkService(fx.deps);
+  const a: NeedsMsg[] = [];
+  const b2: NeedsMsg[] = [];
+  const unsubA = svc.subscribeNeeds((m) => { a.push(m); });
+  await waitNeeds(() => a.length === 1, "first visit answered");
+  assert.equal(needsOf(a[0]!, "old")!.asks, 0);
+  assert.equal(appendQueue(fx.qdir, "old", { t: "ask", id: "1111aaaa", text: "Old ask?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  const unsubB = svc.subscribeNeeds((m) => { b2.push(m); });
+  await waitNeeds(() => b2.length === 1, "new visit answered");
+  assert.equal(needsOf(b2[0]!, "old")!.asks, 1, "the new visit re-read the changed stopped session");
+  await waitNeeds(() => a.length === 2, "the existing subscriber also got the refreshed row");
+  assert.equal(needsOf(a[1]!, "old")!.asks, 1);
+  unsubA();
+  unsubB();
+});
+
+test("[lc130-s1b] prune lets go the needs row of a removed session", async () => {
+  const fx = mkFx();
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  assert.equal(appendQueue(fx.qdir, "old", { t: "ask", id: "1111aaaa", text: "Old ask?", task: "w11111111", dir: fx.proj, ts: fx.now }), "ok");
+  const svc = createWorkService(fx.deps);
+  const a: NeedsMsg[] = [];
+  const unsub = svc.subscribeNeeds((m) => { a.push(m); });
+  await waitNeeds(() => a.length === 1, "first visit answered");
+  assert.equal(needsOf(a[0]!, "old")!.asks, 1);
+  fx.sessions = [{ name: "shop", state: "running" }];
+  svc.tick(["shop"]);
+  await settleNeeds();
+  assert.equal(a.at(-1)!.sessions.some((r) => r.session === "old"), false, "the removed session left the answer");
+  assert.equal(appendQueue(fx.qdir, "old", { t: "ask", id: "2222bbbb", text: "Second?", task: "w22222222", dir: fx.proj, ts: fx.now }), "ok");
+  fx.sessions = [{ name: "shop", state: "running" }, { name: "old", state: "stopped" }];
+  svc.tick(["shop", "old"]);
+  await waitNeeds(() => a.at(-1)?.sessions.some((r) => r.session === "old") === true, "the returned session answered");
+  assert.equal(needsOf(a.at(-1)!, "old")!.asks, 2, "the needs row was pruned and rebuilt, not the stale cached one");
+  unsub();
+});
+
+test("[lc130-r1b] needs: the cold build yields between sessions and keeps one build at a time", async () => {
+  const fx = mkFx();
+  const names = Array.from({ length: 10 }, (_, i) => `s-${String(i).padStart(2, "0")}`);
+  fx.sessions = names.map((name) => ({ name, state: "running" as const }));
+  const svc = createWorkService({ ...fx.deps, needsRow: (input) => { builds.push(input.session); return workNeeds(input); } });
+  let builds: string[] = [];
+  let turns = 0;
+  let counting = true;
+  const beat = (): void => { if (!counting) return; turns += 1; setImmediate(beat); };
+  const a: NeedsMsg[] = [];
+  const b: NeedsMsg[] = [];
+  const unsubA = svc.subscribeNeeds((m) => { a.push(m); });
+  setImmediate(beat);
+  await waitNeeds(() => a.length === 1, "first build answered");
+  counting = false;
+  assert.equal(a[0]!.sessions.length, 10);
+  assert.ok(turns >= 9, `the cold build yielded between all 10 sessions (turns ${turns})`);
+  assert.equal(builds.length, 10);
+  // a second subscriber while the service is idle answers from the row cache; no duplicate build
+  const unsubB = svc.subscribeNeeds((m) => { b.push(m); });
+  await waitNeeds(() => b.length === 1, "second subscriber answered");
+  assert.equal(builds.length, 10, "unchanged rows were not rebuilt");
+  unsubA();
+  unsubB();
+});
+
+test("[lc130-n] 50 sessions with records: compute time on first subscribe is measured and bounded", async (t) => {
+  const fx = mkFx();
+  const names = Array.from({ length: 50 }, (_, i) => `s-${String(i).padStart(2, "0")}`);
+  fx.sessions = names.map((name) => ({ name, state: "running" as const }));
+  const recs = new Map<string, TeamRecord>(names.map((n) => [n, { ...fx.rec, session: n }]));
+  const b = seedBrief(fx, "wb500001", "# Batch\n");
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i]!;
+    const hex = i.toString(16).padStart(2, "0");
+    assert.equal(appendQueue(fx.qdir, n, { t: "add", id: `aaaa${i.toString(16).padStart(4, "0")}`, worker: "backend", brief: b.path, task: "wb500001", dir: fx.proj, by: "lead", ts: fx.now - 2_000, title: `Work ${i}` }), "ok");
+    assert.equal(appendQueue(fx.qdir, n, { t: "ask", id: `dddddd${hex}`, text: "Which one?", task: "wb500001", dir: fx.proj, ts: fx.now - 1_000 }), "ok");
+  }
+  const svc = createWorkService({
+    ...fx.deps,
+    record: (s) => recs.get(s) ?? null,
+    hub: { ...fx.deps.hub, sessions: () => fx.sessions, tree: (s) => (s === "shop" ? fx.tree : undefined) },
+  });
+  let got: NeedsMsg | undefined;
+  const t0 = performance.now();
+  const unsub = svc.subscribeNeeds((m) => { got = m; });
+  await waitNeeds(() => got !== undefined, "50-session build answered");
+  const ms = performance.now() - t0;
+  unsub();
+  assert.equal(got?.sessions.length, 50);
+  assert.ok(got!.sessions.every((r) => r.state === "ok" && r.asks === 1 && r.results === 0), "every session answered with its counts");
+  t.diagnostic(`lc130-n compute 50 sessions with records: ${ms.toFixed(1)} ms`);
+  assert.ok(ms < 5000, `50 sessions computed in ${ms.toFixed(1)} ms`);
 });

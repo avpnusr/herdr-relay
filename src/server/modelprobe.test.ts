@@ -23,7 +23,7 @@ const GOOD = {
 
 interface Rig { base: string; bin: string; runner: string; out: string; log: string; clock: { t: number }; sessionPath: string }
 
-const rig = (o: { out?: string; exit?: number; sleep?: number } = {}): Rig => {
+const rig = (o: { out?: string; exit?: number; sleep?: number; snapshotAtStart?: boolean } = {}): Rig => {
   const base = tmpDir("modelprobe-");
   dirs.push(base);
   const bin = join(base, "bin");
@@ -45,8 +45,9 @@ exec "$@"
   writeFileSync(pi, `#!/bin/sh
 d='${base}'
 { printf 'PI_ARGS:%s\\n' "$*"; printf 'PI_PWD:%s\\n' "$PWD"; printf 'PI_MODE:%s\\n' "$(stat -c %a "$PWD")"; printf 'PI_FILES:%s\\n' "$(ls -A "$PWD" | wc -l)"; if [ -S /dev/stdin ] || [ -p /dev/stdin ]; then printf 'STDIN:PIPE\\n'; else printf 'STDIN:OTHER\\n'; fi; } >> "$d/log.txt"
+${o.snapshotAtStart === true ? `content=$(/bin/cat "$d/out.txt" 2>/dev/null)` : ""}
 ${o.sleep !== undefined ? `/bin/sleep ${o.sleep}` : ""}
-/bin/cat "$d/out.txt" 2>/dev/null
+${o.snapshotAtStart === true ? `printf '%s\\n' "$content"` : `/bin/cat "$d/out.txt" 2>/dev/null`}
 exit ${o.exit ?? 0}
 `);
   chmodSync(runner, 0o700);
@@ -206,4 +207,70 @@ test("[lc90-t4f] a refresh while a normal probe runs waits for it, then runs its
   await Promise.all([normal, refreshed]);
   assert.equal(svc.stats().probes, 2, "the offline probe cannot answer a refresh");
   assert.deepEqual([...readFileSync(r.log, "utf8").matchAll(/^REFRESH:(.*)$/gm)].map((m) => m[1]), ["", "1"]);
+});
+
+
+test("[lc130-p2d] get(false, 0) skips the failure cache and never returns a list from a probe that started before", async () => {
+  // failure cache: after a failed probe get(false, 0) probes again and gets the new list
+  const r = rig();
+  const svc = service(r);
+  const first = await svc.get();
+  assert.equal(first.state, "ok");
+  writeFileSync(r.out, "garbage\n");
+  r.clock.t += GOOD_CACHE_MS + 1;
+  const stale = await svc.get(false, 5 * 60_000);
+  assert.equal(stale.state, "ok");
+  if (stale.state === "ok") assert.equal(stale.stale, true);
+  assert.equal(svc.stats().probes, 2);
+  // failure cached for normal asks, but maxAgeMs === 0 must not accept the failed cache
+  const NEW = { ...GOOD, default: { p: "LocalAI", id: "new-model" }, models: [{ p: "LocalAI", id: "new-model", name: "New" }] };
+  writeFileSync(r.out, line(NEW));
+  const fresh = await svc.get(false, 0);
+  assert.equal(fresh.state, "ok");
+  if (fresh.state === "ok") {
+    assert.equal(fresh.stale === true, false);
+    assert.deepEqual(fresh.list, NEW);
+  }
+  assert.equal(svc.stats().probes, 3, "maxAge 0 skips the 30 s failure cache");
+
+  // a probe that started before get(false, 0) must be awaited and then asked again
+  const OLD = { ...GOOD, default: { p: "LocalAI", id: "old-model" }, models: [{ p: "LocalAI", id: "old-model", name: "Old" }] };
+  const r2 = rig({ sleep: 0.2, snapshotAtStart: true, out: line(OLD) });
+  const svc2 = service(r2);
+  const slow = svc2.get();
+  await new Promise((res) => setTimeout(res, 50));
+  writeFileSync(r2.out, line(NEW));
+  const exact = await svc2.get(false, 0);
+  await slow;
+  assert.equal(exact.state, "ok");
+  if (exact.state === "ok") assert.deepEqual(exact.list, NEW, "not the list of the probe that started before");
+  assert.equal(svc2.stats().probes, 2, "waited for the running probe, then asked again");
+});
+
+test("[lc130-p1] a broken models.json is reported as problem models_json and extension ids ride along (cached with the list)", async () => {
+  const meta = {
+    ...GOOD,
+    modelsError: true,
+    extensions: ["my-ext", "bad id", "my-ext", 7],
+  };
+  const r = rig({ out: line(meta) });
+  const svc = service(r);
+  const res = await svc.get();
+  assert.equal(res.state, "ok");
+  if (res.state !== "ok") return;
+  assert.equal(res.problem, "models_json");
+  assert.deepEqual(res.extensions, ["my-ext"], "only provider-shaped ids, unique, bounded");
+  assert.deepEqual(res.list, GOOD, "the list fields stay unchanged");
+  // cached metadata survives on the cache hit
+  r.clock.t += 1000;
+  const again = await svc.get();
+  assert.equal(again.state === "ok" && again.problem, "models_json");
+  assert.deepEqual(again.state === "ok" ? again.extensions : undefined, ["my-ext"]);
+  assert.equal(svc.stats().probes, 1);
+  // a clean probe carries neither field
+  const clean = rig();
+  const ok = await service(clean).get();
+  assert.equal(ok.state, "ok");
+  assert.equal(ok.state === "ok" && "problem" in ok, false);
+  assert.equal(ok.state === "ok" && "extensions" in ok, false);
 });

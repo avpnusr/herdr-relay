@@ -13,7 +13,7 @@ Scan the questions, open the page behind the answer.
 **Getting started**
 
 **Do I need a terminal to use it?**
-Only once, on the host, to build the app and create the login token. After that everything works from a browser, including a phone. See [Install](Install.md).
+No terminal needed for setup: on a fresh Linux host `deploy/setup.sh web` builds and starts the app, prints an address and a one-time setup code, and the browser wizard finishes the rest. A terminal is only a fallback (or for a host without the web wizard); provider keys can also be entered in the browser. See [Setup wizard](Setup-wizard.md) and [Install](Install.md).
 
 **Why does my phone need HTTPS?**
 Installing the app on the Home Screen and push alerts do not work over plain `http://`. Put a reverse proxy with HTTPS in front of the service. See [First login and the phone app](First-login-and-phone.md).
@@ -26,6 +26,18 @@ A browser login lives 30 days and survives a restart of the service. **Log out a
 
 **I lost my phone.**
 Open the app on another device and use **Log out all browsers** in the **Account** menu at the foot of the sidebar: every login ends and the stored push subscriptions are deleted. Then run `node src/server/main.ts rotate` on the host and restart the service so the old token stops working. See [Security model](Security-model.md) and [First login and the phone app](First-login-and-phone.md).
+
+**How do I add pi, a provider or a local model?**
+The browser setup wizard installs pi and its three packages, connects a provider by sign-in or **Enter API key**, and connects Ollama, LM Studio, vLLM or another OpenAI-compatible server (written to pi's `models.json`). It then sets the default model and can start a **Pair** team. See [Install pi and providers](Install-pi-and-providers.md) and [Local models and offline use](Local-models-and-offline.md).
+
+**Which providers work, and which were tested for real?**
+Relay knows Anthropic, OpenAI, OpenAI Codex, OpenRouter, Radius, and the Claude and Ollama extensions by name, lists other providers from pi and adds custom ones. The browser journeys here used stand-in providers; a real sign-in, real reply/tool test and real local model server were not tried. [Provider compatibility](Provider-compatibility.md) shows what each row says and what was tested with fakes.
+
+**How do I stop pi from contacting `pi.dev` and `github.com`?**
+Pi 1.12.0 makes its own startup calls even with a local model: it checks `pi.dev` and downloads missing `fd` and `ripgrep` from `github.com`. Install `fd` and `ripgrep`, then set `PI_OFFLINE=1` (or pass `--offline`) where pi starts. Setting it only in the Relay service does not reach panes; see [Local models and offline use](Local-models-and-offline.md#run-fully-offline).
+
+**Where are my API keys stored?**
+A key entered with **Enter API key** is handed to pi's own login, which keeps it as plain text in `~/.pi/agent/auth.json` (mode `0600`) on the Relay computer. Relay does not log it or store it in its settings, provider records or backups. See [Security model](Security-model.md).
 
 **Everyday use**
 
@@ -59,7 +71,7 @@ A browser connection holds at most four live panes. Press **Go live** on a pane 
 **Moving to a new host**
 
 **How do I move herdr-webui to a new host?**
-Make an encrypted backup with `node src/server/main.ts backup backup.hwbak`, install the service on the new host without starting it, copy the file over and run `node src/server/main.ts restore backup.hwbak`. Log in to Claude again there, and stop the service on the old host. See [Backup and restore](Backup-and-restore.md#moving-to-a-new-host).
+Make an encrypted backup with `node src/server/main.ts backup backup.hwbak`, install the service on the new host without starting it, copy the file over and run `node src/server/main.ts restore backup.hwbak`. Log in to Claude again there, enter or sign in to your provider keys again and reconnect any local/custom server (pi's `auth.json` and `models.json` and Relay's connection records/test marks are not in the backup), and stop the service on the old host. See [Backup and restore](Backup-and-restore.md#moving-to-a-new-host).
 
 **Alerts and limits**
 
@@ -87,7 +99,7 @@ It may be the quota guard: it waits until the quota window is back instead of fa
 **Teams and containers**
 
 **What does "Team" do?**
-It starts a [lead agent](Home.md#agent-lead-and-worker) plus the workers you pick, after you pick a preset (Small, Medium or Full) and adjust roles and models. You confirm the number of agents first. See [New sessions and teams](New-sessions-and-teams.md).
+It starts a [lead agent](Home.md#agent-lead-and-worker) plus the workers you pick, after you pick a preset (Pair, Small, Medium or Full) and adjust roles and models. You confirm the number of agents and their models first. See [New sessions and teams](New-sessions-and-teams.md).
 
 **Can a team run in a container?**
 Yes: tick **Run in a container** with a team picked. The lead and all workers share ONE container and its tokens, so they are one trust domain (a reviewer's verdict is not independent). It needs a rebuilt image and package tree. See [Container sessions: setup](Container-sessions-setup.md#teams-in-a-container-optional).

@@ -3,9 +3,10 @@
 // readNewLines) with the usagetoday cost rules and the herdr-session marker for attribution.
 // No path or error text reaches the result; failures only under-count, never over-count.
 import { isSessionName, MARKER_TYPE, monthKey, monthStart } from "../shared/budgets.ts";
+import { UNPRICED_REPLIES_MAX } from "../shared/usageday.ts";
 import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 
-export interface MonthResult { month: string; spend: Map<string, number>; partial: boolean; reading: boolean; at: number }
+export interface MonthResult { month: string; spend: Map<string, number>; unpricedReplies: number; partial: boolean; reading: boolean; at: number }
 
 const CHUNK = 4 * 1024 * 1024;
 const LINE_MAX = 1024 * 1024;
@@ -31,7 +32,18 @@ const parseTs = (v: unknown): number | undefined => {
 
 // a later line is parsed only when it can be a marker or a reply: everything else is ignored fast
 const MARKER_HINT = `"${MARKER_TYPE}"`;
-const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"') && line.includes('"usage"');
+const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"'); // [lc130-b1] also replies without usage/cost
+/** [lc130-b2] failed and aborted replies without tokens are not unpriced replies or spend. */
+const failedNoTokens = (stopReason: unknown, usage: unknown): boolean => {
+  if (stopReason !== "error" && stopReason !== "aborted") return false;
+  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return true;
+  const u = usage as Record<string, unknown>;
+  for (const k of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) {
+    const v = u[k];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return false;
+  }
+  return true;
+};
 // [lc105] canonical pi user/toolResult message lines are never markers or counted replies
 const skipHead = (head: string): boolean => {
   const h = piMessageHead(head);
@@ -42,6 +54,7 @@ interface FileState {
   pos: number; skipping: boolean; size: number;
   cwd?: string; forkTs?: number; marker?: string; id?: string; // id: the header's session id, a copy of the file is one session
   spendByName: Map<string, number>;
+  unpricedReplies: number;
   lossy: boolean;
   dead?: true; // a failed header: remembered, never re-read until it shrinks or the inode changes
 }
@@ -70,7 +83,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
       const prev = files.get(cand.key);
       const isRestart = prev === undefined || st.size < prev.size;
       const st8: FileState = isRestart
-        ? { pos: 0, skipping: false, size: st.size, spendByName: new Map(), lossy: false }
+        ? { pos: 0, skipping: false, size: st.size, spendByName: new Map(), unpricedReplies: 0, lossy: false }
         : prev!;
       files.set(cand.key, st8);
       if (st8.dead === true) return { used: 0, failed: false, budgetHit: false }; // remembered dead: skip until it shrinks or its inode changes
@@ -109,7 +122,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
           return;
         }
         if (typeof r !== "object" || r === null) return;
-        const m = r as { type?: unknown; customType?: unknown; timestamp?: unknown; data?: unknown; message?: { role?: unknown; usage?: { cost?: { total?: unknown } } } };
+        const m = r as { type?: unknown; customType?: unknown; timestamp?: unknown; data?: unknown; message?: { role?: unknown; stopReason?: unknown; usage?: { cost?: { total?: unknown } } } };
         if (m.type === "custom" && m.customType === MARKER_TYPE) {
           const mts = parseTs(m.timestamp);
           if (mts === undefined || (st8.forkTs !== undefined && mts < st8.forkTs)) return; // a copied marker is history
@@ -122,8 +135,14 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
         const ts = parseTs(m.timestamp);
         if (ts === undefined || ts < mStart || ts > t + FUTURE_SLACK) return; // only this month, no corrupt future clock
         if (st8.forkTs !== undefined && ts < st8.forkTs) return; // a fork's copied history
+        if (failedNoTokens(m.message.stopReason, m.message.usage)) return;
         const total = m.message.usage?.cost?.total;
-        if (typeof total !== "number" || !Number.isFinite(total) || total < 0 || total > MONEY_MAX) return;
+        // [lc130-b1] a reply without a usable price, or with price 0, is unpriced - never $0 spend
+        const priced = typeof total === "number" && Number.isFinite(total) && total >= 0 && total <= MONEY_MAX && total !== 0;
+        if (!priced) {
+          if (st8.marker !== undefined) st8.unpricedReplies += 1; // only replies the guard attributes to a session
+          return;
+        }
         if (st8.marker === undefined) return; // unattributed: counted nowhere, never a bucket
         if (!st8.spendByName.has(st8.marker) && st8.spendByName.size >= NAMES_PER_FILE) { st8.lossy = true; return; }
         st8.spendByName.set(st8.marker, (st8.spendByName.get(st8.marker) ?? 0) + total);
@@ -147,7 +166,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
     let reading = false;
     let budget = budgetSize;
     const w = await walkJsonl(s, { root: o.root, maxFileDepth: DEPTH, minMtimeMs: monthStart(t) - 60_000, filesMax: FILES_MAX, entriesMax: ENTRIES_MAX });
-    if (stale()) return { month, spend: new Map(), partial: true, reading: false, at: t }; // a stale run writes and purges NOTHING
+    if (stale()) return { month, spend: new Map(), unpricedReplies: 0, partial: true, reading: false, at: t }; // a stale run writes and purges NOTHING
     if (w.partial) partial = true;
     if (files.size + w.files.length > STATES_MAX) partial = true; // the state cap: some files will not be tracked
     const n = w.files.length;
@@ -171,7 +190,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
     startAt = brokeOnBudget ? (startAt + visited) % Math.max(n, 1) : 0;
     // NOTE: the state of a file that left the walk is deliberately KEPT (its spend is a lower
     // bound the owner would otherwise lose); states are only dropped by a restart or a month change
-    if (stale()) return { month, spend: new Map(), partial: true, reading: false, at: t }; // the month turned during the reads: report nothing
+    if (stale()) return { month, spend: new Map(), unpricedReplies: 0, partial: true, reading: false, at: t }; // the month turned during the reads: report nothing
     // one state per session id (the one read furthest): a copy, a restore or a sync of a session file must not count twice
     const live: FileState[] = [];
     const byId = new Map<string, FileState>();
@@ -185,13 +204,16 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
     }
     live.push(...byId.values());
     const spend = new Map<string, number>();
+    let unpricedReplies = 0;
     for (const st8 of live) {
+      unpricedReplies += st8.unpricedReplies;
       for (const [name, usd] of st8.spendByName) {
         if (!spend.has(name) && spend.size >= NAMES_MAX) { partial = true; continue; }
         spend.set(name, (spend.get(name) ?? 0) + usd); // NOT rounded: the service rounds
       }
     }
-    return { month, spend, partial, reading, at: t };
+    if (unpricedReplies > UNPRICED_REPLIES_MAX) { unpricedReplies = UNPRICED_REPLIES_MAX; partial = true; }
+    return { month, spend, unpricedReplies, partial, reading, at: t };
   };
 
   return {
@@ -215,7 +237,7 @@ export function createMonthScanner(o: { root: string; seams?: ReadSeams; now?: (
         },
         () => {
           if (inFlight === p) inFlight = undefined;
-          return { month, spend: new Map(), partial: true, reading: false, at: t }; // a failing scan is an empty incomplete result, never a throw
+          return { month, spend: new Map(), unpricedReplies: 0, partial: true, reading: false, at: t }; // a failing scan is an empty incomplete result, never a throw
         },
       );
       inFlight = p;

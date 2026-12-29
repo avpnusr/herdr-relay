@@ -26,16 +26,16 @@ test("route: the old queue bookmark still parses (nav.ts redirects it to the roo
   assert.deepEqual(parseRoute("#/s/a/queue"), { name: "queue", session: "a" });
 });
 test("resolve: the room queue needs no tree and the same running predicate as the room; the view is carried", () => {
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a")], []), { kind: "room", session: "a", view: "queue" });
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a", "disconnected")], []), { kind: "room", session: "a", view: "queue" });
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room"), none, [sum("a")], []), { kind: "room", session: "a" });
-  for (const st of ["stopped", "incompatible"] as const) assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a", st)], []), { kind: "empty" }, st);
-  assert.deepEqual(resolveRoute(parseRoute("#/s/gone/room/queue"), none, [sum("a")], []), { kind: "empty" });
-  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a")], []), { kind: "room", session: "a", view: "queue" }, "explicit route wins over the preference");
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a")]), { kind: "room", session: "a", view: "queue" });
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a", "disconnected")]), { kind: "room", session: "a", view: "queue" });
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room"), none, [sum("a")]), { kind: "room", session: "a" });
+  for (const st of ["stopped", "incompatible"] as const) assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a", st)]), { kind: "empty" }, st);
+  assert.deepEqual(resolveRoute(parseRoute("#/s/gone/room/queue"), none, [sum("a")]), { kind: "empty" });
+  assert.deepEqual(resolveRoute(parseRoute("#/s/a/room/queue"), none, [sum("a")]), { kind: "room", session: "a", view: "queue" }, "explicit route wins over the preference");
 });
 test("phone nav: the queue has no item of its own (More opens the drawer, nav-queue is there); the current item is the one given", () => {
-  assert.deepEqual(phoneNavItems("acme", "team").map((x) => x.id), ["team", "chat", "ideas"]);
-  assert.equal(phoneNavItems("acme", "team")[0].href, roomHref("acme"));
+  assert.deepEqual(phoneNavItems("acme", "team").map((x) => x.id), ["home", "team", "chat", "ideas"]);
+  assert.equal(phoneNavItems("acme", "team")[1].href, roomHref("acme"));
   assert.deepEqual(phoneNavItems("acme", undefined).filter((i) => i.current === true), []);
 });
 

@@ -15,8 +15,11 @@ Most of herdr-webui is covered by automated tests, but some things need a real p
 ## Setup wizard in the browser
 
 - **Never run on a clean machine or account.** The end-to-end test uses a real browser, server and herdr, but stand-ins for `npm`, `pi`, `loginctl`, `systemd-run` and `systemctl`.
-- Not tried for real: installing pi or its add-ons from the registry, signing in to a provider, a model answering the test call, the HTTPS, Tailscale and reverse proxy paths, containers, the meters, a phone, Debian 12 or Ubuntu 22.04.
-- A provider shown as **Signed in** can have an expired login; only **Test** proves that it answers.
+- Not tried for real: installing pi or its add-ons from the registry, signing in to a provider, a model answering the reply or tool test, saving a key through **Enter API key** against a real login, the HTTPS, Tailscale and reverse proxy paths, containers, the meters, a phone, Debian 12 or Ubuntu 22.04.
+- **Login saved** means only that pi stores a login; it can be expired or refused. Only **Test reply** proves that a provider answers, and only **Test tools** proves tool use (where a tool test is offered). An extension provider that pi does not know has its reply test run with your installed extensions, and its tool support reads **Tool support not verified**.
+- **Test marks are kept on disk, one per provider.** The last reply and tool mark (model, fixed word, time, milliseconds) is stored in `~/.config/herdr-webui/provider-marks.json` (mode `0600`, at most 64 providers and 64 KiB, no secret, provider name or model response). Marks survive a restart and are never shown on another screen; a file that is missing, corrupt, foreign-owned or readable by others is ignored. A mark older than seven days adds **Old result: test again**. Saving a new key clears that provider's marks; only the last test of each kind is kept.
+- A **new install** that leaves step 4 as it is gets **Use Pi's default** (saved as `modelDefault: { mode: "pi" }`), and a team in a container is refused while that or any Relay default is set. Choose **Keep the current model mix** in Settings, **Providers & models**, to run container teams again.
+- A model choice of **Use Pi's default** on a team depends on pi's model list at start; under **Keep the current model mix**, standard models that pi does not list are named on the confirm screen with **Start anyway**, because pi is not switched to another provider.
 - The final check does not prove that alerts reach your phone.
 - After **Finish**, opening setup again starts at step 1. A test session from before a reload reads **Not checked**.
 - If an interrupted Apply is followed by a second Apply that fails, the rollback returns to the state before the first of the two.
@@ -355,7 +358,7 @@ Feature page: [Team room](Team-room.md).
 
 **Known limits**
 
-- There is **no Error state**: herdr reports none, so an agent whose turn ended in an error shows as Idle or Finished. The drawer's Conversation tab marks such a reply **Reply failed** and shows any recorded text; the error message itself is never shown. An old open tab drops that row until it is reloaded.
+- There is **no Error state**: herdr reports none, so an agent whose turn ended in an error shows as Idle or Finished. The drawer's Conversation tab marks such a reply **Reply failed** and shows any recorded text and, when pi's error names a known cause, a fixed reason with the next step (for example **Reply failed: the provider could not be reached. Check that it runs and the network, then send again.**); the provider's own error message is never shown. An already open page from the build just before this update keeps the failed reply as before, without the reason; a tab left open from 0.6.x was not checked.
 - **Model switches** in Overview come only from the part of the session file the drawer reads: at most the newest 10 are kept, older ones are dropped, and a cut tail says **Older history not read** (also when no switch is in that read part). The first confirmed model is the baseline, not a switch.
 - **Reported models** come from pane tokens that the pi extension writes: only pi agents of host sessions with the extension show **Set to <model>** before a reply. Claude Code panes, container teams and pi agents that have not loaded the extension keep the session-file model as before. Any process of your user that can reach the herdr socket can set a pane's **Set to** value; it is display only and never an input to switching, budgets or quota.
 - **Bookmark jump.** A bookmarked row older than the loaded messages opens at the latest messages instead; a jump remounts the drawer, so typed drafts stay and an open reply box closes.
@@ -371,7 +374,7 @@ Feature page: [Team room](Team-room.md).
 - After a **server restart** a wait the agent already left can show again until the agent next works (the server forgets when the pane last worked); the 6 hour limit still applies.
 - An **old browser tab** refuses the queue answer with the new `waits` field until it is reloaded (its queue screen stays empty).
 - Faces are fixed art per role and spare faces are chosen by a hash of the name.
-- **The phone terminals page has no bottom bar.** It keeps the **☰** button that opens the sidebar drawer; **Team**, **Chat**, **Ideas** and **More** are in the bar of the other pages, and on the terminals page you reach the room through the drawer.
+- **The phone terminals page has no bottom bar.** It keeps the **☰** button that opens the sidebar drawer; **Home**, **Team**, **Chat**, **Ideas** and **More** are in the bar of the other pages (on Home, and when there is no session, only **Home** and **More**), and on the terminals page you reach the room through the drawer.
 - **While the room is open, an alert for the lead can still ring** when the session has no lead pane: the room reports the lead's tab as the one you look at, and without a lead pane there is nothing to report. The same holds when the page is not focused or you did nothing for a minute.
 - **A stored `teal` stays in `settings.json` for good** and means Dark; the file is never rewritten for it (see [Settings](Settings-palettes-and-backgrounds.md#good-to-know)).
 - An old queue address `#/s/<session>/queue` redirects to the room's queue screen; there is no other queue page any more.
@@ -450,7 +453,7 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 - Starting a real team from a phone (the dialog, the confirm screen, the 30 to 60 second wait).
 - The presets and the model picker on a real phone, and a real team start with a changed model and a changed lead model.
 - The **saved presets** (save, rename, duplicate, delete, use) on a real team and on a phone; they were checked in the browser against mock data only.
-- A live check that the lead really starts on the catalogue's lead model (`--model` after `--name`) with your pi version.
+- A live check that the lead really starts on the catalogue's lead model (`--provider` and `--model` after `--name`) with your pi version.
 - The senior developer's escalation in practice: it is a rule in the protocol text, not enforced.
 - The `crew` layout with four roles.
 - The lead's name `<session>.lead` in the real list of pi sessions, and that your pi accepts `--name` for it.
@@ -459,8 +462,8 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 - A restart of the service in the middle of a team.
 - A team in a **container** with real model traffic from many workers through one Claude token, and the first Take control of its many panes. A restart of the service in the middle of a container team does not stop the team: it keeps building inside the container, but the panel of the old session may say "partial" although the team ends up complete (the tree in the sidebar is the truth).
 - A dialog closed before it is done: the result panel is lost, the tree is the truth.
-- **An unknown lead model fails the whole start.** The lead is started by the server itself with `--model`; if pi does not know that id (for example a `radius/` model on a machine without that provider) the start fails and the new session is removed again. A worker with an unknown model fails alone and the result panel names its role. Not checked live yet.
-- **Models.** The picker lists what pi has set up; Relay does not test the providers, so a listed model can still fail when used. The thinking level of a role cannot be changed in the dialog. Containers cannot choose models. The `relaunch` fallback trusts the model recorded in the team's `state.json` (a pane process could change it; it only reaches the next hand-run `relaunch`).
+- **An unknown lead model fails the whole start.** The lead is started by the server itself with `--provider` and `--model`; if pi does not know that id (for example a `radius/` model on a machine without that provider) the start fails and the new session is removed again. A worker with an unknown model fails alone and the result panel names its role. Not checked live yet.
+- **Models.** The picker lists what pi has set up; Relay does not test the providers by itself, so a listed model can still fail when used (the reply and tool tests in setup step 4 or Settings are optional). A hand-written ref is split at the first slash: `anthropic/x` names the `anthropic` provider, so with only an OpenRouter login write `openrouter/anthropic/x`. The thinking level of a role cannot be changed in the dialog. Containers cannot choose models, and with a Relay default chosen (`Use Pi's default` or `Use this model in Relay`) a container team is refused; **Keep the current model mix** keeps containers working. The `relaunch` fallback trusts the model recorded in the team's `state.json` (a pane process could change it; it only reaches the next hand-run `relaunch`).
 - **Changing a running agent's model** was checked in unit tests, and the pi extension in a real pi with a stand-in model server; not with a real provider and not on a real team or phone. With a very long home directory path the extension cannot open its socket, and the agent then reads as not having loaded model switching.
 
 ## Managing your team
@@ -468,6 +471,24 @@ Feature page: [New sessions and teams](New-sessions-and-teams.md).
 Feature page: [Managing your team](Managing-your-team.md).
 
 The limits of team management, and what has not been tried on a real phone, are on the feature page under **Limits** and **Good to know**.
+
+## Settings, providers and models
+
+Feature page: [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md#providers-and-models).
+
+**Not tried yet**
+
+- The **Providers & models** tab on a real phone, with real provider logins and a real reply or tool test answer. The tests here run against a browser, server and a fake pi.
+- The **Sign in** button for a provider in Settings on a real phone. The **Enter API key** and **Disconnect…** screens in a real browser with a real pi (the browser tests use a stand-in pi and temp pi homes); the key helper and its server endpoints were checked with the real pi 1.12.0 in a throwaway home, never against a real provider.
+- A real Ollama, LM Studio or vLLM server, a server that needs a key, a LAN or public endpoint, and a container session with a local model. The local journey used a real pi 1.12.0 and a stand-in OpenAI-compatible server on loopback. The startup calls to `pi.dev` and `github.com` were measured there; see [Local models and offline use](Local-models-and-offline.md#what-pi-contacts-at-every-session-start).
+
+**Good to know**
+
+- **Test marks survive a restart.** **Answered in X s**, **Tool call worked** and the failure words come from `~/.config/herdr-webui/provider-marks.json`. A result older than seven days adds **Old result: test again**; **Check again** or **Test** asks for a new one. A refused login is named on the row; provider error text is never shown or logged.
+- In Settings an extension provider with no listed models has no **Sign in** button (its package check is only in setup step 4); sign in from pi instead. Custom providers and endpoints never show **Sign in**.
+- **Changing the Relay default model** is immediate (`modelDefault`) and does not change pi's own default. Changing away from **Keep the current model mix** first lists saved presets whose open roles would change; **Cancel** leaves the current choice.
+- A chosen default that pi no longer lists blocks the start of new sessions or teams; choose another model or **Keep the current model mix**.
+- **When herdr resumes a pi whose model or login is gone, pi switches to another provider with one warning line in the pane.** Relay can only show the difference between the configured and the running model (for example **Not the configured model.** on the card and the launch check's **asked for …, runs …**); it cannot stop the switch. Check running sessions after removing a model, a login or a connection.
 
 ## Terminals and text size
 
@@ -564,10 +585,12 @@ Feature page: [Diagnostics](Diagnostics.md).
 - The row against a very large real history (hundreds of files over many gigabytes): the caps and the incremental reader are covered by unit tests with generated files only.
 - The shares on a real phone, and with sessions whose panes work in many different folders at once.
 - The **Weekly** trend toggle in the browser and a trend over more than one day (unit tests only).
+- Replies without a usable price on a real provider run: the counting is covered by unit tests and by a browser fixture with planted session files.
 
 **Good to know**
 
 - The amount is **pi's estimate at API prices**, not a bill. A Claude subscription costs you a flat fee, so a high share means "used the most quota", not "cost the most money".
+- A reply without a usable price is counted as **N replies: price unknown** and never as **$0.00**; a day of only unpriced replies shows **Price unknown** instead of an amount.
 - A reply is attributed to the **folder of its file**, not to the model or agent that wrote it. Two sessions with panes in the same folder share one row.
 - **Container sessions, other machines, and asynchronous subagent runs without a parent file** are not counted. Their spend shows nothing, or lands in *Other* when it is written under a host folder.
 - A file rewritten **in place** with the same or a larger size (pi appends, so this is rare) is not noticed until its size shrinks or the day changes.
@@ -584,6 +607,7 @@ Feature page: [Spend limits](Spend-limits.md).
 **Good to know**
 
 - The amount is pi's list-price estimate, not a bill. A long model call can overshoot the limit, because a pause only holds the **next** turn.
+- **A reply without a usable price cannot be bounded by a limit.** It is counted as price unknown, a row with no priced spend says **No cost recorded** instead of **$0.00**, and the limit cannot pause a session whose replies all have no price.
 - Spend is counted from the moment the guard is installed and the pi is restarted, so the first month **under-counts**. Sub-agent runs count only if they carry the marker (not yet confirmed on a real run). Container sessions are not supported.
 - If the server is down for 10 minutes the state file is stale and nothing is held. Replies stamped more than 5 minutes in the future are skipped.
 - A limit raised while the server is down, followed by a permanently incomplete read, keeps the old pause until **Continue without limit this month** or the 1st of the month. A raise saved before the first budget evaluation after a server restart is not seen as a raise either (an open tab can still show an answer from before the restart): the old alert marks stay, so no alert fires at the new limit, and with an incomplete read the pause stays and the status line names the spend and the limit as the reason. It errs on the safe side: no overspend.
@@ -597,6 +621,7 @@ Feature page: [Spend limits](Spend-limits.md).
 - Whether the runs of pi's sub-agents carry the marker.
 - The raised-limit, re-enable and continue forms on a real phone with the on-screen keyboard and with a screen reader (the browser e2e uses a headless Chromium at desktop width for these forms).
 - The "Saved, but still paused" line and the 5-second "not confirmed yet" line in a browser (the decision is in unit tests only).
+- A limit against a real model or provider that records no price (unit and planted-file browser fixtures only).
 
 ## Team conversations
 

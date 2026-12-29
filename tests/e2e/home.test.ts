@@ -1,6 +1,6 @@
-// E2E of the flip [lc63 T6]: the room is the HOME of a session. `#/` and `#/s/<s>` land on the room, `#/s/<s>/queue` on the queue of the room,
-// `#/s/<s>/terminals` is the explicit terminals entry, a push tap (`?reply=<pane>`) lands on the room with the hero's composer focused, and a fresh install
-// starts with the auto palette (TWO theme-color metas).
+// E2E of the routes after Home [lc130]: `#/` is Home (the list of sessions, never a room), `#/s/<s>` lands on the room,
+// `#/s/<s>/queue` on the queue of the room, `#/s/<s>/terminals` is the explicit terminals entry, a push tap (`?reply=<pane>`)
+// lands on the room with the hero's composer focused, and a fresh install starts with the auto palette (TWO theme-color metas).
 //
 // THE FIXTURE (copied from tests/e2e/room.test.ts, the harness stays untouched): a throwaway herdr session with an agent pane that runs a FAKE pi (a symlink named
 // `pi` to `cat`, started by its full path, so the foreground process is named `pi`: herdr drops every report of a pane without such a process). The pi session
@@ -177,18 +177,20 @@ async function openWatched(opts: { focus?: boolean } = {}): Promise<{ page: Page
   return { page, log: trackWs(page) };
 }
 
-// ---- 1: the home is the room -----------------------------------------------------------------------------------------------------
+// ---- 1: #/ is Home and a session link is its room --------------------------------------------------------------------------------
 
-test("home (1): `#/` and `#/s/<s>` land on the room of that session", async () => {
+test("home (1): `#/` is Home and `#/s/<s>` lands on the room of that session", async () => {
   const page = await open();
   await page.goto(`${h.url}/#/s/${encodeURIComponent(h.session.name)}`);
   await waitUntil("the room route", async () => (await hash(page)) === `#/s/${h.session.name}/room`, 15_000);
   await page.getByTestId("room-page").waitFor({ state: "visible", timeout: 20_000 });
 
-  // the root route: the room of the first running session
+  // the root route: Home stays at #/, lists the sessions and does not redirect to a room
   await page.goto(`${h.url}/#/`);
-  await waitUntil("a room route", async () => /^#\/s\/[^/]+\/room$/.test(await hash(page)), 15_000);
-  await page.getByTestId("room-page").waitFor({ state: "visible", timeout: 20_000 });
+  await page.getByTestId("home-page").waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(await hash(page), "#/", "Home is the root route");
+  assert.equal(await page.getByTestId("room-page").count(), 0, "Home does not redirect to a room");
+  await page.locator(`[data-testid="home-row"][data-session="${h.session.name}"]`).first().waitFor({ state: "visible", timeout: 20_000 });
 });
 
 // ---- 2: the terminals are the explicit entry --------------------------------------------------------------------------------------

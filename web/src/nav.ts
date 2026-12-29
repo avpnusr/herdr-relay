@@ -3,7 +3,6 @@ import type { AgentStatus, PaneNode, SessionSummary, SessionTree, TabNode } from
 import { isLeadPane } from "../../src/shared/push.ts";
 import { sanitizeLabel } from "../../src/shared/text.ts";
 import { roomHref, roomQueueHref, tabHref, type Route } from "./route.ts";
-import { sortSessions } from "./sessions.ts";
 
 export type Resolved =
   | { kind: "redirect"; hash: string } // apply once with location.replace
@@ -15,6 +14,7 @@ export type Resolved =
   | { kind: "setup" } // the setup wizard: no session, no tree, never redirected
   | { kind: "usage"; limit?: string; meter?: "claude" | "ollama" } // Usage & budget [lc67 C2]: no session, no tree, never redirected
   | { kind: "timeline"; activity?: true; query?: string } // the Activity page: no session, no tree, never redirected
+  | { kind: "home" } // `#/`: all sessions [lc130]: no session, no tree, no order, never redirected
   | { kind: "empty" } // nothing to show: the sidebar lists the (stopped) sessions
   | { kind: "wait" }; // the tree this route needs has not arrived yet
 
@@ -48,11 +48,10 @@ const tabOfPane = (t: SessionTree, pane: string): string | undefined =>
 
 /**
  * What a route shows. `sessions` must already be loaded (an empty list = a host without sessions = `empty`); the tree is what may still be missing.
- * `order` is the owner's session order; `undefined` = the first `settings` message has not arrived, so only `#/` waits (it must not open a session by the automatic order and then jump).
- * `#/` and `#/s/<s>` redirect to the room [lc63 T6] (no tree needed); `#/s/<s>/queue` (an old bookmark) redirects to the room's queue; `#/s/<s>/terminals`, a tab that vanished and the legacy route redirect
+ * `#/` is Home [lc130]; `#/s/<s>` redirects to the room [lc63 T6] (no tree needed); `#/s/<s>/queue` (an old bookmark) redirects to the room's queue; `#/s/<s>/terminals`, a tab that vanished and the legacy route redirect
  * to a tab; a view that names an existing tab never follows herdr's focus or the lead rule.
  */
-export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTree>, sessions: SessionSummary[], order: readonly string[] | undefined): Resolved {
+export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTree>, sessions: SessionSummary[]): Resolved {
   const runningTree = (name: string): SessionTree | "empty" | "wait" => {
     const s = sessions.find((x) => x.name === name);
     if (s === undefined || (s.state !== "running" && s.state !== "disconnected")) return "empty";
@@ -66,15 +65,10 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
   };
 
   if (route.name === "setup") return { kind: "setup" };
-  if (route.name === "usage") { const { name, ...land } = route; return { kind: name, ...land }; } // like the timeline: BEFORE the home branch
-  if (route.name === "timeline") return { kind: "timeline", ...(route.activity ? { activity: route.activity } : {}), ...(route.query !== undefined ? { query: route.query } : {}) }; // BEFORE the home branch: never a redirect to the first session, never waits for a tree or the order
+  if (route.name === "usage") { const { name, ...land } = route; return { kind: name, ...land }; } // like the timeline
+  if (route.name === "timeline") return { kind: "timeline", ...(route.activity ? { activity: route.activity } : {}), ...(route.query !== undefined ? { query: route.query } : {}) }; // never waits for a tree
 
-  if (route.name === "home") {
-    if (order === undefined) return { kind: "wait" };
-    const first = sortSessions(sessions, order).find((s) => s.state === "running");
-    if (first === undefined) return { kind: "empty" };
-    return { kind: "redirect", hash: roomHref(first.name) };
-  }
+  if (route.name === "home") return { kind: "home" };
 
   if (route.name === "ideas") return live(route.session) ? { kind: "ideas", session: route.session } : { kind: "empty" }; // the tree is not needed
   if (route.name === "missions" || route.name === "deliverables") return live(route.session) ? { kind: route.name, session: route.session, ...(route.id !== undefined ? { id: route.id } : {}), ...("query" in route ? { query: route.query } : {}) } : { kind: "empty" };

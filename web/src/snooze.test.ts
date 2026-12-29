@@ -292,8 +292,8 @@ test("offline: Not connected. on the quiet line; errors with ref settings:snooze
   online = true;
   snoozeHour();
   setQuietOn(true);
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:snooze" });
-  assert.deepEqual(snoozeStatus.get(), { kind: "error", text: "Could not save the snooze (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:snooze" });
+  assert.deepEqual(snoozeStatus.get(), { kind: "error", text: "Could not save the snooze (failed)." });
   assert.equal(quietStatus.get().kind, "saving", "the other row is untouched");
   applyServerMsg({ t: "error", code: "bad_request", ref: "settings:quietHours" });
   assert.deepEqual(quietStatus.get(), { kind: "error", text: "Could not save the quiet hours (bad_request)." });

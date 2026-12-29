@@ -22,7 +22,7 @@ import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
 import {
   workMissions, workMission, workAssignment, workDeliverables, workMembers, workMissionCounts, workDecisions,
   workDecisionCandidates, parseBriefFields, workIndex,
-  type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput, type WorkDecisionCandidates,
+  type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput, type WorkDecisionCandidates, workNeeds, workNeedsAt,
 } from "./workviews.ts";
 import type { DecisionAlerts, DecisionCandidates } from "./decisionalerts.ts";
 import { tryFeedSlot } from "./feedlimit.ts";
@@ -40,7 +40,7 @@ import {
   normalizeWorkText, revisionDigestInput as digestInput,
 } from "../shared/work.ts";
 import { workState, NO_RESULT_MS, STUCK_QUEUED_MS } from "../shared/workstate.ts";
-import type { SessionTree } from "../shared/protocol.ts";
+import type { NeedsRow, ServerMsg, SessionTree } from "../shared/protocol.ts";
 import type { TeamRecord, Member } from "../shared/members.ts";
 import type {
   WorkBriefVersion, WorkClientMsg, WorkServerMsg, WorkResultMsg, WorkFileType,
@@ -50,6 +50,7 @@ import { TASK_RE } from "../shared/queue.ts";
 
 export interface WorkServiceError { error: "not_found" | "failed" | "limit"; ref: string }
 export type WorkHeadMsg = Extract<WorkServerMsg, { t: "work.head" }>;
+export type NeedsMsg = Extract<ServerMsg, { t: "needs" }>;
 
 export interface WorkServiceDeps {
   dir: string; // absolute queue dir
@@ -90,6 +91,10 @@ export interface WorkServiceDeps {
   decisionAlerts?: Pick<DecisionAlerts, "check" | "forget">;
   /** [lc113-a2] test seam: candidate builder; default workDecisionCandidates (calls workviews stateOf). */
   decisionCandidates?: (input: WorkViewsInput) => WorkDecisionCandidates;
+  /** [lc130-n] session-name prefixes the Home needs row leaves out (cfg.hideSessions). */
+  hideSessions?: readonly string[];
+  /** [lc130-n] test seam: needs row builder; default workNeeds. */
+  needsRow?: (input: WorkViewsInput) => NeedsRow;
 }
 
 export interface WorkService {
@@ -98,6 +103,8 @@ export interface WorkService {
   write(msg: WorkWriteMsg, ctx?: WorkWriteContext): Promise<WorkResultMsg>;
   handle(msg: WorkClientMsg, ctx?: WorkWriteContext): Promise<WorkServerMsg | WorkServiceError | undefined>;
   subscribe(session: string, cb: (m: WorkHeadMsg) => void): () => void;
+  /** [lc130-n] Home needs push: immediate answer, then one push per record change while subscribed. */
+  subscribeNeeds(cb: (m: NeedsMsg) => void): () => void;
   rev(session: string): number;
   bump(session: string): void;
   recordDecision(session: string, askId: string, rawText: string, ctx?: { login?: string; op?: string; pane?: string }): boolean;
@@ -1230,15 +1237,135 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     }
   };
 
+  // [lc130-n] the Home screen's needs push: one row per visible session, counts from workDecisions,
+  // rebuilt only when the record digest (or the team record/state or lead pane) changes, pushed only while
+  // a client holds needs.sub. [lc130-r1b] builds run one at a time and yield to the event loop between
+  // sessions; stopped sessions skip rebuilding only on ticks, a visit checks their file state again.
+  const needsSubs = new Set<(m: NeedsMsg) => void>();
+  const needsRows = new Map<string, { sig: string; row: NeedsRow; until?: number }>();
+  let needsLast = "";
+  let needsRunning = false;
+  let needsQueued: { live: ReadonlySet<string> | undefined; pending: Set<(m: NeedsMsg) => void> } | undefined;
+  const hiddenSession = (session: string): boolean => (d.hideSessions ?? []).some((p) => session.startsWith(p));
+  // [lc130-cf] a cached row is stale once its oldest counted item has left the inbox (until is the first ms it is gone)
+  const rowExpired = (until: number | undefined): boolean => until !== undefined && d.now() >= until;
+  const needsRowOf = (session: string): NeedsRow => {
+    if (d.isContainer(session)) {
+      const hit = needsRows.get(session);
+      if (hit !== undefined && hit.sig === "container") return hit.row;
+      const row: NeedsRow = { session, state: "container", asks: 0, results: 0 };
+      needsRows.set(session, { sig: "container", row });
+      return row;
+    }
+    let b: Base;
+    try { b = baseOf(session); } catch { return { session, state: "unreadable", asks: 0, results: 0 }; }
+    if (b.readFailed) {
+      const row: NeedsRow = { session, state: "unreadable", asks: 0, results: 0 };
+      needsRows.set(session, { sig: "unreadable", row });
+      return row;
+    }
+    const liveLead = leadRunning(session) ? leadLive(session, b.q) : undefined;
+    const state = teamState(session);
+    const sig = sha256(JSON.stringify([b.digest, recordOf(session), state, liveLead?.pane ?? ""]));
+    const hit = needsRows.get(session);
+    if (hit !== undefined && hit.sig === sig && !rowExpired(hit.until)) return hit.row;
+    let row: NeedsRow;
+    let until: number | undefined;
+    try {
+      const input = { ...viewInput(session, d.now()), leadKnown: liveLead !== undefined };
+      if (d.needsRow === undefined) {
+        const built = workNeedsAt(input); // [lc130-cf] carries the oldest question's 72 h end
+        row = built.row;
+        until = built.until;
+      } else {
+        row = d.needsRow(input);
+      }
+    } catch {
+      return { session, state: "unreadable", asks: 0, results: 0 };
+    }
+    needsRows.set(session, { sig, row, ...(until !== undefined ? { until } : {}) });
+    return row;
+  };
+  const yieldTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const buildNeeds = async (live: ReadonlySet<string> | undefined): Promise<NeedsMsg> => {
+    let list: { name: string; state: string }[] = [];
+    try { list = d.hub.sessions() ?? []; } catch { list = []; }
+    const names = new Set<string>();
+    for (const s of list) {
+      if (s === null || typeof s !== "object" || typeof s.name !== "string") continue;
+      if (!isSessionName(s.name) || hiddenSession(s.name)) continue;
+      names.add(s.name);
+    }
+    const rows: NeedsRow[] = [];
+    const ordered = [...names].sort();
+    for (let i = 0; i < ordered.length; i++) {
+      const session = ordered[i]!;
+      const running = live !== undefined ? live.has(session) : list.some((s) => s.name === session && s.state === "running");
+      const hit = needsRows.get(session);
+      // Only a tick may skip stopped sessions; a visit asks needsRowOf, whose file-state signature avoids rebuilds.
+      if (live !== undefined && hit !== undefined && !running && !rowExpired(hit.until)) rows.push(hit.row);
+      else rows.push(needsRowOf(session));
+      if (i + 1 < ordered.length) await yieldTurn(); // no single block longer than one session
+    }
+    return { t: "needs", sessions: rows };
+  };
+  const runNeeds = async (): Promise<void> => {
+    if (needsRunning) return;
+    needsRunning = true;
+    try {
+      while (needsQueued !== undefined) {
+        const req = needsQueued;
+        needsQueued = undefined;
+        const audience = new Set(needsSubs);
+        let msg: NeedsMsg;
+        try { msg = await buildNeeds(req.live); } catch { msg = { t: "needs", sessions: [] }; }
+        if (needsSubs.size === 0) continue;
+        const json = JSON.stringify(msg);
+        const changed = json !== needsLast;
+        if (changed) needsLast = json;
+        // A changed answer also reaches every existing subscriber; an unchanged one only answers new subscribers.
+        const targets = changed ? audience : req.pending;
+        for (const cb of [...targets]) {
+          if (!needsSubs.has(cb)) continue;
+          try { cb(msg); } catch { /* a subscriber never breaks a push */ }
+        }
+      }
+    } finally {
+      needsRunning = false;
+    }
+  };
+  const requestNeeds = (live: ReadonlySet<string> | undefined, pending?: (m: NeedsMsg) => void): void => {
+    if (needsQueued !== undefined) {
+      // A full visit (no shortcut) wins over a tick; the newest live set is used otherwise.
+      needsQueued.live = needsQueued.live === undefined || live === undefined ? undefined : live;
+      if (pending !== undefined) needsQueued.pending.add(pending);
+    } else {
+      needsQueued = { live, pending: new Set(pending === undefined ? [] : [pending]) };
+    }
+    if (!needsRunning) void runNeeds();
+  };
+  const tickNeeds = (sessions: readonly string[]): void => {
+    if (needsSubs.size === 0) return;
+    requestNeeds(new Set(sessions));
+  };
+  const subscribeNeeds = (cb: (m: NeedsMsg) => void): (() => void) => {
+    needsSubs.add(cb);
+    requestNeeds(undefined, cb);
+    return () => {
+      if (!needsSubs.delete(cb)) return;
+      // rows and their file-state signatures stay cached for the next visit (pruned when sessions disappear)
+    };
+  };
+
   /** [af2] Lets go of everything kept for sessions that are no longer listed. What a subscribed page last saw stays:
    *  a session listed again tells it what changed. */
   const prune = (): void => {
     const ofKey = (k: string): string => k.slice(0, k.indexOf("|"));
-    const gone = new Set([...baseCache.keys(), ...failedBase.keys(), ...workSeen.keys(), ...[...obs.keys()].filter((s) => !subs.has(s)), ...told.keys(), ...decisionTab.keys(),
+    const gone = new Set([...baseCache.keys(), ...failedBase.keys(), ...workSeen.keys(), ...needsRows.keys(), ...[...obs.keys()].filter((s) => !subs.has(s)), ...told.keys(), ...decisionTab.keys(),
       ...[...lateSeen].map(ofKey), ...[...reviewTried.keys()].map(ofKey)].filter((s) => !known(s)));
     if (gone.size === 0) return;
     for (const s of gone) {
-      baseCache.delete(s); failedBase.delete(s); workSeen.delete(s); told.delete(s); decisionTab.delete(s);
+      baseCache.delete(s); failedBase.delete(s); workSeen.delete(s); told.delete(s); decisionTab.delete(s); needsRows.delete(s);
       if (!subs.has(s)) obs.delete(s);
       d.work.forget(s);
       d.decisionAlerts?.forget?.(s);
@@ -1273,6 +1400,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       else if (observedChange) bump(session);
       else if (leadChanged) bump(session);
     }
+    try { tickNeeds(sessions); } catch { /* needs never break the tick */ }
   };
 
   const handle = async (msg: WorkClientMsg, ctx: WorkWriteContext = {}): Promise<WorkServerMsg | WorkServiceError | undefined> => {
@@ -1282,7 +1410,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
   };
 
   return {
-    known, read, write, handle, subscribe, rev: revOf, bump, recordDecision, decided, tick,
+    known, read, write, handle, subscribe, subscribeNeeds, rev: revOf, bump, recordDecision, decided, tick,
     assigns, briefCheck, artifactLookup,
   };
 }

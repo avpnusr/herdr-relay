@@ -1,8 +1,9 @@
 // The room's icons [lc62 A5d]: hand-written stroke paths on a 24x24 grid (no library, no remote asset). Icon.tsx draws them.
 export type IconName = "session" | "ideas" | "queue" | "timeline" | "menu" | "settings" | "team" | "plus" | "terminal" | "chevron" | "paperclip" | "send" | "chat"
-  | "layers" | "bars" | "doc" | "arrow-right" | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore" | "bookmark" | "sliders" | "info" | "filter" | "camera" | "user" | "flag";
+  | "layers" | "bars" | "doc" | "arrow-right" | "usage" | "diagnostics" | "activity" | "panel" | "more" | "check" | "bolt" | "circle" | "logout" | "search" | "chevron-right" | "chevron-down" | "chevron-left" | "close" | "copy" | "expand" | "restore" | "bookmark" | "sliders" | "info" | "filter" | "camera" | "user" | "flag" | "home";
 
 export const ICON_PATHS: Record<IconName, string> = {
+  home: "M3 11l9-8l9 8M5 9.5V21h5v-6h4v6h5V9.5", // lc130
   session: "M8 7l-5 5l5 5M16 7l5 5l-5 5",
   ideas: "M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z",
   queue: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",

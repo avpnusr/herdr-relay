@@ -113,7 +113,7 @@ export type SetupAccessMode = (typeof SETUP_ACCESS_MODES)[number];
 export const SETUP_ORIGIN_PROXIES = ["same-host", "other-machine"] as const;
 export type SetupOriginProxy = (typeof SETUP_ORIGIN_PROXIES)[number];
 
-export const SETUP_TEAM_PRESETS = ["small", "medium", "full", "custom"] as const;
+export const SETUP_TEAM_PRESETS = ["small", "medium", "full", "pair", "custom"] as const; // [lc130-c] pair: lead + read-only reviewer
 export type SetupTeamPreset = (typeof SETUP_TEAM_PRESETS)[number];
 
 export const SETUP_TEAM_RUNS = ["host", "container"] as const;
@@ -213,7 +213,12 @@ export interface SetupDraft {
  * parseAnswers (src/server/setup/args.ts). Choices and paths only - never a consent, a
  * setup code, a login token or a key. A draft may be partial (no cross-field requirements).
  */
+/** [lc130-u3a] What the owner chose to do first on step 1. Only the open draft of a first run carries it: the page drops it before Finish (v0.6.x reads a draft with an unknown key as absent). */
+export const SETUP_INTENTS = ["existing", "provider", "local", "monitor"] as const;
+export type SetupIntent = (typeof SETUP_INTENTS)[number];
+
 export type SetupAnswers = {
+  "setup.intent"?: SetupIntent;
   herdrBin?: string;
   port?: number;
   workingDir?: string;
@@ -251,7 +256,7 @@ export type SetupAnswers = {
 export type SetupAnswerKey = keyof SetupAnswers;
 
 export const SETUP_ANSWER_KEYS = [
-  "herdrBin", "port", "workingDir",
+  "setup.intent", "herdrBin", "port", "workingDir",
   "core.herdrVersionOk", "core.writeSessionPath", "core.sessionPath", "core.enable", "core.linger",
   "access.mode", "origin.url", "origin.proxy", "origin.host", "origin.pushSubject", "defaultModel",
   "team.enable", "team.preset", "team.roles", "team.models", "team.run", "team.replacePreset",
@@ -296,15 +301,15 @@ export type SetupClientMsg =
   | { t: "setup.fix"; id: "permissions"; index: number; confirm: true }
   | { t: "setup.job" }
   | { t: "setup.auth"; providers: string[] }
-  | { t: "setup.test"; model: string; confirm: true }
+  | { t: "setup.test"; model: string; kind?: "reply" | "tools"; confirm: true }
   | { t: "setup.finish"; deleteSessions?: true }
   /** Start (or reuse) the wizard's own sign-in session and send `/login <provider>` there; answered by setup.state. */
   | { t: "setup.signin"; provider: string };
 
 // --- 4. check items ------------------------------------------------------------------------
 
-/** The four check states are never collapsed: ok / needs attention / not checked / could not check. */
-export const SETUP_CHECK_STATES = ["ok", "attention", "not_checked", "unknown"] as const;
+/** The five check states are never collapsed: ok / needs attention / not checked / could not check / optional. */
+export const SETUP_CHECK_STATES = ["ok", "attention", "not_checked", "unknown", "optional"] as const;
 export type SetupCheckState = (typeof SETUP_CHECK_STATES)[number];
 
 export type SetupCheckFix =
@@ -403,9 +408,10 @@ export interface SetupJobAnswer {
 
 // --- 7. provider rows, auth and test results, state and error answers ----------------------
 
-export const SETUP_PROVIDER_KINDS = ["builtin", "extension"] as const;
+export const SETUP_PROVIDER_KINDS = ["builtin", "extension", "endpoint", "custom"] as const;
 export type SetupProviderKind = (typeof SETUP_PROVIDER_KINDS)[number];
-/** P2: built-ins use the first three; extension providers use the last two and are never "Signed in". */
+/** Legacy row status (kept until the web moves to ProviderView.login/listed); extension, endpoint and
+ *  custom rows never use the built-in "signed_in"/"not_signed_in" pair. */
 export const SETUP_PROVIDER_STATUSES = [
   "signed_in", "not_signed_in", "could_not_check",
   "models_available", "no_models",
@@ -419,6 +425,22 @@ export type SetupTestResult = (typeof SETUP_TEST_RESULTS)[number];
 /** A test that ran can only answer, time out or fail ("not_tested" is the row default). */
 export const SETUP_TEST_RUN_RESULTS = ["answered", "no_answer", "failed"] as const;
 export type SetupTestRunResult = (typeof SETUP_TEST_RUN_RESULTS)[number];
+
+// [lc130-p1] fixed test result words and ProviderView fields (mirrored from shared/providers.ts:
+// this file stays import-free for the fresh-clone setup CLI).
+export const SETUP_TEST_WORDS = ["ok", "no_answer", "login", "model_missing", "offline", "no_tools", "failed", "rate_limited", "no_credit"] as const;
+export type SetupTestWord = (typeof SETUP_TEST_WORDS)[number];
+export const SETUP_TEST_KINDS = ["reply", "tools"] as const;
+export type SetupTestKind = (typeof SETUP_TEST_KINDS)[number];
+export const SETUP_PROVIDER_OWNERS = ["pi", "relay"] as const;
+export const SETUP_PROVIDER_LOGINS = ["key", "subscription", "none", "unknown"] as const;
+export const SETUP_ADDRESS_CLASSES = ["this_computer", "network", "public"] as const;
+export interface SetupTestMark {
+  model: string;
+  word: SetupTestWord;
+  at: number;
+  ms?: number;
+}
 
 /** One role of the team catalogue (`herdr-team-full.sh roles --json`); step 5 shows standard model + availability. */
 export interface SetupTeamRole {
@@ -445,14 +467,31 @@ export interface SetupProviderRow {
   test: SetupTestResult;
   testModel?: string;
   testMs?: number;
+  /** [lc130-p1] ProviderView fields: always sent by the server; optional in the type while the old web
+   *  fixtures still build legacy rows. */
+  owner?: (typeof SETUP_PROVIDER_OWNERS)[number];
+  login?: (typeof SETUP_PROVIDER_LOGINS)[number];
+  listed?: number | null;
+  reply?: SetupTestMark;
+  tools?: SetupTestMark;
+  address?: (typeof SETUP_ADDRESS_CLASSES)[number];
+  /** A matching key exists only in Relay's environment (stripped from pi children): not visible to Relay. */
+  envKey?: true;
+  /** [lc130-s1b] The reply test runs without --no-extensions and loads the user's installed extensions. */
+  loadsExtensions?: true;
+  /** [lc130-b2] pi's models.json sets a baseUrl for this built-in provider (prompts and code go there, not the default address). */
+  ownBaseUrl?: true;
 }
-export interface SetupAuthAnswer { t: "setup.auth"; providers: SetupProviderRow[] }
+export interface SetupAuthAnswer { t: "setup.auth"; providers: SetupProviderRow[]; problem?: "models_json" }
 
 export interface SetupTestAnswer {
   t: "setup.test";
   model: string;
   result: SetupTestRunResult;
-  /** Present when result === "answered". */
+  /** [lc130-p1] fixed result word and the kind of test that produced it (legacy `result` stays until U2). */
+  word?: SetupTestWord;
+  kind?: SetupTestKind;
+  /** Present when result === "answered" (legacy) or word === "ok". */
   ms?: number;
 }
 
@@ -675,6 +714,7 @@ export function validSetupAnswers(value: unknown): SetupAnswers | undefined {
   for (const k of keys) {
     const v = value[k];
     switch (k) {
+      case "setup.intent": if (!oneOf(SETUP_INTENTS, v)) return undefined; out["setup.intent"] = v; break;
       case "herdrBin": { const p = pathValue(v); if (p === undefined) return undefined; out.herdrBin = p; break; }
       case "port": if (!isIntIn(v, 1, 65535)) return undefined; out.port = v; break;
       case "workingDir": { const p = pathValue(v); if (p === undefined) return undefined; out.workingDir = p; break; }
@@ -1045,14 +1085,23 @@ const parseTeamCatalog = (v: unknown): SetupTeamCatalog | undefined => {
   return { roles, leadModel };
 };
 
+const TEST_MARK_KEYS = ["model", "word", "at", "ms"] as const;
+const parseTestMark = (v: unknown): SetupTestMark | undefined => {
+  if (!isPlain(v) || !onlyKeys(v, [...TEST_MARK_KEYS])) return undefined;
+  const model = modelValue(v.model);
+  if (model === undefined || !oneOf(SETUP_TEST_WORDS, v.word)) return undefined;
+  if (!isIntIn(v.at, 0, Number.MAX_SAFE_INTEGER)) return undefined;
+  if (own(v, "ms") && !isIntIn(v.ms, 0, SETUP_TEST_MS_MAX)) return undefined;
+  return { model, word: v.word as SetupTestWord, at: v.at as number, ...(own(v, "ms") ? { ms: v.ms as number } : {}) };
+};
 const parseProviderRow = (v: unknown): SetupProviderRow | undefined => {
-  if (!isPlain(v) || !onlyKeys(v, ["id", "name", "kind", "status", "signInProgram", "models", "test", "testModel", "testMs"])) return undefined;
+  if (!isPlain(v) || !onlyKeys(v, ["id", "name", "kind", "status", "signInProgram", "models", "test", "testModel", "testMs", "owner", "login", "listed", "reply", "tools", "address", "envKey", "loadsExtensions", "ownBaseUrl"])) return undefined;
   const id = providerId(v.id);
   if (id === undefined) return undefined;
   const name = wireText(v.name, SETUP_NAME_MAX);
   if (name === undefined || !oneOf(SETUP_PROVIDER_KINDS, v.kind) || !oneOf(SETUP_PROVIDER_STATUSES, v.status)) return undefined;
   if (v.kind === "builtin" && !(SETUP_BUILTIN_STATUSES as readonly string[]).includes(v.status)) return undefined;
-  if (v.kind === "extension" && !(SETUP_EXTENSION_STATUSES as readonly string[]).includes(v.status)) return undefined;
+  if (v.kind !== "builtin" && !(SETUP_EXTENSION_STATUSES as readonly string[]).includes(v.status)) return undefined;
   const rawModels = v.models;
   if (!dense(rawModels, SETUP_PROVIDER_MODELS_MAX)) return undefined;
   const models: string[] = [];
@@ -1074,11 +1123,24 @@ const parseProviderRow = (v: unknown): SetupProviderRow | undefined => {
     if (v.test !== "answered" || !isIntIn(v.testMs, 0, SETUP_TEST_MS_MAX)) return undefined;
     out.testMs = v.testMs;
   }
+  if (own(v, "owner")) { if (!oneOf(SETUP_PROVIDER_OWNERS, v.owner)) return undefined; out.owner = v.owner; }
+  if (own(v, "login")) { if (!oneOf(SETUP_PROVIDER_LOGINS, v.login)) return undefined; out.login = v.login; }
+  if (own(v, "listed")) {
+    if (v.listed !== null && !isIntIn(v.listed, 0, 2000)) return undefined;
+    out.listed = v.listed as number | null;
+  }
+  if (own(v, "reply")) { const m = parseTestMark(v.reply); if (m === undefined) return undefined; out.reply = m; }
+  if (own(v, "tools")) { const m = parseTestMark(v.tools); if (m === undefined) return undefined; out.tools = m; }
+  if (own(v, "address")) { if (!oneOf(SETUP_ADDRESS_CLASSES, v.address)) return undefined; out.address = v.address; }
+  if (own(v, "envKey")) { if (v.envKey !== true) return undefined; out.envKey = true; }
+  if (own(v, "loadsExtensions")) { if (v.loadsExtensions !== true) return undefined; out.loadsExtensions = true; }
+  if (own(v, "ownBaseUrl")) { if (v.ownBaseUrl !== true) return undefined; out.ownBaseUrl = true; }
   return out;
 };
 
 const parseAuthAnswerValue = (v: unknown): SetupAuthAnswer | undefined => {
-  if (!isPlain(v) || !onlyKeys(v, ["t", "providers"]) || v.t !== "setup.auth") return undefined;
+  if (!isPlain(v) || !onlyKeys(v, ["t", "providers", "problem"]) || v.t !== "setup.auth") return undefined;
+  if (own(v, "problem") && v.problem !== "models_json") return undefined;
   const raw = v.providers;
   if (!dense(raw, SETUP_PROVIDERS_MAX)) return undefined;
   const providers: SetupProviderRow[] = [];
@@ -1089,7 +1151,7 @@ const parseAuthAnswerValue = (v: unknown): SetupAuthAnswer | undefined => {
     seen.add(row.id);
     providers.push(row);
   }
-  return { t: "setup.auth", providers };
+  return { t: "setup.auth", providers, ...(own(v, "problem") ? { problem: "models_json" as const } : {}) };
 };
 
 /** Strict parser for the setup.auth answer (32 KiB). */
@@ -1099,15 +1161,18 @@ export function parseSetupAuthAnswer(raw: string): SetupAuthAnswer | undefined {
 }
 
 const parseTestAnswerValue = (v: unknown): SetupTestAnswer | undefined => {
-  if (!isPlain(v) || !onlyKeys(v, ["t", "model", "result", "ms"]) || v.t !== "setup.test") return undefined;
+  if (!isPlain(v) || !onlyKeys(v, ["t", "model", "result", "word", "kind", "ms"]) || v.t !== "setup.test") return undefined;
   const model = modelValue(v.model);
   if (model === undefined || !oneOf(SETUP_TEST_RUN_RESULTS, v.result)) return undefined;
+  if (own(v, "word") && !oneOf(SETUP_TEST_WORDS, v.word)) return undefined;
+  if (own(v, "kind") && !oneOf(SETUP_TEST_KINDS, v.kind)) return undefined;
+  const word = own(v, "word") ? v.word as SetupTestWord : undefined;
   if (v.result === "answered") {
     if (!own(v, "ms") || !isIntIn(v.ms, 0, SETUP_TEST_MS_MAX)) return undefined;
-    return { t: "setup.test", model, result: "answered", ms: v.ms };
+    return { t: "setup.test", model, result: "answered", ...(word !== undefined ? { word } : {}), ...(own(v, "kind") ? { kind: v.kind as SetupTestKind } : {}), ms: v.ms as number };
   }
   if (own(v, "ms")) return undefined;
-  return { t: "setup.test", model, result: v.result };
+  return { t: "setup.test", model, result: v.result, ...(word !== undefined ? { word } : {}), ...(own(v, "kind") ? { kind: v.kind as SetupTestKind } : {}) };
 };
 
 /** Strict parser for the setup.test answer (4 KiB). */
@@ -1248,10 +1313,11 @@ export function parseSetupClientMsg(raw: string): SetupClientMsg | undefined {
       return { t: "setup.auth", providers };
     }
     case "setup.test": {
-      if (!onlyKeys(m, ["t", "model", "confirm"]) || m.confirm !== true) return undefined;
+      if (!onlyKeys(m, ["t", "model", "confirm", "kind"]) || m.confirm !== true) return undefined;
       const model = modelValue(m.model);
       if (model === undefined) return undefined;
-      return { t: "setup.test", model, confirm: true };
+      if (own(m, "kind") && !oneOf(SETUP_TEST_KINDS, m.kind)) return undefined;
+      return { t: "setup.test", model, confirm: true, ...(own(m, "kind") ? { kind: m.kind as SetupTestKind } : {}) };
     }
     case "setup.signin": {
       const provider = providerId(m.provider);

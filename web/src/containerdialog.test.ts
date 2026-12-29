@@ -58,14 +58,14 @@ test("dialog source: the status is requested on mount; the submit passes the lit
   assert.match(dialog, /\(one !== undefined \? onSubmit\(n, d, undefined, undefined, undefined, one\) : m !== undefined \? onSubmit\(n, d, r, c === true \? true : undefined, m\) : c === true \? onSubmit\(n, d, r, true\) : onSubmit\(n, d, r\)\) === false/, "without models the calls are today's, byte for byte");
   assert.match(dialog, /else send\(name, dir, undefined, wantContainer \? true : undefined, undefined, solo\);/);
   assert.match(dialog, /send\(r\.name, r\.cwd, r\.roles, submitted!\.container, r\.models, submitted!\.model, submitted!\.extras, submitted!\.extraModel\);/, "the resolved-path resend keeps the choice");
-  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, models, undefined, chosen, extraModel\)\}>Start \{view\.agents\} agents/, "the team confirm start carries the container choice");
-  assert.match(dialog, /onSubmit\(name: string, cwd: string, roles\?: string\[\], container\?: true, models\?: Record<string, string>, model\?: string, extras\?: string\[\], extraModel\?: string\)/);
+  assert.match(dialog, /onClick=\{\(\) => send\(name, dir, roles, wantContainer \? true : undefined, teamModels, undefined, chosen, extraModel\)\}>\{warn \? "Start anyway" : `Start \$\{view\.agents\} agents`\}/, "the team confirm start carries the container choice");
+  assert.match(dialog, /onSubmit\(name: string, cwd: string, roles\?: string\[\], container\?: true, models\?: Record<string, string>, model\?: string, extras\?: string\[\], extraModel\?: string \| Record<string, string>\)/);
 });
 
 test("dialog source: the team confirm screen shows the fixed container sentence (a text node) ONLY for team && wantContainer && confirming; confirmView is untouched", () => {
   assert.match(dialog, /import \{ containerChoice, containerFlag, CONTAINER_MODEL_TEXT, containerRefusalText, containersStatus, requestContainersStatus, teamContainerConfirmText \} from "\.\/containers\.ts";/);
   assert.match(dialog, /\{team && wantContainer && confirming && <p data-testid="team-container-confirm">\{teamContainerConfirmText\(view\.agents\)\}<\/p>\}/);
-  assert.match(dialog, /const view = confirming && team \? confirmView\(roles, models, catalog \?\? \[\], meta\?\.lead, chosen, extraModel\) : undefined;/);
+  assert.match(dialog, /const view = confirming && team \? confirmView\(roles, teamModels, catalog \?\? \[\], meta\?\.lead, chosen, explicit \? undefined : picker\.extraModel, explicit \? plan : undefined\) : undefined;/);
 });
 
 test("dialog source: a failed container start shows the fixed WHY text (a text node); a team refusal keeps its own table; the generic code text is the fallback", () => {
@@ -109,7 +109,8 @@ test("CSS: one block, tokens only (no colour literal), tap-size on the checkbox 
 
 test("[lc51 T9a, lc90-t8] dialog source: a container sends NO models, gets no model button and shows ONE hint (a text node)", () => {
   assert.match(dialog, /const models = roles\.length > 0 && !wantContainer \? modelsToSend\(picker, catalog \?\? \[\]\) : undefined;/);
-  assert.match(dialog, /const solo = !teamOn && !wantContainer \? soloModel : undefined;/);
+  assert.match(dialog, /const alone = teamOn \? undefined : soloPlan\(ctx, wantContainer \? undefined : soloModel\);/);
+  assert.match(dialog, /const solo = !wantContainer && \(alone\?\.source === "choice" \|\| alone\?\.source === "relay"\) \? alone\.ref : undefined;/);
   assert.match(dialog, /onModel=\{wantContainer \? undefined : openPicker\}/);
   assert.match(dialog, /\{wantContainer && <p class="hint" data-testid="team-container-models-hint">\{CONTAINER_MODEL_TEXT\}<\/p>\}/);
   assert.doesNotMatch(dialog, /\sstyle=/);

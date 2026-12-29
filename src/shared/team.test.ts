@@ -25,6 +25,9 @@ import {
   TEAM_EXTRAS_MAX,
   TEAM_EXTRA_STEP_MS,
   validTeamExtras,
+  validTeamExtraModels,
+  validLaunchModels,
+  TEAM_LAUNCH_MODELS_MAX,
   teamCeiling,
 } from "./team.ts";
 import { MEMBER_CODES } from "./membersview.ts";
@@ -225,4 +228,46 @@ test("[lc94-p13] extras: validTeamExtras, teamCeiling and TeamResult.extras vali
   assert.equal(validTeamResult({ started: 0, failed: [], extras: "x" }), undefined);
   assert.equal(validTeamResult({ started: 0, failed: [], extras: [] }), undefined, "empty extras is refused");
   assert.deepEqual([...MEMBER_CODES], ["off", "container", "no_lead", "many_leads", "busy", "rate", "cap", "full", "model", "name", "text", "changed", "working", "open_work", "lead", "gone", "start_failed", "not_confirmed", "pane_busy", "pane_text", "failed"]);
+});
+
+test("[lc130-c] validTeamExtraModels: one model per extra at start, only ids in the extras list, wins over extraModel", () => {
+  assert.deepEqual(validTeamExtraModels({ "backend-developer": "anthropic/m", "my-template": "ollama-cloud/glm-5.3" }, ["backend-developer", "my-template"]), { "backend-developer": "anthropic/m", "my-template": "ollama-cloud/glm-5.3" });
+  assert.deepEqual(validTeamExtraModels({ "my-template": "anthropic/m" }, ["backend-developer", "my-template"]), { "my-template": "anthropic/m" });
+  for (const bad of [
+    {}, { "my-template": "anthropic/m", other: "anthropic/m" }, { "my-template": "" }, { "my-template": "bad model" }, { "my-template": 5 },
+    { lead: "anthropic/m" }, [], "x", null, { "my-template": "anthropic/m", junk: 1 },
+    Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`t${i}`, "anthropic/m"])),
+  ]) {
+    assert.equal(validTeamExtraModels(bad, ["my-template"]), undefined, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(validTeamExtraModels({ "my-template": "anthropic/m" }, undefined), undefined, "refused without extras");
+  assert.equal(validTeamExtraModels({ "my-template": "anthropic/m" }, []), undefined, "refused with an empty extras list");
+  // [lc130-c correction] a specialists-only team may name only the lead's model
+  assert.deepEqual(validTeamModels({ lead: "anthropic/m" }, []), { lead: "anthropic/m" });
+  assert.equal(validTeamModels({ reviewer: "anthropic/m" }, []), undefined);
+  assert.equal(validTeamModels({ lead: "anthropic/m", reviewer: "anthropic/m" }, []), undefined);
+  assert.equal(validTeamModels({}, []), undefined);
+});
+
+test("[lc130-c] TeamResult.models: LaunchedModel parser states, got consistency, caps and result round-trip", () => {
+  assert.deepEqual(TEAM_LAUNCH_MODELS_MAX, 25);
+  const good = { started: 2, failed: [], models: [{ key: "lead", want: "anthropic/m", got: "anthropic/m", state: "same" }, { key: "reviewer", want: "anthropic/m", got: "local/l", state: "different" }, { key: "solo", want: "local/l", state: "not_reported" }] };
+  assert.deepEqual(validTeamResult(good), good);
+  assert.deepEqual(validTeamResult({ started: 0, failed: [], models: [] }), { started: 0, failed: [], models: [] }, "an empty list is valid");
+  for (const models of [
+    "x", null, [null],
+    [{ key: "lead", want: "anthropic/m", state: "same" }],
+    [{ key: "lead", want: "anthropic/m", got: "anthropic/m", state: "different" }],
+    [{ key: "lead", want: "anthropic/m", got: "local/l", state: "same" }],
+    [{ key: "lead", want: "anthropic/m", got: "bad ref", state: "not_reported" }],
+    [{ key: "bad key", want: "anthropic/m", state: "not_reported" }],
+    [{ key: "lead", want: "bad ref", state: "not_reported" }],
+    [{ key: "lead", want: "anthropic/m", state: "ok" }],
+    [{ key: "lead", want: "anthropic/m", state: "not_reported", x: 1 }],
+    [{ key: "lead", want: "anthropic/m", state: "not_reported" }, { key: "lead", want: "local/l", state: "not_reported" }],
+  ]) {
+    assert.equal(validTeamResult({ started: 1, failed: [], models }), undefined, JSON.stringify(models));
+  }
+  assert.equal(validTeamResult({ started: 1, failed: [], models: Array.from({ length: 26 }, (_, i) => ({ key: `r${i}`, want: "anthropic/m", state: "not_reported" })) }), undefined, "26 rows refused");
+  assert.equal(validTeamResult({ started: 1, failed: [], models: Array.from({ length: 25 }, (_, i) => ({ key: `r${i}`, want: "anthropic/m", state: "not_reported" })) })?.models?.length, 25);
 });

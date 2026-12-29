@@ -37,3 +37,33 @@ test("[lc90-t2] session.new: model with team or container refuses the whole mess
     { t: "session.new", name: "s", cwd: "/x", team: { roles: ["backend"], models: { backend: "ollama-cloud/glm-5.3" } } });
   ok('{"t":"session.new","name":"s","cwd":"/x","container":true}', { t: "session.new", name: "s", cwd: "/x", container: true });
 });
+
+test("[lc130-c] session.new team.extraModels: per-extra models, keys must be in extras, wins over extraModel", () => {
+  ok('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":["backend"],"extras":["my-template"],"extraModels":{"my-template":"anthropic/m"}}}',
+    { t: "session.new", name: "s", cwd: "/x", team: { roles: ["backend"], extras: ["my-template"], extraModels: { "my-template": "anthropic/m" } } });
+  ok('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"extras":["my-template"],"extraModels":{"my-template":"anthropic/m"},"extraModel":"local/l"}}',
+    { t: "session.new", name: "s", cwd: "/x", team: { roles: [], extras: ["my-template"], extraModels: { "my-template": "anthropic/m" }, extraModel: "local/l" } });
+  for (const team of [
+    { roles: ["backend"], extraModels: { "my-template": "anthropic/m" } },
+    { roles: ["backend"], extras: [], extraModels: { "my-template": "anthropic/m" } },
+    { roles: ["backend"], extras: ["other"], extraModels: { "my-template": "anthropic/m" } },
+    { roles: ["backend"], extras: ["my-template"], extraModels: {} },
+    { roles: ["backend"], extras: ["my-template"], extraModels: { "my-template": "bad model" } },
+    { roles: ["backend"], extras: ["my-template"], extraModels: { lead: "anthropic/m" } },
+    { roles: ["backend"], extras: ["my-template"], extraModels: [] },
+    { roles: ["backend"], extras: ["my-template"], extraModels: { "my-template": "anthropic/m" }, junk: 1 },
+  ]) {
+    bad(JSON.stringify({ t: "session.new", name: "s", cwd: "/x", team }));
+  }
+});
+
+test("[lc130-c correction] session.new: specialists-only team accepts models {lead} with roles []", () => {
+  ok('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"extras":["my-template"],"models":{"lead":"anthropic/m"}}}',
+    { t: "session.new", name: "s", cwd: "/x", team: { roles: [], extras: ["my-template"], models: { lead: "anthropic/m" } } });
+  ok('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":["backend"],"models":{"lead":"anthropic/m","backend":"local/l"}}}',
+    { t: "session.new", name: "s", cwd: "/x", team: { roles: ["backend"], models: { lead: "anthropic/m", backend: "local/l" } } });
+  bad('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"extras":["my-template"],"models":{"reviewer":"anthropic/m"}}}');
+  bad('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"extras":["my-template"],"models":{"lead":"anthropic/m","reviewer":"anthropic/m"}}}');
+  bad('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"extras":["my-template"],"models":{}}}');
+  bad('{"t":"session.new","name":"s","cwd":"/x","team":{"roles":[],"models":{"lead":"anthropic/m"}}}');
+});

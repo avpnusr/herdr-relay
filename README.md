@@ -10,11 +10,11 @@ Every agent has a face that shows its state: idle, working, needs you, finished,
 
 ![Animation of three team members, Milo, Kit and Ada, each in five states. Idle: breathes and blinks. Working: looks around with running dots and a blue light. Needs you or waits: tilts to the side with an amber light. Finished: bounces once, smiles, green light. Paused or unknown: holds still](docs/screenshots/avatar-states.webp)
 
-herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user, built for working from machines that have no terminal, above all a phone. You open a session on its Team room, see every agent with its state, read the live terminals, answer an agent with one tap, give the team new work and read what it hands in, and get a push alert when it needs you.
+herdr-relay is a web app (and installable phone app) for the herdr sessions of **one Linux host**. It is one small Node service for one user, built for working from machines that have no terminal, above all a phone. The app opens on Home, with every session, what needs you and the health of the host. You open a session on its Team room, see every agent with its state, read the live terminals, answer an agent with one tap, give the team new work and read what it hands in, and get a push alert when it needs you.
 
 | On the phone | Settings: the alerts tab |
 |---|---|
-| ![A single pane on a phone: the session switcher, search and a usage ring on top, the Team room link and Spaces, the tabs, and the pane with its Take control, History, Reply and more buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the five tabs Look, Alerts, Quota, Replies and Diagnostics: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
+| ![A single pane on a phone: the session switcher, search and a usage ring on top, the Team room link and Spaces, the tabs, and the pane with its Take control, History, Reply and more buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the six tabs Appearance, Alerts, Quota, Replies, Providers & models and System health: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
 
 | A mission: its assignments and their state | What an agent handed in |
 |---|---|
@@ -27,43 +27,49 @@ The app has one design (the Team look) in light, dark and high contrast.
 
 ## What you get
 
-- **Set it up in the browser:** on a new machine one command prints a one-time code, and eight guided steps check the machine, set up access, providers and your first team, show every change before applying it, and check the result. [Setup wizard](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
+- **Set it up in the browser:** on a new machine one command prints a one-time code, and eight guided steps check the machine, set up access, install pi and its add-ons, connect one provider or a local model and start your first team. [Setup wizard](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
+- **Home:** the starting page on every device: all sessions, what needs you, the host's health, spend and limits, with one tap into a session. [Home page](docs/wiki/Home-page.md)
+- **Providers and models:** every provider with its login, listed models, billing and destination; **Test reply** and **Test tools**; browser key entry for OpenAI, Anthropic and OpenRouter; local and custom OpenAI-compatible servers; and one default model for new sessions. [Install pi and providers](docs/wiki/Install-pi-and-providers.md)
 - **Sessions and the whole tree:** list, start, stop and delete sessions; every space, tab and pane with its agent state; the terminals under **Terminals**. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Live terminals:** read-only by default, an explicit **Take control** to type, and panes that size themselves to the device in use, phone included. A read-only **History** view with a conversation for pi agents and search. [Terminals](docs/wiki/Terminals-fill-and-control.md)
 - **Reply box:** answer a waiting agent without a terminal; see the end of the agent's last message above the chips; quick-reply chips; attach a picture. [Replying to agents](docs/wiki/Replying-to-agents.md)
 - **Give work from the browser:** describe what the team should accomplish and let the lead coordinate, or pick teammates; set the priority, start now or when they are free, ask for your approval or an independent review, and edit, reassign, cancel or stop it later. [New assignment](docs/wiki/New-assignment.md)
 - **Missions:** a larger goal with its assignments, progress, blockers, open questions and a briefing written from the team's records. [Missions](docs/wiki/Missions.md)
 - **Deliverables:** the files agents hand in, in one searchable library with a viewer for reports, code, changes and pictures; approve the version you read or send it back with feedback. [Deliverables](docs/wiki/Deliverables.md)
-- **Teams:** pick a preset (Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. Each pi agent reports the model it is set to, before its first reply. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
+- **Teams:** pick a preset (Pair, Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. Each pi agent reports the model it is set to, before its first reply. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **Change a running team:** add, edit, duplicate and remove members from the sidebar, give each one a name, a face, a model and its own role instructions, and keep your own specialists as templates. [Managing your team](docs/wiki/Managing-your-team.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze and quiet hours. A tap on an alert opens the Team room with that agent's reply field. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 - **Usage meters:** your Claude (5-hour and 7-day), Ollama, Radius and OpenAI subscription limits as rings in the top bar, each with its provider's mark, a popover with pace ticks and reset times, and a page **Usage & budget** with the full picture; a quota guard that makes agents wait for a reset, or move to the same model on Radius when a provider is used up, and usage alerts. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Today by session:** on the Usage & budget page, each herdr session's share of today's estimated pi spend, read from pi's own session files. [Usage and quota](docs/wiki/Usage-and-quota.md)
 - **Activity:** **Highlights** with the newest results and what needs you, **By mission**, and the **Timeline** chart of the day (or 7 or 30 days): a row per agent, bars for the time they worked, lines for the handoffs and a marker when the lead needed you. Read from the session's work records and pi's session files. [Activity](docs/wiki/Work-timeline.md)
 - **Spend limits:** a monthly budget per herdr session on the Usage & budget page; at 80 % you get a push alert, at 100 % the session's agents pause (new turns wait) until you raise the limit or tap Continue. [Spend limits](docs/wiki/Spend-limits.md)
-- **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, the four version ids compared, and a warning when a container project's `.git` was flagged, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
+- **Diagnostics:** one verdict line (Ready / Busy / Not ready / Unknown) with reasons, the real disk, load and memory numbers, the four version ids compared, a warning when a container project's `.git` was flagged, and a redacted summary to share, in Settings. [Diagnostics](docs/wiki/Diagnostics.md)
 - **Ideas:** a shared list of ideas, tasks and wishes per session. [Ideas](docs/wiki/Ideas.md)
 - **Worker queue:** the lead queues briefs for each worker and records every assignment with a title; the server feeds the next one when the worker has acknowledged the last, and tells the lead when a worker is free or stuck; the queue screen in the Team room shows what is running, waiting and done, with the result of a review. [Worker queue](docs/wiki/Worker-queue.md)
 - **Team room (the home of a session):** a card per agent with a moving face for its state, its provider's logo, its status and, while it works, its **Current task**; the requests that need you at the top with quick replies and a reply field (an agent can also ask you a question with options through `herdr-queue ask`); a drawer per agent; a **Message** button for any agent; handoffs between agents; **New assignment** and the active missions; and the lines agents exchange (a message feed, and each agent's own thread above the reply box; messages shown with their markdown formatted). [Team room](docs/wiki/Team-room.md)
 - **Your look:** one design in four palettes (Auto follows the device, Light, Dark, High contrast; the terminals stay dark), your own order of the sessions, text size per device, pictures behind the terminals. [Settings, palettes and backgrounds](docs/wiki/Settings-palettes-and-backgrounds.md)
 - **Container sessions (opt-in):** a session can run in a rootless Podman container that sees only its mounts and reaches only an allowlist; a whole team (lead plus workers) can run in one container too. [Container sessions](docs/wiki/Container-sessions.md)
-- **Backup and restore:** one encrypted file with the configuration, the login, the settings and the work records (not the handed-in files), to move the service to a new host quickly. [Backup and restore](docs/wiki/Backup-and-restore.md)
+- **Backup and restore:** one encrypted file with the configuration, the login, the settings and the work records (not the handed-in files), to move the service to a new host quickly. Pi's own files, provider connections and test results are not in it. [Backup and restore](docs/wiki/Backup-and-restore.md)
 - **A quiet pane header:** one bright button per pane (Reply, only while the agent waits), everything you read once (directory, size, Zoom) in a **⋯** menu. [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md)
 - **Find anything fast:** the command menu (Ctrl or Cmd + K) jumps to a page, a session, an agent, an assignment, a report, a setting or an idea.
 - **Safe by default:** loopback bind, a login token, Host and Origin checks, read-only terminals enforced on the server. [Security model](docs/wiki/Security-model.md)
 
 ## Quick start
 
-**In the browser (recommended):** you need Linux with systemd, Node.js 22.18 or newer and npm; the pages check the rest.
+**In the browser (recommended):** you need Linux with systemd, Node.js 22.18 or newer and npm; the pages check the rest, and can install pi and its add-ons.
 
 ```bash
 git clone <your clone URL> herdr-webui && cd herdr-webui
 deploy/setup.sh web          # prints the address and a one-time setup code
 ```
 
-Open the address, enter the code, save the login token and follow the eight steps. Nothing changes before you press **Apply**. On a remote server the printed `ssh -L` command gets you to the page. The browser setup is new in v0.5.1 and was not yet tried on a clean machine. [First start in the browser](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
+Open the address, enter the code, save the login token and follow the eight steps. Step 1 offers your existing pi setup, connecting a provider (subscription or API key), a local model, or only monitoring your sessions; a first team can be as small as a **Pair** (lead and reviewer) on one model. Installing features changes nothing before you press **Apply**; connecting a provider, saving a key, tests and the model choice are each confirmed and saved at once. On a remote server the printed `ssh -L` command gets you to the page. The browser setup has not yet been tried on a real clean machine.
 
-**In the terminal:** the same install as questions and one plan; it runs from a fresh clone.
+[Install pi and providers](docs/wiki/Install-pi-and-providers.md) · [Provider compatibility](docs/wiki/Provider-compatibility.md) · [Local models and offline use](docs/wiki/Local-models-and-offline.md)
+
+ [First start in the browser](docs/wiki/Setup-wizard.md#first-start-in-the-browser)
+
+**In the terminal:** the same install as questions and one plan; it runs from a fresh clone and does not install pi or its three add-ons.
 
 ```bash
 deploy/setup.sh              # install; later: deploy/setup.sh update  and  deploy/setup.sh status
@@ -114,9 +120,9 @@ Every option, consent token and exit code: [Setup wizard](docs/wiki/Setup-wizard
 
 The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published as the repository wiki).
 
-**Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
+**Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [Install pi and providers](docs/wiki/Install-pi-and-providers.md) · [Provider compatibility](docs/wiki/Provider-compatibility.md) · [Local models and offline use](docs/wiki/Local-models-and-offline.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
-**Everyday use:** [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Managing your team](docs/wiki/Managing-your-team.md) · [Ideas](docs/wiki/Ideas.md) · [Team room](docs/wiki/Team-room.md) · [New assignment](docs/wiki/New-assignment.md) · [Missions](docs/wiki/Missions.md) · [Deliverables](docs/wiki/Deliverables.md) · [Worker queue](docs/wiki/Worker-queue.md)
+**Everyday use:** [Home page](docs/wiki/Home-page.md) · [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Managing your team](docs/wiki/Managing-your-team.md) · [Ideas](docs/wiki/Ideas.md) · [Team room](docs/wiki/Team-room.md) · [New assignment](docs/wiki/New-assignment.md) · [Missions](docs/wiki/Missions.md) · [Deliverables](docs/wiki/Deliverables.md) · [Worker queue](docs/wiki/Worker-queue.md)
 
 **Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Activity](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 

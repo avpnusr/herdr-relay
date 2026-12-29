@@ -1,7 +1,7 @@
 // The team conversation of one pane [lc64 F4a]: a bounded Map keyed by session+pane (the drawer and the phone chat read it), polled every 2 s by counted users while the page is visible.
 // The text is the agent's private output: memory only, dropped on the last release and on logout. Nothing here ever reaches lastError or the page banner.
 import type { ErrorCode } from "../../src/shared/protocol.ts";
-import { isThreadEntry, markerHome, markerUsed, validThreadSwitches, THREAD_ENTRIES, type ThreadEntry, type ThreadHome, type ThreadSwitch, type ThreadUsed } from "../../src/shared/teamfeed.ts";
+import { isThreadEntry, joinFailures, markerHome, markerUsed, validThreadSwitches, THREAD_ENTRIES, type ThreadEntry, type ThreadHome, type ThreadSwitch, type ThreadUsed } from "../../src/shared/teamfeed.ts";
 import { mergeWindow, THREAD_HELD_MAX } from "./threadmerge.ts";
 import { containersStatus, isContainerSession } from "./containers.ts";
 import { defaultView } from "./scrollhistory.ts";
@@ -92,12 +92,12 @@ threadHooks.answer = (m) => {
   if (!poller.holds(key)) return; // a late frame for a key nobody holds
   poller.settle(key);
   const cur = threads.get().get(key);
-  const raw = m as unknown as { same?: unknown; entries?: unknown; more?: unknown; version?: unknown; used?: unknown; home?: unknown; switches?: unknown; switchesPartial?: unknown };
+  const raw = m as unknown as { same?: unknown; entries?: unknown; failures?: unknown; more?: unknown; version?: unknown; used?: unknown; home?: unknown; switches?: unknown; switchesPartial?: unknown };
   const version = raw.version;
   if (typeof version !== "string" || version.length < 1 || version.length > 64) return;
   if (raw.same === true) { if (cur !== undefined) put({ ...cur, status: "ok", version }); return; }
   if (!Array.isArray(raw.entries) || typeof raw.more !== "boolean") return;
-  const incoming = raw.entries.slice(-THREAD_ENTRIES).filter(isThreadEntry);
+  const incoming = joinFailures(raw.entries.slice(-THREAD_ENTRIES).filter(isThreadEntry), raw.failures);
   const merged = mergeWindow(cur?.entries ?? [], incoming);
   const more = merged.replaced ? raw.more : merged.entries.length === THREAD_HELD_MAX ? true : merged.entries.length > incoming.length ? (cur?.more ?? raw.more) : raw.more;
   const used = markerUsed(raw.used);
@@ -132,10 +132,10 @@ threadHooks.page = (m) => {
   if (!poller.holds(key)) return;
   const cur = threads.get().get(key);
   if (cur === undefined || cur.older !== "loading") return;
-  const raw = m as unknown as { entries?: unknown; more?: unknown; before?: unknown };
+  const raw = m as unknown as { entries?: unknown; failures?: unknown; more?: unknown; before?: unknown };
   if (!Array.isArray(raw.entries) || typeof raw.more !== "boolean" || typeof raw.before !== "number") return;
   if (cur.entries[0]?.at !== m.before) { const next = { ...cur }; delete next.older; put(next); return; } // head changed: the page is stale
-  const entries = raw.entries.slice(-THREAD_ENTRIES).filter(isThreadEntry);
+  const entries = joinFailures(raw.entries.slice(-THREAD_ENTRIES).filter(isThreadEntry), raw.failures);
   const room = THREAD_HELD_MAX - cur.entries.length;
   const page = room <= 0 ? [] : entries.slice(-room);
   const next: ThreadState = { ...cur, entries: [...page, ...cur.entries], more: raw.more || page.length < entries.length };

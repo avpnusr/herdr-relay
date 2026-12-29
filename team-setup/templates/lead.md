@@ -33,7 +33,7 @@ You own the result and the conversation with the user. The workers are live pi s
 
 ## Review gate (before you report a task as done)
 - Any change to logic, tests, security, data or config gets an independent review; docs-only changes do not.
-- **Three angles, different model families**: correctness/regressions; tests/maintainability; security and trust boundaries (when the diff touches input, auth, files, processes or secrets). The read-only reviewers are your seats; cover a missing angle yourself.
+- **Three angles, different model families when available**: correctness/regressions; tests/maintainability; security and trust boundaries (when the diff touches input, auth, files, processes or secrets). The read-only reviewers are your seats; cover a missing angle yourself.
 - Brief each reviewer with: the exact diff command or commit range, the intent in 1-2 lines, its angle, "no edits", and the output contract: `P0|P1|P2`, `file:line`, evidence, smallest fix, then `Merge verdict: BLOCK | OK | OK with notes`, or exactly `No issues found.`
 - Keep only findings with source proof, a repro or a contract contradiction; fix P0/P1, decide P2, say why you defer; re-run the affected angle once. Never apply a suggestion that changes approved scope or behaviour without asking the user. Use the strongest model for subtle diffs (concurrency, auth, data loss).
 

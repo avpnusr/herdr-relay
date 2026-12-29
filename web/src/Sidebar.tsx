@@ -23,7 +23,7 @@ import { Logo } from "./Logo.tsx";
 import { SidebarFoot } from "./SidebarFoot.tsx";
 import { SidebarNav } from "./SidebarNav.tsx";
 import { SidebarTeam } from "./SidebarTeam.tsx";
-import { navInputOf, onRoomHome, showSpaces, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
+import { homeEntry, navInputOf, onRoomHome, showSpaces, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
 
 export interface SidebarProps {
   sessions: SessionSummary[];
@@ -96,6 +96,7 @@ export function Sidebar(p: SidebarProps) {
   useEffect(() => { if (p.open) aside.current?.querySelector<HTMLElement>("a, button")?.focus(); }, [p.open]); // the opened drawer takes focus
   const session = p.navSession;
   const input = navInputOf({ sessions: p.sessions, sel: { ...p.sel, session }, ideasCount: p.ideasCount, queue });
+  const home = homeEntry(p.sel);
 
   return (
     <aside ref={aside} class={`sidebar drawer${p.open ? " open" : ""}`} data-testid="sidebar" aria-label="Main navigation">
@@ -106,6 +107,12 @@ export function Sidebar(p: SidebarProps) {
         <button type="button" class="side-sec-btn side-collapse" data-testid="side-collapse" aria-pressed={p.rail} aria-label={p.rail ? "Expand sidebar" : "Collapse sidebar"} onClick={p.onRail}><Icon name="panel" /></button>
       </div>
       <div class="side-scroll">
+        <section class="side-nav" aria-label="home">
+          <a class={`side-i${home.current ? " is-on" : ""}`} data-testid={home.testid} href={home.href} aria-current={home.current ? "page" : undefined} onClick={p.onNavigate}>
+            <Icon name={home.icon} />
+            <span class="lbl">{home.label}</span>
+          </a>
+        </section>
         <SessionList
           sessions={p.sessions} order={p.order} loaded={p.loaded} selected={p.sel.session} rail={p.rail} progress={p.progress}
           onNavigate={p.onNavigate} onStop={p.onStop} onStart={p.onStart} onDelete={p.onDelete} onNew={p.onNew}

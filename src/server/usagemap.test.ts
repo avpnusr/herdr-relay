@@ -11,7 +11,7 @@ const spend = (cwd: string, usd: number): DirSpend => ({ cwd, usd });
 test("a cwd equal to a pane cwd or below it maps to that session; /a/bc is NOT below /a/b; the longest key wins", async () => {
   const { map } = createDayMapper();
   const r = map([spend("/proj", 1)], [panes("s1", ["/proj"])], false);
-  assert.deepEqual(r, { totalUsd: 1, rows: [{ names: ["s1"], usd: 1 }], otherUsd: 0, partial: false });
+  assert.deepEqual(r, { totalUsd: 1, rows: [{ names: ["s1"], usd: 1 }], otherUsd: 0, partial: false, unpricedReplies: 0 });
   assert.equal(parseDayUsage(JSON.parse(JSON.stringify(r))) === undefined, false, "the output passes parseDayUsage");
   const below = map([spend("/proj/deep/er", 2)], [panes("s1", ["/proj"])], false);
   assert.deepEqual(below?.rows, [{ names: ["s1"], usd: 2 }], "a sub-directory counts for its session");
@@ -28,6 +28,17 @@ test("a root key / matches everything, but the longest key still wins", async ()
   assert.deepEqual(r?.rows[0], { names: ["all"], usd: 5 }, "the root key catches the rest (larger usd sorts first)");
   assert.deepEqual(r?.rows[1], { names: ["z"], usd: 0.5 }, "longest key wins: /z/sub beats /");
   assert.deepEqual(r?.otherUsd, 0);
+});
+
+test("[lc130-b1] the mapper carries the unpriced reply count and clamps a hostile one", async () => {
+  const { map } = createDayMapper();
+  const r = map([spend("/proj", 1)], [panes("s1", ["/proj"])], false, 7);
+  assert.equal(r.unpricedReplies, 7);
+  assert.equal(parseDayUsage(JSON.parse(JSON.stringify(r)))?.unpricedReplies, 7, "the output passes parseDayUsage");
+  assert.equal(map([], [], false, 0).unpricedReplies, 0, "zero is sent, not omitted");
+  const huge = map([], [], false, 5_000_000);
+  assert.equal(huge.unpricedReplies, 1_000_000, "a hostile count is clamped to the validator cap");
+  assert.equal(huge.partial, true, "clamping marks the answer incomplete");
 });
 
 test("two sessions sharing one key share one row, names sorted in plain string order (\"B\" before \"a\")", async () => {

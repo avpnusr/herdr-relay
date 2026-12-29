@@ -995,11 +995,68 @@ export async function runWizardCheck(ctx: Ctx, req: Extract<SetupRequest, { op: 
     else if (proxy === "other-machine" && (typeof hostAns !== "string" || hostAns === "")) add("origin", "attention", "the address the proxy machine reaches the app on is missing", SETUP_CHECK_STEPS.network);
     else add("origin", "ok", `origin ${url} (${proxy})`, SETUP_CHECK_STEPS.network);
   }
-  // 4. packages
+  // 4. packages: Claude Bridge and Ollama Cloud are optional unless a chosen model or preset needs them
+  const neededPackage: Record<string, boolean> = { "pi-claude-bridge": false, "pi-ollama-cloud": false };
+  let mixNeeded = false; // a role without a model falls back to the built-in mix only when no saved default covers it
+  let defaultCoversMix = false;
+  const needRef = (ref: unknown): void => {
+    if (typeof ref !== "string") return;
+    const p = ref.split("/")[0];
+    if (p === "claude-bridge") neededPackage["pi-claude-bridge"] = true;
+    else if (p === "ollama-cloud") neededPackage["pi-ollama-cloud"] = true;
+  };
+  const needModels = (v: unknown): boolean => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+    const xs = Object.values(v as Record<string, unknown>);
+    for (const x of xs) needRef(x);
+    return xs.length > 0;
+  };
+  needRef(ctx.answers.defaultModel);
+  needModels(ctx.answers["team.models"]);
+  const ansRoles = Array.isArray(ctx.answers["team.roles"]) ? ctx.answers["team.roles"].filter((x): x is string => typeof x === "string") : [];
+  const ansModels = ctx.answers["team.models"];
+  const covered = (roles: readonly string[], models: unknown): boolean => {
+    if (typeof models !== "object" || models === null || Array.isArray(models)) return false;
+    const m = models as Record<string, unknown>;
+    return Object.hasOwn(m, "lead") && roles.every((r) => Object.hasOwn(m, r));
+  };
+  if ((ctx.answers["team.preset"] !== undefined || ansRoles.length > 0) && !covered(ansRoles, ansModels)) mixNeeded = true;
+  // settings.json is read through the bounded private fd read; only the two chosen-model keys are looked at.
+  try {
+    const r = await ctx.fs.fdRead(join(ctx.configDir, "settings.json"), { uid: ctx.uid, max: 64 * 1024 });
+    if (r.ok) {
+      let j: unknown;
+      try { j = JSON.parse(r.text); } catch { j = undefined; }
+      if (j !== null && typeof j === "object" && !Array.isArray(j)) {
+        const rec = j as Record<string, unknown>;
+        const md = rec.modelDefault;
+        if (md !== null && typeof md === "object" && !Array.isArray(md)) {
+          const mode = (md as Record<string, unknown>).mode;
+          if (mode === "model") needRef((md as Record<string, unknown>).ref);
+          if (mode === "pi" || mode === "model") defaultCoversMix = true;
+        }
+        const tp = rec.teamPresets;
+        if (Array.isArray(tp)) {
+          for (const p of tp.slice(0, 12)) {
+            if (p === null || typeof p !== "object" || Array.isArray(p)) continue;
+            const pr = p as Record<string, unknown>;
+            const roles = Array.isArray(pr.roles) ? pr.roles.filter((x): x is string => typeof x === "string") : [];
+            const models = pr.models !== null && typeof pr.models === "object" && !Array.isArray(pr.models) ? pr.models as Record<string, unknown> : undefined;
+            if (models !== undefined) needModels(models);
+            if (!covered(roles, models)) mixNeeded = true;
+          }
+        }
+      }
+    }
+  } catch { /* no settings file or unreadable: the chosen answers above still count */ }
+  const teamInstalled = stR.ok && stR.state?.features.team !== undefined;
+  const defaultsNeed = !defaultCoversMix && (mixNeeded || teamInstalled || selected.includes("team"));
+  if (defaultsNeed) { neededPackage["pi-claude-bridge"] = true; neededPackage["pi-ollama-cloud"] = true; }
   for (const id of ["pi-intercom", "pi-claude-bridge", "pi-ollama-cloud"] as const) {
     const inst = SETUP_INSTALLABLES[id];
     const checkId = id === "pi-intercom" ? SETUP_CHECK_IDS.piIntercom : id === "pi-claude-bridge" ? SETUP_CHECK_IDS.piClaudeBridge : SETUP_CHECK_IDS.piOllamaCloud;
     if (await packageInstalled(ctx, id)) add(checkId, "ok", `${inst.name} ${inst.version} is installed`, SETUP_CHECK_STEPS.packages);
+    else if (id !== "pi-intercom" && neededPackage[id] !== true) add(checkId, "optional", `${inst.name} is not installed (optional)`, SETUP_CHECK_STEPS.packages, { kind: "fix", id: `install-${id}` as "install-pi-claude-bridge" | "install-pi-ollama-cloud" });
     else add(checkId, "attention", `${inst.name} is not installed${id === "pi-intercom" ? " (teams need it)" : ""}`, SETUP_CHECK_STEPS.packages, { kind: "fix", id: `install-${id}` as "install-pi-intercom" | "install-pi-claude-bridge" | "install-pi-ollama-cloud" });
   }
   // selected features' own checks (origin handled above; core handled above)

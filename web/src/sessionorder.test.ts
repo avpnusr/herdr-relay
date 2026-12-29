@@ -200,8 +200,8 @@ test("an error while an order is pending: the order status shows it, the shown o
   beginEdit();
   moveSession("b", -1);
   mock.timers.tick(ORDER_DEBOUNCE_MS);
-  assert.equal(orderOnError("limit" as ErrorCode), true);
-  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (limit)." });
+  assert.equal(orderOnError("failed" as ErrorCode), true);
+  assert.deepEqual(orderStatus.get(), { kind: "error", text: "Could not save the order (failed)." });
   assert.deepEqual(orderDraft.get(), ["b", "a"], "the draft is kept");
   doneEdit();
   assert.deepEqual(sessionOrder.get(), ["a", "b"], "the shown order is the confirmed one");
@@ -245,7 +245,7 @@ test("the palette status line is never touched by any order flow", () => {
   beginEdit();
   moveSession("b", -1);
   doneEdit();
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:order" }); // an error while the order is pending is the order's (the server sends the keyed ref)
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:order" }); // an error while the order is pending is the order's (the server sends the keyed ref)
   assert.equal(orderStatus.get().kind, "error");
   beginEdit();
   moveSession("a", -1);

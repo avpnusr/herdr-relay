@@ -91,7 +91,7 @@ export function formView(row: BudgetRow | undefined, answer: BudgetAnswer | unde
   const warn = answer.partial ? { warn: "Some spend could not be read, so the real total may be higher. The session pauses again if it reaches the limit." } : {};
   const amount = parseAmount(value);
   if (amount === undefined) return { note: BAD_LIMIT, ...warn, button, off: true };
-  const spent = `$${usd2(row.spent)}`;
+  const spent = row.spent === 0 && (answer.unpricedReplies ?? 0) > 0 ? "no cost recorded" : `$${usd2(row.spent)}`; // [lc130-u3c]
   if (mode === "raise") {
     const limit = row.limit ?? 0;
     const floor = Math.max(row.spent, limit);

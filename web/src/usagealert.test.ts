@@ -54,8 +54,8 @@ test("an error with ref settings:usageAlert reverts and shows its own error text
   const before = settingsStatus.get();
   pushSettings({ usageAlert: { on: true } });
   setUsageAlert(false);
-  applyServerMsg({ t: "error", code: "limit", ref: "settings:usageAlert" });
-  assert.deepEqual(usageAlertStatus.get(), { kind: "error", text: "Could not save the usage alert (limit)." });
+  applyServerMsg({ t: "error", code: "failed", ref: "settings:usageAlert" });
+  assert.deepEqual(usageAlertStatus.get(), { kind: "error", text: "Could not save the usage alert (failed)." });
   assert.deepEqual(usageAlert.get(), { on: true });
   assert.equal(lastError.get(), undefined);
   assert.deepEqual(settingsStatus.get(), before);

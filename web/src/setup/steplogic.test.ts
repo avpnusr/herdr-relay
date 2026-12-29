@@ -24,8 +24,8 @@ test("each step shows its own checks; step 1 is the overview of the system, herd
 });
 
 test("provider status: a built-in says whether it is signed in, an extension only whether models are listed", () => {
-  assert.equal(providerStatus(row({ status: "signed_in" })), "Signed in");
-  assert.equal(providerStatus(row({ status: "not_signed_in" })), "Not signed in");
+  assert.equal(providerStatus(row({ status: "signed_in" })), "Login saved");
+  assert.equal(providerStatus(row({ status: "not_signed_in" })), "No login saved");
   assert.equal(providerStatus(row({ status: "could_not_check" })), "Could not check");
   assert.equal(providerStatus(row({ kind: "extension", status: "models_available" })), "Models available");
   assert.equal(providerStatus(row({ kind: "extension", status: "no_models" })), "No models listed");

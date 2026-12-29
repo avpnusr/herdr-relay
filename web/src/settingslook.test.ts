@@ -76,12 +76,12 @@ test("usage and diagnostics: bars on tokens, blocks as inner panels, the diagnos
   assert.match(rule(look, ".settings-panel .diag-row"), /border-bottom:\s*1px solid var\(--line\)/);
 });
 
-test("tabs never cut a label at any text size: the row wraps and a button never shrinks below its label (at 390 px and the largest text size five labels need more than one row)", () => {
+test("tabs never cut a label at any text size: the row wraps and a button never shrinks below its label (at 390 px and the largest text size six labels need more than one row)", () => {
   assert.match(rule(look, ".settings-tabs"), /flex-wrap:\s*wrap/);
   assert.doesNotMatch(rule(look, ".settings-tabs"), /flex-wrap:\s*nowrap/);
   assert.match(rule(look, ".settings-tabs button"), /min-width:\s*min-content/);
   assert.match(rule(look, ".settings-tabs button"), /white-space:\s*nowrap/, "whole labels: it is the row that wraps, not the label");
-  assert.match(rule(phone, ".settings-tabs button"), /padding:\s*0 var\(--space-1\)/, "tight sides so the five labels still fit one row at 390 px and the normal text size");
+  assert.match(rule(phone, ".settings-tabs button"), /padding:\s*0 var\(--space-1\)/, "tight sides so two of the six labels fit a row at 390 px (three even rows)");
 });
 
 test("a chosen control that sets its own look keeps it on hover: the global pressed hover (accent ground) must not win over --sel/--on-sel, and the chosen palette card keeps its tint [theme-t9]", () => {

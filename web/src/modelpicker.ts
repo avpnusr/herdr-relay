@@ -58,8 +58,14 @@ export function buttonNote(list: ModelList | undefined, ref: string | undefined,
   if (ref === undefined) return undefined;
   if (list === undefined) return isDefault ? undefined : "not checked";
   const m = findModel(list, splitRef(ref));
-  if (m === undefined) return isDefault ? "Not in pi's list right now: pi may start a different model." : "Not in pi's list: choose another.";
+  if (m === undefined) return isDefault ? "Not in pi's list right now: it may not start or not answer." : "Not in pi's list: choose another.";
   return isDefault ? undefined : startReason(list, m);
+}
+
+/** pi's listed default as `provider/id`; pi's own `unknown/unknown` is none. */
+export function knownDefault(list: ModelList | undefined): string | undefined {
+  const d = list?.default;
+  return d === undefined || d.p === "unknown" || d.id === "unknown" ? undefined : refOf(d);
 }
 
 /** Where the picker opens: the current model's provider; `missing` names a current model the list does not have. */

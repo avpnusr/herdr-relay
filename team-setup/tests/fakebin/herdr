@@ -3,6 +3,8 @@
 # Plan mode (FAKE_DIR unset): read-only queries only, anything else is refused (exit 97).
 # Fixture mode (FAKE_DIR set): a tiny stateful herdr. $FAKE_DIR/pane/<id with : -> _> holds a pane object,
 # $FAKE_DIR/agent/<name> an agent object; tab create / pane split / agent start / pane close change them.
+# FAKE_UNKNOWN=<provider>: a start with --provider <provider> fails and leaves pi's error on the pane's screen
+# (FAKE_WRAP=1: wrapped over several lines).
 # Failure switches: FAKE_FAIL_SPLIT=N (the Nth split fails), FAKE_FAIL_AGENT=<name>, FAKE_FAIL_CLOSE=<pane id>, FAKE_FAIL_SEND=1.
 log="${FAKE_HERDR_LOG:?FAKE_HERDR_LOG not set}"
 printf 'env[HERDR_SESSION=%s HERDR_PANE_ID=%s] %s\n' "${HERDR_SESSION-}" "${HERDR_PANE_ID-}" "$*" >> "$log"
@@ -69,6 +71,11 @@ case "$*" in
     printf '{"id":"cli:pane:split","result":{"pane":%s,"type":"pane_info"}}\n' "$(cat "$(pf "$p")")" ;;
   "agent start "*)
     name="$3"; pane=""; prev=""; for a in "$@"; do [ "$prev" = --pane ] && pane="$a"; prev="$a"; done
+    if [ -n "${FAKE_UNKNOWN:-}" ] && [[ " $* " = *" --provider $FAKE_UNKNOWN "* ]]; then
+      m="Error: Unknown provider \"$FAKE_UNKNOWN\". Use --list-models to see available providers/models."
+      if [ -n "${FAKE_WRAP:-}" ]; then m="$(fold -w 11 <<<"$m")"; fi
+      printf '%s\n' "$m" >> "$fd/screen_${pane//:/_}"; err timeout
+    fi
     [ "$name" = "${FAKE_FAIL_AGENT-}" ] && { [ -z "${FAKE_BUSY_AFTER_FAIL:-}" ] || : > "$fd/busy_after_fail"; err timeout; }
     [ -f "$(pf "$pane")" ] || err pane_not_found
     printf '{"name":"%s","pane_id":"%s","agent_status":"idle"}\n' "$name" "$pane" > "$fd/agent/$name"
@@ -79,6 +86,6 @@ case "$*" in
     rm -f "$(pf "$3")"; for f in "$fd"/agent/*; do [ -f "$f" ] && [ "$(jq -r .pane_id "$f")" = "$3" ] && rm -f "$f"; done
     echo '{"id":"cli:pane:close","result":{"type":"ok"}}' ;;
   "pane send-text "*|"pane send-keys "*) [ -z "${FAKE_FAIL_SEND-}" ] || err send_failed; echo '{"result":{"type":"ok"}}' ;;
-  "pane read "*) echo 'user@host:~$ ' ;;
+  "pane read "*) cat "$fd/screen_${3//:/_}" 2>/dev/null; echo 'user@host:~$ ' ;;
   *) err fake_refused 97 ;;
 esac

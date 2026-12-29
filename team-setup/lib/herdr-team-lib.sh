@@ -1021,14 +1021,43 @@ ht_close_guard() {
   return 0
 }
 
+# ht_model_args REF -> MODEL_ARGS: the ref's provider goes to pi as its own flag (split at the FIRST slash), so pi never
+# sends the id to another provider. A ref without a slash stays a bare --model. State and record keep the joined ref.
+ht_model_args() {
+  if [[ "$1" == */?* ]]; then MODEL_ARGS=(--provider "${1%%/*}" --model "${1#*/}"); else MODEL_ARGS=(--model "$1"); fi
+}
+
+# [lc130] providers this run's pi did not know. Starting another role of one only costs herdr's full wait again.
+declare -gA HT_NOPROV=()
+ht_noprov_say() { say "FAIL  $1: pi does not know the provider $2 (install its package or choose another model)${3:+ (conversation: $3)}"; }
+# how often pi's error for PROVIDER is on the pane's screen; all blanks and line breaks removed (the pane wraps it)
+ht_noprov_count() { # PANE PROVIDER
+  local text want="Unknownprovider\"$2\"" n=0
+  text="$(hd pane read "$1" --source visible 2>/dev/null | tr -d '[:space:]')" || text=""
+  while [[ "$text" == *"$want"* ]]; do text="${text#*"$want"}"; n=$((n+1)); done
+  printf '%s' "$n"
+}
+# ht_noprov_new PANE PROVIDER COUNT-BEFORE: true (and remembered) when pi printed the error since the count was
+# taken; an old one still on the screen does not count
+ht_noprov_new() {
+  [ -n "$2" ] && [ "$(ht_noprov_count "$1" "$2")" -gt "$3" ] || return 1
+  HT_NOPROV["$2"]=1
+}
+# the provider MODEL_ARGS names, empty for a bare --model
+ht_args_provider() { [ "${MODEL_ARGS[0]}" != --provider ] || printf '%s' "${MODEL_ARGS[1]}"; }
+
 # ht_start_agent KEY PANE MODEL THINKING TOOLS PERSONA INTERCOM-NAME [SESSION-FILE]
+# 0 started, 1 pi did not start, 2 not started and the reason is already said
 ht_start_agent() {
   local key="$1" pane="$2" model="$3" think="$4" tools="$5" persona="$6" name="$7" keep="${8:-}" eterm="${9:-}" etab="${10:-}" try empty_rc msg
-  local a=(--model "$model" --thinking "$think" --name "$name" --append-system-prompt "$persona" --append-system-prompt "$PROTO_FILE")
+  ht_model_args "$model"
+  local prov before=0; prov="$(ht_args_provider)"
+  local a=("${MODEL_ARGS[@]}" --thinking "$think" --name "$name" --append-system-prompt "$persona" --append-system-prompt "$PROTO_FILE")
   if ht_has_project_rules; then a+=(--append-system-prompt "$COORD/project.md"); fi
   [ -z "$tools" ] || a+=(--tools "$tools")
   [ -z "$keep" ] || a=(--session "$keep" "${a[@]}")
   if [ "$DRY" = 1 ]; then plan_line herdr --session "$SESSION" agent start "$key" --kind pi --pane "$pane" --timeout 90000 -- "${a[@]}"; return 0; fi
+  if [ -n "$prov" ] && [ -n "${HT_NOPROV[$prov]:-}" ]; then ht_noprov_say "$key" "$prov" "$keep"; return 2; fi
   for try in 1 2; do
     if [ -z "$eterm" ] || [ -z "$etab" ] || ! ht_pane_ours "$pane" "$eterm" "$etab"; then
       say "FAIL  $key: $pane is not the pane 'up' created (gone, or the id was reused); not sending anything"
@@ -1043,8 +1072,10 @@ ht_start_agent() {
       else say "FAIL  $key: $msg; not sending anything"; fi
       return 2
     fi
+    [ -z "$prov" ] || before="$(ht_noprov_count "$pane" "$prov")"
     if hd agent start "$key" --kind pi --pane "$pane" --timeout 90000 -- "${a[@]}" >/dev/null 2>&1; then return 0; fi
     ht_agent_running "$key" "$pane" && return 0 # pi came up late: do not type 'pi' into a running pi
+    if ht_noprov_new "$pane" "$prov" "$before"; then ht_noprov_say "$key" "$prov" "$keep"; return 2; fi
     [ "$try" = 1 ] && sleep 3
   done
   return 1
@@ -1198,12 +1229,20 @@ ht_up() {
 
   local failed=0 ok_n=0 skip_n=0 i k idx pane have
   if [ -n "$CREATE" ]; then
-    local la=(--name "$PREFIX.lead" --model "$LEAD_MODEL" --thinking "$HT_LEAD_THINKING")
+    ht_model_args "$LEAD_MODEL"
+    local la=(--name "$PREFIX.lead" "${MODEL_ARGS[@]}" --thinking "$HT_LEAD_THINKING")
     la+=(--append-system-prompt "$PROTO_FILE" --append-system-prompt "$COORD/lead.md")
     if ht_has_project_rules; then la+=(--append-system-prompt "$COORD/project.md"); fi
+    local lprov lbefore=0; lprov="$(ht_args_provider)"
     if [ "$DRY" = 1 ]; then plan_line herdr --session "$SESSION" agent start lead --kind pi --pane "$LEAD_PANE" --timeout 90000 -- "${la[@]}"
-    elif hd agent start lead --kind pi --pane "$LEAD_PANE" --timeout 90000 -- "${la[@]}" >/dev/null 2>&1; then say "OK    lead ($LEAD_PANE) $LEAD_MODEL"
-    else say "FAIL  lead: could not start pi in $LEAD_PANE"; failed=$((failed+1)); fi
+    else
+      [ -z "$lprov" ] || lbefore="$(ht_noprov_count "$LEAD_PANE" "$lprov")"
+      if hd agent start lead --kind pi --pane "$LEAD_PANE" --timeout 90000 -- "${la[@]}" >/dev/null 2>&1; then say "OK    lead ($LEAD_PANE) $LEAD_MODEL"
+      else
+        if ht_noprov_new "$LEAD_PANE" "$lprov" "$lbefore"; then ht_noprov_say lead "$lprov"; else say "FAIL  lead: could not start pi in $LEAD_PANE"; fi
+        failed=$((failed+1))
+      fi
+    fi
     if [ "$DRY" = 0 ]; then
       STATE="$(jq --arg w "$WORKSPACE" --arg lp "$LEAD_PANE" --arg lt "$LEAD_TERM" --arg u "$UNIT" '.workspace=$w|.lead_pane=$lp|.lead_terminal=$lt|.unit=$u' <<<"$STATE")"; ht_state_save
     fi
@@ -1629,6 +1668,9 @@ ht_relaunch() {
       [ "$running" = 1 ] || [ -n "$keep_sf" ] || { say "FAIL  $k: no saved conversation; use plain relaunch"; bad=$((bad+1)); continue; }
     fi
     sf_note=""; [ -z "$keep_sf" ] || sf_note=" (conversation: $keep_sf)"
+    ht_model_args "${R_MODEL[$k]}"
+    local prov; prov="$(ht_args_provider)" # [lc130] do not quit a running pi for a start that cannot work
+    if [ -n "$prov" ] && [ -n "${HT_NOPROV[$prov]:-}" ]; then ht_noprov_say "$k" "$prov" "$keep_sf"; bad=$((bad+1)); continue; fi
     if [ "$running" = 1 ]; then
       st="$(ht_agent_state "$k")"
       case "$st" in idle|done) ;; *) if [ "$FORCE" = 0 ]; then say "SKIP  $k: state '$st' (use --force)"; continue; fi ;; esac

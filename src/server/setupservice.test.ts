@@ -17,7 +17,7 @@ const plan = (over: Record<string, unknown> = {}) => ({ hash: HASH, restart: tru
 interface Unit { args: string[]; op: string; request: any; mode: number; env: NodeJS.ProcessEnv; finish(code?: number): void }
 interface Behaviour { check?: () => { out?: string; err?: string; code?: number }; plan?: () => { out?: string; err?: string; code?: number }; hold?: boolean; runCode?: number; writeJob?: boolean }
 
-function harness(over: { install?: string[] | null; config?: Record<string, unknown>; behaviour?: Behaviour; cfg?: Partial<SetupServiceDeps["cfg"]>; catalogue?: SetupServiceDeps["catalogue"] } = {}) {
+function harness(over: { install?: string[] | null; config?: Record<string, unknown>; behaviour?: Behaviour; cfg?: Partial<SetupServiceDeps["cfg"]>; catalogue?: SetupServiceDeps["catalogue"]; modelDefault?: SetupServiceDeps["modelDefault"] } = {}) {
   const base = mkdtempSync(join(tmpdir(), "setupsvc-"));
   const home = join(base, "home");
   const configDir = join(home, ".config", "herdr-webui");
@@ -103,20 +103,24 @@ function harness(over: { install?: string[] | null; config?: Record<string, unkn
   } as unknown as SetupServiceDeps["lifecycle"];
   const list = { providers: [{ p: "anthropic", name: "anthropic", n: 1 }], models: [{ p: "anthropic", id: "a", name: "a" }] };
   const testCalls: string[] = [];
-  let testOutcome: any = { ok: true, result: "answered", ms: 1200 };
+  const rowProbes: unknown[] = [];
+  let testOutcome: any = { ok: true, word: "ok", result: "answered", ms: 1200 };
+  let testKindSeen: string | undefined;
   const providers = {
     authStatus: async (id: string) => (id === "google" ? "not_signed_in" : "not_found"),
     extensionDir: (id: string) => (id === "ollama-cloud" ? "/x" : undefined),
-    rows: async (ids: string[], l: unknown, prefer: string[]) => { testCalls.push(`rows ${ids.join(",")} ${l === undefined ? "-" : "list"} ${prefer.join(",")}`); return ids.map((id) => ({ id, name: id, kind: "builtin" as const, status: "signed_in" as const, models: [], test: "not_tested" as const })); },
-    test: async (ref: string) => { testCalls.push(`test ${ref}`); return testOutcome; },
+    rows: async (ids: string[], l: unknown, prefer: string[], probe?: unknown) => { testCalls.push(`rows ${ids.join(",")} ${l === undefined ? "-" : "list"} ${prefer.join(",")}`); rowProbes.push(probe); return ids.map((id) => ({ id, name: id, kind: "builtin" as const, status: "signed_in" as const, models: [], test: "not_tested" as const })); },
+    test: async (ref: string, _l: unknown, kind?: string) => { testKindSeen = kind; testCalls.push(`test ${ref}`); return testOutcome; },
     lastTest: () => undefined,
   } as unknown as SetupServiceDeps["providers"];
+  let modelsReply: any = { state: "ok" as const, at: 1, list };
   const audits: { event: string; fields: Record<string, unknown>; fp: string | undefined }[] = [];
   const deps: SetupServiceDeps = {
     cfg: { systemdRunBin: "/usr/bin/systemd-run", systemctlBin: "/usr/bin/systemctl", sessionPath: "/opt/pi/bin:/usr/bin", ...over.cfg },
     root, home, configDir, dataDir, configPath: join(configDir, "config.json"),
     hub, lifecycle, providers,
-    models: { get: async () => ({ state: "ok" as const, at: 1, list }) },
+    ...(over.modelDefault !== undefined ? { modelDefault: over.modelDefault } : {}),
+    models: { get: async () => modelsReply },
     catalogue: over.catalogue ?? {
       catalog: async () => [{ key: "dev", persona: "developer", model: "anthropic/a", thinking: "low", tab: "dev", lane: "build", available: true, access: "write" as const }],
       leadModel: async () => "anthropic/a",
@@ -135,7 +139,9 @@ function harness(over: { install?: string[] | null; config?: Record<string, unkn
   };
   const one = async (m: SetupClientMsg, c = conn): Promise<any> => (await ask(m, c))[0];
   return {
-    base, home, configDir, dataDir, setupDir, root, units, activeUnits, behaviour, agent, sessions, calls, prompts, fail, testCalls, audits, sent, conn, ask, one,
+    base, home, configDir, dataDir, setupDir, root, units, activeUnits, behaviour, agent, sessions, calls, prompts, fail, testCalls, rowProbes, audits, sent, conn, ask, one,
+    setModels: (r: unknown) => { modelsReply = r; },
+    testKindSeen: () => testKindSeen,
     setGate: (g: typeof gate) => { gate = g; },
     setTest: (o: any) => { testOutcome = o; },
     draft: () => (existsSync(join(setupDir, "draft.json")) ? JSON.parse(readFileSync(join(setupDir, "draft.json"), "utf8")) : null),
@@ -535,6 +541,19 @@ test("[w99197bf0-b4] sign in: a session without pi is removed, not reused for ev
   h.done();
 });
 
+test("[lc130-b2] finish drops setup.intent from the finished draft", async () => {
+  const h = harness();
+  seedDraft(h);
+  const saved = await h.one(save(0, { answers: { port: 9000, "setup.intent": "local" } }));
+  assert.equal(saved.draft.answers["setup.intent"], "local");
+  const done = await h.one({ t: "setup.finish" });
+  assert.equal(done.draft.finished, true);
+  assert.equal(Object.hasOwn(done.draft.answers, "setup.intent"), false);
+  assert.equal(done.draft.answers.port, 9000, "other answers stay");
+  assert.equal(Object.hasOwn(h.draft().answers, "setup.intent"), false);
+  h.done();
+});
+
 test("[w99197bf0-b4] finish sets finished and deletes only the sessions the wizard made", async () => {
   const h = harness();
   h.sessions.set("mine", { running: true, pane: true });
@@ -557,10 +576,47 @@ test("[w99197bf0-b4] providers and the test call: the list and the team's models
   const a = await h.one({ t: "setup.auth", providers: ["anthropic", "openai"] });
   assert.equal(a.providers.length, 2);
   assert.deepEqual(h.testCalls, ["rows anthropic,openai list anthropic/a,openai/b"]);
-  assert.deepEqual(await h.one({ t: "setup.test", model: "anthropic/a", confirm: true }), { t: "setup.test", model: "anthropic/a", result: "answered", ms: 1200 });
-  assert.deepEqual(h.audits.find((x) => x.event === "setup_test"), { event: "setup_test", fields: { model: "anthropic/a", result: "answered" }, fp: "abcd1234" });
+  assert.deepEqual(await h.one({ t: "setup.test", model: "anthropic/a", confirm: true }), { t: "setup.test", model: "anthropic/a", kind: "reply", result: "answered", word: "ok", ms: 1200 });
+  assert.deepEqual(h.audits.find((x) => x.event === "setup_test"), { event: "setup_test", fields: { model: "anthropic/a", kind: "reply", result: "ok" }, fp: "abcd1234" });
   h.setTest({ ok: false, code: "limit" });
   assert.deepEqual(await h.one({ t: "setup.test", model: "anthropic/a", confirm: true }), { t: "setup.error", code: "limit", ref: "setup.test" });
+  h.done();
+});
+
+test("[lc130-s1b] setup.auth puts the chosen Relay default and pi's default first in prefer", async () => {
+  const h = harness({ modelDefault: () => ({ mode: "model", ref: "openai/m98" }) });
+  seedDraft(h);
+  const models = Array.from({ length: 100 }, (_, i) => ({ p: "openai", id: `m${i}`, name: `m${i}` }));
+  h.setModels({ state: "ok", at: 1, list: { providers: [{ p: "openai", name: "openai", n: 100 }], models, default: { p: "openai", id: "m99" } } });
+  const a = await h.one({ t: "setup.auth", providers: ["openai"] });
+  assert.equal(a.providers.length, 1);
+  assert.deepEqual(h.testCalls.at(-1), "rows openai list openai/m98,openai/m99");
+  await h.ask(save(0, { answers: { defaultModel: "anthropic/a", "team.models": { lead: "openai/m50" } } }));
+  await h.one({ t: "setup.auth", providers: ["openai"] });
+  assert.deepEqual(h.testCalls.at(-1), "rows openai list openai/m98,openai/m99,anthropic/a,openai/m50");
+  h.done();
+});
+
+test("[lc130-s1b] main gives the setup service the live modelDefault getter", () => {
+  const src = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  const at = src.indexOf("createSetupService({");
+  assert.ok(at > 0);
+  const block = src.slice(at, src.indexOf("});", at));
+  assert.match(block, /modelDefault: \(\) => settings\.get\(\)\.modelDefault/);
+});
+
+test("[lc130-p1] setup.auth forwards the probe's extensions/models.json problem; setup.test forwards kind tools and audits the fixed word", async () => {
+  const h = harness();
+  seedDraft(h);
+  h.setModels({ state: "ok", at: 1, list: { providers: [{ p: "anthropic", name: "anthropic", n: 1 }], models: [{ p: "anthropic", id: "a", name: "a" }] }, problem: "models_json", extensions: ["my-ext"] });
+  const a = await h.one({ t: "setup.auth", providers: ["anthropic"] });
+  assert.deepEqual(h.rowProbes.at(-1), { extensions: ["my-ext"], modelsProblem: true });
+  assert.equal(a.problem, "models_json");
+  h.setTest({ ok: true, word: "no_tools", result: "failed" });
+  const r = await h.one({ t: "setup.test", model: "anthropic/a", confirm: true, kind: "tools" });
+  assert.equal(h.testKindSeen(), "tools");
+  assert.deepEqual(r, { t: "setup.test", model: "anthropic/a", kind: "tools", result: "failed", word: "no_tools" });
+  assert.deepEqual(h.audits.find((x) => x.event === "setup_test"), { event: "setup_test", fields: { model: "anthropic/a", kind: "tools", result: "no_tools" }, fp: "abcd1234" });
   h.done();
 });
 

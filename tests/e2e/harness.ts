@@ -170,6 +170,8 @@ export interface Harness {
   setPiMode(mode: "ready" | "stuck"): void;
   /** Controls the fake `pi --mode rpc` model probe (never the real pi). */
   setProbeMode(mode: "ok" | "fail"): void;
+  /** Replaces the `HERDR-MODELS` JSON the fake probe answers (the next probe read, normal or Refresh). */
+  setProbeModels(models: unknown): void;
   /** every session of the host with name -> running, from `herdr session list --json` */
   sessionList(): Record<string, { running: boolean; default: boolean }>;
   /** `herdr --session <throwaway> ...` for a session the APP created (guardSession applies) */
@@ -521,6 +523,7 @@ exec ${shq(realSystemdRun)} "$@"
       piStarts: () => (existsSync(join(home, "pi-started")) ? readFileSync(join(home, "pi-started"), "utf8").split("\n").filter(Boolean) : []),
       setPiMode: (mode) => { if (mode === "stuck") writeFileSync(join(home, "pi-mode"), "stuck\n"); else rmSync(join(home, "pi-mode"), { force: true }); },
       setProbeMode: (mode) => { if (mode === "fail") writeFileSync(join(home, "modelprobe-mode"), "fail\n"); else rmSync(join(home, "modelprobe-mode"), { force: true }); },
+      setProbeModels: (models) => { writeFileSync(probeModels, `HERDR-MODELS ${JSON.stringify(models)}\n`, { mode: 0o600 }); },
       sessionList: () => {
         const r = spawnSync(bin, ["session", "list", "--json"], { env: cleanEnv(), encoding: "utf8", timeout: 10_000 });
         const list = JSON.parse(r.stdout).sessions as { name: string; running: boolean; default?: boolean }[];

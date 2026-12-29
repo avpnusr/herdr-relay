@@ -57,7 +57,7 @@ const rescan = async (root: string, mut?: (s: DaySeams) => DaySeams) => {
   return await scanOf(root, mut);
 };
 
-test("counting: only type message + role assistant + finite cost 0..1000; tps duplicates, user lines and out-of-range costs are not", async () => {
+test("counting: only type message + role assistant adds dollars; tps duplicates, user lines and out-of-range costs do not (bad prices are unpriced)", async () => {
   await tmp(async (root) => {
     write(root, "proj/f1.jsonl", [
       headerLine("/proj", NOW.mid - 86_400_000),
@@ -76,11 +76,12 @@ test("counting: only type message + role assistant + finite cost 0..1000; tps du
     ]);
     const r = await scanOf(root);
     assert.deepEqual(r?.dirs, [{ cwd: "/proj", usd: 0.05 }]);
+    assert.equal(r?.unpricedReplies, 4, "negative, absurd, null and string prices are unpriced, not dollars");
     assert.equal(r?.partial, false);
   });
 });
 
-test("cost 0 counts as 0; a reply before midnight in an old file is skipped, one after (epoch-ms fallback) counts", async () => {
+test("cost 0 is unpriced, never spend; a reply before midnight in an old file is skipped, one after (epoch-ms fallback) counts", async () => {
   await tmp(async (root) => {
     write(root, "old/f.jsonl", [
       headerLine("/proj", NOW.mid - 86_400_000),                        // a file started yesterday, still written (fresh mtime)
@@ -91,7 +92,51 @@ test("cost 0 counts as 0; a reply before midnight in an old file is skipped, one
     ]);
     const r = await rescan(root);
     assert.deepEqual(r?.dirs, [{ cwd: "/proj", usd: 0.2 }]);
+    assert.equal(r?.unpricedReplies, 1, "the price-0 reply is unpriced; skipped days and old files add nothing");
     assert.equal(r?.partial, false);
+  });
+});
+
+test("[lc130-b1] replies without a price or with price 0 are unpriced, never $0 spend; incremental scans keep the count", async () => {
+  await tmp(async (root) => {
+    const p = write(root, "proj/f.jsonl", [
+      headerLine("/proj", NOW.mid),
+      replyLine(noon(NOW.mid), 0.02),                                                   // priced: spend only
+      replyLine(noon(NOW.mid), 0),                                                      // price 0: unpriced
+      JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant" } }), // no usage at all: unpriced
+      JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", usage: {} } }), // no cost: unpriced
+      JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", usage: { cost: { total: null } } } }), // bad price: unpriced
+      replyLine(noon(NOW.mid), -0.5),                                                   // out of range: unpriced
+      replyLine(noon(NOW.mid), 1001),                                                   // absurd: unpriced
+      replyLine(new Date(NOW.mid - 60_500).toISOString(), 0),                           // yesterday: counted nowhere
+      tpsLine(0.02, true),                                                              // custom duplicate: counted nowhere
+      userLine(),                                                                       // user: counted nowhere
+      JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "tool", usage: { cost: { total: 0 } } } }), // tool: counted nowhere
+    ]);
+    const sc = mkScanner(root);
+    const r = await sc.scan();
+    assert.deepEqual(r?.dirs, [{ cwd: "/proj", usd: 0.02 }], "only the priced reply adds dollars");
+    assert.equal(r?.unpricedReplies, 6, "zero, missing or bad prices are counted as unpriced replies");
+    assert.equal(r?.partial, false);
+    appendFileSync(p, replyLine(noon(NOW.mid, 60_000), 0) + "\n");
+    clock.t += 6_000;
+    const r2 = await sc.scan();
+    assert.equal(r2?.unpricedReplies, 7, "an appended unpriced reply counts once");
+    clock.t += 6_000;
+    assert.equal((await sc.scan())?.unpricedReplies, 7, "no recount while nothing changed");
+  });
+});
+
+test("[lc130-b2] an error or aborted reply is only unpriced when it has tokens", async () => {
+  await tmp(async (root) => {
+    const errNoTokens = JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", stopReason: "error", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } });
+    const abortNoUsage = JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", stopReason: "aborted" } });
+    const abortWithTokens = JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", stopReason: "aborted", usage: { output: 5, totalTokens: 5, cost: { total: 0 } } } });
+    const errWithTokens = JSON.stringify({ type: "message", timestamp: noon(NOW.mid), message: { role: "assistant", stopReason: "error", usage: { input: 3, output: 2, totalTokens: 5, cost: { total: 0.3 } } } });
+    write(root, "proj/f.jsonl", [headerLine("/proj", NOW.mid), errNoTokens, abortNoUsage, abortWithTokens, errWithTokens]);
+    const r = await mkScanner(root).scan();
+    assert.deepEqual(r?.dirs, [{ cwd: "/proj", usd: 0.3 }], "only the priced reply adds dollars");
+    assert.equal(r?.unpricedReplies, 1, "the aborted reply with tokens is unpriced; token-less error/aborted replies are not");
   });
 });
 
@@ -352,10 +397,10 @@ test("two concurrent scan() calls cause ONE walk; the 5 s cache answers without 
     const bad: DaySeams = { ...realSeams(), readdir: async () => { throw new Error("broken"); } };
     const bf = createDayScanner({ root, seams: bad, now: () => clock.t + 60_000 });
     let err: unknown;
-    let res: { dirs: unknown; partial: unknown } | undefined;
+    let res: { dirs: unknown; partial: unknown; unpricedReplies?: unknown } | undefined;
     try { res = await bf.scan(); } catch (e) { err = e; }
     assert.equal(err, undefined, "a failing seam never throws out");
-    assert.deepEqual(res, { dirs: [], partial: true });
+    assert.deepEqual(res, { dirs: [], partial: true, unpricedReplies: 0 });
   });
 });
 

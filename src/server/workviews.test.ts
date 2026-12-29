@@ -7,7 +7,7 @@ import { ASK_MAX_AGE_MS } from "../shared/queueview.ts";
 import { encodeWorkEvent, foldWork, revisionDigestInput, revisionsOf, type WorkEvent, type WorkFoldResult } from "../shared/work.ts";
 import { parseWorkClientMsg, parseWorkServerMsg, WORK_ANSWER_MAX_BYTES, type WorkServerMsg } from "../shared/workproto.ts";
 import {
-  workAssignment, workDeliverables, workMembers, workMission, workMissionCounts, workMissions, workDecisionCandidates, workDecisions,
+  workAssignment, workDeliverables, workMembers, workMission, workMissionCounts, workMissions, workDecisionCandidates, workDecisions, workNeeds,
   type WorkObserved, type WorkTeamInput, type WorkViewsInput,
 } from "./workviews.ts";
 import { reviewItems } from "../../web/src/room/roomwork.ts";
@@ -1270,4 +1270,85 @@ test("[af2] a long history costs the views per assignment, not per assignment ti
   assert.equal(results.results.length, 0, "every approval task is approved");
   assert.equal(list.items[0]!.state, "done");
   assert.ok(ms < 8_000, `${ms.toFixed(0)} ms`);
+});
+
+// ---------------------------------------------------------------- [lc130-n] workNeeds (Home's needs row)
+
+test("[lc130-n] workNeeds: asks, results, oldest ages, single result id and lead equal the inbox builder; no text", () => {
+  const ready = (id: string, at: number) => assign({
+    id, task: `t${id}`, worker: "backend", title: "Ready task", approval: true, ts: NOW - 5_000, sentAt: NOW - 4_000, doneAt: at, doneSummary: "Done",
+  });
+  const askList = [
+    asked({ id: "dddddd01", text: "Young?", task: "w1a2b3c4d-backend", ts: NOW - 2_000 }),
+    asked({ id: "dddddd02", text: "Older?", task: "w22222222", ts: NOW - 3_000 }),
+    asked({ id: "dddddd03", text: "Expired?", task: "w33333333", ts: NOW - ASK_MAX_AGE_MS - 1 }),
+  ];
+  const a = ready("aaaa0001", NOW - 2_000);
+  const i = input({ ...fold([a], askList) });
+  const d = workDecisions(i, "w1:p1");
+  if (d.t !== "work.decisions" || d.state !== "ok") throw new Error("type");
+  const n = workNeeds(i);
+  assert.deepEqual(n, {
+    session: S, state: "ok", asks: 2, results: 1, askSince: NOW - 3_000, resultSince: NOW - 2_000, resultId: "aaaa0001",
+    lead: { name: "Milo", avatar: "milo" },
+  });
+  assert.equal(n.asks, d.asks.length + (d.unpaired ?? 0), "asks equal the inbox count");
+  assert.equal(n.results, d.results.length, "results equal the inbox count");
+  assert.deepEqual(n.lead, d.lead);
+  // never the question, task or result text
+  const wire = JSON.stringify(n);
+  for (const secret of ["Young?", "Older?", "Expired?", "Ready task", "Done"]) assert.equal(wire.includes(secret), false, secret);
+  assert.deepEqual(Object.keys(n).sort(), ["askSince", "asks", "lead", "resultId", "resultSince", "results", "session", "state"]);
+});
+
+test("[lc130-n] workNeeds: unpaired questions counted without a present lead; no result id with several results; more when cut", () => {
+  const askList = [asked({ id: "dddddd01", text: "Q?", task: "w1a2b3c4d-backend", ts: NOW - 2_000 })];
+  const i = input({ ...fold([], askList) });
+  const gated = workDecisions({ ...i, leadKnown: false }, "w1:p1");
+  if (gated.t !== "work.decisions" || gated.state !== "ok") throw new Error("type");
+  assert.equal(gated.asks.length, 0);
+  assert.equal(gated.unpaired, 1);
+  const gn = workNeeds({ ...i, leadKnown: false });
+  assert.equal(gn.asks, 1, "unpaired questions included");
+  assert.equal(gn.asks, gated.asks.length + (gated.unpaired ?? 0));
+  assert.equal(gn.askSince, undefined, "unpaired questions have no listed age");
+
+  const two = [assign({ id: "aaaa0001", task: "t1", approval: true, ts: NOW - 5_000, sentAt: NOW - 4_000, doneAt: NOW - 1_000, doneSummary: "D" }), assign({ id: "aaaa0002", task: "t2", approval: true, ts: NOW - 5_000, sentAt: NOW - 4_000, doneAt: NOW - 2_000, doneSummary: "D" })];
+  const n2 = workNeeds(input(fold(two)));
+  assert.equal(n2.results, 2);
+  assert.equal(n2.resultSince, NOW - 2_000, "the oldest waiting result's age");
+  assert.equal(n2.resultId, undefined, "several results: the client links to the decisions view");
+
+  const ready51 = Array.from({ length: 51 }, (_, k) => assign({
+    id: `aaaa${String(k + 1).padStart(4, "0")}`, task: `t${k}`, approval: true, ts: NOW - 5_000, sentAt: NOW - 4_000, doneAt: NOW - 2_000 - k, doneSummary: "D",
+  }));
+  const dm = workDecisions(input(fold(ready51)));
+  if (dm.t !== "work.decisions" || dm.state !== "ok") throw new Error("type");
+  const nm = workNeeds(input(fold(ready51)));
+  assert.equal(dm.more, true);
+  assert.equal(nm.more, true);
+  assert.equal(nm.results, dm.results.length);
+  assert.equal(nm.results, 50);
+});
+
+test("[lc130-r1b] workNeeds: incomplete input sets more (never a false all-clear)", () => {
+  const n = workNeeds(input({ incomplete: true }));
+  assert.equal(n.state, "ok");
+  assert.equal(n.asks, 0);
+  assert.equal(n.results, 0);
+  assert.equal(n.more, true, "skipped records make the row incomplete");
+  assert.equal(workNeeds(input({ incomplete: false })).more, undefined, "complete empty row has no more");
+});
+
+test("[lc130-n] workNeeds running: the newest sent open task's title and member display name; absent without one", () => {
+  const assigns = [
+    assign({ id: "aaaa0001", task: "t1", worker: "frontend", title: "Older task", sentAt: NOW - 4_000 }),
+    assign({ id: "aaaa0002", task: "t2", worker: "backend", title: "Build checkout page", sentAt: NOW - 2_000 }),
+    assign({ id: "aaaa0003", task: "t3", worker: "backend", title: "Done task", sentAt: NOW - 1_000, doneAt: NOW - 500 }),
+    assign({ id: "aaaa0004", task: "t4", worker: "backend", title: "Unsent task", ts: NOW }),
+  ];
+  const n = workNeeds(input(fold(assigns)));
+  assert.deepEqual(n.running, { title: "Build checkout page", member: "Kit" });
+  assert.deepEqual(Object.keys(n.running!).sort(), ["member", "title"]);
+  assert.equal(workNeeds(input(fold([assigns[2]!, assigns[3]!]))).running, undefined, "no sent open task: no running line");
 });

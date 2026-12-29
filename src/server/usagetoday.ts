@@ -4,7 +4,7 @@
 // link), only the server uid, realpath inside the real root, 4 MiB chunks, never throw.
 // The result leaves as cwd -> dollars only (T3 maps it to session names); no path or error
 // text is ever thrown out.
-import type { DirSpend } from "../shared/usageday.ts";
+import { UNPRICED_REPLIES_MAX, type DirSpend } from "../shared/usageday.ts";
 import { piMessageHead, readNewLines, realReadSeams, walkJsonl, type ReadSeams } from "./pisessionread.ts";
 
 export type LstatInfo = import("./pisessionread.ts").LstatInfo;
@@ -13,7 +13,7 @@ export type FdInfo = import("./pisessionread.ts").FdInfo;
 export type DaySeams = ReadSeams;
 export const realSeams = realReadSeams;
 
-export interface ScanResult { dirs: DirSpend[]; partial: boolean }
+export interface ScanResult { dirs: DirSpend[]; partial: boolean; unpricedReplies: number }
 
 const CHUNK = 4 * 1024 * 1024; // spec: 4 MiB chunks
 const LINE_MAX = 1024 * 1024; // spec: a line over 1 MiB is skipped and sets partial
@@ -24,7 +24,7 @@ const MAX_FILE_DEPTH = 8; // [lc105] root/<proj>/.../<run-N>/session.jsonl up to
 const CACHE_MS = 5_000; // spec: a 5 s result cache
 const MTIME_SLACK_MS = 60_000; // spec: files modified at or after midnight minus one minute
 
-type FileState = { size: number; spend: Map<string, number>; cwd: string | undefined; fork: number | undefined; lossy: boolean; skipping: boolean }; // lossy: the file lost bytes (a skipped/discarded line) some time today: partial stays on for the day; skipping: the scan ended inside a discarded over-LINE_MAX run
+type FileState = { size: number; spend: Map<string, number>; unpricedReplies: number; cwd: string | undefined; fork: number | undefined; lossy: boolean; skipping: boolean }; // lossy: the file lost bytes (a skipped/discarded line) some time today: partial stays on for the day; skipping: the scan ended inside a discarded over-LINE_MAX run
 
 const midnightOf = (t: number): number => {
   const d = new Date(t);
@@ -38,14 +38,25 @@ const parseTs = (v: unknown): number | undefined => {
   return /^\d{1,15}$/.test(v) ? Number(v) : undefined; // epoch ms as the fallback shape
 };
 // the read fast path: only a line carrying BOTH strings can be a parsable assistant reply
-const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"') && line.includes('"usage"');
+const isReplyShape = (line: string): boolean => line.includes('"role":"assistant"'); // [lc130-b1] also replies without usage/cost
+/** [lc130-b2] pi stores failed and aborted replies with zero usage and cost 0; without tokens they are not unpriced replies. */
+const failedNoTokens = (stopReason: unknown, usage: unknown): boolean => {
+  if (stopReason !== "error" && stopReason !== "aborted") return false;
+  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return true;
+  const u = usage as Record<string, unknown>;
+  for (const k of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) {
+    const v = u[k];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return false;
+  }
+  return true;
+};
 // [lc105] canonical pi user/toolResult message lines carry no reply cost
 const skipHead = (head: string): boolean => {
   const h = piMessageHead(head);
   return h !== undefined && (h.role === "user" || h.role === "toolResult");
 };
 
-const consumeReplyLine = (line: string, spend: Map<string, number>, cwd: string, mid: number, fork: number | undefined, partialOut: { partial: boolean }): boolean => { // returns true when the file LOST content
+const consumeReplyLine = (line: string, spend: Map<string, number>, counts: { unpricedReplies: number }, cwd: string, mid: number, fork: number | undefined, partialOut: { partial: boolean }): boolean => { // returns true when the file LOST content
   if (line.length > LINE_MAX) {
     partialOut.partial = true; // a skipped line is degradation: the tab must say "incomplete"
     return true;
@@ -57,13 +68,18 @@ const consumeReplyLine = (line: string, spend: Map<string, number>, cwd: string,
   } catch {
     return false; // a broken line is hostile input, never a crash
   }
-  const m = r as { type?: unknown; timestamp?: unknown; message?: { role?: unknown; usage?: { cost?: { total?: unknown } } } };
+  const m = r as { type?: unknown; timestamp?: unknown; message?: { role?: unknown; stopReason?: unknown; usage?: { cost?: { total?: unknown } } } };
   if (m.type !== "message" || m.message === undefined || m.message.role !== "assistant") return false; // custom/tps duplicates carry the same cost: NOT counted
   const ts = parseTs(m.timestamp);
   if (ts === undefined || ts < mid) return false; // only today's replies, by their own timestamp
   if (fork !== undefined && ts < fork) return false; // a fork file: replies before the header timestamp are copied history
+  if (failedNoTokens(m.message.stopReason, m.message.usage)) return false;
   const total = m.message.usage?.cost?.total;
-  if (typeof total !== "number" || !Number.isFinite(total) || total < 0 || total > MONEY_MAX) return false;
+  // [lc130-b1] a reply without a usable price, or with price 0, is unpriced - never $0 spend
+  if (typeof total !== "number" || !Number.isFinite(total) || total < 0 || total > MONEY_MAX || total === 0) {
+    counts.unpricedReplies += 1;
+    return false;
+  }
   spend.set(cwd, (spend.get(cwd) ?? 0) + total);
   return false;
 };
@@ -108,9 +124,10 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
       // a file that failed its header check never counts (P2-3 remembers it: skip until it shrinks or its inode changes)
       if (!isRestart && cwd === undefined) return;
       let spend = new Map<string, number>(isRestart ? [] : prev!.spend);
+      const counts = { unpricedReplies: isRestart ? 0 : prev!.unpricedReplies };
       const invalid = (): void => { // P2-3: a failed header is remembered, so the file is not re-read every scan
         if (stale()) return; // P2-B
-        files.set(key, { size: st.size, spend: new Map(), cwd: undefined, fork: undefined, lossy: false, skipping: false }); // the file is dead either way: its dollars were never countable
+        files.set(key, { size: st.size, spend: new Map(), unpricedReplies: 0, cwd: undefined, fork: undefined, lossy: false, skipping: false }); // the file is dead either way: its dollars were never countable
       };
       const res = await readNewLines(s, fd, st.size, { pos: start, skipping: isRestart ? false : prev!.skipping }, { chunk: chunkSize, lineMax: LINE_MAX, maxBytes: Infinity, onHead: skipHead }, (line, first) => {
         if (first) {
@@ -136,7 +153,7 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
           return;
         }
         if (cwd !== undefined) {
-          if (consumeReplyLine(line, spend, cwd, mid, fork, partialOut)) lost = true;
+          if (consumeReplyLine(line, spend, counts, cwd, mid, fork, partialOut)) lost = true;
         }
       });
       if (res.skipped > 0) { // the reader discarded over-LINE_MAX lines: the file lost content (P2-C)
@@ -150,7 +167,7 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
         invalid();
         return;
       }
-      if (cwd !== undefined && !stale()) files.set(key, { size: res.state.pos, spend, cwd, fork, lossy: lost, skipping: res.state.skipping });
+      if (cwd !== undefined && !stale()) files.set(key, { size: res.state.pos, spend, unpricedReplies: counts.unpricedReplies, cwd, fork, lossy: lost, skipping: res.state.skipping });
     } catch {
       partialOut.partial = true; // this file failed: old counts remain (or none), and the tab says "incomplete"
     } finally {
@@ -181,7 +198,10 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
     const dirs: DirSpend[] = [...sums]
       .map(([cwd, usd]) => ({ cwd, usd }))
       .sort((a, b) => (a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0));
-    return { dirs, partial: partial };
+    let unpricedReplies = 0;
+    for (const f of files.values()) unpricedReplies += f.unpricedReplies;
+    if (unpricedReplies > UNPRICED_REPLIES_MAX) { unpricedReplies = UNPRICED_REPLIES_MAX; partialOut.partial = true; }
+    return { dirs, partial: partial || partialOut.partial, unpricedReplies };
   };
 
   const scan = (): Promise<ScanResult> => {
@@ -203,7 +223,7 @@ export function createDayScanner(o: { root: string; seams?: DaySeams; now?: () =
       },
       () => {
         if (inFlight !== undefined && inFlight.p === p) inFlight = undefined;
-        return { dirs: [], partial: true }; // a failing walk is an empty incomplete result, never a throw
+        return { dirs: [], partial: true, unpricedReplies: 0 }; // a failing walk is an empty incomplete result, never a throw
       },
     );
     inFlight = { mid, p };

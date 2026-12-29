@@ -5,10 +5,14 @@
 import type { SessionTree } from "../../../src/shared/protocol.ts";
 import type { FeedEntry, ThreadEntry } from "../../../src/shared/teamfeed.ts";
 import type { FeedState } from "../feedstore.ts";
+import type { FailWord } from "../../../src/shared/errorwords.ts";
 import { personasOf } from "./roomview.ts";
 
+/** [lc130-u3h] A failed reply that needs nothing from the owner: pi went on by itself, or it is still at work. */
+export type FailAfter = "retried" | "working";
+
 export type ThreadItem =
-  | { kind: "bubble"; who: "you" | "assistant"; at: number; text: string; truncated: boolean; error?: true }
+  | { kind: "bubble"; who: "you" | "assistant"; at: number; text: string; truncated: boolean; error?: true; why?: FailWord; tries?: number; after?: FailAfter }
   | { kind: "tools"; at: number; count: number; summary: string; items: { name: string; gist?: string }[] }
   | { kind: "msg"; dir: "in" | "out"; at: number; id: string; name: string; text: string; truncated: boolean; persona?: string; pane?: string; unconfirmed: boolean; unchecked?: true };
 
@@ -25,6 +29,7 @@ export function threadItems(entries: readonly ThreadEntry[], feed: FeedState | u
   if (ok) for (const x of feed.entries) byId.set(x.id, x);
   const out: ThreadItem[] = [];
   const seenIn = new Set<string>();
+  const after = failuresAfter(entries, tree?.panes[own]?.status === "working");
   for (const x of entries) {
     if (x.k === "tool") {
       const item = { name: x.name, ...(x.gist !== undefined ? { gist: x.gist } : {}) };
@@ -44,11 +49,54 @@ export function threadItems(entries: readonly ThreadEntry[], feed: FeedState | u
         ...(persona !== undefined && pane !== undefined ? { persona, pane } : {}), unconfirmed: incoming && f !== undefined && !trusted,
         ...(incoming && f === undefined && (ok || feed?.status === "none") ? { unchecked: true as const } : {}),
       });
+    } else if (x.k === "assistant" && x.error === true) {
+      // pi records every retry of a prompt: empty failures for the same reason, with nothing in between, are one bubble that counts them.
+      // It keeps the first try's time, so its row key (bookmarks, read mark) does not move while retries arrive.
+      const last = out[out.length - 1];
+      const a = after.get(x);
+      if (x.text === "" && last?.kind === "bubble" && last.error === true && last.text === "" && last.why === x.why) {
+        last.tries = (last.tries ?? 1) + 1;
+        if (a === undefined) delete last.after; else last.after = a; // the last try decides
+      } else out.push({ kind: "bubble", who: x.k, at: x.at, text: x.text, truncated: x.truncated === true, error: true, ...(x.why !== undefined ? { why: x.why } : {}), ...(a !== undefined ? { after: a } : {}) });
     } else {
-      out.push({ kind: "bubble", who: x.k, at: x.at, text: x.text, truncated: x.truncated === true, ...(x.k === "assistant" && x.error === true ? { error: true as const } : {}) });
+      out.push({ kind: "bubble", who: x.k, at: x.at, text: x.text, truncated: x.truncated === true });
     }
   }
   return out;
+}
+
+/** [lc130-u3h] pi keeps each failed try and repeats it by itself: "send again" would have the same work done, and paid for, twice. A prompt is the owner's text or an incoming message. */
+function failuresAfter(entries: readonly ThreadEntry[], working: boolean): Map<ThreadEntry, FailAfter> {
+  const out = new Map<ThreadEntry, FailAfter>();
+  const later = new Set<number>(); // when the agent did something after this entry, before the next prompt
+  let prompted = false; // a prompt comes after this entry
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const x = entries[i]!;
+    if (x.k === "you" || x.k === "msg-in") { later.clear(); prompted = true; continue; }
+    if (x.k === "assistant" && x.error === true) {
+      // [lc130-u3i] a cut-off reply keeps its tool calls, at its own time: they are not another try
+      if (later.size > (later.has(x.at) ? 1 : 0)) out.set(x, "retried");
+      else if (working && !prompted) out.set(x, "working");
+    }
+    later.add(x.at);
+  }
+  return out;
+}
+
+// the reason, then the next step
+const FAIL_TEXT: Record<FailWord, readonly [string, string]> = {
+  offline: ["the provider could not be reached", "Check that it runs and the network, then send again."],
+  login: ["the provider refused the login or the access", "Check the sign-in and the key in Settings, Providers & models."],
+  rate_limited: ["the rate or usage limit was reached", "Wait until it resets, or change the model."],
+  no_credit: ["no credit is left", "Add credit, or change the model."],
+  model_missing: ["the model was not found", "Change the model."],
+};
+/** The line of a failed reply: the reason when pi's error named one, and the next step when it is the owner's to take. */
+export function failText(why?: FailWord, tries?: number, after?: FailAfter): string {
+  const reason = why === undefined ? "" : `: ${FAIL_TEXT[why][0]}`;
+  if (after === "retried") return `${tries === undefined ? "A try" : `${tries} tries`} failed${reason}. pi tried again.`;
+  const next = why === undefined ? "" : after === "working" ? "." : `. ${FAIL_TEXT[why][1]}`;
+  return `Reply failed${reason}${next}${tries === undefined ? "" : ` (${tries} tries)`}`;
 }
 
 const HEAD_GAP_MS = 300_000;

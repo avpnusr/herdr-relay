@@ -10,7 +10,7 @@ names the key instead of being ignored. The service prints the reason (it shows 
 
 The environment variable `HERDR_WEBUI_CONFIG` overrides the path of the file (the systemd unit sets it to `~/.config/herdr-webui/config.json`). One more
 variable matters for special cases: `NODE_TLS_REJECT_UNAUTHORIZED=0` (if it is set in the service's environment, the Ollama fetch, the Claude usage poll, the Radius poll and the OpenAI poll all refuse to run). The
-login token hash, the settings file and the push files live in the **same directory** as the config file.
+login token hash, the settings file, the push files, the provider connection records (`providers.json`) and test marks (`provider-marks.json`) live in the **same directory** as the config file. The last two are written when you use those features and are not in backups.
 
 Examples use placeholders: replace `/home/<user>`, hosts and origins with your own.
 
@@ -140,11 +140,18 @@ The credential paths are only checked when the feature is on (or when you give c
 - **Text size** is stored per device in the browser, not on the server.
 - **Fixed limits** (not keys): the login rate limit, the cookie lifetime and the connection caps are described in
   [Security model](Security-model.md#login).
+- **Offline mode is not a Relay key.** `PI_OFFLINE` or pi's `--offline` applies to pi, not to this service, and Relay passes only `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TERM`, `XDG_RUNTIME_DIR` and `XDG_CONFIG_HOME` to herdr and sessions from the browser. Setting `PI_OFFLINE=1` only in the `herdr-webui` unit does not reach panes. Relay's own model probe, setup checks and key helper already run with `--offline` or `PI_OFFLINE=1`. See [Local models and offline use](Local-models-and-offline.md#run-fully-offline).
+- **Provider connections and keys live outside `config.json`.** Relay writes its local/custom connection records in `providers.json` and last test marks in `provider-marks.json` (no keys). API keys are saved by pi's own login into pi's `auth.json`, and local/custom entries in pi's `models.json`. `modelDefault` is in `settings.json`, not here.
 - Errors name the key, for example `config: port must be an integer from 1 to 65535` or `config: containers.limits.memory must be from 64m to 256g`.
 
 ## See also
 
 - [Install](Install.md)
+- [Install pi and providers](Install-pi-and-providers.md)
+- [Provider compatibility](Provider-compatibility.md)
+- [Local models and offline use](Local-models-and-offline.md)
+- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md)
+- [Setup wizard](Setup-wizard.md)
 - [Container sessions: setup](Container-sessions-setup.md)
 - [Security model](Security-model.md)
 - [Troubleshooting](Troubleshooting.md)

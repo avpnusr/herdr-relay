@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import { chooseTeam, openPage, pickModel, pickPreset, pgrep, rawClient, sleep, startHarness, throwawayName, tickRole, trackWs, waitUntil, type Harness, type RawClient, type WsLog } from "./harness.ts";
-import { makeTeamStub, type TeamStub } from "./teamstub.ts";
+import { makeTeamStub, REAL_ROLES, type TeamStub } from "./teamstub.ts";
 
 const contexts: BrowserContext[] = [];
 const raws: RawClient[] = [];
@@ -202,7 +202,7 @@ describe("team e2e, group 2: the stub script", () => {
     assert.deepEqual(up[0], ["up", "--session", name, "--dir", realpathSync(dir), "--roles", SMALL.join(",")], "the argument array: canonical role order, resolved dir, NO model override");
     const piArgs = readFileSync(join(h.home, "pi-args"), "utf8");
     assert.ok(piArgs.split("\n").some((l) => l.includes(`--name ${name}.lead`)), `the lead is started as ${name}.lead (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
-    assert.ok(piArgs.split("\n").some((l) => l.includes("--model claude-bridge/claude-sonnet-5-5")), `the lead got the catalogue's lead model (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
+    assert.ok(piArgs.split("\n").some((l) => l.includes("--provider claude-bridge --model claude-sonnet-5-5")), `the lead got the catalogue's lead model (pi-args: ${piArgs.trim().split("\n").slice(-3).join(" | ")})`);
     const panel = await lines(dlg.getByTestId("team-result"));
     assert.match(panel, /Team started: 4 workers\./);
     assert.match(panel, /Ask the lead to read \.herdr-team\/lead\.md\./);
@@ -409,6 +409,7 @@ describe("team e2e, group 3: the model cases", () => {
     for (const label of ["Lead", "Backend developer", "Senior developer", "Tester", "Reviewer", "Frontend developer", "Security reviewer"]) {
       assert.ok(lis.some((l) => l.startsWith(`${label}:`)), `the confirm screen names ${label}: ${JSON.stringify(lis)}`);
     }
+    assert.equal(await dlg.getByTestId("team-unlisted").count(), 0, "all seven standard models are in the fake pi's list");
     assert.equal(await lines(dlg.getByTestId("team-confirm-start")), "Start 7 agents");
     await dlg.getByTestId("team-confirm-start").click();
     await waitUntil("the team result panel", async () => (await dlg.getByTestId("team-result").count()) > 0, 60_000).catch(async (e) => { throw new Error(`${e.message}: ${await diag(dlg, log, name)}`); });
@@ -460,5 +461,36 @@ describe("team e2e, group 4: Stop during a team start", () => {
     const line = audit(h, "team_start").find((o) => o.name === name);
     assert.ok(line && line.reason === "stopped", `the audit line says stopped: ${JSON.stringify(line)}`);
     assert.equal(c.msgs.some((m) => m.t === "error" && m.code === "busy"), false, "Stop was not answered busy");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// group 5: under the current mix, a standard model the fake pi does not list is named before Start [lc130-u2c]
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+describe("team e2e, group 5: an unlisted standard model under the current mix", () => {
+  let h: Harness;
+  let stub: TeamStub;
+  before(async () => {
+    const roles = REAL_ROLES.map((r) => (r.key === "reviewer" ? { ...r, model: "claude-bridge/claude-opus-5-6" } : r));
+    stub = makeTeamStub({ roles });
+    h = await startHarness({ config: { teamSetupDir: stub.dir, teamAgentCap: 0, sessionPath: stub.sessionPath } });
+    stub.installPersonas(h.home);
+  });
+  after(async () => { await h?.stop(); stub?.cleanup(); });
+
+  test("team (u): the confirm screen names the unlisted standard model, offers Choose one model for all and reads Start anyway", async () => {
+    const dir = h.mkdir("proj-u");
+    const { page } = await open(h);
+    const dlg = await fillTeamDialog(page, { dir, name: throwawayName("tu"), preset: "medium" });
+    await dlg.getByTestId("new-session-submit").click();
+    await dlg.getByTestId("team-confirm").waitFor();
+    const warning = await lines(dlg.getByTestId("team-unlisted"));
+    assert.match(warning, /Pi does not list these standard models now: Reviewer \(claude-bridge\/claude-opus-5-6\)\./, `the unlisted standard model is named: ${warning}`);
+    assert.match(warning, /These agents may not start or may not answer\. Pi will not use another provider for them\./);
+    assert.equal(await lines(dlg.getByTestId("team-confirm-start")), "Start anyway");
+    assert.equal(await dlg.getByTestId("team-one-model").count(), 1, "Choose one model for all is offered");
+    assert.equal(stub.calls().length, 0, "nothing started before the confirmation is clicked");
+    await dlg.getByTestId("team-confirm-back").click();
+    assert.equal(stub.calls().length, 0, "Back starts nothing");
   });
 });

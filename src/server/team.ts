@@ -101,11 +101,15 @@ export interface TeamService {
   catalog(): Promise<CatalogRole[] | null>;
   /** [lc51] the catalogue's lead default (cached with the catalogue); undefined for an old script or a dead catalogue. */
   leadModel(): Promise<string | undefined>;
-  prepare(roles: readonly string[], models?: Record<string, string>):
-    Promise<{ ok: true; roles: string[]; models?: Record<string, string>; lead?: string } | { ok: false; why: "off" | "roles" | "model" }>; // [lc51 t4b] lead resolved HERE once
+  /** `strict` [lc130] (a default model is chosen): the role table default is no free pass, every model must be listed.
+   *  `refs`: the model each picked role starts with (the launch check). */
+  prepare(roles: readonly string[], models?: Record<string, string>, strict?: boolean):
+    Promise<{ ok: true; roles: string[]; models?: Record<string, string>; lead?: string; refs?: Record<string, string> } | { ok: false; why: "off" | "roles" | "model" }>; // [lc51 t4b] lead resolved HERE once
   /** [lc90-t2] a solo start's model check, the team gate's own: startable in a list at most 5 min
    *  old. Absent or false = refuse. */
   modelListed?(model: string): Promise<boolean>;
+  /** [lc130] pi's listed default as a ref, from a list at most 5 min old (whether it can start is modelListed's answer). */
+  piDefault?(): Promise<string | undefined>;
   /** [secrev m4] the start budget: 3 per hour per login AND 6 per hour overall; nothing
    *  consumed on a refusal. Returns a TOKEN on success, undefined when refused. */
   take(fp: string): TakeToken | undefined;
@@ -289,7 +293,7 @@ export function createTeamService(d: {
       await catalog(); // the lead default lives inside the catalogue cache; a dead catalogue is undefined
       return cached?.lead;
     },
-    async prepare(roles, models) {
+    async prepare(roles, models, strict) {
       const cat = await catalog();
       if (cat === null) return { ok: false, why: "off" };
       const byKey = new Map(cat.map((r) => [r.key, r]));
@@ -313,7 +317,7 @@ export function createTeamService(d: {
         for (const [k, v] of Object.entries(models)) {
           const def = k === "lead" ? leadDefault : byKey.get(k)?.model;
           const shaped = typeof v === "string" && TEAM_MODEL_RE.test(v);
-          let allowed = shaped && v === def;
+          let allowed = shaped && !strict && v === def;
           if (!allowed && shaped) {
             if (!asked) {
               asked = true;
@@ -331,7 +335,10 @@ export function createTeamService(d: {
         unavailable(trust.reason);
         return { ok: false, why: "off" };
       }
-      const out: { ok: true; roles: string[]; models?: Record<string, string>; lead?: string } = { ok: true, roles: cat.filter((r) => picked.includes(r.key)).map((r) => r.key) }; // table order
+      const out: { ok: true; roles: string[]; models?: Record<string, string>; lead?: string; refs: Record<string, string> } = {
+        ok: true, roles: cat.filter((r) => picked.includes(r.key)).map((r) => r.key), // table order
+        refs: Object.fromEntries(picked.map((key) => [key, models?.[key] ?? byKey.get(key)!.model])),
+      };
       if (outModels !== undefined) out.models = outModels;
       // [lc51 t4b] the lead model is resolved HERE once: the request's override else the catalogue default
       const lead = models?.lead ?? cached?.lead;
@@ -341,6 +348,10 @@ export function createTeamService(d: {
     async modelListed(model) {
       const list = await freshList();
       return list !== undefined && startable(list, model);
+    },
+    async piDefault() {
+      const d = (await freshList())?.default;
+      return d === undefined || d.p === "unknown" || d.id === "unknown" ? undefined : `${d.p}/${d.id}`;
     },
     take: (fp: string) => perLoginBudget.takeLogin(fp),
     refund: (token: TakeToken) => perLoginBudget.refundLogin(token),

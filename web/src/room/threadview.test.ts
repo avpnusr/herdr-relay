@@ -5,7 +5,8 @@ import type { SessionTree } from "../../../src/shared/protocol.ts";
 import type { FeedEntry, ThreadEntry } from "../../../src/shared/teamfeed.ts";
 import type { FeedState } from "../feedstore.ts";
 import { personasOf } from "./roomview.ts";
-import { groupHeads, threadItems } from "./threadview.ts";
+import { failText, groupHeads, threadItems } from "./threadview.ts";
+import { FAIL_WORDS } from "../../../src/shared/errorwords.ts";
 
 const NOW = 1_800_000_000_000;
 const tree: SessionTree = {
@@ -120,4 +121,52 @@ test("no tree: no persona at all; the id is matched exactly", () => {
 test("order equals the entry order across kinds", () => {
   const items = threadItems([{ k: "you", at: 1, text: "a" }, tool("read"), inn("m1"), { k: "msg-out", at: 2, id: "o", to: "x", text: "y" }, tool("bash")], undefined, tree, "w1:p2");
   assert.deepEqual(items.map((i) => (i.kind === "msg" ? i.dir : i.kind)), ["bubble", "tools", "in", "out", "tools"]);
+});
+
+test("[lc130-f4] the retries of one prompt are one bubble that counts them; a reply with text, another reason or anything in between stays apart", () => {
+  const fail = (at: number, why?: "offline" | "login", text = ""): ThreadEntry => ({ k: "assistant", at, text, error: true, ...(why !== undefined ? { why } : {}) });
+  const items = threadItems([fail(1, "offline"), fail(2, "offline"), fail(3, "offline"), fail(4, "login"), fail(5), fail(6), tool("read"), fail(7), { k: "you", at: 8, text: "again" }, fail(9), fail(10, undefined, "partial")], undefined, undefined, "w1:p2");
+  assert.deepEqual(items.flatMap((i) => (i.kind === "bubble" && i.who === "assistant" ? [[i.at, i.why, i.tries, i.text]] : [])), [
+    [1, "offline", 3, ""], [4, "login", undefined, ""], [5, undefined, 2, ""], [7, undefined, undefined, ""], [9, undefined, undefined, ""], [10, undefined, undefined, "partial"],
+  ]);
+});
+test("[lc130-f4] the failure line says the reason and the next step, and the number of tries", () => {
+  assert.equal(failText(), "Reply failed");
+  assert.equal(failText(undefined, 4), "Reply failed (4 tries)");
+  assert.equal(failText("offline"), "Reply failed: the provider could not be reached. Check that it runs and the network, then send again.");
+  assert.equal(failText("offline", 4), `${failText("offline")} (4 tries)`);
+  for (const w of FAIL_WORDS) assert.match(failText(w), /^Reply failed: [^.]+\. [A-Z][^.]+\.$/, w);
+});
+
+test("[lc130-u3h] a try pi repeated gives no next step: a reply or tool call came before the next prompt; nor does a failure while the agent works", () => {
+  const fail = (at: number, why: "offline" | "login" = "offline"): ThreadEntry => ({ k: "assistant", at, text: "", error: true, why });
+  const answer: ThreadEntry = { k: "assistant", at: 9, text: "done" };
+  const you: ThreadEntry = { k: "you", at: 8, text: "again" };
+  const afters = (entries: ThreadEntry[], t: SessionTree = tree, pane = "w1:p2") => threadItems(entries, undefined, t, pane).flatMap((i) => (i.kind === "bubble" && i.error === true ? [i.after] : []));
+  assert.deepEqual(afters([fail(1), answer]), ["retried"]);
+  assert.deepEqual(afters([fail(1), fail(2), answer]), ["retried"]);
+  const call = (at: number): ThreadEntry => ({ k: "tool", at, name: "read" });
+  assert.deepEqual(afters([fail(1), call(2)]), ["retried"]);
+  // [lc130-u3i] a call that has the failed reply's own time was in that reply: pi never ran it and did not try again
+  assert.deepEqual(afters([fail(1), call(1)]), [undefined]);
+  assert.deepEqual(afters([fail(1), call(1), call(2)]), ["retried"], "the two calls are one row");
+  assert.deepEqual(afters([fail(1), fail(2), call(2)]), [undefined], "counted tries: the last one decides");
+  assert.deepEqual(afters([fail(1), { k: "msg-out", at: 2, id: "m9", to: "s.lead", text: "hi" }]), ["retried"]);
+  assert.deepEqual(afters([fail(1), fail(2, "login")]), ["retried", undefined], "the second try was a repeat too; only the last asks for something");
+  for (const prompt of [you, inn("m1")]) assert.deepEqual(afters([fail(1), prompt, answer]), [undefined], `${prompt.k}: the answer belongs to the new prompt`);
+  const busy: SessionTree = { ...tree, panes: { ...tree.panes, "w1:p2": { ...tree.panes["w1:p2"]!, status: "working" } } };
+  assert.deepEqual(afters([fail(1)], busy), ["working"]);
+  assert.deepEqual(afters([fail(1), answer], busy), ["retried"]);
+  assert.deepEqual(afters([fail(1), you, fail(10)], busy), [undefined, "working"]);
+  assert.deepEqual(afters([fail(1)], busy, "w1:p9"), [undefined], "an agent that has no pane any more does not work");
+});
+test("[lc130-u3h] the line of a repeated try and of a failure while the agent works; rate limit and refusal say what they can", () => {
+  assert.equal(failText("offline", undefined, "retried"), "A try failed: the provider could not be reached. pi tried again.");
+  assert.equal(failText("offline", 3, "retried"), "3 tries failed: the provider could not be reached. pi tried again.");
+  assert.equal(failText(undefined, undefined, "retried"), "A try failed. pi tried again.");
+  assert.equal(failText("offline", undefined, "working"), "Reply failed: the provider could not be reached.");
+  assert.equal(failText("offline", 3, "working"), "Reply failed: the provider could not be reached. (3 tries)");
+  assert.equal(failText(undefined, undefined, "working"), "Reply failed");
+  assert.equal(failText("rate_limited"), "Reply failed: the rate or usage limit was reached. Wait until it resets, or change the model.");
+  assert.equal(failText("login"), "Reply failed: the provider refused the login or the access. Check the sign-in and the key in Settings, Providers & models.");
 });

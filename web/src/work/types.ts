@@ -15,7 +15,7 @@ export interface MemberChoice {
 export interface LeadChoice { name: string; avatar: string; working: boolean }
 export interface MissionChoice { id: string; title: string }
 /** What the dialog is opened with: an agent, an idea or a mission it was opened from. */
-export interface AssignmentInitial { text?: string; title?: string; expect?: string; extra?: string; members?: string[]; mission?: string; idea?: string; replaces?: string }
+export interface AssignmentInitial { text?: string; title?: string; expect?: string; extra?: string; members?: string[]; mission?: string; idea?: string; replaces?: string; /** [lc130-u3b] offer the sample task while the text is empty */ sample?: true }
 export type Priority = "high" | "normal" | "low";
 export type Start = "now" | "free";
 /** The fields of `assign.create` (design 6.1); `session` and `op` are the sender's. */

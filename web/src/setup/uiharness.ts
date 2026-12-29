@@ -13,7 +13,7 @@ const HOOKS = `data:text/javascript,${encodeURIComponent("const h=globalThis.hwS
 registerHooks({
   resolve(spec, context, next) {
     if (spec.endsWith(".css")) return { url: "data:text/javascript,", shortCircuit: true };
-    return spec === "preact/hooks" && (context.parentURL?.includes("/setup/") || context.parentURL?.endsWith("/useSignal.ts") || context.parentURL?.endsWith("/NewSessionDialog.tsx") || context.parentURL?.endsWith("/SessionIcon.tsx") || context.parentURL?.endsWith("/SessionIconDialog.tsx")) ? { url: HOOKS, shortCircuit: true } : next(spec, context);
+    return spec === "preact/hooks" && (context.parentURL?.includes("/setup/") || context.parentURL?.includes("/providers/") || context.parentURL?.endsWith("/useSignal.ts") || context.parentURL?.endsWith("/useNow.ts") || context.parentURL?.endsWith("/NewSessionDialog.tsx") || context.parentURL?.endsWith("/SessionIcon.tsx") || context.parentURL?.endsWith("/SessionIconDialog.tsx") || context.parentURL?.endsWith("/HomePage.tsx") || context.parentURL?.endsWith("/HomeFacts.tsx") || context.parentURL?.endsWith("/work/AssignmentDialog.tsx") || context.parentURL?.endsWith("/TodayUsage.tsx") || context.parentURL?.endsWith("/BudgetLimits.tsx")) ? { url: HOOKS, shortCircuit: true } : next(spec, context);
   },
   load(url, context, next) {
     if (!url.endsWith(".tsx")) return next(url, context);

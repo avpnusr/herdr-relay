@@ -31,6 +31,7 @@ import {
   type WorkDecisionsOk, type WorkDecisionResult, type WorkMembersMsg, type WorkMessageView, type WorkMissionCard, type WorkMissionDetail, type WorkParticipant,
   type WorkPartView, type WorkPerson, type WorkReviewEntry, type WorkRevisionView, type WorkServerMsg,
 } from "../shared/workproto.ts";
+import type { NeedsRow } from "../shared/protocol.ts";
 import type { FeedEntry } from "../shared/teamfeed.ts";
 import { FEED_WINDOW_MS } from "../shared/teamfeed.ts";
 import { BRIEF_MAX_BYTES } from "../shared/queue.ts";
@@ -1815,21 +1816,23 @@ const asksMapOf = (input: WorkViewsInput): Map<string, Ask> => {
   return map;
 };
 
-const liveAskCount = (map: ReadonlyMap<string, Ask>, decided: ReadonlySet<string>, now: number): number => {
-  let n = 0;
-  const seen = new Set<string>();
+const liveAskStats = (map: ReadonlyMap<string, Ask>, decided: ReadonlySet<string>, now: number): { count: number; oldest?: number } => {
+  // [lc116-sfix] a duplicate id is one question; liveAsks keeps its newest occurrence
+  const newest = new Map<string, number>();
   for (const a of map.values()) {
     if (a === null || typeof a !== "object") continue;
     if (typeof a.id !== "string" || !WORK_ASSIGN_ID_RE.test(a.id) || !isTs(a.ts)) continue;
     if (a.ts > now + 60_000) continue;
     if (decided.has(a.id)) continue;
     if (now - a.ts > ASK_MAX_AGE_MS) continue;
-    if (seen.has(a.id)) continue; // [lc116-sfix] a duplicate id is one question
-    seen.add(a.id);
-    n++;
+    const prev = newest.get(a.id);
+    if (prev === undefined || a.ts > prev) newest.set(a.id, a.ts);
   }
-  return n;
+  let oldest: number | undefined;
+  for (const ts of newest.values()) if (oldest === undefined || ts < oldest) oldest = ts;
+  return oldest === undefined ? { count: newest.size } : { count: newest.size, oldest };
 };
+const liveAskCount = (map: ReadonlyMap<string, Ask>, decided: ReadonlySet<string>, now: number): number => liveAskStats(map, decided, now).count;
 
 const waitsForOwner = (s: WorkStateName): boolean => s === "ready_for_review" || s === "changes_requested";
 const waitingPartOf = (parts: readonly WorkPartView[]): WorkPartView | undefined =>
@@ -1840,6 +1843,8 @@ interface DecisionItems {
   unpaired: number;
   questionsCut: boolean;
   alertResults: DecisionResultCandidate[];
+  /** [lc130-cf] oldest counted question's ts when only unpaired questions are counted (lead unknown) */
+  oldestUnpaired?: number;
 }
 
 /** Shared by the alert candidates and the cross-session inbox: live open questions and the chains that alert
@@ -1849,7 +1854,8 @@ const decisionItems = (ctx: Ctx): DecisionItems => {
   const decided = new Set(ctx.work.decisions.map((d) => d.ask));
   const leadKnown = ctx.input.leadKnown !== false;
   const questions = leadKnown ? liveAsks(map, { decided }, ctx.now) : [];
-  const unpaired = leadKnown ? 0 : liveAskCount(map, decided, ctx.now);
+  const unpairedStats = leadKnown ? undefined : liveAskStats(map, decided, ctx.now);
+  const unpaired = unpairedStats?.count ?? 0;
   const questionsCut = leadKnown && liveAskCount(map, decided, ctx.now) > questions.length;
 
   const alertResults: DecisionResultCandidate[] = [];
@@ -1865,7 +1871,10 @@ const decisionItems = (ctx: Ctx): DecisionItems => {
   alertResults.sort((a, b) => a.at - b.at
     || (a.root < b.root ? -1 : a.root > b.root ? 1 : 0)
     || (a.assignment < b.assignment ? -1 : a.assignment > b.assignment ? 1 : 0));
-  return { questions, unpaired, questionsCut, alertResults };
+  return {
+    questions, unpaired, questionsCut, alertResults,
+    ...(unpairedStats?.oldest !== undefined ? { oldestUnpaired: unpairedStats.oldest } : {}),
+  };
 };
 
 /** The waiting inbox rows, matching the Room's reviewItems; built only by the inbox read, never by alerts. */
@@ -1912,5 +1921,49 @@ export function workDecisions(input: WorkViewsInput, leadPane?: string): WorkDec
     ...(items.unpaired > 0 ? { unpaired: items.unpaired } : {}),
     ...(items.questionsCut || rows.cut ? { more: true as const } : {}),
     ...(ctx.input.incomplete === true ? { notice: NOTICE_INCOMPLETE } : {}),
+  };
+}
+
+/** [lc130-n] The Home screen's needs row for one session: counts from the SAME inbox builder (workDecisions),
+ *  never any question, result or brief text. The caller handles container and unreadable sessions. */
+export function workNeeds(input: WorkViewsInput): NeedsRow {
+  return workNeedsAt(input).row;
+}
+
+/** [lc130-cf] The needs row plus `until`: the first ms at which its oldest counted question leaves the inbox
+ *  (the 72 h end of `liveAsks`), so a cached row can expire with the existing tick. Absent when none counted. */
+export function workNeedsAt(input: WorkViewsInput): { row: NeedsRow; until?: number } {
+  const ctx = buildCtx(input);
+  const items = decisionItems(ctx);
+  const rows = decisionResults(ctx);
+  const asks = items.questions.length + items.unpaired;
+  const askSince = items.questions.reduce<number | undefined>((m, a) => (m === undefined || a.since < m ? a.since : m), undefined);
+  const oldest = askSince ?? items.oldestUnpaired;
+  const until = oldest !== undefined ? oldest + ASK_MAX_AGE_MS + 1 : undefined;
+  const resultSince = rows.results.reduce<number | undefined>((m, r) => (r.at !== undefined && (m === undefined || r.at < m) ? r.at : m), undefined);
+  const resultId = rows.results.length === 1 ? rows.results[0]!.id : undefined;
+  // the newest sent open task and its member's display name
+  let run: { at: number; id: string; title: string; member: string } | undefined;
+  for (const a of input.fold?.assigns ?? []) {
+    if (a === null || typeof a !== "object" || !WORK_ASSIGN_ID_RE.test(a.id)) continue;
+    if (!isTs(a.sentAt) || a.doneAt !== undefined || a.cancelTs !== undefined) continue;
+    if (!isAssignFrom(a.worker)) continue;
+    const title = lineText(assignTitle(a), 120);
+    if (title === undefined) continue;
+    const at = a.sentAt;
+    if (run !== undefined && (at < run.at || (at === run.at && a.id <= run.id))) continue;
+    run = { at, id: a.id, title, member: personInfo(a.worker, ctx.team).person.name };
+  }
+  return {
+    row: {
+      session: ctx.input.session, state: "ok", asks, results: rows.results.length,
+      ...(askSince !== undefined ? { askSince } : {}),
+      ...(resultSince !== undefined ? { resultSince } : {}),
+      ...(resultId !== undefined ? { resultId } : {}),
+      lead: leadPerson(ctx),
+      ...(run !== undefined ? { running: { title: run.title, member: run.member } } : {}),
+      ...(ctx.input.incomplete === true || items.questionsCut || rows.cut ? { more: true as const } : {}),
+    },
+    ...(until !== undefined ? { until } : {}),
   };
 }

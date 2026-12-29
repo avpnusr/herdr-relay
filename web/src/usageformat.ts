@@ -16,6 +16,9 @@ export const clampPct = (n: number): number => (Number.isFinite(n) ? Math.min(10
 
 export const usd = (n: number): string => (!Number.isFinite(n) ? "$?" : n >= 10 ? `$${Math.round(n)}` : `$${Math.max(0, n).toFixed(2)}`);
 
+/** [lc130-u3c] Replies whose price is not known are in no total, and are never $0.00. */
+export const unpricedText = (n: number | undefined): string | undefined => (n === undefined || n === 0 ? undefined : `${n} ${n === 1 ? "reply" : "replies"}: price unknown`);
+
 /** A status-bar pill: `percent` (0..100 used) draws the bar, without it the pill is just the short text in `label`; `aria` is the full sentence. */
 export interface Chip { label: string; value: string; percent?: number; tick?: number; level: Level; dim: boolean; aria: string }
 

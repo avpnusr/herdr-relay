@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { initToken, loadTokenHash, rotateToken } from "./auth.ts";
 import { accessLists, configWarnings, loadConfig } from "./config.ts";
 import { createAudit } from "./audit.ts";
+import { readPrivateFile } from "./privatefile.ts";
 import { createHub } from "./hub.ts";
 import { createWorkerQueue } from "./workerqueue.ts";
 import { createQueueView } from "./queueview.ts";
@@ -31,6 +32,7 @@ import { createSettingsStore } from "./settingsstore.ts";
 import { createUsageService } from "./usage.ts"; // SPIKE usage meters
 import { resolvePushSubject } from "./config.ts";
 import { alertDelayMs } from "../shared/settings.ts";
+import { SETUP_BUILTIN_PROVIDERS } from "../shared/setup.ts";
 import { loadOrCreateVapid } from "./vapid.ts";
 import { createPushStore } from "./pushstore.ts";
 import { createBudget, createNotifier } from "./notify.ts";
@@ -69,6 +71,9 @@ import { createWorkService } from "./workservice.ts";
 import { createPromptLimiter } from "./promptlimits.ts";
 import { createProviderCheck } from "./providercheck.ts";
 import { createSetupService, dropLoginsIfMarked } from "./setupservice.ts";
+import { createProvidersService } from "./providers/service.ts";
+import { createKeyLogin } from "./providers/keylogin.ts";
+import { collectRunningSessionRefs } from "./providers/sessions.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -177,6 +182,7 @@ async function serve(): Promise<void> {
   });
   const lifecycle = createLifecycle({
     cfg, hub, audit, team, memberWiring, templates,
+    modelDefault: () => settings.get().modelDefault, // [lc130-p1/L]
     leftovers: createSessionLeftovers({ queueDir: queueDir(homedir()), store: memberStore }),
     members: { add: (input) => memberOps.add({ ...input, internal: true }) },
     ...(containers !== undefined ? { containers: containers.runtime } : {}),
@@ -309,7 +315,7 @@ async function serve(): Promise<void> {
   };
   const usageToday = async (): Promise<DayUsage> => {
     const r = await usageScanner.scan(); // never throws (T2b), single-flight + 5 s cache live in there
-    return usageMapper.map(r.dirs, panesOf(), r.partial); // pure, never throws (T3)
+    return usageMapper.map(r.dirs, panesOf(), r.partial, r.unpricedReplies); // pure, never throws (T3)
   };
   // [lc50 T4c] the mapper learns at background speed: a session that ran and stopped BEFORE
   // anyone opened the Quota tab still owns its spend (observe is the memory half of map).
@@ -361,6 +367,7 @@ async function serve(): Promise<void> {
       return r.code === "other_project" ? "other-project" : "unusable";
     },
     isContainer: (n) => containers?.reachOf(n) !== undefined,
+    hideSessions: cfg.hideSessions,
     hasQueueCli: () => queueCliInstalled(homedir()),
     paused: (s, p) => memberOps.paused?.(s, p) === true,
     pausedSessions: () => budgetService.pausedSessions(),
@@ -392,14 +399,64 @@ async function serve(): Promise<void> {
   // [w99197bf0-b4] the setup wizard: the engine and the team catalogue are this release's own files
   const dataDir = join(homedir(), ".local", "share", "herdr-webui");
   const catalogue = cfg.teamSetupDir !== undefined ? team : createTeamService({ cfg: { ...cfg, teamSetupDir: join(repoRoot, "team-setup") }, env: process.env, now: Date.now, audit, models: modelProbe });
+  // q1 rule 6: container roots, the data folder, mode-file folders, the config dir and Relay's own trees
+  const keyRefuseDirs = [dataDir, join(repoRoot, "dist"), join(repoRoot, "node_modules"), authDir, ...(cfg.containers?.roots ?? [])];
+  const modeRead = readPrivateFile(join(dataDir, "session-backends.json"), 1024 * 1024, { requireUid: process.getuid?.() ?? 0 });
+  if (modeRead.ok) {
+    try {
+      const parsed = JSON.parse(modeRead.text) as { sessions?: Record<string, { dir?: unknown }> };
+      for (const e of Object.values(parsed.sessions ?? {})) if (typeof e?.dir === "string" && e.dir !== "") keyRefuseDirs.push(e.dir);
+    } catch { keyRefuseDirs.push("/"); } // fail closed like refusedDirs
+  }
+  const providerCheck = createProviderCheck({ systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath, home: homedir(), workDir: join(dataDir, "setup", "test"), marksFile: join(authDir, "provider-marks.json") });
+  const keyLogin = createKeyLogin({ home: homedir(), configDir: authDir, env: process.env, now: Date.now, refuse: keyRefuseDirs, models: modelProbe, clearMarks: (id) => providerCheck.clearMarks(id) });
   const setup = createSetupService({
     cfg, root: repoRoot.replace(/\/$/, ""), home: homedir(), configDir: authDir, configPath, dataDir, hub, lifecycle, models: modelProbe, catalogue, audit,
-    providers: createProviderCheck({ systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath, home: homedir(), workDir: join(dataDir, "setup", "test") }),
+    providers: providerCheck,
+    modelDefault: () => settings.get().modelDefault,
+  });
+  const providers = createProvidersService({
+    home: homedir(), configDir: authDir, ownPort: cfg.port, systemdRunBin: cfg.systemdRunBin, sessionPath: cfg.sessionPath,
+    audit, env: process.env, now: Date.now, models: modelProbe, keys: keyLogin,
+    // [lc130-p2b] who uses a provider: settings default/presets, templates, running sessions' roles
+    settings: () => { const s = settings.get(); return { modelDefault: s.modelDefault, teamPresets: s.teamPresets }; },
+    templates: async () => { const st = await templates.state(); return { personal: st.personal, builtins: st.builtins }; },
+    sessions: async () => collectRunningSessionRefs(hub.sessions().map((s) => {
+      const rec = memberStore.read(s.name);
+      const tree = hub.tree(s.name);
+      return {
+        name: s.name, state: s.state,
+        ...(rec.ok ? { record: { members: rec.record.members.map((m) => ({ key: m.key, ...(m.model !== undefined ? { model: m.model } : {}) })), lead: { pane: rec.record.lead.pane } } } : {}),
+        ...(tree !== undefined ? { tree: { panes: tree.panes } } : {}),
+      };
+    })),
+    // [lc130-p2b] M22 redacted diagnostics: fixed fields only from the shared provider probe and check
+    summary: async (endpointIds) => {
+      const reply = await modelProbe.get();
+      const list = reply.state === "ok" ? reply.list : undefined;
+      const md = settings.get().modelDefault;
+      const def = list?.default;
+      const piDefault = def !== undefined && def.p !== "unknown" && def.id !== "unknown" ? `${def.p}/${def.id}` : undefined;
+      const prefer = [...new Set([md.mode === "model" ? md.ref : undefined, piDefault].filter((x): x is string => x !== undefined))];
+      const ids = [...new Set([
+        ...SETUP_BUILTIN_PROVIDERS,
+        ...(list?.providers.map((p) => p.p) ?? []),
+        ...(reply.state === "ok" && reply.extensions !== undefined ? reply.extensions : []),
+        ...(list?.models.map((m) => m.p) ?? []),
+        ...endpointIds,
+      ])].slice(0, 64);
+      const modelsProblem = reply.state === "ok" && reply.problem === "models_json";
+      const rows = await providerCheck.rows(ids, list, prefer, {
+        ...(reply.state === "ok" && reply.extensions !== undefined ? { extensions: reply.extensions } : {}),
+        ...(modelsProblem ? { modelsProblem: true as const } : {}),
+      });
+      return { rows };
+    },
   });
   dropLoginsIfMarked(dataDir, authDir, cfg.cookieSecure); // before createServer loads the logins
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, setup, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } }, gate?.server);
+    server = createServer({ inputLog, queue: queueView, setup, providers, providerKey: keyLogin, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } }, gate?.server);
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); gate?.close(); return die((err as Error).message); }

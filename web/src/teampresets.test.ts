@@ -12,7 +12,7 @@ import { applySaved, duplicated, presetFrom, presetNameProblem, presets, presetS
 
 const role = (key: string, available = true, model = `p/${key}`): TeamRole => ({ key, lane: key, available, model } as TeamRole);
 const catalog = [role("backend"), role("tests"), role("senior", false)];
-const OFFER = { models: ["p/fast", "p/big"], lead: "p/lead" };
+const OFFER = { lead: "p/lead" };
 const preset = (name: string, roles: string[] = ["backend"], models?: Record<string, string>): TeamPreset => ({ name, roles, ...(models ? { models } : {}) });
 
 let sent: ClientMsg[];
@@ -27,21 +27,22 @@ test("presetFrom: the picked roles in catalogue order and only the models that a
 
 test("applySaved: what the server offers is applied, everything else is NAMED as skipped", () => {
   const r = applySaved(preset("x", ["backend", "senior", "gone", "tests"], { lead: "p/big", backend: "p/fast", tests: "p/removed", gone: "p/fast" }), catalog, OFFER);
-  assert.deepEqual(r.state, { selected: ["backend", "tests"], models: { lead: "p/big", backend: "p/fast" } });
+  const models = { lead: "p/big", backend: "p/fast", tests: "p/removed" };
+  assert.deepEqual(r.state, { selected: ["backend", "tests"], models, saved: models }, "[lc130] a model that is gone stays in its slot");
   assert.deepEqual(r.skippedRoles, ["senior", "gone"]);
-  assert.deepEqual(r.skippedModels, [{ key: "tests", model: "p/removed" }], "a skipped role's model is not listed twice");
+  assert.deepEqual(r.skippedModels, []);
 });
 
-test("applySaved: a model equal to the default is no deviation; no model list = every other model is skipped", () => {
+test("applySaved: a model equal to the default is no deviation; a lead model on a server that names no lead is named as skipped", () => {
   assert.deepEqual(applySaved(preset("x", ["backend"], { backend: "p/backend", lead: "p/lead" }), catalog, OFFER).state.models, {});
-  const old = applySaved(preset("x", ["backend"], { backend: "p/fast", lead: "p/big" }), catalog, { models: [] });
-  assert.deepEqual(old.state.models, {});
-  assert.deepEqual(old.skippedModels.map((m) => m.key), ["lead", "backend"]);
+  const old = applySaved(preset("x", ["backend"], { backend: "p/fast", lead: "p/big" }), catalog, {});
+  assert.deepEqual(old.state.models, { backend: "p/fast" });
+  assert.deepEqual(old.skippedModels.map((m) => m.key), ["lead"]);
 });
 
 test("applySaved: a role key that is an Object member is a plain key", () => {
   const r = applySaved(preset("x", ["constructor"], { lead: "p/big" }), [role("constructor")], OFFER);
-  assert.deepEqual(r.state, { selected: ["constructor"], models: { lead: "p/big" } });
+  assert.deepEqual(r.state, { selected: ["constructor"], models: { lead: "p/big" }, saved: { lead: "p/big" } });
 });
 
 test("list edits: save adds or replaces in place; rename, duplicate and delete touch one entry", () => {

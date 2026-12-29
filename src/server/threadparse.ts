@@ -3,6 +3,7 @@
 import type { ThreadEntry, ThreadHome, ThreadMarkers, ThreadSwitch, ThreadUsed } from "../shared/teamfeed.ts";
 import { LINE_MAX, markerHome, markerUsed, THREAD_BLOCKS_MAX, THREAD_BUBBLE_MAX, THREAD_ENTRY_MAX, THREAD_SWITCHES_MAX } from "../shared/teamfeed.ts";
 import { TIMELINE_MSG_ID_RE, TIMELINE_NAME_RE } from "../shared/timeline.ts";
+import { failWord } from "../shared/errorwords.ts";
 import { cleanText } from "./threadclean.ts";
 import { toolEntry } from "./threadtool.ts";
 
@@ -99,16 +100,18 @@ export function parseThread(lines: string[]): ThreadEntry[] {
           continue;
         }
         const assistant = assistantContent(field(message, "content"));
-        const isError = field(message, "stopReason") === "error"; // [lc89-s1] flag only; errorMessage is never read
+        const isError = field(message, "stopReason") === "error"; // [lc89-s1]
+        const why = isError ? failWord(field(message, "errorMessage")) : undefined; // [lc130-f4] one fixed word; the text itself is never kept
         const capped = capText(cleanText(assistant.text), THREAD_BUBBLE_MAX);
         if (capped !== undefined) {
           const entry: Extract<ThreadEntry, { k: "assistant" }> = capped.truncated
             ? { k: "assistant", at, text: capped.text, truncated: true }
             : { k: "assistant", at, text: capped.text };
           if (isError) entry.error = true;
+          if (why !== undefined) entry.why = why;
           out.push(entry);
         } else if (isError) {
-          out.push({ k: "assistant", at, text: "", error: true }); // the reply ended in error and had no text
+          out.push({ k: "assistant", at, text: "", error: true, ...(why !== undefined ? { why } : {}) }); // the reply ended in error and had no text
         }
         for (const te of assistant.tools) {
           out.push(te.gist !== undefined

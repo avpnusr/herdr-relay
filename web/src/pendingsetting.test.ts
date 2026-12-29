@@ -66,8 +66,8 @@ test("a push on an empty queue (another device) is applied silently; an undefine
 test("an error reverts and says so with the noun; true only while something is pending", () => {
   assert.equal(p.onError("limit" as ErrorCode), false);
   p.save({ n: 3 });
-  assert.equal(p.onError("limit" as ErrorCode), true);
-  assert.deepEqual(p.status.get(), { kind: "error", text: "Could not save the thing (limit)." });
+  assert.equal(p.onError("failed" as ErrorCode), true);
+  assert.deepEqual(p.status.get(), { kind: "error", text: "Could not save the thing (failed)." });
   assert.deepEqual([p.value.get(), p.pendingValue()], [{ n: 0 }, undefined]);
   assert.equal(p.onError("limit" as ErrorCode), false, "nothing pending any more");
 });
@@ -171,4 +171,42 @@ test("no browser storage is touched", () => {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { touched++; return undefined; } });
   try { p.save({ n: 1 }); p.onPush({ n: 1 }); p.onReset(false); } finally { Reflect.deleteProperty(globalThis, "localStorage"); }
   assert.equal(touched, 0);
+});
+
+test("[lc130-u3f] a 'limit' refusal is waited out once: sent again after 1.1 s, `saving` meanwhile, and only the resend's refusal gives up", () => {
+  p.save({ n: 3 });
+  assert.equal(p.onError("limit" as ErrorCode), true);
+  assert.equal(p.onError("limit" as ErrorCode), true, "a refusal of an earlier send of this key: the waiting resend covers it");
+  assert.deepEqual([p.status.get().kind, p.value.get().n, sent.length], ["saving", 3, 1]);
+  mock.timers.tick(1099);
+  assert.equal(sent.length, 1);
+  mock.timers.tick(1);
+  assert.deepEqual(sent.map((m) => m.t), ["settings.put", "settings.put"]);
+  assert.equal(p.status.get().kind, "saving");
+  p.onError("limit" as ErrorCode);
+  assert.deepEqual(p.status.get(), { kind: "error", text: "Could not save the thing (limit)." });
+  mock.timers.tick(10_000);
+  assert.equal(sent.length, 2, "once");
+});
+
+test("[lc130-u3f] the waiting resend goes away: a newer value, a confirmation, a lost socket, a logout; a later save may wait again", () => {
+  const refused = () => { p.save({ n: 3 }); p.onError("limit" as ErrorCode); sent.length = 0; };
+  refused(); p.save({ n: 4 }); mock.timers.tick(1100);
+  assert.equal(sent.length, 1, "only the newer value");
+  p.onError("limit" as ErrorCode); mock.timers.tick(1100);
+  assert.equal(sent.length, 2, "its own one resend");
+  refused(); p.onPush({ n: 3 }); mock.timers.tick(1100);
+  assert.deepEqual([sent.length, p.status.get().kind], [0, "saved"]);
+  refused(); p.onReset(true); mock.timers.tick(1100);
+  assert.deepEqual([sent.length, p.status.get()], [0, { kind: "error", text: "Not confirmed" }]);
+  refused(); p.onReset(false); mock.timers.tick(1100);
+  assert.equal(sent.length, 0);
+  refused(); online = false; mock.timers.tick(1100);
+  assert.deepEqual(p.status.get(), { kind: "error", text: "Not connected." });
+});
+
+test("[lc130-u3f] only 'limit' is waited out", () => {
+  p.save({ n: 3 });
+  p.onError("failed" as ErrorCode);
+  assert.deepEqual(p.status.get(), { kind: "error", text: "Could not save the thing (failed)." });
 });

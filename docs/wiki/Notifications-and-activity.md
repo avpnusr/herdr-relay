@@ -10,9 +10,9 @@ Only the [lead agent](Home.md#agent-lead-and-worker) alerts for its own state. A
 
 There are two alerts: **Needs your input** (`blocked`) and **Finished, waiting for you** (`finished`). Two more can be switched on: **The lead has a question for you** (`asked`) and **A result is ready for your approval** (`result`), both **off by default** (see **The two opt-in alerts** below). Every **Needs your input**, **Finished** and **usage** alert, and every one that was held back, is written to a small **activity log**. The log is not a screen of its own any more: its alerts show as markers on the lead's row of the [Activity](Work-timeline.md) page (the work timeline).
 
-The alerts themselves are switched on in the settings panel: on a phone it is a sheet with the five tabs **Appearance**, **Alerts**, **Quota**, **Replies** and **System health**, and the **Alerts** tab holds the switch for the lead agent and the two opt-in switches **Alert when the lead asks a question** and **Alert when a result needs approval** (both right after **Snooze alerts**).
+The alerts themselves are switched on in the settings panel: on a phone it is a sheet with the six tabs **Appearance**, **Alerts**, **Quota**, **Replies**, **Providers & models** and **System health**, and the **Alerts** tab holds the switch for the lead agent and the two opt-in switches **Alert when the lead asks a question** and **Alert when a result needs approval** (both right after **Snooze alerts**).
 
-![The settings panel on a phone with the five tabs Appearance, Alerts, Quota, Replies and System health: the Alerts tab is open, with the row Alerts for the lead agent, the snooze buttons, the two opt-in alert rows "Alert when the lead asks a question" and "Alert when a result needs approval" (both Off), the wait before alerting chips, the quiet hours row and the what happens next preview](../screenshots/phone-settings.png)
+![The settings panel on a phone with the tabs Appearance, Alerts, Quota, Replies, Providers & models and System health: the Alerts tab is open, with the row Alerts for the lead agent, the snooze buttons, the two opt-in alert rows "Alert when the lead asks a question" and "Alert when a result needs approval" (both Off), the wait before alerting chips, the quiet hours row and the what happens next preview](../screenshots/phone-settings.png)
 
 ## How to use it
 

@@ -10,7 +10,7 @@ import { feedMembers, resetMembers } from "./members.ts";
 import { CARD_CAP, GROUPS, LABEL_MAX, buildItems, cleanLabel, type CommandInput, type CommandItem } from "./commanditems.ts";
 import { rank } from "./commandmatch.ts";
 import { ideasHref, roomQueueHref, roomHref, timelineHref, usageHref } from "./route.ts";
-import { navEntries, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
+import { navEntries, homeEntry, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
 
 const NOW = 1_000_000;
 const ses = (name: string, state: SessionState = "running"): SessionSummary => ({ name, state, directory: "/x", counts: { idle: 0, working: 0, blocked: 0, done: 0, unknown: 0 } });
@@ -39,14 +39,14 @@ test("Actions: New session, Settings, Usage & budget, Diagnostics, Sign out, wit
   assert.deepEqual(rank(buildItems(input()), "log out").map((i) => i.id), ["act:signout"], "Sign out is found by the words people try");
 });
 
-test("Pages: the sidebar's exact labels and hrefs (workspace entries, then Terminals), id page:<testid>", () => {
+test("Pages: the sidebar's exact labels and hrefs (Home, workspace entries, then Terminals), id page:<testid>", () => {
   const nav = input().nav;
-  const want = [...workspaceEntries(nav), terminalsEntry(nav)!];
+  const want = [homeEntry(nav.sel), ...workspaceEntries(nav), terminalsEntry(nav)!];
   const p = by(buildItems(input()), "Pages");
   assert.deepEqual(p.map((i) => i.id), want.map((e) => `page:${e.testid}`));
   assert.deepEqual(p.map((i) => i.label), want.map((e) => e.label));
   assert.deepEqual(p.map((i) => i.run), want.map((e) => ({ href: e.href })));
-  assert.deepEqual(p.map((i) => i.label).slice(0, 7), ["Team room", "Missions", "Conversations", "Worker queue", "Deliverables", "Ideas", "Activity"]);
+  assert.deepEqual(p.map((i) => i.label).slice(0, 8), ["Home", "Team room", "Missions", "Conversations", "Worker queue", "Deliverables", "Ideas", "Activity"]);
   assert.equal(p.find((i) => i.id === "page:timeline-open")!.run.hasOwnProperty("href"), true);
   assert.deepEqual((p.find((i) => i.id === "page:timeline-open")!.run as { href: string }).href, timelineHref);
   assert.deepEqual(navEntries(nav).length, 7, "guard: the sidebar has its seven session entries");
@@ -54,10 +54,10 @@ test("Pages: the sidebar's exact labels and hrefs (workspace entries, then Termi
 
 test("without a showable session: only Activity as a page, no agents, no ideas (the empty state says why)", () => {
   const items = buildItems(input({ nav: { session: undefined, state: undefined, sel: {} } })); // cards and ideas are still in the input: they belong to no session
-  assert.deepEqual(by(items, "Pages").map((i) => i.id), ["page:timeline-open"]);
+  assert.deepEqual(by(items, "Pages").map((i) => i.id), ["page:nav-home", "page:timeline-open"]);
   assert.equal(by(items, "Agents").length + by(items, "Ideas").length, 0);
   const stopped = buildItems(input({ nav: { session: "old", state: "stopped", sel: {} } }));
-  assert.deepEqual(by(stopped, "Pages").map((i) => i.id), ["page:timeline-open"], "a stopped session has no room, ideas or terminals pages");
+  assert.deepEqual(by(stopped, "Pages").map((i) => i.id), ["page:nav-home", "page:timeline-open"], "a stopped session has no room, ideas or terminals pages");
 });
 
 test("Sessions: the top bar's switcher (running and disconnected, the sidebar's order), href = the session, the current one says so", () => {
@@ -82,8 +82,8 @@ test("Agents: one per agent of the SELECTED session; running one calls goToAgent
 
 test("Settings sections: one per settings tab, opening the panel on that tab's first section", () => {
   const s = by(buildItems(input()), "Settings");
-  assert.deepEqual(s.map((i) => i.id), ["set:you", "set:notifications", "set:usage", "set:quickreplies", "set:diagnostics"]);
-  assert.deepEqual(s.map((i) => i.label), ["Appearance settings", "Alerts settings", "Quota settings", "Replies settings", "System health settings"]);
+  assert.deepEqual(s.map((i) => i.id), ["set:you", "set:notifications", "set:usage", "set:quickreplies", "set:providers", "set:diagnostics"]);
+  assert.deepEqual(s.map((i) => i.label), ["Appearance settings", "Alerts settings", "Quota settings", "Replies settings", "Providers & models settings", "System health settings"]);
   assert.deepEqual(s.map((i) => i.run), s.map((i) => ({ call: "panel", arg: i.id.slice(4) })));
 });
 
@@ -139,8 +139,8 @@ test("the pure modules touch no DOM: no document, window, location or localStora
   assert.ok(readFileSync(new URL("commandstate.ts", import.meta.url), "utf8").split("\n").length < 200);
 });
 
-test("the home route stays the room: roomHref is what the Team room page links to (guard for the Pages test)", () => {
-  assert.equal(by(buildItems(input()), "Pages")[0]!.run.hasOwnProperty("href") && (by(buildItems(input()), "Pages")[0]!.run as { href: string }).href, roomHref("alpha"));
+test("the first page is Home, then the Team room of the selected session [lc130]", () => {
+  assert.deepEqual(by(buildItems(input()), "Pages").slice(0, 2).map((i) => (i.run as { href: string }).href), ["#/", roomHref("alpha")]);
 });
 
 test("the Activity page is found by its old name: 'tim' and 'timeline' put it first [lc67 C2-T3]", () => {

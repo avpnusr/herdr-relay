@@ -14,7 +14,7 @@ import { TABS } from "./settingstabs.ts";
 import { roleIn } from "./members.ts";
 import { roleLabel } from "./room/rolelabel.ts";
 import { teamRows } from "./sidebarteam.ts";
-import { terminalsEntry, workspaceEntries } from "./sidebarview.ts";
+import { homeEntry, terminalsEntry, workspaceEntries } from "./sidebarview.ts";
 import { switchItems } from "./topbarview.ts";
 
 export const GROUPS = ["Actions", "Pages", "Sessions", "Agents", "Assignments", "Reports", "Bookmarks", "Settings", "Ideas"] as const;
@@ -59,7 +59,7 @@ export function buildItems(i: CommandInput): CommandItem[] {
   const session = i.nav.session;
   const term = terminalsEntry(i.nav);
   const pages: CommandItem[] = [
-    ...workspaceEntries(i.nav).map((e): CommandItem => ({ id: `page:${e.testid}`, group: "Pages", label: e.label, icon: e.icon, ...(e.testid === "timeline-open" ? { keywords: "timeline work history" } : {}), run: { href: e.href } })),
+    ...[homeEntry(i.nav.sel), ...workspaceEntries(i.nav)].map((e): CommandItem => ({ id: `page:${e.testid}`, group: "Pages", label: e.label, icon: e.icon, ...(e.testid === "timeline-open" ? { keywords: "timeline work history" } : {}), run: { href: e.href } })),
     ...(term === undefined ? [] : [{ id: `page:${term.testid}`, group: "Pages", label: term.label, icon: "terminal", run: { href: term.href } } satisfies CommandItem]),
   ];
   const sessions = switchItems(i.sessions.slice(0, CARD_CAP), i.order, session).map((s): CommandItem => ({

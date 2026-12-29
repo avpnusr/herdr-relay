@@ -27,8 +27,8 @@ test("the presets: the exact key lists; Full is today's nine and has no senior",
 });
 
 test("[lc90] each preset card has its own face: Pip, Kit, Nova", () => {
-  assert.deepEqual(PRESET_CARDS.map((c) => [c.id, c.name, personaFor(c.face).name]), [["small", "Small", "Pip"], ["medium", "Medium", "Kit"], ["full", "Full", "Nova"]]);
-  assert.equal(new Set(PRESET_CARDS.map((c) => c.use)).size, 3, "each says what it is for");
+  assert.deepEqual(PRESET_CARDS.map((c) => [c.id, c.name, personaFor(c.face).name]), [["pair", "Pair", "Remy"], ["small", "Small", "Pip"], ["medium", "Medium", "Kit"], ["full", "Full", "Nova"]]);
+  assert.equal(new Set(PRESET_CARDS.map((c) => c.use)).size, 4, "each says what it is for");
 });
 
 test("[lc90] presetMembers counts what would really start: the lead plus the preset's available roles", () => {
@@ -46,6 +46,11 @@ test("applyPreset selects the preset's roles with no model deviation; every pres
     assert.equal(presetOf(s, CAT), p);
   }
   assert.equal(applyPreset("full", CAT).selected.includes("senior"), false);
+});
+
+test("[lc130] pair is the lead and one reviewer, and is recognised as itself", () => {
+  assert.deepEqual(PRESETS.pair, ["reviewer"]);
+  assert.equal(presetOf({ selected: ["reviewer"], models: {} }, CAT), "pair");
 });
 
 test("a preset resets the models and the old selection", () => {

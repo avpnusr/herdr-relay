@@ -231,17 +231,34 @@ test("the disposer stops everything: no more asks, no timer, no listener; a seco
   d2();
 });
 
-test("a second startDiag replaces the first (one loop, one listener); the old disposer is then a no-op", () => {
-  const d1 = startDiag();
-  reply();
-  const d2 = startDiag();
+test("[lc130] two users (Home and the tab) share one loop: the first one to leave does not stop it, the last one does", () => {
+  const home = startDiag();
+  const tab = startDiag();
+  assert.equal(asks(), 1);
   assert.equal(visListeners.size, 1);
-  d1();
-  assert.equal(visListeners.size, 1, "the old disposer does not stop the new loop");
   reply();
+  tab();
+  tab(); // idempotent
   mock.timers.tick(DIAG_POLL_MS);
-  assert.equal(asks(), 3);
-  d2();
+  assert.equal(asks(), 2, "Home still polls");
+  reply();
+  home();
+  mock.timers.tick(DIAG_POLL_MS * 3);
+  assert.equal(asks(), 2);
+  assert.equal(visListeners.size, 0);
+});
+
+test("a logout makes the old users' disposers a no-op for the new ones", () => {
+  const old = startDiag();
+  resetOnLogout();
+  setTransport({ send: (m) => { sent.push(m); return true; } });
+  setConnection("up");
+  const dispose = startDiag();
+  assert.equal(visListeners.size, 1);
+  old();
+  assert.equal(visListeners.size, 1, "the old disposer does not stop the new loop");
+  dispose();
+  assert.equal(visListeners.size, 0);
 });
 
 test("a connection drop with an ask in flight does not leave Refresh blocked or the 5 s timer to fire", () => {

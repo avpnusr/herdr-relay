@@ -2,6 +2,7 @@
 // module names it and computes the summary lines with the SAME `pauseSummary` the server side uses. Its status line is its own, never the palette's.
 import { DEFAULT_QUOTA_GUARD, formatUntil, pauseSummary, type Failover, type QuotaGuard } from "../../src/shared/quotaguard.ts";
 import { toOllamaFile, type Usage } from "../../src/shared/usage.ts";
+import { UNKNOWN_USAGE, usage } from "./store.ts";
 import { createPending } from "./pendingsetting.ts";
 import type { PendingStatus } from "./pendingsetting.ts";
 import type { Signal } from "./store.ts";
@@ -28,8 +29,18 @@ const failoverPending = createPending<Failover>({
 export const quotaFailover: Signal<Failover> = failoverPending.value;
 export const quotaFailoverStatus: Signal<PendingStatus> = failoverPending.status;
 
+let failoverPicked = false;
 /** The owner picked a failover mode: saves exactly `quotaFailover`, nothing else. */
-export function setQuotaFailover(mode: Failover): void { failoverPending.save(mode); }
+export function setQuotaFailover(mode: Failover): void { failoverPicked = true; failoverPending.save(mode); }
+/**
+ * [lc130-u3b] A new install starts with provider switching off; a stored choice and one made in this page stay.
+ * [lc130-u3e] Also an install that already uses Radius keeps it (an unfinished first run from before). "return" is the built-in value,
+ * so without a usage reading nothing is known and nothing is switched off.
+ */
+export function switchingGoesOff(u: Usage, failover: Failover): boolean {
+  return !failoverPicked && failover === "return" && u !== UNKNOWN_USAGE && u.radiusPoll === undefined && (u.radius === undefined || u.radius.state === "unconfigured");
+}
+export function failoverOffForNewInstall(): void { if (switchingGoesOff(usage.get(), failoverPending.value.get())) failoverPending.save("off"); }
 
 /** The owner flipped the switch: saves { on, percent: current }. */
 export function setQuotaGuardOn(on: boolean): void { pending.save({ on, percent: pending.value.get().percent }); }

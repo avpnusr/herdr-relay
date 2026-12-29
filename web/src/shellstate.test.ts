@@ -26,7 +26,7 @@ function tree(name: string, over: Partial<SessionTree> = {}): SessionTree {
 const trees = (...t: SessionTree[]) => new Map(t.map((x) => [x.name, x]));
 const sel = (hash: string, t: ReadonlyMap<string, SessionTree>, s: SessionSummary[]) => {
   const route = parseRoute(hash);
-  return selectionOf(route, resolveRoute(route, t, s, []), t);
+  return selectionOf(route, resolveRoute(route, t, s), t);
 };
 
 test("selected session/space/tab derive from the resolved route", () => {
@@ -35,7 +35,7 @@ test("selected session/space/tab derive from the resolved route", () => {
   assert.deepEqual(sel("#/s/a/t/w2:t1/p/w2:p1", t, [sum("a")]), { session: "a", workspaceId: "w2", tab: "w2:t1", pane: "w2:p1" });
   // while the route is only an entry point the session is already highlighted, but no tab yet
   assert.deepEqual(sel("#/s/a", t, [sum("a")]), { session: "a" });
-  assert.deepEqual(sel("#/", trees(), [sum("a")]), {});
+  assert.deepEqual(sel("#/", trees(), [sum("a")]), { home: true });
   assert.deepEqual(sel("#/s/a/t/w1:t1", trees(), [sum("a")]), { session: "a" }); // tree not here yet
 });
 
@@ -124,7 +124,7 @@ test("the empty state says what is wrong in each case", () => {
 
 test("a pending row for a name not in the list never becomes a route", () => {
   // the pending row is a plain div and the progress map is not an input of resolveRoute: an unknown name resolves to empty, never to a view
-  const r = resolveRoute(parseRoute("#/s/pending-one"), new Map(), [sum("b")], []);
+  const r = resolveRoute(parseRoute("#/s/pending-one"), new Map(), [sum("b")]);
   assert.equal(r.kind, "empty");
   assert.match(emptyMessage(parseRoute("#/s/pending-one"), [sum("b")]), /not found/i);
 });
@@ -138,7 +138,7 @@ test("ideas selection: the remembered workspace, else the first one; no tab, so 
   const t = trees(tree("a"));
   const s = [sum("a")];
   const route = parseRoute("#/s/a/ideas");
-  const resolved = resolveRoute(route, t, s, []);
+  const resolved = resolveRoute(route, t, s);
   assert.deepEqual(selectionOf(route, resolved, t), { session: "a", ideas: true, workspaceId: "w1" });
   assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w2"]])), { session: "a", ideas: true, workspaceId: "w2" });
   assert.deepEqual(selectionOf(route, resolved, t, new Map([["a", "w9"]])), { session: "a", ideas: true, workspaceId: "w1" }, "a remembered space that is gone");
@@ -173,21 +173,21 @@ test("Shell: the ideas resolution renders IdeasView instead of MainArea and reme
 test("timeline: the selection highlights no session (only the timeline flag)", () => {
   const t = tree("a");
   const route = parseRoute("#/timeline");
-  const resolved = resolveRoute(route, trees(t), [sum("a")], []);
+  const resolved = resolveRoute(route, trees(t), [sum("a")]);
   assert.deepEqual(selectionOf(route, resolved, trees(t)), { timeline: true });
 });
 
 test("usage: the selection highlights no session (only the usage flag) [lc67 C2-T1a]", () => {
   const t = tree("a");
   const route = parseRoute("#/usage");
-  const resolved = resolveRoute(route, trees(t), [sum("a")], []);
+  const resolved = resolveRoute(route, trees(t), [sum("a")]);
   assert.deepEqual(selectionOf(route, resolved, trees(t)), { usage: true });
 });
 
 test("the Classic queue page is gone [lc63 T6]: a queue bookmark is only a redirect (it selects its session), Selection has no `queue` flag and the status bar no \"Queue\" part", () => {
   const t = trees(tree("a"));
   const route = parseRoute("#/s/a/queue");
-  const resolved = resolveRoute(route, t, [sum("a")], []);
+  const resolved = resolveRoute(route, t, [sum("a")]);
   assert.deepEqual(resolved, { kind: "redirect", hash: "#/s/a/room/queue" });
   assert.deepEqual(selectionOf(route, resolved, t), { session: "a" });
   const src = readFileSync(new URL("./shellstate.ts", import.meta.url), "utf8");
@@ -199,7 +199,7 @@ test("the Classic queue page is gone [lc63 T6]: a queue bookmark is only a redir
 test("room selection: the session only, no tab, no space, no pane", () => {
   const t = trees(tree("a"));
   const route = parseRoute("#/s/a/room");
-  const resolved = resolveRoute(route, t, [sum("a")], []);
+  const resolved = resolveRoute(route, t, [sum("a")]);
   assert.deepEqual(selectionOf(route, resolved, t), { session: "a", room: true });
   assert.deepEqual(selectionOf(route, resolved, new Map()), { session: "a", room: true }, "no tree needed");
   assert.ok(tabRows(t.get("a"), { session: "a", room: true }).every((r) => !r.selected));
@@ -209,7 +209,7 @@ test("room selection: the session only, no tab, no space, no pane", () => {
 test("room selection: the queue view of the room is told apart (the sidebar marks Worker queue, not Team room)", () => {
   const t = trees(tree("a"));
   const route = parseRoute("#/s/a/room/queue");
-  assert.deepEqual(selectionOf(route, resolveRoute(route, t, [sum("a")], []), t), { session: "a", room: true, roomQueue: true });
+  assert.deepEqual(selectionOf(route, resolveRoute(route, t, [sum("a")]), t), { session: "a", room: true, roomQueue: true });
 });
 
 test("navSession [lc76-p3]: the selected session; on a page without one the remembered session, never a stopped or deleted one; else the first running (the home route's rule)", () => {

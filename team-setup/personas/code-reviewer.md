@@ -2,8 +2,6 @@
 name: code-reviewer
 description: Language-aware code reviewer for diffs, changed files, and commit ranges - correctness, edge cases, regressions, contracts, type safety, idiom
 tools: read, grep, find, ls
-model: ollama-cloud/glm-5.3
-thinking: high
 systemPromptMode: replace
 ---
 

@@ -20,6 +20,7 @@ const M2 = "2027-01";
 interface World {
   t: number;
   spend: Record<string, number>;
+  unpricedReplies: number;
   budgets: Budgets;
   partial: boolean;
   reading: boolean;
@@ -38,6 +39,7 @@ interface World {
 const mkWorld = (o?: Partial<World>): World => ({
   t: 1_000_000,
   spend: { a: 150 },
+  unpricedReplies: 0,
   budgets: { sessions: { a: { limit: 100 } } },
   partial: false,
   reading: false,
@@ -59,7 +61,7 @@ const mkSvc = (w: World, stateDir: string) =>
     scanner: {
       scan: async (): Promise<MonthResult> => {
         w.scans++;
-        return { month: w.month, spend: new Map(Object.entries(w.spend)), partial: w.partial, reading: w.reading, at: w.t };
+        return { month: w.month, spend: new Map(Object.entries(w.spend)), unpricedReplies: w.unpricedReplies, partial: w.partial, reading: w.reading, at: w.t };
       },
     },
     settings: {
@@ -108,6 +110,18 @@ test("a limit reached writes paused, month and at to the state file (mode 0600 i
     assert.equal(s?.at, w.t);
     assert.deepEqual(s?.notified, { a: { month: M, warn: true, reached: true } });
     assert.deepEqual(w.audits, [{ event: "budget_alert", fields: { kind: "reached", session: "a" } }]);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("[lc130-b1] the month answer carries unpricedReplies so a limit can say it cannot see those replies", async () => {
+  const dir = tmpDir("pi-bsvc-");
+  try {
+    const w = mkWorld({ spend: { a: 0 }, unpricedReplies: 9 });
+    const a = await mkSvc(w, dir).get();
+    assert.equal(a.unpricedReplies, 9);
+    assert.deepEqual(a.rows.find((r) => r.session === "a"), { session: "a", spent: 0, limit: 100, state: "ok" });
+    const w0 = mkWorld({ spend: { a: 1 }, unpricedReplies: 0 });
+    assert.equal((await mkSvc(w0, dir).get()).unpricedReplies, 0, "zero is sent when the month is fully priced");
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });
 

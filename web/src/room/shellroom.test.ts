@@ -15,7 +15,7 @@ test("the sidebar's Team room entry is a plain link, the tab strip has no Back c
 test("Shell resolves the route without a preference and renders the room page [lc63 T6]", () => {
   const shell = read("Shell.tsx");
   assert.doesNotMatch(shell, /uiMode|room\/pref/);
-  assert.match(shell, /resolveRoute\(route, all, list, orderKnown \? order : undefined\)/);
+  assert.match(shell, /resolveRoute\(route, all, list\)/);
   assert.match(shell, /<RoomPage session=\{resolved\.session\} view=\{resolved\.view\} item=\{resolved\.item\} scope=\{resolved\.scope\} onNewSession=/);
 });
 test("RoomPage: the placeholder switch back, no style attribute, no innerHTML, the stylesheet", () => {

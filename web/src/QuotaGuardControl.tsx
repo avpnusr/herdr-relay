@@ -66,7 +66,7 @@ export function QuotaGuardControl() {
           >{FAILOVER_LABEL[m]}</button>
         ))}
       </div>
-      <p id="quota-failover-note" class="quota-guard-note">Instead of waiting, an agent carries on with the same model on Radius while Radius has plan credit left. Radius is billed to your Radius plan, and the first turn there is sent uncached. Needs radiusKeyFile in config.json.</p>
+      <p id="quota-failover-note" class="quota-guard-note">Instead of waiting, an agent carries on with the same model on Radius while Radius has plan credit left. Your prompts and code then go to Radius. Radius is billed to your Radius plan, and the first turn there is sent uncached. Needs radiusKeyFile in config.json.</p>
       <p class="quota-guard-status" role="status" data-testid="quota-failover-status" data-kind={fst.kind}>{fst.kind === "saving" ? "Saving…" : fst.text ?? ""}</p>
       <p class="quota-guard-status" role="status" data-testid="quota-guard-status" data-kind={st.kind}>{st.kind === "saving" ? "Saving…" : st.text ?? ""}</p>
       {shown.map((l) => <p key={l.k} class="quota-guard-summary" data-testid={`quota-guard-summary-${l.k}`}>{l.text}</p>)}

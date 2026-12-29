@@ -6,9 +6,9 @@ import { ModelPicker } from "../ModelPicker.tsx";
 import { refOf, splitRef, startReason } from "../modelpicker.ts";
 import { CONTAINER_MODEL_TEXT } from "../containers.ts";
 import { connection, modelsState, requestModels } from "../store.ts";
-import { presetOf, setModel, setModelForAll, pickedRoles, type PickerState } from "../team.ts";
+import { presetOf, rowPlan, setModel, setModelForAll, pickedRoles, pickerInit, type PickerState } from "../team.ts";
 import { TeamPicker } from "../TeamPicker.tsx";
-import { presetFrom, presets, saved, savePresets } from "../teampresets.ts";
+import { modelDefault, presetFrom, presets, presetStatus, saved, savePresets } from "../teampresets.ts";
 import { useSignal } from "../useSignal.ts";
 import { useCheck, type Run } from "./asks.ts";
 import { CheckList } from "./CheckList.tsx";
@@ -25,6 +25,9 @@ export function StepTeam({ view, run }: { view: SetupView; run: Run }) {
   const models = useSignal(modelsState);
   const list = models?.list;
   const known = useSignal(presets);
+  const status = useSignal(presetStatus);
+  const def = useSignal(modelDefault);
+  const explicit = def.mode !== "unset";
   const [picking, setPicking] = useState<string>();
   const from = useRef<HTMLElement | null>(null);
   const a = view.answers;
@@ -32,7 +35,9 @@ export function StepTeam({ view, run }: { view: SetupView; run: Run }) {
   const on = a["team.enable"];
   const items = check.items ?? [];
   const ready = catalog !== undefined && ["pi", "pi-intercom"].every((id) => items.some((i) => i.id === id && i.state === "ok"));
-  const choose = (yes: boolean) => setup.update({ features: teamFeatures(yes, view.features, view.installed), answers: { "team.enable": yes } });
+  // a new install starts at Pair; saved as an answer, so it stays when the team is installed [lc130]
+  const fresh = !view.installed.includes("team") && a["team.preset"] === undefined && a["team.roles"] === undefined;
+  const choose = (yes: boolean) => setup.update({ features: teamFeatures(yes, view.features, view.installed), answers: { "team.enable": yes, ...(yes && fresh ? { "team.preset": "pair" as const } : {}) } });
   useEffect(() => { if (conn === "up") requestModels(); }, [conn]);
   useEffect(() => { if (on === undefined && ready) choose(true); }, [on, ready]);
   useEffect(() => { if (picking === undefined) from.current?.focus?.(); }, [picking]);
@@ -40,16 +45,19 @@ export function StepTeam({ view, run }: { view: SetupView; run: Run }) {
   const containers = view.features.includes("containers");
   const inContainer = runsInContainer(a, view.features);
   const own = catalog === undefined ? undefined : teamState(a, catalog.roles);
-  const eff = own === undefined ? undefined : effectiveTeam(own, inContainer, catalog!.roles, catalog!.leadModel, a.defaultModel, list);
+  const eff = own === undefined ? undefined : effectiveTeam(own, inContainer, catalog!.roles, catalog!.leadModel, a.defaultModel, list, def, models?.stale);
+  const ctx = { def, list, stale: models?.stale };
+  const rows = explicit && !inContainer && own !== undefined ? rowPlan(ctx, own, catalog!.roles, catalog!.leadModel) : undefined;
+  const unchosen = explicit && catalog !== undefined ? rowPlan(ctx, pickerInit(), catalog.roles, catalog.leadModel) : undefined;
 
   /** What the owner changed: a model the fallback put there is not their choice. */
   const change = (next: PickerState) => {
     const kept = Object.fromEntries(Object.entries(next.models).filter(([k, v]) => own!.models[k] !== undefined || v !== eff!.state.models[k]));
     setup.update({ answers: { "team.roles": next.selected, "team.models": kept, "team.preset": presetOf({ selected: next.selected, models: kept }, catalog!.roles) ?? "custom" } });
   };
-  const slotDefault = (slot: string) => (slot === "lead" ? catalog?.leadModel : catalog?.roles.find((r) => r.key === slot)?.model);
+  const slotDefault = (slot: string) => (explicit ? unchosen?.get(slot)?.ref : slot === "lead" ? catalog?.leadModel : catalog?.roles.find((r) => r.key === slot)?.model);
   const pick = (m: ModelRow) => {
-    const defaults = { roles: catalog!.roles, lead: catalog!.leadModel };
+    const defaults = { roles: catalog!.roles, lead: catalog!.leadModel, explicit };
     change(picking === "all" ? setModelForAll(eff!.state, refOf(m), defaults, false) : setModel(eff!.state, picking!, refOf(m), defaults));
     setPicking(undefined);
   };
@@ -93,13 +101,15 @@ export function StepTeam({ view, run }: { view: SetupView; run: Run }) {
                 </div>
               )}
               {inContainer && <p class="hint">{CONTAINER_MODEL_TEXT}</p>}
+              {inContainer && explicit && <p class="setup-error" role="alert">A team in a container cannot use your default model yet. Choose "On this machine", or choose "Keep the current model mix" in Settings, Providers &amp; models.</p>}
               <div hidden={picking !== undefined}>
                 <TeamPicker
-                  catalog={catalog.roles} state={eff!.state} onChange={change} list={list} lead={catalog.leadModel} note={(key: string) => eff!.notes[key]}
+                  catalog={catalog.roles} state={eff!.state} onChange={change} list={list} lead={catalog.leadModel} note={(key: string) => eff!.notes[key]} effective={rows}
                   onModel={inContainer ? undefined : (slot, target) => { from.current = target as HTMLElement | null; setPicking(slot); }}
                 />
               </div>
-              {known !== undefined && usable && (same ? <p role="status">The team preset "{NAME}" is saved.</p>
+              {status.kind === "error" && <p class="setup-error" role="alert">{status.text}</p>}
+              {known !== undefined && usable && (same ? <p role="status">{status.kind === "saving" ? "Saving the team preset…" : `The team preset "${NAME}" is saved.`}</p>
                 : existing === undefined ? <div class="setup-actions"><button type="button" onClick={() => save(false)}>Save as team preset "{NAME}"</button></div>
                   : (
                     <div class="setup-confirm">
