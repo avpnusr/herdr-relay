@@ -1,6 +1,6 @@
 {
   "name": "herdr-relay",
-  "version": "0.6.1",
+  "version": "0.6.5",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "e2e": "node --test --test-concurrency=1 --test-timeout=240000 \"tests/e2e/*.test.ts\"",
     "dev": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
-    "test:team": "bash team-setup/tests/test-plan.sh"
+    "test:team": "bash team-setup/tests/test-plan.sh && bash team-setup/tests/test-members.sh"
   },
   "dependencies": {
     "@xterm/addon-search": "0.16.0",
