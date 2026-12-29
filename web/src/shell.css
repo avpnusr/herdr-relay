@@ -95,9 +95,6 @@
 .side-brand { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-1) var(--space-2) var(--space-3); font-size: var(--fs-lg); letter-spacing: -.02em; white-space: nowrap; }
 .side-brand b { font-weight: 650; }
 .side-logo { flex: none; width: 2rem; height: 2rem; }
-.side-logo-bg { fill: var(--accent); }
-.side-logo-fg { fill: var(--on-accent); stroke: var(--on-accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.side-logo path { fill: none; }
 .side-grow { flex: 1; }
 /* session icons [lc126]: two letters on one of six colours, or the owner's picture; square, rounded */
 .session-icon { flex: none; display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--on-sicon); font-weight: 700; line-height: 1; letter-spacing: 0; object-fit: cover; }

@@ -345,7 +345,7 @@ export async function start(over: { setup?: SetupService; works?: WorkService; p
   mkdirSync(join(staticDir, "assets"), { recursive: true });
   // the real built page's shape, so the index rendering (settings panel spec) is exercised end to end
   writeFileSync(join(staticDir, "index.html"),
-    '<!doctype html>\n<html lang="en" data-palette="auto">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">\n  <meta name="theme-color" content="#fffcfa" media="(prefers-color-scheme: light)">\n  <meta name="theme-color" content="#0f1218" media="(prefers-color-scheme: dark)">\n  <title>hw — ünïcode ✓</title>\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="icon" href="./icon.svg" type="image/svg+xml">\n</head>\n<body>\n  <div id="app"></div>\n</body>\n</html>\n');
+    '<!doctype html>\n<html lang="en" data-palette="auto">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">\n  <meta name="theme-color" content="#fffcfa" media="(prefers-color-scheme: light)">\n  <meta name="theme-color" content="#0f1218" media="(prefers-color-scheme: dark)">\n  <title>hw — ünïcode ✓</title>\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="icon" href="./icon-192.png" type="image/png">\n</head>\n<body>\n  <div id="app"></div>\n</body>\n</html>\n');
   writeFileSync(join(staticDir, "assets", "app.js"), "console.log(1)");
   writeFileSync(join(staticDir, ".env"), "DOTFILE-CONTENT");
   mkdirSync(join(dir, "outside-dir"));

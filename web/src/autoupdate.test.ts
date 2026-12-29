@@ -5,7 +5,7 @@ import { assetsOf, checkForUpdate, recentTarget, type UpdateDeps } from "./autou
 import { hasDraft, setDraft } from "./composer.ts";
 import { trees } from "./store.ts";
 
-const html = (js: string) => `<link rel="icon" href="./icon.svg"><script type="module" crossorigin src="./assets/${js}"></script><link rel="stylesheet" crossorigin href="./assets/index-a_B-1.css">`;
+const html = (js: string) => `<link rel="icon" href="./icon-192.png"><script type="module" crossorigin src="./assets/${js}"></script><link rel="stylesheet" crossorigin href="./assets/index-a_B-1.css">`;
 
 const run = async (over: { served?: string; missing?: string; busy?: boolean; reloadedFor?: string; pageDown?: boolean; seen?: string; back?: boolean } = {}) => {
   const got: string[] = [];

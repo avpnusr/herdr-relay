@@ -57,6 +57,8 @@ export function headingSlugs(text: string): Set<string> {
 }
 
 const LINK_RE = /\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+// an HTML image: Markdown cannot centre one. Groups: before the address, the address, the closing quote.
+const IMG_SRC_RE = /(<img\b[^>]*?\ssrc=")([^"]+)(")/g;
 
 /** The link targets are REAL relative paths from docs/wiki (`../screenshots/x.png` =
  *  docs/screenshots/x.png; a writer's `../../deploy/README.md` = deploy/README.md).
@@ -94,6 +96,15 @@ export function checkPages(pages: Map<string, string>, o: { exists?: (repoRelati
       // the /home/ rule: only the placeholder segments are allowed
       for (const m of line.matchAll(/\/home\/([^/\s)\]'"`]*)/g)) {
         if (!HOME_ALLOWED.has(m[1]!)) { say(`${at}: forbidden home path: /home/${m[1]}`); break; }
+      }
+      const htmlImages = [...line.matchAll(IMG_SRC_RE)];
+      // any other spelling would pass unchecked and publish as a broken picture
+      if ((line.match(/<img(?=\s|$)/gi)?.length ?? 0) !== htmlImages.length) say(`${at}: image tag the wiki cannot rewrite (write <img src="...">)`);
+      for (const m of htmlImages) {
+        const src = m[2]!;
+        if (/^https?:/i.test(src)) continue;
+        if (!IMAGE_EXT.test(src)) say(`${at}: not an image: ${src}`);
+        else if (!exists(repoRelOf(wikiBase, src))) say(`${at}: image missing: ${src}`);
       }
       // the links
       for (const m of line.matchAll(LINK_RE)) {
@@ -165,17 +176,20 @@ export function webUrlOf(remote: string): string {
  *  `../screenshots/x.png` -> `screenshots/x.png`, repo files -> absolute web URLs. */
 export function rewritePage(text: string, o: { repoWebUrl: string; pageNames: Set<string>; wikiBase?: string }): string {
   const wikiBase = o.wikiBase ?? "docs/wiki";
-  return text.replace(LINK_RE, (whole: string, label: string, target: string): string => {
+  // where a picture of the repo lands for the wiki: the flat tree, every image under screenshots/<basename>
+  const imageUrl = (path: string): string => {
+    const img = `screenshots/${posix.basename(path)}`;
+    // a GitHub wiki serves repo files of the wiki from raw.githubusercontent.com/wiki/<owner>/<repo>/
+    const gh = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(o.repoWebUrl);
+    return gh !== null ? `https://raw.githubusercontent.com/wiki/${gh[1]}/${img}` : img;
+  };
+  const html = text.replace(IMG_SRC_RE, (whole: string, before: string, src: string, after: string): string =>
+    /^https?:/i.test(src) ? whole : `${before}${imageUrl(src)}${after}`);
+  return html.replace(LINK_RE, (whole: string, label: string, target: string): string => {
     if (/^(https?:|mailto:|#)/i.test(target)) return whole;
     const [path, anchorRaw] = splitTarget(target);
     const anchor = anchorRaw !== undefined ? `#${anchorRaw}` : "";
-    if (IMAGE_EXT.test(path)) {
-      // the flat wiki tree: every image lands under screenshots/<basename>
-      const img = `screenshots/${posix.basename(path)}`;
-      // a GitHub wiki serves repo files of the wiki from raw.githubusercontent.com/wiki/<owner>/<repo>/
-      const gh = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(o.repoWebUrl);
-      return `[${label}](${gh !== null ? `https://raw.githubusercontent.com/wiki/${gh[1]}/${img}` : img}${anchor})`;
-    }
+    if (IMAGE_EXT.test(path)) return `[${label}](${imageUrl(path)}${anchor})`;
     if (path.endsWith(".md")) {
       const page = path.replace(/^\.\//, "").replace(/^\.\.\//, "");
       if (o.pageNames.has(page)) return `[${label}](${page.replace(/\.md$/, "")}${anchor})`;
@@ -203,11 +217,14 @@ export function buildDir(wikiDir: string, outDir: string, repoRoot: string, repo
       const [path] = splitTarget(target);
       if (IMAGE_EXT.test(path)) images.add(repoRelOf("docs/wiki", path)); // the resolved SOURCE path
     }
+    for (const m of text.matchAll(IMG_SRC_RE)) if (!/^https?:/i.test(m[2]!)) images.add(repoRelOf("docs/wiki", m[2]!));
   }
   for (const img of images) {
     const src = join(repoRoot, img);
     if (!existsSync(src)) throw new Error(`image missing: ${img}`);
+    if (!IMAGE_EXT.test(img)) throw new Error(`not an image: ${img}`); // publish does not run check, and the wiki may be public
     const out = join("screenshots", posix.basename(img)); // the flat wiki tree
+    if (written.includes(out)) throw new Error(`two pictures named ${posix.basename(img)}`);
     mkdirSync(dirname(join(outDir, out)), { recursive: true });
     copyFileSync(src, join(outDir, out));
     written.push(out);

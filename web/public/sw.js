@@ -10,7 +10,7 @@
 // old caches — no manual version bump.
 const VERSION = new URLSearchParams(self.location.search).get("v") ?? "dev";
 const CACHE = `hw-shell-${VERSION}`;
-const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./icon-maskable.svg"];
+const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(

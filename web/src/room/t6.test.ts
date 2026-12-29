@@ -32,14 +32,8 @@ test("a session row opens the session HOME (sessionHref = `#/s/<s>`), which reso
   assert.match(read("../sidebarview.ts"), /terminalsHref\(/);
 });
 
-test("PWA: the manifest colours are the light page ground; the icons keep their glyph on the new dark ground #0f1218", () => {
+test("PWA: the manifest colours are the light page ground", () => {
   const m = JSON.parse(readFileSync(web("public/manifest.webmanifest"), "utf8"));
   assert.equal(m.background_color, "#fffcfa");
   assert.equal(m.theme_color, "#fffcfa");
-  for (const f of ["icon.svg", "icon-maskable.svg"]) {
-    const svg = readFileSync(web(`public/${f}`), "utf8");
-    assert.match(svg, /<rect width="512" height="512"[^>]*fill="#0f1218"/i, f);
-    assert.match(svg, /stroke="#4cc38a"/, `${f}: the glyph is kept`);
-    assert.doesNotMatch(svg, /#111318/i, f);
-  }
 });

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="The Herdr Relay logo: a dog with a terminal prompt for eyes" width="180"></p>
+
 # herdr-relay
 
 > Your [herdr](https://herdr.dev) sessions in a browser: live terminals, agent states, and a push alert on your phone when the lead agent needs you.

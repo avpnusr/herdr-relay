@@ -236,3 +236,52 @@ test("build for a GitHub origin: repo files use /blob/main, images use the raw w
   const gt = rewritePage(text, { repoWebUrl: "https://git.example.internal/owner/repo", pageNames: names });
   assert.ok(gt.includes("https://git.example.internal/owner/repo/src/branch/main/deploy/README.md") && gt.includes("(screenshots/a.png)"));
 });
+
+test("[lc128] an HTML <img> (used to centre the logo) is checked, rewritten and copied like a Markdown image", () => {
+  const text = '<p align="center"><img src="../../web/public/logo.png" alt="logo" width="160"></p>\n';
+  const missing = checkPages(new Map([["Home.md", text]]), { exists: () => false });
+  assert.ok(missing.some((p) => p === "Home.md:1: image missing: ../../web/public/logo.png"), missing.join("; "));
+  assert.deepEqual(checkPages(new Map([["Home.md", text]]), { exists: (p) => p === "web/public/logo.png" }).filter((x) => x.includes("image")), []);
+  const gt = rewritePage(text, { repoWebUrl: "https://git.example.internal/owner/repo", pageNames: new Set(["Home.md"]) });
+  assert.ok(gt.includes('<img src="screenshots/logo.png" alt="logo" width="160">'), gt);
+  const gh = rewritePage(text, { repoWebUrl: "https://github.com/owner/repo", pageNames: new Set(["Home.md"]) });
+  assert.ok(gh.includes('src="https://raw.githubusercontent.com/wiki/owner/repo/screenshots/logo.png"'), gh);
+
+  const dir = tmpDir("wiki-img-");
+  try {
+    mkdirSync(join(dir, "docs/wiki"), { recursive: true });
+    mkdirSync(join(dir, "web/public"), { recursive: true });
+    writeFileSync(join(dir, "docs/wiki/Home.md"), text);
+    writeFileSync(join(dir, "web/public/logo.png"), "png");
+    assert.ok(buildDir(join(dir, "docs/wiki"), join(dir, "out"), dir, "https://git.example.internal/owner/repo").includes("screenshots/logo.png"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[lc128] an <img> may only name a picture, in a form the tool can rewrite, and two pictures may not share a name", () => {
+  const problems = (text: string) => checkPages(new Map([["Home.md", text]]), { exists: () => true }).filter((x) => x.includes("image"));
+  assert.deepEqual(problems('<img src="../../deploy/setup.sh">\n'), ["Home.md:1: not an image: ../../deploy/setup.sh"]);
+  assert.deepEqual(problems('<img src="../screenshots/">\n'), ["Home.md:1: not an image: ../screenshots/"]);
+  for (const odd of ["<img src='../logo.png'>", "<img src=../logo.png>", '<IMG src="../logo.png">', "<img", '<img alt="x">']) {
+    assert.deepEqual(problems(`${odd}\n`), ['Home.md:1: image tag the wiki cannot rewrite (write <img src="...">)'], odd);
+  }
+
+  const dir = tmpDir("wiki-img2-");
+  try {
+    mkdirSync(join(dir, "docs/wiki"), { recursive: true });
+    mkdirSync(join(dir, "docs/screenshots"), { recursive: true });
+    writeFileSync(join(dir, "docs/logo.png"), "a");
+    writeFileSync(join(dir, "docs/screenshots/logo.png"), "b");
+    writeFileSync(join(dir, "secret.sh"), "x");
+    const build = (text: string) => {
+      writeFileSync(join(dir, "docs/wiki/Home.md"), text);
+      return () => buildDir(join(dir, "docs/wiki"), join(dir, "out"), dir, "https://git.example.internal/owner/repo");
+    };
+    assert.throws(build('<img src="../../secret.sh">\n'), /not an image: secret\.sh/);
+    assert.equal(existsSync(join(dir, "out/screenshots/secret.sh")), false);
+    assert.throws(build('<img src="../logo.png">\n![b](../screenshots/logo.png)\n'), /two pictures named logo\.png/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
