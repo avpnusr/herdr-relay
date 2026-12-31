@@ -115,8 +115,12 @@ test("authSignature: stable, changes on rewrite / utimes / chmod, missing otherw
   writeFileSync(f, json({ expires: NOW + 7_200_000 }));
   assert.notEqual(authSignature(f), s2, "a rewrite changes it");
   const s3 = authSignature(f);
+  // the same mode still moves ctime, but only once the kernel's coarse clock has ticked: compare the rest
+  const sizeMtimeMode = (s: string): string[] => s.split(":").filter((_, i) => i !== 2);
   chmodSync(f, 0o600);
-  assert.equal(authSignature(f) === s3, true, "rewriting the same mode keeps the shape");
+  assert.deepEqual(sizeMtimeMode(authSignature(f)), sizeMtimeMode(s3), "the same mode changes at most ctime");
+  chmodSync(f, 0o640);
+  assert.notEqual(authSignature(f).split(":")[3], s3.split(":")[3], "another mode changes it");
   const missing = join(d, "never.json");
   assert.equal(authSignature(missing), "missing", "never existed -> missing");
   rmSync(f);

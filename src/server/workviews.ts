@@ -117,6 +117,8 @@ export interface WorkViewsInput {
   conversationHref?: (key: string) => string | undefined;
   /** [lc98-x7] role key for a pane id (team feed fromPane/toPane -> member). */
   paneKey?: (pane: string) => string | undefined;
+  /** [w114e39fb-b8b] assistant label for an outside request id (never agent text; validated by the caller). */
+  extLabel?: (requestId: string) => string | undefined;
   /** [lc113-a2] false = the recorded lead pane did not match the tree (asks are not live). */
   leadKnown?: boolean;
 }
@@ -460,6 +462,46 @@ const stateOf = (ctx: Ctx, ch: ChainInfo): WorkStateResult => {
   ctx.stateCache.set(ch.root + ":" + ch.current.id, result);
   return result;
 };
+
+/** What the agent API knows about one assignment (agentapi's RequestWorkFacts). */
+export interface AssignmentFacts {
+  state: WorkStateName;
+  recorded?: true;
+  openQuestion?: true;
+  stopReported?: true;
+  progress: { partsDone: number; partsTotal: number } | null;
+  updatedAt?: number;
+}
+
+/** [w114e39fb-b10] One assignment by its id: the views' own state of its chain, and what was recorded for it (A8).
+ *  undefined = no assignment with that id. */
+export function assignmentFacts(
+  input: WorkViewsInput, id: string, observe?: (current: Assign) => ReadonlyMap<string, WorkObserved>,
+): AssignmentFacts | undefined {
+  const ctx = buildCtx(input);
+  const ch = ctx.chainById.get(id) ?? ctx.assigns.filter((a) => a.entryId === id).map((a) => ctx.chainById.get(a.id))[0];
+  if (ch === undefined) return undefined;
+  const cur = ch.current;
+  if (observe !== undefined) ctx.obs = observe(cur);
+  const named = new Set(ch.tasks.flatMap((a) => [a.task, a.id]));
+  const parts = ctx.assigns.filter((a) =>
+    a.parent !== undefined && named.has(a.parent) && a.kind !== "review" && a.dir === cur.dir && !ch.all.includes(a));
+  const revised = new Set(parts.map((a) => a.revises));
+  const counted = parts.filter((a) =>
+    !revised.has(a.id) && a.dropped !== true && a.cancelFinal !== true && !(a.cancelTs !== undefined && a.doneAt !== undefined));
+  const asks = input.fold.asks === undefined ? [] : [...input.fold.asks.values()];
+  const openQuestion = asks.some((ask) => ask.task !== undefined && named.has(ask.task));
+  // a "sent" line is not evidence: it is written before the typing (A8)
+  const recorded = openQuestion || parts.length > 0 || ch.tasks.some((a) => a.doneAt !== undefined || a.progress !== undefined);
+  return {
+    state: stateOf(ctx, ch).state,
+    ...(recorded ? { recorded: true as const } : {}),
+    ...(openQuestion ? { openQuestion: true as const } : {}),
+    ...(cur.cancelTs !== undefined && cur.doneAt !== undefined ? { stopReported: true as const } : {}),
+    progress: counted.length === 0 ? null : { partsDone: counted.filter((a) => a.doneAt !== undefined).length, partsTotal: counted.length },
+    ...(cur.progress !== undefined ? { updatedAt: cur.progress.at } : {}),
+  };
+}
 
 const chainMissionId = (ch: ChainInfo): string | undefined => {
   for (const a of [...ch.tasks].reverse()) {
@@ -997,10 +1039,21 @@ const buildRow = (ctx: Ctx, group: ChainInfo[], detail = false, talkExtra: reado
   const rowBf: BriefFields = detail ? chainBriefFields(ctx, briefChain) : {};
   const rowOpen = rowState !== "done" && rowState !== "cancelled";
   const talk = rowTalk(ctx, [...kept, ...talkExtra], rowOpen, detail);
+  let extView: { request: string; label: string } | undefined;
+  for (const ch of kept) {
+    const rawExt = ch.current.ext;
+    if (typeof rawExt !== "string" || !/^req_[A-Za-z0-9_-]{22}$/.test(rawExt)) continue;
+    let label: string | undefined;
+    try { label = ctx.input.extLabel?.(rawExt); } catch { label = undefined; }
+    const safe = typeof label === "string" && label.length >= 1 && label.length <= 80 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label) && !label.includes("hrat_") ? label : "Assistant";
+    extView = { request: rawExt, label: safe };
+    break;
+  }
   const view: WorkAssignmentView = {
     id, root, title, state: rowState,
     ...(reason !== undefined ? { reason } : {}),
     ...(openParts > 0 ? { openParts } : {}),
+    ...(extView !== undefined ? { ext: extView } : {}),
     parts,
     ...(meta !== undefined ? { meta } : {}),
     ...(detail && rowBf.text !== undefined ? { text: rowBf.text } : {}),

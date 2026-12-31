@@ -33,6 +33,7 @@ export function selectionOf(route: Route, resolved: Resolved, trees: ReadonlyMap
     return { session: resolved.session, ...(ws ? { workspaceId: ws.workspaceId } : {}), tab: resolved.tab, ...(resolved.pane !== undefined ? { pane: resolved.pane } : {}) };
   }
   if (route.name === "usage") return { usage: true }; // like the timeline: no session is highlighted
+  if (route.name === "agents") return {};
   if (route.name === "timeline") return { timeline: true }; // no session is highlighted; the sidebar's timeline row is the current page
   return route.name === "home" ? { home: true } : { session: route.session };
 }

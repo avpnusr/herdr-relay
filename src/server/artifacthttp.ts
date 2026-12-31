@@ -35,7 +35,7 @@ function parse(url: string): { s: string; a: string; r: number; f: number; dl: b
 
 const startsWith = (data: Buffer, magic: string, at = 0): boolean => data.subarray(at, at + magic.length).equals(Buffer.from(magic, "latin1"));
 
-function typeOf(data: Buffer): string {
+export function typeOf(data: Buffer): string {
   if (startsWith(data, "\x89PNG\r\n\x1a\n")) return "image/png";
   if (startsWith(data, "\xff\xd8\xff")) return "image/jpeg";
   if (startsWith(data, "GIF87a") || startsWith(data, "GIF89a")) return "image/gif";
@@ -46,7 +46,7 @@ function typeOf(data: Buffer): string {
 }
 
 /** An ASCII fallback plus the percent-encoded real name: no quote, control character or lone surrogate reaches the header. */
-function disposition(kind: "inline" | "attachment", recorded: string): string {
+export function disposition(kind: "inline" | "attachment", recorded: string): string {
   const name = isDeliverName(recorded) ? Buffer.from(recorded, "utf8").toString("utf8") : "file";
   const ascii = name.replace(/[^A-Za-z0-9._ -]/g, "_");
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);

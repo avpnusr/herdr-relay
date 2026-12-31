@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { transformSync } from "rolldown/utils";
 
-interface Fake { cleanups: (() => void)[]; calls: string[]; probe: { state: string; browsers?: number }; authed: boolean | null; app?: (p: object) => any; slots: unknown[]; i: number; mounting: boolean; alerts: boolean; logout: string }
+interface Fake { cleanups: (() => void)[]; calls: string[]; probe: { state: string; browsers?: number }; authed: boolean | null; app?: (p: object) => any; slots: unknown[]; i: number; mounting: boolean; alerts: boolean; logout: string; args?: unknown[] }
 const hw: Fake = { cleanups: [], calls: [], probe: { state: "unknown" }, authed: true, slots: [], i: 0, mounting: false, alerts: true, logout: "saved" };
 (globalThis as unknown as { hwMain: Fake }).hwMain = hw;
 (globalThis as unknown as { document: unknown }).document = { hidden: false, documentElement: { toggleAttribute() {} }, addEventListener() {}, getElementById: () => ({}) };
@@ -15,7 +15,7 @@ const mod = (code: string): string => `data:text/javascript,${encodeURIComponent
 const FAKES: Record<string, string> = {
   preact: "export const render=(v)=>{globalThis.hwMain.app=v.type}",
   "preact/hooks": "const h=globalThis.hwMain;export const useState=(v)=>{const k=h.i++;if(!(k in h.slots))h.slots[k]=k===0?h.authed:v;return [h.slots[k],(n)=>{h.slots[k]=n}]};export const useEffect=(f)=>{if(!h.mounting)return;const c=f();if(c)h.cleanups.push(c)}",
-  "./auth.ts": "const h=globalThis.hwMain;export const probeAuth=async()=>h.probe;export const probeDelay=()=>1e9;export const logout=async()=>{h.calls.push('logout');return h.logout}",
+  "./auth.ts": "const h=globalThis.hwMain;export const probeAuth=async()=>h.probe;export const probeDelay=()=>1e9;export const logout=async(...a)=>{h.calls.push('logout');h.args=a;return h.logout}",
   "./pushstore.ts": "const h=globalThis.hwMain;export const push={onLogout:async()=>{h.calls.push('alerts off');return h.alerts}};export const openHashOf=()=>undefined",
   "./store.ts": "export const resetOnLogout=()=>{globalThis.hwMain.calls.push('reset')}",
   "./autoupdate.ts": "export const startAutoUpdate=()=>{}",
@@ -101,6 +101,17 @@ test("[af2 A6-4] a logout hands the login page what it turned off, and how it we
     assert.deepEqual([alertsOff, after], [true, result]); // Login.tsx leaves the line out after a clean one (login.test.ts)
   }
   hw.logout = "saved";
+});
+
+test("[w114e39fb-f6] turning Integrations off goes with the logout, and the login page knows it was asked", async () => {
+  const shell = await run(true, { state: "authed", browsers: 2 });
+  await shell.props.onLogout(true, true);
+  assert.deepEqual(hw.args, [true, undefined, true]);
+  assert.equal(render().props.agentsAsked, true);
+  const again = await run(true, { state: "authed", browsers: 2 });
+  await again.props.onLogout(true);
+  assert.deepEqual(hw.args, [true, undefined, undefined]);
+  assert.equal(render().props.agentsAsked, false);
 });
 
 test("[w99197bf0-f1] a server in setup mode shows the unlock screen, not the login, and removes no alerts", async () => {

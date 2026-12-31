@@ -11,6 +11,9 @@ const DENY_KEYS = new Set([
   "endpoint", "p256dh", "auth", "privatekey", "publickey", // push: endpoints and VAPID/subscription keys never reach the journal
   "label", // tab rename: the label never reaches the journal
   "note", // ideas: the note never reaches the journal
+  // agent API: credentials of its clients and the text of their requests
+  "authorization", "bearer", "verifier", "client_secret", "code_verifier", "access_token", "refresh_token",
+  "title", "brief", "expect", "expectedoutcome",
 ]);
 
 export interface Audit {

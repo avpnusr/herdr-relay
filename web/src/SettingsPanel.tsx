@@ -22,6 +22,7 @@ import { flushQuick } from "./quickreplies.ts";
 import { AlertPreview, QuietHoursControl, SnoozeControl } from "./SnoozeControls.tsx";
 import { QuotaGuardControl } from "./QuotaGuardControl.tsx";
 import { UsageAlertControl } from "./UsageAlertControl.tsx";
+import { AgentsTab } from "./agents/AgentsTab.tsx";
 import { layoutTab, nextTab, TABS, tabFor, type TabId } from "./settingstabs.ts";
 import { useSignal } from "./useSignal.ts";
 
@@ -187,6 +188,7 @@ const SECTIONS: { id: string; title: string; rows: { id: string; title: string; 
   { id: "quickreplies", title: "Quick replies", rows: [{ id: "list", title: "Chips in the reply box", Control: QuickRepliesEditor }] },
   { id: "usage", title: "Usage", rows: [{ id: "page", title: "Quotas, today and limits", Control: UsagePageLink }] }, // the guard and the alert rows join this tab through ROW_TAB (settingstabs.ts)
   { id: "providers", title: "Providers & models", rows: [{ id: "default-model", title: "Default model", Control: SettingsModelChoice }, { id: "providers", title: "Providers", Control: SettingsProviders }] },
+  { id: "integrations", title: "Integrations", rows: [{ id: "agents", title: "Assistants", Control: AgentsTab }] },
   { id: "diagnostics", title: "System health", rows: [{ id: "status", title: "Status", Control: DiagnosticsTab }] },
 ];
 

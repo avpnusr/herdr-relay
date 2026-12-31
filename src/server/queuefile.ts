@@ -8,7 +8,7 @@ import { closeSync, constants as fsConst, fstatSync, lstatSync, openSync, readdi
 import { isPaneId, isSessionName } from "./ids.ts";
 import { newId } from "../shared/ideas.ts";
 import {
-  BRIEF_MAX_BYTES, BRIEF_NAME_RE, ENTRY_ID_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
+  BRIEF_MAX_BYTES, BRIEF_NAME_RE, ENTRY_ID_RE, EXT_RE, GO_BRIEF_RE, PROJECT_DIR_RE, QUEUE_LINE_MAX, QUEUE_PER_SESSION,
   QUEUE_PER_WORKER, QUEUE_READ_ONLY_ROLES, QUEUE_WORKERS, QUEUE_WORKERS_MAX, ROLE_RE, TASK_RE, TIME_MAX, encodeQueueEvent,
   foldQueue, isClosed, openEntries, parseQueueLine, type QueueBy, type QueueEvent, type QueuePriority, type QueueState,
 } from "../shared/queue.ts";
@@ -400,7 +400,7 @@ export function deliveryNames(record: RecordRead): string[] {
 export const LEAVING_WHY = "this member is leaving: assign nothing new";
 
 /** The ONE writer for a queue entry. Order: (1) role (2) checkBrief (3) readTeam (3b) lead pane (4) roles (5) caps (6) append. */
-export type AddCaller = { pane: string } | { owner: true } | { review: string };
+export type AddCaller = { pane: string } | { owner: true } | { review: string } | { outside: string };
 
 export interface AddEntryArgs {
   dir: string; // the QUEUE dir itself: the CLI has the baked absolute dir, not a home
@@ -429,6 +429,7 @@ export interface AddEntryArgs {
   review?: string;
   revises?: string;
   replaces?: string;
+  ext?: string; // [w114-b4] an owner-ordered rework/move of outside work keeps its request id
 }
 
 const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
@@ -446,6 +447,7 @@ function parseAddCaller(a: AddEntryArgs): AddCaller | undefined {
     if (typeof o.pane === "string") return { pane: o.pane };
     if (o.owner === true) return { owner: true };
     if (isEntryId(o.review)) return { review: o.review };
+    if (typeof o.outside === "string" && EXT_RE.test(o.outside)) return { outside: o.outside };
     return undefined;
   }
   if (typeof a.pane === "string") return { pane: a.pane };
@@ -467,9 +469,14 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
   const refused = (why: string): { ok: false; why: string; code: "refused" } => ({ ok: false, why, code: "refused" });
   const caller = parseAddCaller(a);
   if (caller === undefined) return refused("bad caller");
-  const ownerPath = (caller as { owner?: boolean }).owner === true || typeof (caller as { review?: unknown }).review === "string";
+  const outsideId = typeof (caller as { outside?: unknown }).outside === "string" ? (caller as { outside: string }).outside : undefined;
+  const ownerPath = (caller as { owner?: boolean }).owner === true || typeof (caller as { review?: unknown }).review === "string" || outsideId !== undefined;
   const reviewId = typeof (caller as { review?: unknown }).review === "string" ? (caller as { review: string }).review : undefined;
   const legacy = !ownerPath;
+  if (outsideId !== undefined && a.worker !== "lead") return refused("outside work goes to the lead");
+  if (legacy && a.ext !== undefined) return refused("bad caller");
+  if (a.ext !== undefined && !(typeof a.ext === "string" && EXT_RE.test(a.ext))) return refused("bad ext");
+  if (outsideId !== undefined && a.ext !== undefined && a.ext !== outsideId) return refused("bad ext");
   let record: RecordRead;
   if (legacy) {
     // ---- the pane path: byte for byte the old checks, in the old order ----
@@ -504,7 +511,7 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
   const ts = typeof a.now === "number" ? a.now : (typeof a.at === "number" ? a.at : Date.now());
   const hasExtras = a.title !== undefined || a.summary !== undefined || a.mission !== undefined || a.kind !== undefined || a.dependsOn !== undefined
     || a.parent !== undefined || a.pri !== undefined || immediate || a.approval !== undefined || a.review !== undefined
-    || a.revises !== undefined || a.replaces !== undefined || !legacy;
+    || a.revises !== undefined || a.replaces !== undefined || a.ext !== undefined || !legacy;
   if (hasExtras) {
     if (a.title === undefined) return refused("a title is required");
     if (!isTitle(a.title)) return refused("bad title");
@@ -571,6 +578,7 @@ export function addEntry(a: AddEntryArgs): { ok: true; id: string } | { ok: fals
     ...(immediate ? { now: true as const } : {}),
     ...(a.approval !== undefined ? { approval: true as const } : {}),
     ...(a.review !== undefined ? { review: a.review } : {}),
+    ...(outsideId !== undefined ? { ext: outsideId } : a.ext !== undefined ? { ext: a.ext } : {}),
   };
   const w = appendQueue(a.dir, a.session, ev);
   if (w === "full") return { ok: false, why: "queue log is full", code: "full" };

@@ -82,8 +82,8 @@ test("Agents: one per agent of the SELECTED session; running one calls goToAgent
 
 test("Settings sections: one per settings tab, opening the panel on that tab's first section", () => {
   const s = by(buildItems(input()), "Settings");
-  assert.deepEqual(s.map((i) => i.id), ["set:you", "set:notifications", "set:usage", "set:quickreplies", "set:providers", "set:diagnostics"]);
-  assert.deepEqual(s.map((i) => i.label), ["Appearance settings", "Alerts settings", "Quota settings", "Replies settings", "Providers & models settings", "System health settings"]);
+  assert.deepEqual(s.map((i) => i.id), ["set:you", "set:notifications", "set:usage", "set:quickreplies", "set:providers", "set:integrations", "set:diagnostics"]);
+  assert.deepEqual(s.map((i) => i.label), ["Appearance settings", "Alerts settings", "Quota settings", "Replies settings", "Providers & models settings", "Integrations settings", "System health settings"]);
   assert.deepEqual(s.map((i) => i.run), s.map((i) => ({ call: "panel", arg: i.id.slice(4) })));
 });
 

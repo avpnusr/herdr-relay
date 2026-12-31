@@ -16,10 +16,10 @@ function realSections(): { id: string; title: string; rows: { id: string }[] }[]
   }));
 }
 
-test("the six tabs, in order (ids unchanged, the diagnostics tab last)", () => {
-  assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies", "models", "diagnostics"]);
-  assert.deepEqual(TABS.map((t) => t.title), ["Appearance", "Alerts", "Quota", "Replies", "Providers & models", "System health"]);
-  assert.deepEqual(TABS.slice(0, 5).map((t) => t.sections), [["you", "appearance", "text", "background", "conversation"], ["notifications"], ["usage"], ["quickreplies"], ["providers"]]);
+test("the seven tabs, in order (ids unchanged, the diagnostics tab last)", () => {
+  assert.deepEqual(TABS.map((t) => t.id), ["look", "alerts", "quota", "replies", "models", "integrations", "diagnostics"]);
+  assert.deepEqual(TABS.map((t) => t.title), ["Appearance", "Alerts", "Quota", "Replies", "Providers & models", "Integrations", "System health"]);
+  assert.deepEqual(TABS.slice(0, 6).map((t) => t.sections), [["you", "appearance", "text", "background", "conversation"], ["notifications"], ["usage"], ["quickreplies"], ["providers"], ["integrations"]]);
 });
 
 test("[lc130-u2a] the providers tab: the default model, then the providers", () => {
@@ -36,9 +36,9 @@ test("the diagnostics tab: one section, one row, resolved by tabFor and rowTab",
 
 test("every row of SECTIONS lands in exactly one tab and none is lost", () => {
   const sections = realSections();
-  assert.equal(sections.length, 10);
+  assert.equal(sections.length, 11);
   const all = sections.flatMap((s) => s.rows.map((r) => `${s.id}/${r.id}`));
-  assert.equal(all.length, 23); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came; [lc85 D7] the drawer tab and the conversation detail; [lc89] robot animation, long messages, the alert preview; [lc90] name and picture; [lc113-a4] the two decision alerts
+  assert.equal(all.length, 24); // [lc67 C2-T1c] the meters, today and budgets rows left for the page; one link row came; [lc85 D7] the drawer tab and the conversation detail; [lc89] robot animation, long messages, the alert preview; [lc90] name and picture; [lc113-a4] the two decision alerts; [w114e39fb] Integrations
   assert.equal(layoutTab("look", sections)[0]!.id, "you", "the first section of Appearance");
   assert.deepEqual(layoutTab("look", sections).find((s) => s.id === "conversation")!.rows.map((r) => r.id), ["drawer-tab", "read-mode", "long"]);
   const placed = TABS.flatMap((t) => layoutTab(t.id, sections).flatMap((s) => s.rows.map((r) => r.id))); // a row moved to another tab's section keeps no section of its own: compare row ids (unique)
@@ -77,9 +77,9 @@ test("tabFor: a section request picks its tab; anything else is Look", () => {
 test("nextTab: arrows wrap, Home/End jump, other keys do nothing", () => {
   assert.equal(nextTab("look", "ArrowRight"), "alerts");
   assert.equal(nextTab("replies", "ArrowRight"), "models");
-  assert.equal(nextTab("diagnostics", "ArrowRight"), "look", "wraps over six");
+  assert.equal(nextTab("diagnostics", "ArrowRight"), "look", "wraps over seven");
   assert.equal(nextTab("look", "ArrowLeft"), "diagnostics");
-  assert.equal(nextTab("diagnostics", "ArrowLeft"), "models");
+  assert.equal(nextTab("diagnostics", "ArrowLeft"), "integrations");
   assert.equal(nextTab("quota", "Home"), "look");
   assert.equal(nextTab("quota", "End"), "diagnostics");
   assert.equal(nextTab("quota", "x"), undefined);

@@ -3,13 +3,13 @@ import { tmpDir } from "./testtmp.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureQueueDir, readQueue, readRecord, readTeam, appendQueue } from "./queuefile.ts";
 import { createWorkStore } from "./workstore.ts";
-import { createWorkWrites, assignCreateHash, ownerBriefCheck, type WorkWritesDeps, type WorkWriteMsg } from "./workwrites.ts";
+import { createWorkWrites, assignCreateHash, ownerBriefCheck, type OutsideAssignmentInput, type WorkWritesDeps, type WorkWriteMsg } from "./workwrites.ts";
 import { paneGen } from "./hub.ts";
-import { foldQueue, parseQueueLine, type QueueEvent, type Assign, type QueueEntry } from "../shared/queue.ts";
+import { foldQueue, goOutsideText, parseQueueLine, type QueueEvent, type Assign, type QueueEntry } from "../shared/queue.ts";
 import { putBytes } from "./blobstore.ts";
 import { briefText } from "./workbrief.ts";
 import type { Member, TeamRecord } from "../shared/members.ts";
@@ -1442,4 +1442,468 @@ test("[lc109] assign.done answers ok and audits when only the work event write f
   assert.ok(audit !== undefined, "an audit line");
   assert.equal(audit!.fields.code, "failed");
   assert.equal(audit!.fields.login, "fp");
+});
+
+// ---------- w114e39fb-b4: outside work keeps its own origin ----------
+
+const OUT_REQ = "req_0123456789abcdefABCDEF";
+const outInput = (over: Record<string, unknown> = {}): OutsideAssignmentInput => ({
+  session: "s1", id: "aa000001", requestId: OUT_REQ, label: "My assistant",
+  title: "Outside task", text: "Do the outside thing", expect: "It works", priority: "low", approval: true, review: "frontend",
+  ...over,
+} as OutsideAssignmentInput);
+
+test("[w114e39fb-b4] createOutside queues one owner:true ext entry for the lead, no request line, origin brief, no immediate flag", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  const r = await w.createOutside(outInput());
+  assert.deepEqual(r, { ok: true, id: "aa000001", task: "waa000001" });
+  assert.equal(f.wf().requests.length, 0, "no request line: no owner proof");
+  assert.equal(f.work.isOwnerEntry("s1", "aa000001"), false);
+  const e = entryBy(f, "aa000001");
+  assert.equal(e.worker, "lead");
+  assert.equal(e.task, "waa000001");
+  assert.equal(e.owner, true);
+  assert.equal(e.ext, OUT_REQ);
+  assert.equal(e.pri, "low");
+  assert.equal(e.approval, true);
+  assert.equal(e.review, "frontend");
+  assert.equal(e.now, undefined, "outside work never sets the immediate flag");
+  assert.equal(f.wf().briefs.length, 1);
+  assert.equal(f.wf().briefs[0]!.a, "aa000001");
+  const text = readFileSync(e.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.indexOf("## Request origin") < text.indexOf("## Objective"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(text.includes("> Do the outside thing"));
+  assert.ok(text.includes("> It works"));
+  assert.equal(ownerBriefCheck(f.work)("s1", e), "outside assignment needs the agent gate");
+  // a reader without ext support drops the unknown key and still refuses to deliver it
+  const raw = JSON.parse(readFileSync(join(f.qdir, "s1.jsonl"), "utf8").trim()) as Record<string, unknown>;
+  delete raw.ext;
+  const oldEv = parseQueueLine(JSON.stringify(raw));
+  assert.ok(oldEv !== undefined && oldEv.t === "add" && oldEv.owner === true && !("ext" in oldEv));
+  const oldEntry = foldQueue(JSON.stringify(raw) + "\n").entries[0]!;
+  assert.equal(ownerBriefCheck(f.work)("s1", oldEntry), "not an assignment of the owner");
+  // same planned id again is the same queued work, not a second entry
+  assert.deepEqual(await w.createOutside(outInput()), { ok: true, id: "aa000001", task: "waa000001" });
+  assert.equal(f.q().entries.length, 1);
+  // the same id for another request is refused
+  assert.equal((await w.createOutside(outInput({ requestId: "req_0123456789abcdefABCDEG" })))!.ok, false);
+  assert.equal(f.q().entries.length, 1);
+  // bad inputs write nothing: no queue entry, brief or work log line
+  const before = f.q().entries.length;
+  const briefsBefore = f.wf().briefs.length;
+  const workBefore = parsedWorkLog(f).length;
+  for (const [i, bad] of [{ id: "xyz" }, { id: "AA000002", requestId: "req_0123456789abcdefABCDEG" }, { id: "aa000003", requestId: "req_short" }, { id: "aa000004", label: "\u200B" }, { id: "aa000005", title: "" }, { id: "aa000006", priority: "high" }, { id: "aa000007", review: "lead" }, { id: "aa000008", review: "ghost" }].entries()) {
+    const x = await w.createOutside(outInput(bad));
+    assert.equal(x.ok, false, JSON.stringify(bad));
+    if (bad.review !== undefined) assert.equal(x.code, "member", JSON.stringify(bad));
+  }
+  assert.equal(f.q().entries.length, before);
+  assert.equal(f.wf().briefs.length, briefsBefore);
+  assert.equal(parsedWorkLog(f).length, workBefore);
+});
+
+test("[w114e39fb-b4] assign.edit refuses title and priority on an outside entry; on its rework it keeps the origin", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000002", text: "Outside text" }));
+  const e = entryBy(f, "aa000002");
+  const before = readFileSync(e.brief, "utf8");
+  const qBefore = f.q().entries.length;
+  for (const [i, over] of [{ title: "Changed" }, { pri: "high" }, { text: "Changed" }, { expect: "X" }, { extra: "Y" }].entries()) {
+    const x = await w.handle({ t: "assign.edit", session: "s1", op: `f00000000000000${i}`, id: "aa000002", ...over } as never);
+    assert.equal(x!.code, "failed", JSON.stringify(over));
+  }
+  assert.equal(entryBy(f, "aa000002").title, "Outside task");
+  assert.equal(f.q().entries.length, qBefore);
+  assert.equal(readFileSync(e.brief, "utf8"), before);
+
+  const sha = "a".repeat(64);
+  doneWithFile(f, e.task, e.worker, e.id, sha, NOW + 1);
+  const msg = { t: "review.changes" as const, session: "s1", op: "f000000000000011", a: e.id, rev: 1, digest: digestOf(e.id, 1, e.id, sha), note: "Please fix it" };
+  const ch = await w.handle(msg);
+  assert.equal(ch!.ok, true, JSON.stringify(ch));
+  const rid = ch!.ids![0]!;
+  const rw = entryBy(f, rid);
+  assert.equal(rw.worker, "lead");
+  assert.equal(rw.ext, OUT_REQ, "the rework keeps ext");
+  assert.equal(f.work.isOwnerEntry("s1", rid), true, "the owner-ordered rework has owner proof");
+  let b = readFileSync(rw.brief, "utf8");
+  assert.ok(b.includes("## Request origin"));
+  assert.ok(b.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(b.includes("> Please fix it"));
+  assert.ok(!b.includes("the owner gave you an objective"));
+  assert.equal(ownerBriefCheck(f.work)("s1", rw), undefined);
+  // a restart still has the rework's proof and brief
+  const fresh = createWorkStore({ dir: f.workDir });
+  assert.equal(ownerBriefCheck(fresh)("s1", rw), undefined);
+  // title and priority stay refused on the rework, text may change and keeps the origin section
+  for (const [i, over] of [{ title: "Changed" }, { pri: "low" }].entries()) {
+    const x = await w.handle({ t: "assign.edit", session: "s1", op: `f00000000000002${i}`, id: rid, ...over } as never);
+    assert.equal(x!.code, "failed", JSON.stringify(over));
+  }
+  const edited = await w.handle({ t: "assign.edit", session: "s1", op: "f000000000000031", id: rid, text: "Changed outside text" });
+  assert.equal(edited!.ok, true, JSON.stringify(edited));
+  b = readFileSync(rw.brief, "utf8");
+  assert.ok(b.includes("## Request origin"));
+  assert.ok(b.includes("> Changed outside text"));
+});
+
+test("[w114e39fb-b4] assignMove of a rework of outside work keeps ext, origin and owner proof; its GO text is the outside one", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000003", text: "Outside move text" }));
+  const e = entryBy(f, "aa000003");
+  const sha = "b".repeat(64);
+  doneWithFile(f, e.task, e.worker, e.id, sha, NOW + 1);
+  const rid = (await w.handle({ t: "review.changes", session: "s1", op: "f100000000000001", a: e.id, rev: 1, digest: digestOf(e.id, 1, e.id, sha), note: "Fix" }))!.ids![0]!;
+  const moved = await w.handle({ t: "assign.move", session: "s1", op: "f100000000000002", id: rid, to: [{ key: "frontend" }] });
+  assert.equal(moved!.ok, true, JSON.stringify(moved));
+  const m1 = entryBy(f, moved!.ids![0]!);
+  assert.equal(m1.worker, "frontend");
+  assert.equal(m1.ext, OUT_REQ);
+  assert.equal(f.work.isOwnerEntry("s1", m1.id), true);
+  let b = readFileSync(m1.brief, "utf8");
+  assert.ok(b.includes("## Request origin"));
+  assert.ok(b.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(b.includes("> Outside move text"));
+  const back = await w.handle({ t: "assign.move", session: "s1", op: "f100000000000003", id: m1.id, to: "lead" });
+  assert.equal(back!.ok, true, JSON.stringify(back));
+  const m2 = entryBy(f, back!.ids![0]!);
+  assert.equal(m2.worker, "lead");
+  assert.equal(m2.ext, OUT_REQ);
+  b = readFileSync(m2.brief, "utf8");
+  assert.ok(b.includes("## Request origin"));
+  assert.ok(b.includes("> Outside move text"));
+  assert.equal(goOutsideText({ task: m2.task, brief: m2.brief }), `GO ${m2.task}: a connected assistant asked for this and the owner approved it. Read ${m2.brief} and coordinate it.`);
+  assert.ok(!goOutsideText({ task: m2.task, brief: m2.brief }).includes("owner gave you"));
+});
+
+test("[w114e39fb-b4] assignCancel stop uses the limiter in the context instead of the owner's", async () => {
+  const f = mkFx();
+  const a = (await f.mk().handle(one({ op: "f200000000000001" })))!.ids![0]!;
+  sent(f, f.q().entries[0]!.task, "backend", NOW + 1);
+  // context limiter allows while the owner's prompt limiter refuses
+  const w1 = f.mk({ promptLimiter: { takeLogin: () => false, takeGlobal: () => false } });
+  const allow = { takeLogin: () => true, takeGlobal: () => true };
+  const ok = await w1.handle({ t: "assign.cancel", session: "s1", op: "f200000000000002", id: a, mode: "stop" }, { limiter: allow });
+  assert.equal(ok!.ok, true, JSON.stringify(ok));
+  assert.equal(f.q().assigns[0]!.cancelTs, NOW);
+  // context limiter refuses while the owner's prompt limiter allows
+  const g = mkFx();
+  const id = (await g.mk().handle(one({ op: "f200000000000003" })))!.ids![0]!;
+  sent(g, g.q().entries[0]!.task, "backend", NOW + 1);
+  const deny = { takeLogin: () => false, takeGlobal: () => false };
+  const r = await g.mk().handle({ t: "assign.cancel", session: "s1", op: "f200000000000004", id, mode: "stop" }, { limiter: deny });
+  assert.equal(r!.code, "busy");
+  assert.equal(g.prompts.length, 0);
+  assert.equal(g.q().assigns[0]!.cancelTs, undefined);
+});
+
+test("[w114e39fb-b4g] createOutside calls commit after history load, synchronously before the writes; only true commits; false writes nothing", async () => {
+  const f = mkFx();
+  let loaded = false;
+  const w = f.mk({
+    assigns: async () => { await new Promise((r) => setTimeout(r, 5)); loaded = true; return { assigns: [], incomplete: false }; },
+  });
+  let commitSawLoaded = false;
+  let queueAtCommit = -1;
+  let microtaskSaw = -1;
+  let resolveMicro: (() => void) | undefined;
+  const micro = new Promise<void>((resolve) => { resolveMicro = resolve; });
+  const r = await w.createOutside(outInput({
+    id: "aa000020",
+    commit: () => {
+      commitSawLoaded = loaded;
+      queueAtCommit = f.q().entries.length;
+      queueMicrotask(() => { microtaskSaw = f.q().entries.length; resolveMicro!(); });
+      return true;
+    },
+  }));
+  await micro;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(commitSawLoaded, true, "commit runs after the history load");
+  assert.equal(queueAtCommit, 0, "nothing written before commit");
+  assert.equal(microtaskSaw, 1, "the entry exists before a microtask queued inside commit runs");
+  const e = entryBy(f, "aa000020");
+  assert.ok(existsSync(e.brief), "brief exists when the call resolves");
+  assert.equal(f.q().entries.length, 1);
+  // false leaves queue, brief file and work log untouched
+  const g = mkFx();
+  const gw = g.mk();
+  let called = false;
+  const bad = await gw.createOutside(outInput({ id: "aa000021", commit: () => { called = true; return false; } }));
+  assert.equal(called, true);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, "changed");
+  assert.equal(g.q().entries.length, 0);
+  assert.equal(g.wf().briefs.length, 0);
+  assert.equal(parsedWorkLog(g).length, 0);
+  assert.equal(existsSync(join(g.proj, ".herdr-team", "briefs", "waa000021.md")), false, "no brief file on false");
+  // anything other than true (including undefined or a promise) is refused and writes nothing
+  for (const [id, ret] of [["aa000022", undefined], ["aa000023", Promise.resolve(true)]] as Array<[string, unknown]>) {
+    const res = await gw.createOutside(outInput({ id, commit: (() => ret) as never }));
+    assert.equal(res.ok, false, id);
+    assert.equal(res.code, "changed", id);
+    assert.equal(g.q().entries.length, 0, id);
+    assert.equal(g.wf().briefs.length, 0, id);
+    assert.equal(existsSync(join(g.proj, ".herdr-team", "briefs", `w${id}.md`)), false, id);
+  }
+});
+
+test("[w114e39fb-b4f] createOutside refuses an id with owner proof, refuses an unusable reviewer, and audits each result", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  assert.equal(f.work.append("s1", { t: "request", ts: NOW - 1, op: "a".repeat(16), hash: "b".repeat(64), planned: ["aa000040"] }), "ok");
+  const owned = await w.createOutside(outInput({ id: "aa000040" }));
+  assert.equal(owned.ok, false);
+  assert.equal(owned.code, "changed");
+  assert.equal(f.q().entries.length, 0);
+  const audit = f.audits.filter((a) => a.event === "work_write" && a.fields.event === "assign.outside");
+  assert.equal(audit.at(-1)?.fields.code, "changed");
+  assert.equal(audit.at(-1)?.fields.ids, "aa000040");
+  for (const review of ["lead", "ghost"]) {
+    const r = await w.createOutside(outInput({ id: "aa000041", review }));
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "member");
+  }
+  assert.equal(f.q().entries.length, 0);
+  assert.equal(f.wf().briefs.length, 0);
+  assert.equal(parsedWorkLog(f).length, 1, "only the owner request line");
+  const last = f.audits.filter((a) => a.event === "work_write" && a.fields.event === "assign.outside").at(-1);
+  assert.equal(last?.fields.code, "member");
+  assert.equal(last?.fields.ids, "aa000041");
+});
+
+test("[w114e39fb-b4f] createOutside answers changed for a dropped or closed entry and audits ok", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  assert.equal((await w.createOutside(outInput({ id: "aa000042" }))).ok, true);
+  assert.ok(appendQueue(f.qdir, "s1", { t: "drop", id: "aa000042", ts: NOW + 1, by: "lead" }));
+  const dropped = await w.createOutside(outInput({ id: "aa000042" }));
+  assert.equal(dropped.ok, false);
+  assert.equal(dropped.code, "changed");
+  assert.equal((await w.createOutside(outInput({ id: "aa000043", requestId: "req_0123456789abcdefABCDEG" }))).ok, true);
+  assert.ok(appendQueue(f.qdir, "s1", { t: "done", task: "waa000043", worker: "lead", by: "lead", ts: NOW + 1 }));
+  const closed = await w.createOutside(outInput({ id: "aa000043", requestId: "req_0123456789abcdefABCDEG" }));
+  assert.equal(closed.ok, false);
+  assert.equal(closed.code, "changed");
+  assert.equal(f.q().entries.length, 2);
+  const okAudit = f.audits.filter((a) => a.event === "work_write" && a.fields.event === "assign.outside" && a.fields.code === "ok");
+  assert.equal(okAudit.length, 2);
+});
+
+test("[w114e39fb-b4f] Assign again of outside work keeps ext and origin and steers with the outside GO text; a second one keeps both", async () => {
+  const f = mkFx();
+  setStatus(f, "lead", "working");
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000030", text: "Original outside text" }));
+  const cancelled = await w.handle({ t: "assign.cancel", session: "s1", op: "a300000000000001", id: "aa000030", mode: "queued" });
+  assert.equal(cancelled!.ok, true, JSON.stringify(cancelled));
+  const again = await w.handle(create({
+    op: "a300000000000002", replaces: "aa000030", to: "lead", title: "Edited outside title",
+    text: "Edited outside text", expect: "Edited outcome", extra: "More", start: "now", steerLead: true,
+    review: undefined, pri: "normal", approval: false,
+  }));
+  assert.equal(again!.ok, true, JSON.stringify(again));
+  const id1 = again!.ids![0]!;
+  const e1 = entryBy(f, id1);
+  assert.equal(e1.ext, OUT_REQ, "Assign again keeps ext");
+  assert.equal(f.work.isOwnerEntry("s1", e1.id), true, "it has the owner's proof");
+  let b1 = readFileSync(e1.brief, "utf8");
+  assert.ok(b1.includes("## Request origin"));
+  assert.ok(b1.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(b1.includes("> Edited outside text"));
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.prompts[0]!.text, `GO ${e1.task}: a connected assistant asked for this and the owner approved it. Read ${e1.brief} and coordinate it.`);
+  // close it and Assign again a second time
+  assert.ok(appendQueue(f.qdir, "s1", { t: "done", task: e1.task, worker: "lead", by: "lead", ts: NOW + 1 }));
+  const again2 = await w.handle(create({
+    op: "a300000000000003", replaces: id1, to: "lead", title: "Edited again",
+    text: "Second edited text", expect: "Second outcome", extra: undefined, start: "normal",
+    steerLead: false, review: undefined, pri: "normal", approval: false,
+  }));
+  assert.equal(again2!.ok, true, JSON.stringify(again2));
+  const e2 = entryBy(f, again2!.ids![0]!);
+  assert.equal(e2.ext, OUT_REQ);
+  assert.equal(f.work.isOwnerEntry("s1", e2.id), true);
+  const b2 = readFileSync(e2.brief, "utf8");
+  assert.ok(b2.includes("## Request origin"));
+  assert.ok(b2.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(b2.includes("> Second edited text"));
+});
+
+test("[w114e39fb-b4f] Assign again of outside work refuses a missing origin before the request line is written", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000031" }));
+  assert.equal((await w.handle({ t: "assign.cancel", session: "s1", op: "a310000000000001", id: "aa000031", mode: "queued" }))!.ok, true);
+  const sha = f.work.briefSha("s1", "aa000031")!;
+  rmSync(join(f.workDir, "s1", "blobs", sha));
+  const requestsBefore = parsedWorkLog(f).filter((x) => x.t === "request").length;
+  const r = await w.handle(create({ op: "a310000000000002", replaces: "aa000031", to: "lead", review: undefined }));
+  assert.equal(r!.ok, false);
+  assert.equal(r!.code, "failed");
+  assert.equal(f.q().entries.length, 1, "no new entry was queued");
+  assert.equal(parsedWorkLog(f).filter((x) => x.t === "request").length, requestsBefore);
+});
+
+test("[w114e39fb-b4g] review.request of outside work writes ext on the queue line and the origin section", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000050", review: "frontend" }));
+  const e = entryBy(f, "aa000050");
+  const sha = "c".repeat(64);
+  doneWithFile(f, e.task, "lead", e.id, sha, NOW + 1);
+  const d = digestOf(e.id, 1, e.id, sha);
+  const r = await w.handle({ t: "review.request", session: "s1", op: "a500000000000001", a: e.id, rev: 1, digest: d });
+  assert.equal(r!.ok, true, JSON.stringify(r));
+  const re = entryBy(f, r!.ids![0]!);
+  assert.equal(re.ext, OUT_REQ, "the review queue line carries ext");
+  const text = readFileSync(re.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+});
+
+test("[w114e39fb-b4g] Edit, Reassign and Assign again of an outside review keep ext and the origin section", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000051", review: "frontend" }));
+  const e = entryBy(f, "aa000051");
+  const sha = "f".repeat(64);
+  doneWithFile(f, e.task, "lead", e.id, sha, NOW + 1);
+  const d = digestOf(e.id, 1, e.id, sha);
+  const r = await w.handle({ t: "review.request", session: "s1", op: "a510000000000001", a: e.id, rev: 1, digest: d });
+  assert.equal(r!.ok, true, JSON.stringify(r));
+  const re = entryBy(f, r!.ids![0]!);
+  assert.equal(re.ext, OUT_REQ);
+  let text = readFileSync(re.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  // Edit the review's text
+  const ed = await w.handle({ t: "assign.edit", session: "s1", op: "a510000000000002", id: re.id, text: "Review the edited text" });
+  assert.equal(ed!.ok, true, JSON.stringify(ed));
+  const edited = entryBy(f, re.id);
+  assert.equal(edited.ext, OUT_REQ);
+  text = readFileSync(edited.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  // Reassign the review
+  const mv = await w.handle({ t: "assign.move", session: "s1", op: "a510000000000003", id: re.id, to: [{ key: "lead" }] });
+  assert.equal(mv!.ok, true, JSON.stringify(mv));
+  const moved = entryBy(f, mv!.ids![0]!);
+  assert.equal(moved.ext, OUT_REQ);
+  text = readFileSync(moved.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  // Cancel and Assign again
+  const cn = await w.handle({ t: "assign.cancel", session: "s1", op: "a510000000000004", id: moved.id, mode: "queued" });
+  assert.equal(cn!.ok, true, JSON.stringify(cn));
+  const ag = await w.handle(create({
+    op: "a510000000000005", replaces: moved.id, to: "lead", title: "Review again", text: "Review it again",
+    expect: undefined, extra: undefined, start: "free", steerLead: false, review: undefined, pri: "normal", approval: false,
+  }));
+  assert.equal(ag!.ok, true, JSON.stringify(ag));
+  const again = entryBy(f, ag!.ids![0]!);
+  assert.equal(again.ext, OUT_REQ);
+  text = readFileSync(again.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+  assert.ok(text.includes("> Review it again"));
+});
+
+test("[w114e39fb-b4f] review.changes without a stored brief uses the unknown assistant fallback and parent lookup", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000060", review: undefined }));
+  const e = entryBy(f, "aa000060");
+  const sha = "d".repeat(64);
+  doneWithFile(f, e.task, "lead", e.id, sha, NOW + 1);
+  const oldSha = f.work.briefSha("s1", e.id)!;
+  rmSync(join(f.workDir, "s1", "blobs", oldSha));
+  const d = digestOf(e.id, 1, e.id, sha);
+  const ch = await w.handle({ t: "review.changes", session: "s1", op: "a600000000000001", a: e.id, rev: 1, digest: d, note: "Please fix" });
+  assert.equal(ch!.ok, true, JSON.stringify(ch));
+  const rw = entryBy(f, ch!.ids![0]!);
+  assert.equal(rw.ext, OUT_REQ);
+  const text = readFileSync(rw.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "unknown assistant".`));
+  assert.ok(text.includes("Your responsibility, Additional instructions and Owner's feedback, if present, are from the owner."));
+  assert.ok(text.includes("> Please fix"));
+});
+
+test("[w114e39fb-b4f] review.changes of a part under outside work finds the origin through parent", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  await w.createOutside(outInput({ id: "aa000070", review: undefined }));
+  const root = entryBy(f, "aa000070");
+  const partId = "aa000071";
+  assert.ok(appendQueue(f.qdir, "s1", {
+    t: "add", id: partId, worker: "backend", brief: join(f.proj, ".herdr-team", "briefs", `${root.task}-backend.md`),
+    task: `${root.task}-backend`, dir: f.proj, by: "lead", ts: NOW + 1, title: "Part", parent: root.task,
+  }));
+  const part = entryBy(f, partId);
+  assert.equal(part.ext, undefined);
+  const sha = "e".repeat(64);
+  doneWithFile(f, part.task, "backend", partId, sha, NOW + 2);
+  const d = digestOf(partId, 1, partId, sha);
+  const ch = await w.handle({ t: "review.changes", session: "s1", op: "a700000000000001", a: partId, rev: 1, digest: d, note: "Fix part" });
+  assert.equal(ch!.ok, true, JSON.stringify(ch));
+  const rw = entryBy(f, ch!.ids![0]!);
+  assert.equal(rw.ext, OUT_REQ, "the rework carries the parent's ext");
+  const text = readFileSync(rw.brief, "utf8");
+  assert.ok(text.includes("## Request origin"));
+  assert.ok(text.includes(`External request ${OUT_REQ} from the connected assistant "My assistant".`));
+});
+
+test("[w114e39fb-b4g] locateOrigin through parent takes the newest matching task in the same folder not younger than the child", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  const REQ_OLD = "req_0123456789abcdefABCDE9";
+  const REQ_NEW = "req_0123456789abcdefABCDE8";
+  const REQ_DIR = "req_0123456789abcdefABCDE6";
+  const REQ_YOUNG = "req_0123456789abcdefABCDE7";
+  const add = (id: string, task: string, ts: number, more: Record<string, unknown>) => assert.equal(appendQueue(f.qdir, "s1", {
+    t: "add", id, worker: "lead", brief: join(f.proj, ".herdr-team", "briefs", `${id}.md`),
+    task, dir: f.proj, by: "lead", ts, title: `Title ${id}`, owner: true, ...more,
+  } as never), "ok");
+  const close = (ts: number) => assert.equal(appendQueue(f.qdir, "s1", { t: "done", task: "api", worker: "lead", by: "lead", ts }), "ok");
+  add("aa000080", "api", NOW - 100, { ext: REQ_OLD });
+  close(NOW - 99);
+  add("aa000081", "api", NOW - 50, { ext: REQ_NEW });
+  close(NOW - 49);
+  add("aa000082", "api", NOW - 10, { dir: "/other/project", ext: REQ_DIR });
+  close(NOW - 9);
+  add("aa000083", "api", NOW + 100, { ext: REQ_YOUNG });
+  assert.ok(appendQueue(f.qdir, "s1", {
+    t: "add", id: "aa000084", worker: "backend", brief: join(f.proj, ".herdr-team", "briefs", "api-backend.md"),
+    task: "api-backend", dir: f.proj, by: "lead", ts: NOW, title: "Child", parent: "api",
+  }));
+  const child = entryBy(f, "aa000084");
+  assert.equal(child.parent, "api");
+  const sha = "a".repeat(64);
+  doneWithFile(f, child.task, "backend", child.id, sha, NOW + 2);
+  const d = digestOf(child.id, 1, child.id, sha);
+  const ch = await w.handle({ t: "review.changes", session: "s1", op: "a800000000000001", a: child.id, rev: 1, digest: d, note: "Fix child" });
+  assert.equal(ch!.ok, true, JSON.stringify(ch));
+  const rw = entryBy(f, ch!.ids![0]!);
+  assert.equal(rw.ext, REQ_NEW, "the newest parent in the same folder at or before the child");
+  const text = readFileSync(rw.brief, "utf8");
+  assert.ok(text.includes(`External request ${REQ_NEW} from the connected assistant "unknown assistant".`));
+});
+
+
+test("[w114e39fb-b6b] ownerBriefCheck says the work log cannot be read for outside work, never the gate sentinel", async () => {
+  const f = mkFx();
+  const w = f.mk();
+  assert.equal((await w.createOutside(outInput({ id: "aa000090", requestId: "req_0123456789abcdefABCDEF" }))).ok, true);
+  const e = entryBy(f, "aa000090");
+  assert.equal(ownerBriefCheck(f.work)("s1", e), "outside assignment needs the agent gate", "healthy log: gate sentinel");
+  chmodSync(join(f.workDir, "s1", "log.jsonl"), 0o644);
+  const damaged = createWorkStore({ dir: f.workDir });
+  assert.equal(damaged.text("s1"), undefined, "the log is unreadable after the mode change");
+  assert.equal(ownerBriefCheck(damaged)("s1", e), "the work log cannot be read");
 });

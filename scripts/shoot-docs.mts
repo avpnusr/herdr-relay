@@ -5,9 +5,9 @@
 // modified); the demo app stores its own copy under /tmp/demo. Without the variable the background shots are SKIPPED (a clear line in the log) and every
 // other shot still runs.
 // Writes docs/screenshots/: grid-desktop.png (the Terminals page: sidebar with Team room / Terminals / Worker queue / Ideas, status bar with the four usage chips), spend-limits-desktop.png (the Monthly limits block of the Usage & budget page, invented spend, one row PAUSED), usage-limits-desktop.png (shot last; the whole Usage & budget page with Today by session: Claude 5-hour + 7-day, Ollama session + weekly, OpenAI 5-hour + week, Radius plan credit, each card with its provider mark),
-// sessions-desktop.png, phone-terminal.png, phone-settings.png (Settings > Alerts on a phone, six tabs: push, wait before alert, snooze, quiet hours), phone-snooze.png (the snooze chip
+// sessions-desktop.png, phone-terminal.png, phone-settings.png (Settings > Alerts on a phone, seven tabs: push, wait before alert, snooze, quiet hours), phone-snooze.png (the snooze chip
 // beside the Settings rows), phone-quick-replies.png (the reply dialog with its chip row), team-dialog.png and team-confirm.png (the New session dialog with a team; the
-// confirm screen is NEVER confirmed: no team starts), palettes.png (Settings > Look, the Color palette cards, on four 390x690 phones: Auto, Light, Dark, High contrast, a label under each), phone-ideas.png (390x1180 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
+// confirm screen is NEVER confirmed: no team starts), palettes.png (Settings > Look, the Color palette cards, on four 390x740 phones: Auto, Light, Dark, High contrast, a label under each), phone-ideas.png (390x1180 phone, the Ideas view of `shop`, one row open) and ideas-add.png (the Add window, cropped).
 // The Team room shots (scripts/shoot-docs-room.mts; real fake-`pi` panes with planted session files and a planted worker queue): team-room-desktop.png (1440 px: the lead's question, quick replies, reply field, roster cards),
 // team-room-drawer.png (an agent's drawer), command-menu.png (Ctrl+K), team-room-phone.png and team-room-phone-chat.png (390 px), room-queue.png (the Worker queue page).
 // DOCS_ONLY_ROOM=1 runs only the Team room shots (steps 1-10 are skipped), for iterating on them.
@@ -495,7 +495,7 @@ try {
   await p.ctx.close();
 
   // 3) phone: Settings > Notifications (push switched on through the stubbed browser push API, wait before alerting, usage alerts, snooze, quiet hours); a taller phone so the whole section fits
-  const ps = await open(390, 1710, true, 2);
+  const ps = await open(390, 1760, true, 2);
   const p2 = ps;
   await p2.page.goto(tabHash("shop", shop.tab, tl));
   await p2.page.getByTestId("drawer-toggle").waitFor();
@@ -513,8 +513,8 @@ try {
   await p2.page.getByTestId("settings-close").click();
   await p2.ctx.close();
 
-  // 4) the four palettes side by side (Settings > Look, the Color palette cards, on a 390x690 phone, joined by a tiny page with a label under each; the page behind wears the palette; Auto follows the device, a light one here)
-  const q = await open(390, 690, true, 1);
+  // 4) the four palettes side by side (Settings > Look, the Color palette cards, on a 390x740 phone, joined by a tiny page with a label under each; the page behind wears the palette; Auto follows the device, a light one here)
+  const q = await open(390, 740, true, 1);
   await q.page.goto(`${url}/#/s/shop`);
   await q.page.getByTestId("room-page").waitFor();
   const PALETTES = [["auto", "Auto (a light device)"], ["light", "Light"], ["dark", "Dark"], ["contrast", "High contrast"]] as const;

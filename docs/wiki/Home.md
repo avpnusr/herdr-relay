@@ -74,7 +74,7 @@ Prefer the terminal wizard? `deploy/setup.sh` does the same checks and installs 
 
 **Personalize**
 
-- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): the six Settings tabs - Appearance (palette, text size, backgrounds, profile), Alerts, Quota, Replies, **Providers & models** (default model and provider setup) and System health - with the design in light, dark, high contrast or the device's choice.
+- [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md): the seven Settings tabs - Appearance (palette, text size, backgrounds, profile), Alerts, Quota, Replies, **Providers & models** (default model and provider setup), Integrations and System health - with the design in light, dark, high contrast or the device's choice.
 
 **Container sessions**
 
@@ -83,6 +83,7 @@ Prefer the terminal wizard? `deploy/setup.sh` does the same checks and installs 
 **Reference**
 
 - [Backup and restore](Backup-and-restore.md): one encrypted file with the configuration, the login and the settings, to move the service to a new host.
+- [Agent API](Agent-API.md): connect an AI assistant to submit work to a team, follow its requests and download released files, over REST, a local MCP adapter or a remote `/mcp` address.
 - [Configuration reference](Configuration-reference.md) · [Security model](Security-model.md) · [Troubleshooting](Troubleshooting.md) · [Known limits and untested cases](Known-limits-and-untested-cases.md) · [Development and testing](Development-and-testing.md)
 
 ## Words used in this guide

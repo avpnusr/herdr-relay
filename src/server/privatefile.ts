@@ -44,8 +44,10 @@ export function readPrivateFile(file: string, maxBytes: number, o?: { requireUid
   return r.ok ? { ok: true, text: r.data.toString("utf8") } : r;
 }
 
-/** Atomic 0600 write (mkdir -p 0700, random temp, wx, rename). Throws on failure, leaving no temp. */
-export function writePrivateFile(dir: string, base: string, text: string): void {
+/** Atomic 0600 write (mkdir -p 0700, random temp, wx, rename). Throws on failure; the temp is
+ *  removed, but with `fsyncDir` the renamed file may already be in place. The directory is fsynced
+ *  after the rename when `fsyncDir` is true (off by default; a revocation needs it). */
+export function writePrivateFile(dir: string, base: string, text: string, o?: { fsyncDir?: boolean }): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // a crash between write and rename can leave a temp: remove ours (lstat, never follow a symlink with the name)
   const stale = new RegExp(`^\\.${base.replace(/[^A-Za-z0-9]/g, "\\$&")}\\.[0-9a-f]+\\.tmp$`);
@@ -68,6 +70,10 @@ export function writePrivateFile(dir: string, base: string, text: string): void 
       closeSync(fd);
     }
     renameSync(tmp, join(dir, base));
+    if (o?.fsyncDir) {
+      const dfd = openSync(dir, fsConstants.O_RDONLY);
+      try { fsyncSync(dfd); } finally { closeSync(dfd); }
+    }
   } finally {
     try { unlinkSync(tmp); } catch { /* renamed or never created */ }
   }

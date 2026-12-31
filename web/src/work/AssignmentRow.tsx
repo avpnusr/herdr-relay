@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Button } from "../ui/Button.tsx";
 import { ACTION_LABELS, REASON_TEXT, STATE_TAGS, answeredText, confirmText, costText, ownersOf, rowActions, showsMeta, type ConfirmAction, type RowAction } from "./missionlogic.ts";
 import { BriefVersions } from "./Brief.tsx";
-import { FaceImg, OwnerCell, StatusTag } from "./parts.tsx";
+import { FaceImg, FromChip, OwnerCell, StatusTag } from "./parts.tsx";
 import { ReviewRequest } from "./ReviewRequest.tsx";
 import type { AssignmentView, DecisionView, PartView } from "./types.ts";
 import { useRowDetail } from "./useRowDetail.ts";
@@ -120,6 +120,7 @@ export function AssignmentRow({ row, open, onToggle, busy = false, testid = "mis
         <OwnerCell face={{ file: member.avatar }} name={member.name} more={more} />
         <span class="w-row-tag"><StatusTag tone={tag.tone}>{tag.label}</StatusTag>{unreviewed && <StatusTag tone="attention">Not reviewed</StatusTag>}</span>
       </button>
+      {row.ext !== undefined && <div class="w-row-from"><FromChip ext={row.ext} /></div>}
       {extra !== undefined && <div class="w-row-extra">{extra}</div>}
       {open && (
         <div class="w-row-panel" id={panel}>

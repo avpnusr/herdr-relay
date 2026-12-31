@@ -13,6 +13,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { LoginLimiter, loadTokenHash, SessionStore, tokenHashFingerprint, verifyToken } from "./auth.ts";
 import { BodyTooLarge, HTTP_SERVER_OPTIONS, MAX_LOGIN_BODY, SECURITY_HEADERS, checkRequest, isOriginAllowed, readBody } from "./httpcommon.ts";
 import { serveStatic } from "./static.ts";
+import { AGENTS_CHANGE_MAX_BYTES } from "../shared/agentui.ts";
+import type { AgentRuntime } from "./agentapi/runtime.ts";
 import { renderIndex } from "./indexpage.ts";
 import { DEFAULT_LIMITS, runConnection, type Connection, type Limits } from "./ws-handler.ts";
 import type { Diag } from "../shared/diag.ts";
@@ -63,6 +65,8 @@ export interface ServerDeps {
   team: TeamService; // the team start feature (start team spec)
   /** [w99197bf0-b4] the setup wizard's service: OPTIONAL; absent = every setup.* answers failed. */
   setup?: import("./setupservice.ts").SetupService;
+  /** [w114e39fb-b8b] the agent API composition: OPTIONAL; absent = /api/agents/change is 404 and agents.* fail. */
+  agents?: AgentRuntime;
   /** [lc130-p2a] the endpoint/providers service: OPTIONAL; absent = every providers.* answers failed. */
   providers?: import("./providers/service.ts").ProvidersService;
   /** [lc130-p3] browser API-key entry: OPTIONAL; absent = /api/provider-key is not a route. */
@@ -144,6 +148,9 @@ function sessionIdOf(req: IncomingMessage, cookieName: string): string | undefin
 }
 
 /** Throws (a plain message) when the token hash is missing, loose or corrupt: the service must not start with a login nobody can use or anybody could replace. `existing`: the setup gate's already-listening server (S1: one socket from start to end). */
+/** How long "log out all browsers" waits for Integrations to turn off before it answers "not done". */
+const AGENTS_OFF_WAIT_MS = 3000;
+
 export function createServer(deps: ServerDeps, existing?: Server): Server & { closeWebSockets(): void; uploadsInFlight(): number } {
   const tokenHash = loadTokenHash(deps.authDir); // read once: swapping the file on disk later changes nothing until a restart
   const limits: Limits = { ...DEFAULT_LIMITS, ...deps.limits };
@@ -165,6 +172,7 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
   const providerKeyRefusedAudit = createCodeAuditLimiter(audit, now); // [lc130-s4b] refusals: one line per reason per second
   let providerKeyInFlight = 0; // [lc130-p3] one helper at a time
   const workWritesLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: WORK_WRITES_PER_SEC, perMin: WORK_WRITES_PER_MIN }); // [lc98-w4e] work writes per login
+  const agentsLimiter: SettingsLimiter = createSettingsLimiter({ now, perSec: 4, perMin: 120 }); // [w114e39fb-b8b] Integrations owner messages per login
   let uploadsInFlight = 0; // the server-wide memory bound: at most limits.uploadInflight bodies in flight
   const tabRenames: PromptLimiter = createPromptLimiter({ now, perMin: limits.tabRenamePerMin, gapMs: limits.tabRenameGapMs, globalPerMin: limits.tabRenameGlobalPerMin }); // ONE per server
   const indexWarnAudit = createCodeAuditLimiter(audit, now); // a build without the render anchors: one line per second
@@ -277,9 +285,36 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     json(res, 200, { ok: true }, clear);
   }
 
-  function logoutAll(req: IncomingMessage, res: ServerResponse): void {
+  async function logoutAll(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const id = sessionIdOf(req, COOKIE);
     if (!store.valid(id)) return json(res, 401, "unauthorized"); // a destructive endpoint needs a logged-in caller
+    // [w114e39fb-b8b] optional {agentsOff:true} turns Integrations off in the same step (design 8.3 / R18)
+    let agentsOff = false;
+    const declared = req.headers["content-length"];
+    let body: Buffer = Buffer.alloc(0);
+    if (declared !== undefined && declared !== "0") {
+      if (typeof declared !== "string" || !/^\d{1,8}$/.test(declared)) return json(res, 400, "bad_request");
+      if (Number(declared) > 2048) return json(res, 413, "payload_too_large", { Connection: "close" });
+    }
+    try {
+      body = await readBody(req, 2048);
+    } catch (err) {
+      if (err instanceof BodyTooLarge) return json(res, 413, "payload_too_large", { Connection: "close" });
+      if (err instanceof Error && (err.message === "closed" || req.destroyed)) return;
+      return json(res, 400, "bad_request");
+    }
+    if (body.length > 0) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(body.toString("utf8")); } catch { return json(res, 400, "bad_request"); }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || Object.getPrototypeOf(parsed) !== Object.prototype) {
+        return json(res, 400, "bad_request");
+      }
+      const keys = Object.keys(parsed as Record<string, unknown>);
+      if (!keys.every((k) => k === "agentsOff")) return json(res, 400, "bad_request");
+      const v = (parsed as Record<string, unknown>).agentsOff;
+      if (typeof v !== "boolean") return json(res, 400, "bad_request");
+      agentsOff = v;
+    }
     audit.log("logout_all", {}, fpOf(id!));
     void deps.lifecycle.cancelTeams(); // a running team start dies with the logout (B5c)
     const held = store.destroyAll();
@@ -298,7 +333,21 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     for (const set of connections.values()) for (const c of set) c.kill(1008, "logged out");
     connections.clear();
     const clear = { "Set-Cookie": `${COOKIE}=; ${cookieFlags}; Max-Age=0` };
+    let offOk = true;
+    if (agentsOff && deps.agents !== undefined) {
+      let configured = true;
+      try { configured = deps.agents.configured(); } catch { configured = true; }
+      if (configured) {
+        // the logins are gone already: an off() that waits behind a slow listener must not hold this answer
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), AGENTS_OFF_WAIT_MS); });
+        try { offOk = await Promise.race([deps.agents.off(fpOf(id!)).then((r) => r.ok === true), late]); }
+        catch { offOk = false; }
+        finally { clearTimeout(timer); }
+      }
+    }
     if (!held) return json(res, 500, "internal", clear); // a restart would resurrect the logins
+    if (agentsOff) return json(res, 200, { ok: true, agentsOff: offOk }, clear);
     json(res, 200, { ok: true }, clear);
   }
 
@@ -507,6 +556,31 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     }
   }
 
+  /** POST /api/agents/change (design 8.2): cookie, exact Origin (generic non-GET check), JSON, 8 KiB, no-store.
+   *  The login token travels in the body and is verified by ownerapi with its own limiter. */
+  async function agentsChange(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const id = sessionIdOf(req, COOKIE);
+    if (!store.valid(id)) return json(res, 401, "unauthorized", { "Cache-Control": "no-store" });
+    if (!/^application\/json\s*(;.*)?$/i.test(String(req.headers["content-type"] ?? ""))) {
+      return json(res, 415, "unsupported_media_type", { Connection: "close", "Cache-Control": "no-store" });
+    }
+    const declared = req.headers["content-length"];
+    if (typeof declared === "string" && /^\d+$/.test(declared) && Number(declared) > AGENTS_CHANGE_MAX_BYTES) {
+      return json(res, 413, "payload_too_large", { Connection: "close", "Cache-Control": "no-store" });
+    }
+    let body: Buffer;
+    try {
+      body = await readBody(req, AGENTS_CHANGE_MAX_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLarge) return json(res, 413, "payload_too_large", { Connection: "close", "Cache-Control": "no-store" });
+      if (err instanceof Error && (err.message === "closed" || req.destroyed)) return;
+      return json(res, 400, "bad_request", { "Cache-Control": "no-store" });
+    }
+    let answer: unknown;
+    try { answer = await deps.agents!.change(body.toString("utf8"), fpOf(id!)); } catch { answer = { ok: false, reason: "failed" }; }
+    json(res, 200, answer as object, { "Cache-Control": "no-store" });
+  }
+
   const apiRoutes: Record<string, [method: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown] | undefined> = {
     "/api/login": ["POST", login],
     "/api/logout": ["POST", logout],
@@ -516,6 +590,7 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
     "/api/bg": ["GET", backgroundGet],
     "/api/upload": ["POST", uploadFile],
     "/api/artifact": artifact && ["GET", artifactGet],
+    "/api/agents/change": deps.agents !== undefined ? ["POST", agentsChange] : undefined,
   };
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -599,6 +674,7 @@ export function createServer(deps: ServerDeps, existing?: Server): Server & { cl
         ...(deps.models !== undefined ? { models: deps.models } : {}), // [lc90-t2] the models.list surface
         ...(deps.setup !== undefined ? { setup: deps.setup } : {}), // [w99197bf0-b4] the setup.* surface
         ...(deps.providers !== undefined ? { providers: deps.providers } : {}), // [lc130-p2a] the providers.* surface
+        ...(deps.agents !== undefined ? { agents: deps.agents, agentsLimiter } : {}), // [w114e39fb-b8b] the agents.* surface
         origin: req.headers.origin ?? "", // originAllowed() above has checked it
         ...(deps.modelLink !== undefined ? { modelLink: deps.modelLink } : {}), // [lc90-t5b] the model switch surface
         ...(deps.members !== undefined ? { members: deps.members } : {}), // [lc94-p5a] the membership surface

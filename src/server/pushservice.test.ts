@@ -588,3 +588,21 @@ test("[af2-edge-r sec P2-4] before login liveness is bound only login-less subsc
   assert.equal(service.add({ endpoint: EP(2), p256dh: P256, auth: AUTH }), "ok");
   assert.equal(store.has(EP(0)), true, "add() prunes nothing while the check is unbound");
 });
+
+// ---- [w114e39fb-b10] deliverAgent -----------------------------------------------------------------------------------------
+
+test("deliverAgent says only that something waits, at most once in five minutes", async () => {
+  let t = 1_000_000;
+  const e = makeEnv({ now: () => t });
+  await e.service.deliverAgent(); // no device: nothing, and the five minutes do not start
+  e.addDevices(2);
+  await e.service.deliverAgent();
+  assert.equal(e.calls.length, 2);
+  for (const c of e.calls) assert.deepEqual(JSON.parse(c.payload), { v: 1, kind: "agent" });
+  t += 299_000;
+  await e.service.deliverAgent();
+  assert.equal(e.calls.length, 2);
+  t += 1_000;
+  await e.service.deliverAgent();
+  assert.equal(e.calls.length, 4);
+});

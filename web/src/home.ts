@@ -19,13 +19,13 @@ export interface HomeRow {
 }
 export interface HomeModel {
   total: number; running: number; working: number;
-  /** blocked agents plus question and result items */
+  /** blocked agents, question and result items, waiting requests */
   needs: number;
   /** questions and results: still asked for, not available from this server, or answered */
   check: "pending" | "cannot" | "done";
   /** sessions that were not fully read (disconnected, incompatible, no readable row, a row with `more`): no all-clear with one of these */
   unchecked: number;
-  /** everything was read and nothing waits */
+  /** every session was read and none of them waits (requests from assistants are not looked at) */
   clear: boolean;
   items: NeedItem[]; rows: HomeRow[]; pending: { name: string; step: string }[];
 }
@@ -33,6 +33,8 @@ export interface HomeInput {
   sessions: SessionSummary[]; order: readonly string[]; trees: ReadonlyMap<string, SessionTree>; progress: ReadonlyMap<string, Progress>;
   now: number; query: string; filter: HomeFilter;
   needs?: readonly NeedsRow[]; needsFailed?: boolean;
+  /** requests from assistants that wait for the owner [w114e39fb-f3]; they are listed apart, not among `items` */
+  requests?: readonly { session: string; requiredAction: string | null }[];
 }
 
 const DOING: Partial<Record<AgentStatus, string>> = { blocked: "blocked", working: "working", done: "finished", idle: "idle" };
@@ -74,6 +76,11 @@ export function homeModel(o: HomeInput): HomeModel {
   const check = o.needsFailed ? "cannot" : o.needs === undefined ? "pending" : "done";
   const read = new Map((check === "done" ? o.needs! : []).filter((r) => r.state === "ok").map((r) => [r.session, r]));
   let unchecked = 0;
+  // a question or a result of outside work is already in the session's `asks` or `results`: one request, counted once
+  const requests = (o.requests ?? []).filter((q) => {
+    const row = read.get(q.session);
+    return !(q.requiredAction === "owner_decision" && (row?.asks ?? 0) > 0) && !(q.requiredAction === "owner_review" && (row?.results ?? 0) > 0);
+  });
   const rows = sortSessions(o.sessions, o.order).map((s): HomeRow => {
     const up = s.state === "running" || s.state === "disconnected";
     const t = up ? o.trees.get(s.name) : undefined;
@@ -104,7 +111,7 @@ export function homeModel(o: HomeInput): HomeModel {
       if (asks > 0) add({ key: `${s.name}?`, session: s.name, kind: "question", label, ...lead, reason: plural(asks, more, "question") + (leadBlocked ? " · also waits in the terminal" : ""), ...way(roomDecisionsHref(s.name)) }, sinceAge(row.askSince, o.now));
       if (results > 0) add({ key: `${s.name}!`, session: s.name, kind: "result", label, ...lead, reason: `${plural(results, more, "result")} to review`, ...way(row.resultId === undefined ? roomDecisionsHref(s.name) : deliverablesHref(s.name, row.resultId)) }, sinceAge(row.resultSince, o.now));
     }
-    const needs = blocked + asks + results;
+    const needs = blocked + asks + results + requests.filter((q) => q.session === s.name).length;
     const running = s.state === "running" && s.counts.working > 0 ? row?.running : undefined; // with nobody working, a task never closed would show for weeks
     const step = o.progress.get(s.name)?.step;
     const starting = step !== undefined && step !== "failed";
@@ -133,7 +140,7 @@ export function homeModel(o: HomeInput): HomeModel {
     total: o.sessions.length,
     running: o.sessions.filter((s) => s.state === "running").length,
     working: agentTotals(o.sessions).working,
-    needs: found.reduce((n, i) => n + i.agents, 0),
+    needs: found.reduce((n, i) => n + i.agents, requests.length),
     check, unchecked,
     clear: check === "done" && found.length === 0 && unchecked === 0,
     // blocked, questions, results; inside a kind the longest waiting first, unknown age last (equal ages keep the session order)

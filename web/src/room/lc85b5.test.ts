@@ -20,7 +20,7 @@ const brief = (o: Partial<Parameters<typeof briefingOf>[0]>) => briefingOf({ car
 test("P2-1: a queue that stopped answering is not a read queue (RoomPage passes asksKnown false)", () => {
   const page = read("RoomPage.tsx");
   assert.match(page, /const asked = useSignal\(queueState\);/);
-  assert.match(page, /asksKnown=\{asked !== "noanswer" && qa\?\.session === session/);
+  assert.match(page, /asksKnown=\{noneWaiting\(ownWaiting\) && asked !== "noanswer" && qa\?\.session === session/);
 });
 
 test("P2-1: a lead that is done or idle must have a read last message before 'Nothing needs your input.'", () => {

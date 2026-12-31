@@ -63,7 +63,7 @@ export function fileTypeOf(name: string): FileType {
 
 /** The queue's title set (TITLE_RE): quotes and long dashes are mapped, everything else outside it is dropped. Empty when nothing is left. */
 export function safeTitle(raw: string, max = 80): string {
-  const s = raw.normalize("NFC")
+  const s = raw.slice(0, 2000).normalize("NFC") // cut first: NFC over a long run of combining marks grows with its square
     .replace(/[«»‘-‟‹›"`´]/g, "'")
     .replace(/[‒-―−]/g, "-")
     .replace(/\s+/g, " ")
@@ -113,6 +113,8 @@ export interface AssignmentView {
   state: WorkStateName; reason?: QueueReason;
   /** Of the lead's objective: the parts it handed out that are still open. */
   openParts?: number;
+  /** [w114e39fb-f9] Outside work: the request it came from and the assistant's label (hostile text). */
+  ext?: { request: string; label: string };
   /** Never empty. */
   parts: PartView[];
   /** E.g. "Pip, Ada · Normal priority · Immediately · Approval required". */

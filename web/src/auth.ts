@@ -45,13 +45,18 @@ export const probeDelay = (attempt: number): number => Math.min(15_000, 1000 * 2
  * "unsaved": the server's 500, it could not save it (it cleared the cookie anyway), so a restart may bring the login back.
  * "unreached": no answer, or one that did not end the login (proxy, rate limit): the cookie is still there.
  */
-export type LogoutResult = "saved" | "expired" | "unsaved" | "unreached";
+export type LogoutResult = "saved" | "expired" | "unsaved" | "unreached" | "agents_on";
 
-/** Ends this login (or every login). Same-origin POST: the browser adds the Origin header the server requires. */
-export async function logout(all: boolean, fetchFn: typeof fetch = fetch): Promise<LogoutResult> {
+/** Ends this login (or every login). Same-origin POST: the browser adds the Origin header the server requires.
+ *  `agentsOff` [w114e39fb-f6]: log out all also turns Integrations off; "agents_on": logged out, but that did not happen. */
+export async function logout(all: boolean, fetchFn: typeof fetch = fetch, agentsOff?: true): Promise<LogoutResult> {
   try {
-    const res = await fetchFn(all ? "/api/logout-all" : "/api/logout", { method: "POST", credentials: "same-origin" });
+    const off = all && agentsOff === true;
+    const res = await fetchFn(all ? "/api/logout-all" : "/api/logout", { method: "POST", credentials: "same-origin", ...(off ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentsOff: true }) } : {}) });
     if (res.status === 401) return all ? "expired" : "saved";
-    return res.ok ? "saved" : res.status === 500 ? "unsaved" : "unreached";
+    if (!res.ok) return res.status === 500 ? "unsaved" : "unreached";
+    if (!off) return "saved";
+    const answer = await res.json().catch(() => undefined) as { agentsOff?: unknown } | undefined;
+    return answer?.agentsOff === true ? "saved" : "agents_on"; // only the server's yes counts
   } catch { return "unreached"; }
 }

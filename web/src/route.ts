@@ -1,5 +1,6 @@
 // The hash routes. A broken or hostile hash must never blank the app or smuggle a path into a message: it goes home.
 // `#/` and `#/s/<session>` are only entry points: the shell resolves them once (nav.ts) to the room, `#/s/<session>/room` (the terminals are `#/s/<session>/terminals`).
+import { REQUEST_ID_RE } from "../../src/shared/agentapi.ts";
 import { isPaneId, isSessionName, isTabId } from "../../src/server/ids.ts";
 
 export type Route =
@@ -14,6 +15,7 @@ export type Route =
   | { name: "room"; session: string; view?: "queue" | "messages" | "decisions"; scope?: "all" } // #/s/<s>/room: the Team Room of the session [lc62]; #/s/<s>/room/queue: the same page showing the queue
   | { name: "terminals"; session: string } // #/s/<s>/terminals [lc63 T0c]: the session's terminals: the lead's tab, or the empty state; `#/s/<s>` itself opens the room [lc63 T6]
   | { name: "usage"; limit?: string; meter?: "claude" | "ollama" } // #/usage [lc67 C2]: Usage & budget, a global page like the timeline (no session); ?limit=<session> / ?meter=<m> = where an alert tap lands
+  | { name: "agents"; id?: string; session?: undefined } // #/agents/<request id>: one request of a connected assistant [w114e39fb]; #/agents alone opens Settings > Integrations
   | { name: "setup"; session?: undefined } // #/setup: the setup wizard, a global page; its step is in the server's draft, never in the address
   | { name: "timeline"; activity?: true; query?: string }; // the Activity page, global (not a session route, not redirected): #/activity opens Highlights, #/timeline its Timeline view
 
@@ -41,6 +43,11 @@ const dec = (s: string | undefined): string | undefined => {
 
 export function parseRoute(hash: string): Route {
   if (hash === setupHref) return { name: "setup" };
+  if (hash === agentsHref) return { name: "agents" };
+  if (hash.startsWith(`${agentsHref}/`)) {
+    const id = hash.slice(agentsHref.length + 1);
+    return REQUEST_ID_RE.test(id) ? { name: "agents", id } : HOME;
+  }
   const activity = TIMELINE_RE.exec(hash);
   if (activity !== null) return { name: "timeline", ...(activity[1] !== undefined ? { activity: true as const } : {}), ...(activity[2] ? { query: activity[2] } : {}) };
   let m = USAGE_RE.exec(hash);
@@ -99,6 +106,7 @@ export function parseRoute(hash: string): Route {
 }
 
 export const setupHref = "#/setup";
+export const agentsHref = "#/agents";
 export const timelineHref = "#/activity"; // the Activity page (its old name stays in the code)
 export const activityHref = (query?: string): string => `#/activity${query ? `?${query}` : ""}`;
 export const usageHref = (): string => "#/usage";

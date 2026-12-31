@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import type { AgentStatus, NeedsRow, SessionState, SessionSummary, SessionTree } from "../../src/shared/protocol.ts";
 import { homeView, resetOnLogout, setConnection, setTransport } from "./store.ts";
 import { needs } from "./needs.ts";
+import { agents } from "./agents/agentsclient.ts";
+import type { AgentsRequestRow, AgentsStateMsg } from "../../src/shared/agentui.ts";
 import type { HomePageProps } from "./HomePage.tsx";
 
 const { HomePage } = await import("./HomePage.tsx");
@@ -20,7 +22,14 @@ const props = (o: Partial<HomePageProps> = {}): HomePageProps => ({
 const id = (testid: string) => (n: Node) => n.props["data-testid"] === testid;
 const ids = (tree: unknown, testid: string) => all(tree).filter(id(testid));
 const chip = (p: ReturnType<typeof mount>, f: string) => p.find(id(`home-chip-${f}`))!;
-beforeEach(() => { calls.length = 0; resetOnLogout(); });
+const request = (n: number, o: Partial<AgentsRequestRow> = {}): AgentsRequestRow => ({
+  id: `req_${String(n).padStart(22, "a")}`, rev: 1, integration: "int_x", label: "My assistant", sid: "s", session: "a", title: `Job ${n}`,
+  state: "pending_approval", requiredAction: "owner_approval", createdAt: n, updatedAt: n, expiresAt: null, released: 0, ...o,
+});
+const running = (n: number, o: Partial<AgentsRequestRow> = {}): AgentsRequestRow => request(n, { state: "running", requiredAction: null, ...o });
+const assistants = (requests: AgentsRequestRow[], on = true) => agents.set({ state: { t: "agents.state", limits: { openAll: 20, openNow: 0, perDayAll: 100, dayNow: 0 }, on, requests } as AgentsStateMsg });
+// Integrations off is the known "nothing from assistants"; the tests below that are about them set their own state
+beforeEach(() => { calls.length = 0; resetOnLogout(); assistants([], false); });
 
 test("loading: the frame stands at once, chips show no number and nothing is claimed", () => {
   const p = mount(HomePage, props({ loaded: false }));
@@ -193,4 +202,118 @@ test("[lc130-u3a] an unfinished first-run setup is one clear action on Home; a r
     }
   }
   setup.hooks.reset();
+});
+
+const box = (p: ReturnType<typeof mount>) => p.find((n) => n.type === "section" && n.props["aria-label"] === "From your assistants");
+
+test("[w114e39fb-f3] from your assistants: waiting first, then what still runs, at most five, each a link to its request", () => {
+  assistants([running(1), request(2), running(3, { state: "completed" }), request(4, { state: "completed", requiredAction: "owner_release" }),
+    running(5, { state: "queued" }), request(6, { state: "needs_inspection", requiredAction: "owner_attention" }), running(7, { workUnread: true }), running(8)]);
+  const p = mount(HomePage, props({ sessions: [sum("a")] }));
+  const links = ids(box(p), "home-agent");
+  assert.deepEqual(links.map((l) => l.props.href), [2, 6, 4, 1, 5].map((n) => `#/agents/${request(n).id}`));
+  assert.match(text(links[0]), /Job 2.*From My assistant · a.*Waiting for your approval/s);
+  assert.match(text(links[2]), /Completed.*Nothing released yet/s);
+  assert.equal(text(box(p)!).includes("Job 3"), false, "a closed request with nothing to do is not listed");
+  const all5 = p.find((n) => n.type === "a" && n.props.href === "#/agents");
+  assert.match(text(all5), /All 7 in Integrations/);
+});
+
+test("[w114e39fb-f3] words from outside stay text; missing ones are said", () => {
+  assistants([request(1, { title: "<img src=x>", label: undefined }), running(2, { title: undefined, workUnread: true })]);
+  const p = mount(HomePage, props({ sessions: [sum("a")] }));
+  const [one, two] = ids(box(p), "home-agent");
+  assert.match(text(one), /<img src=x>.*From a removed assistant/s);
+  assert.match(text(two), /Text not available.*The work record cannot be read right now/s);
+  assert.doesNotMatch(text(two), /Running/);
+});
+
+test("[w114e39fb-f3] no section and no count with nothing from assistants or Integrations off", () => {
+  needs.set({ rows: [need("a")] });
+  for (const [rows, on] of [[[], true], [[request(1)], false]] as const) {
+    assistants([...rows], on);
+    const p = mount(HomePage, props({ sessions: [sum("a")] }));
+    assert.equal(box(p), undefined);
+    assert.equal(needsBox(p), undefined);
+    assert.match(text(chip(p, "needs")), /0/);
+  }
+});
+
+test("[w114e39fb-f3] a waiting request is counted: chip, session row and filter; nothing is said to wait nowhere", () => {
+  needs.set({ rows: [need("a"), need("b")] });
+  assistants([request(1), running(2, { session: "b" })]);
+  const sessions = [sum("a"), sum("b")];
+  const p = mount(HomePage, props({ sessions, order: ["a", "b"] }));
+  assert.match(text(chip(p, "needs")), /1/);
+  const [a, b] = ids(p.tree(), "home-row");
+  assert.match(text(a), /1 waiting/);
+  assert.doesNotMatch(text(b), /waiting/, "a running request waits for nothing");
+  assert.doesNotMatch(p.text(), /Nothing needs you|nothing waits|No agent is blocked/i);
+  chip(p, "needs").props.onClick();
+  assert.deepEqual(ids(p.tree(), "home-row").map((r) => r.props["data-session"]), ["a"]);
+  const lost = mount(HomePage, props({ sessions, up: false }));
+  assert.doesNotMatch(lost.text(), /Nothing was waiting/);
+  assert.equal(ids(mount(HomePage, props({ sessions: [] })).tree(), "home-agent").length, 2, "also with no session left");
+});
+
+test("[w114e39fb-f3] until the assistants' requests are read, nothing claims that none waits", () => {
+  needs.set({ rows: [need("a")] });
+  agents.set({});
+  const p = mount(HomePage, props({ sessions: [sum("a")] }));
+  assert.doesNotMatch(text(chip(p, "needs")), /0/);
+  assert.match(text(needsBox(p)), /Checking requests from assistants…/);
+  assert.doesNotMatch(text(needsBox(mount(HomePage, props({ sessions: [sum("a")], up: false })))), /Nothing was waiting/);
+  agents.set({ unreadable: true });
+  const bad = mount(HomePage, props({ sessions: [sum("a")] }));
+  assert.match(text(chip(bad, "needs")), /\?/);
+  assert.match(text(needsBox(bad)), /Requests from assistants cannot be read\./);
+});
+
+test("[w114e39fb-f3] Home subscribes to the assistants' state", () => {
+  const sent: string[] = [];
+  setTransport({ send: (m) => { sent.push(m.t); return true; } });
+  setConnection("up");
+  mount(HomePage, props({ sessions: [sum("a")] })).tree();
+  assert.equal(sent.filter((t) => t === "agents.sub").length, 1);
+});
+
+// "0" and a hidden "Needs you" are claims: neither may be made about requests Relay or Home could not read
+function unreadAssistants(why: string) {
+  const p = mount(HomePage, props({ sessions: [sum("a")] }));
+  assert.match(text(chip(p, "needs")), /\?/, why);
+  assert.match(text(needsBox(p)), /Requests from assistants cannot be read\./, why);
+}
+
+test("[w114e39fb-f3f] Relay cannot read its request files: no 0, whether the switch reads on or off", () => {
+  needs.set({ rows: [need("a")] });
+  for (const on of [true, false]) {
+    agents.set({ state: { t: "agents.state", limits: { openAll: 20, openNow: 0, perDayAll: 100, dayNow: 0 }, on, paused: "files", requests: [] } as unknown as AgentsStateMsg });
+    unreadAssistants(`on ${on}`);
+  }
+  agents.set({ state: { t: "agents.state", limits: { openAll: 20, openNow: 0, perDayAll: 100, dayNow: 0 }, on: true, paused: "login_changed", requests: [] } as unknown as AgentsStateMsg });
+  assert.equal(needsBox(mount(HomePage, props({ sessions: [sum("a")] }))), undefined, "another pause reads the requests");
+});
+
+test("[w114e39fb-f3f] a refused subscription is not checked for ever", () => {
+  needs.set({ rows: [need("a")] });
+  agents.set({ refused: { t: "agents.result", ok: false, code: "failed" } });
+  unreadAssistants("refused");
+  assert.doesNotMatch(mount(HomePage, props({ sessions: [sum("a")] })).text(), /Checking requests/);
+  agents.set({ ...agents.get(), state: { t: "agents.state", limits: { openAll: 20, openNow: 0, perDayAll: 100, dayNow: 0 }, on: false, requests: [] } as unknown as AgentsStateMsg });
+  assert.equal(needsBox(mount(HomePage, props({ sessions: [sum("a")] }))), undefined, "a state that was read counts");
+});
+
+test("[w114e39fb-f3f] a question or result of outside work is one request, counted once", () => {
+  for (const [requiredAction, field] of [["owner_review", "results"], ["owner_decision", "asks"]] as const) {
+    assistants([request(1, { state: "in_review", requiredAction })]);
+    for (const [waits, other] of [[1, "shown by the session"], [0, "left needs (an old question), the request still counts"]] as const) {
+      needs.set({ rows: [need("a", { [field]: waits })] });
+      const p = mount(HomePage, props({ sessions: [sum("a")] }));
+      assert.match(text(chip(p, "needs")), /\b1$/, `${requiredAction}: ${other}`);
+      assert.match(text(ids(p.tree(), "home-row")[0]!), /1 waiting/, requiredAction);
+      assert.equal(ids(box(p), "home-agent").length, 1, "still listed under the assistants");
+    }
+    needs.set({ rows: [need("a", { asks: field === "asks" ? 0 : 1, results: field === "results" ? 0 : 1 })] });
+    assert.match(text(chip(mount(HomePage, props({ sessions: [sum("a")] })), "needs")), /2/, `${requiredAction}: the other kind is other work`);
+  }
 });

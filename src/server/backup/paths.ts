@@ -10,7 +10,7 @@ import { BG_V_RE } from "../../shared/background.ts";
  */
 
 /** [af2-host A3-7] the config-dir state files a key/restore target may never name (one shared list). */
-export const STATE_FILE_BASES: readonly string[] = ["config.json", "settings.json", "token.hash", "vapid.json", "push.json", "install.json", "session-backends.json", "container-claude-token", "sessions.json"];
+export const STATE_FILE_BASES: readonly string[] = ["config.json", "settings.json", "token.hash", "vapid.json", "push.json", "install.json", "session-backends.json", "container-claude-token", "sessions.json", "integrations.json", "agent-oauth.json"];
 
 // A plain file name for keydir entries: 1-128 chars of [A-Za-z0-9._-], not starting with "." (so never "." or "..").
 const KEYDIR_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;

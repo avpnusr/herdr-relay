@@ -10,6 +10,7 @@ import {
   workAssignment, workDeliverables, workMembers, workMission, workMissionCounts, workMissions, workDecisionCandidates, workDecisions, workNeeds,
   type WorkObserved, type WorkTeamInput, type WorkViewsInput,
 } from "./workviews.ts";
+import { briefText } from "./workbrief.ts";
 import { reviewItems } from "../../web/src/room/roomwork.ts";
 
 const NOW = 2_000_000_000_000;
@@ -1351,4 +1352,43 @@ test("[lc130-n] workNeeds running: the newest sent open task's title and member 
   assert.deepEqual(n.running, { title: "Build checkout page", member: "Kit" });
   assert.deepEqual(Object.keys(n.running!).sort(), ["member", "title"]);
   assert.equal(workNeeds(input(fold([assigns[2]!, assigns[3]!]))).running, undefined, "no sent open task: no running line");
+});
+
+// [w613e382e-f1] the largest free text the server takes, three bytes a character and a line each
+const bigText = "€\n".repeat(31_999) + "€€";
+const bigBrief = (n: number): string => briefText({ kind: "task", task: `w1a2b3c4d-${n}`, prefix: "shop", title: "Big one", text: bigText, to: "lead" });
+
+test("[w613e382e-f1] one assignment with 64,000 characters: the answer keeps the text and the brief and parses on the client; 64,001 does not", () => {
+  const list = [assign({ id: "aaaaaa01", task: "w1a2b3c4d-0", entryId: "aaaaaa01" })];
+  const answer = workAssignment(input(fold(list)), "aaaaaa01", { brief: bigBrief(0) });
+  assert.ok(answer !== undefined);
+  const parsed = wire(JSON.stringify(answer), "work.assignment");
+  assert.equal(parsed.assignment.text, bigText);
+  assert.ok(parsed.brief!.includes("> €\n> €€"), "the brief is there, to its end");
+  const long = { ...parsed, assignment: { ...parsed.assignment, text: `${bigText}x` } };
+  assert.equal(parseWorkServerMsg(JSON.stringify(long)), undefined);
+});
+
+test("[w613e382e-f1] a mission with many such assignments stays under the answer limit: the list leaves the texts out, not the rows", () => {
+  const list = Array.from({ length: 12 }, (_, n) => {
+    const id = (0x20000000 + n).toString(16);
+    return assign({ id, task: `t2${n}`, title: `Task ${n}`, mission: MID, entryId: id, ts: NOW - 10_000 + n });
+  });
+  const i = input({ ...fold(list, [], workLog(missionCreate())), briefOf: (id) => bigBrief(Number.parseInt(id, 16) - 0x20000000) });
+  const one = workMission(i, MID);
+  const all = workMissions(i);
+  assert.ok(one !== undefined);
+  assert.equal(wire(JSON.stringify(one), "work.mission").mission.assignments.length, 12);
+  assert.equal(wire(JSON.stringify(all), "work.missions").assignments.length, 12);
+});
+
+test("[w114e39fb-b8b] an outside assignment row carries ext {request,label}", () => {
+  const request = `req_${"A".repeat(22)}`;
+  const assigns = [assign({ id: "aaaaaa01", task: "w1a2b3c4d", worker: "lead", title: "Outside task", ext: request, entryId: "aaaaaa01" })];
+  const m = workMissions(input({ ...fold(assigns), extLabel: (id) => id === request ? "Shop assistant" : undefined }));
+  const parsed = wire(JSON.stringify(m), "work.missions");
+  assert.deepEqual(parsed.assignments[0]?.ext, { request, label: "Shop assistant" });
+  const bad = workMissions(input({ ...fold(assigns), extLabel: () => `hrat_${"a".repeat(16)}_${"A".repeat(43)}` }));
+  const parsedBad = wire(JSON.stringify(bad), "work.missions");
+  assert.deepEqual(parsedBad.assignments[0]?.ext, { request, label: "Assistant" });
 });

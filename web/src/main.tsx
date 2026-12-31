@@ -27,6 +27,7 @@ function App() {
   const [after, setAfter] = useState<LogoutResult>(); // state, not a flag read once: the dropped socket may show the login page before the logout answers
   const [alertsOff, setAlertsOff] = useState(false); // [af2 A6-4] the login page says so when this device's alerts were turned off unasked
   const alertsGone = () => { void push.onLogout().then((off) => { if (off) setAlertsOff(true); }); };
+  const [agentsAsked, setAgentsAsked] = useState(false); // [w114e39fb-f6] log out all, with Integrations turned off
   const [gate, setGate] = useState<{ expired: boolean }>(); // a server without a login token: the unlock screen
 
   // boot: only a 401 shows the login form; a proxy error or a restarting server keeps "checking" and retries with backoff
@@ -53,15 +54,16 @@ function App() {
   // logout or an expired login: nothing of this login survives (terminals, trees, subscriptions)
   const end = () => { resetOnLogout(); setAuthed(false); };
   const onExpired = () => { alertsGone(); end(); }; // no server to tell: the local unsubscribe ends the alerts
-  const onLogout = async (all: boolean) => { // the subscription goes first (bounded to 2 s), the server forgets it before the cookie is gone
+  const onLogout = async (all: boolean, agentsOff?: true) => { // the subscription goes first (bounded to 2 s), the server forgets it before the cookie is gone
+    setAgentsAsked(agentsOff === true);
     setAlertsOff(await push.onLogout());
-    setAfter(await logout(all));
+    setAfter(await logout(all, undefined, agentsOff));
     end();
   };
 
   if (gate !== undefined) return <SetupGate expired={gate.expired} onDone={(ok) => { if (ok) openSetupOnce(); setGate(undefined); setAuthed(ok); }} />;
   if (authed === null) return <div class="boot">{offline ? "Server unreachable, retrying…" : "Checking login…"}</div>;
-  if (!authed) return <Login after={after} alertsOff={alertsOff} onLogin={() => { setAfter(undefined); setAlertsOff(false); setAuthed(true); }} />;
+  if (!authed) return <Login after={after} alertsOff={alertsOff} agentsAsked={agentsAsked} onLogin={() => { setAfter(undefined); setAlertsOff(false); setAuthed(true); }} />;
   return <Shell browsers={browsers} onLogout={onLogout} onExpired={onExpired} />;
 }
 

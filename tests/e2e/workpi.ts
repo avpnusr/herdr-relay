@@ -1,6 +1,7 @@
 // The fake pi of the lc98 work rig: a foreground process named `pi` (a symlink to node runs this file).
 // It shows an empty pi editor screen (the border `editorState` accepts), records every line typed into it,
-// and on a `GO <task>: read <brief> and follow it.` line reads the brief and works a scripted plan:
+// and on a `GO <task>: read <brief> and follow it.` line (or the lead's objective forms, including an
+// owner-approved outside request) reads the brief and works a scripted plan:
 // `progress` calls, a report under .herdr-team/reports/ and `done <task> --report <name>.md`, all through
 // the REAL queue CLI from the checkout (workrig.ts writes the tiny node runner that imports deploy/queue/herdr-queue.ts).
 import { spawnSync } from "node:child_process";
@@ -74,7 +75,7 @@ const loadPlan = (task: string): Plan => {
 };
 
 const handleGo = (text: string): void => {
-  const m = /^GO ([A-Za-z0-9][A-Za-z0-9._-]{0,63}): (?:read (\/[^\s]+) and follow it\.|the owner gave you an objective\. Read (\/[^\s]+) and coordinate it\.)/.exec(text);
+  const m = /^GO ([A-Za-z0-9][A-Za-z0-9._-]{0,63}): (?:read (\/[^\s]+) and follow it\.|(?:the owner gave you an objective\.|a connected assistant asked for this and the owner approved it\.) Read (\/[^\s]+) and coordinate it\.)/.exec(text);
   if (m === null) {
     action({ action: "ignored", text });
     return;

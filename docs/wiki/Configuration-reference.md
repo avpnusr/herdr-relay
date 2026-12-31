@@ -137,6 +137,7 @@ The credential paths are only checked when the feature is on (or when you give c
 - **Settings you change in the web UI are not in `config.json`.** They are stored in `settings.json` next to the config file. The service writes it
   (mode `0600`), and it is shared by all your devices. A missing file means the defaults; a corrupt one gives the defaults plus one journal line. Do
   not edit it by hand. Which settings exist and what they do: [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md).
+- **The Agent API is not configured here.** It has no keys in `config.json`: Integrations and remote sign-in settings live in `integrations.json` and registered remote clients in `agent-oauth.json` in the config folder, with requests, tombstones, audit and last-use files under `agent-api/` in the data folder. None of them is in a backup; see [Agent API](Agent-API.md) and [Security model](Security-model.md#agent-api).
 - **Text size** is stored per device in the browser, not on the server.
 - **Fixed limits** (not keys): the login rate limit, the cookie lifetime and the connection caps are described in
   [Security model](Security-model.md#login).
@@ -153,5 +154,6 @@ The credential paths are only checked when the feature is on (or when you give c
 - [Settings, palettes and backgrounds](Settings-palettes-and-backgrounds.md)
 - [Setup wizard](Setup-wizard.md)
 - [Container sessions: setup](Container-sessions-setup.md)
+- [Agent API](Agent-API.md)
 - [Security model](Security-model.md)
 - [Troubleshooting](Troubleshooting.md)

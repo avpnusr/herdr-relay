@@ -36,8 +36,10 @@ import { commitRail, readRail } from "./sidebarrail.ts";
 import { RedirectGate, navSession, selectionOf, showable } from "./shellstate.ts";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { initPanel, openPanel, panelOpen } from "./panelstate.ts";
+import { initPanel, openPanel, openPanelAtHome, panelOpen } from "./panelstate.ts";
+import { RequestPage } from "./agents/RequestPage.tsx";
 import { assignHash, type RunDeps } from "./commandrun.ts";
+import { askLogout } from "./agents/LogoutAll.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NewSessionDialog } from "./NewSessionDialog.tsx";
 import { MemberDialog } from "./MemberDialog.tsx";
@@ -62,7 +64,7 @@ import { MoreSheet } from "./MoreSheet.tsx";
 import { useSignal } from "./useSignal.ts";
 import { realEnv, startViewReporter } from "./viewreport.ts";
 
-export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onLogout(all: boolean): void; onExpired(): void }) {
+export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onLogout(all: boolean, agentsOff?: true): void; onExpired(): void }) {
   const hash = useHash();
   const route = parseRoute(hash);
   const conn = useSignal(connection);
@@ -85,6 +87,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const phone = useMedia(PHONE_QUERY);
   const open = useSignal(panelOpen); // the settings panel: not a route, an overlay outside .shell; .shell is inert while it is open
   useEffect(() => initPanel(window), []);
+  useEffect(() => { if (route.name === "agents" && route.id === undefined) openPanelAtHome("integrations"); }, [hash]); // after initPanel
   useEffect(() => startBadgeSync(realBadgeEnv), []); // the cursors and the app icon badge (the activity head handler registers when activity.ts is imported, which badge.ts does)
   useEffect(() => startViewReporter(realEnv), []); // tells the server which tab is on screen, so a push is not sent for it
   const wasOpen = useRef(false);
@@ -151,7 +154,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
   const order = useSignal(sessionOrder);
   const orderKnown = useSignal(settingsLoaded);
   useEffect(() => syncDraft(), [list]); // a session that appears or vanishes while the order is edited
-  const resolved = loaded || route.name === "home" ? resolveRoute(route, all, list) : ({ kind: "wait" } as const); // Home draws its frame before the list arrives
+  const resolved = loaded || route.name === "home" || route.name === "agents" ? resolveRoute(route, all, list) : ({ kind: "wait" } as const); // Home draws its frame before the list arrives
   const to = resolved.kind === "redirect" && resolved.hash !== hash ? resolved.hash : undefined;
   // A push tap (`?reply=<pane>`): the marker moves into memory and out of the address bar at once, BEFORE any redirect below applies (a newer tap replaces an older marker).
   useEffect(() => {
@@ -235,7 +238,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
     sessions: list, order, loaded, tree, sel, navSession: navName, now, open: drawer, browsers,
     ideasCount: chipCount(ideaItems !== undefined ? chipCounts(ideaItems) : undefined),
     progress: prog, onNavigate: () => setDrawer(false), onStop: (n) => ask("stop", n), onDelete: (n) => ask("delete", n),
-    onStart: start, onNew: () => setNewOpen(true), onLogout, onSettings: () => { setDrawer(false); openPanel(); },
+    onStart: start, onNew: () => setNewOpen(true), onLogout: (all) => { setDrawer(false); askLogout(all, onLogout); }, onSettings: () => { setDrawer(false); openPanel(); },
     rail, onRail: () => { commitRail(browserStore(), !rail); setRail(!rail); },
   };
 
@@ -283,7 +286,7 @@ export function Shell({ browsers, onLogout, onExpired }: { browsers: number; onL
           : resolved.kind === "missions" ? <MissionsPage session={resolved.session} id={resolved.id} />
           : resolved.kind === "deliverables" ? <DeliverablesPage session={resolved.session} id={resolved.id} query={resolved.query} />
           : resolved.kind === "timeline" ? <ActivityPage activity={resolved.activity} query={resolved.query} />
-          : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} /> : resolved.kind === "setup" ? <SetupPage />
+          : resolved.kind === "usage" ? <UsagePage limit={resolved.limit} meter={resolved.meter} /> : resolved.kind === "setup" ? <SetupPage /> : resolved.kind === "agents" ? <RequestPage key={resolved.id} id={resolved.id} />
           : resolved.kind === "home" ? <HomePage sessions={list} order={order} trees={all} progress={prog} now={now} loaded={loaded && orderKnown} up={conn === "up"} phone={phone} onStart={start} onNew={() => setNewOpen(true)} />
           : resolved.kind === "empty" ? <EmptyPage route={route} list={list} prog={prog} onStart={start} />
           : <div class="main-area"><p class="empty" role="status">{loaded ? "Loading session…" : "Loading sessions…"}</p></div>}

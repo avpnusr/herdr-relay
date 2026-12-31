@@ -52,3 +52,6 @@ const TAGS: Record<ReviewState, { tone: StatusTone; word: string }> = {
   approved: { tone: "done", word: "Approved" },
 };
 export const reviewTag = (state: ReviewState): { tone: StatusTone; word: string } => TAGS[state];
+
+/** Characters a person does not see on a page and a model reads: zero width, direction, tags. The set the MCP adapter warns the assistant about (deploy/agent-mcp/relay-mcp.ts). */
+export const HIDDEN_CHARACTERS = /[\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;

@@ -15,7 +15,7 @@ const NAME_MAX = 64;
 /** One event plus what filtering needs and the wire shape has no field for. */
 export interface JournalEntry {
   event: WorkJournalEvent;
-  by: string; // "owner", "lead" or a role key
+  by: string; // "owner", "lead", a role key, or the request id of outside work
   to?: string; // the same kind of key
   task?: string;
   title?: string; // the assignment's current title, else its task name
@@ -24,7 +24,7 @@ export interface JournalEntry {
 export interface JournalInput {
   queue: readonly string[]; // queue file texts, oldest first: archive segments, then the live log
   work: string; // the work log text
-  nameOf: (key: string) => string | undefined; // display name; undefined keeps the key
+  nameOf: (key: string) => string | undefined; // display name; undefined keeps the key; [w114-b4] for an outside request id (req_...) the integration label
 }
 export interface JournalFilter {
   from?: number; to?: number; before?: number;
@@ -108,7 +108,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
   const entries: JournalEntry[] = [];
   const emit = (ts: number, kind: JournalKind, by: string, o: {
     to?: string; a?: Assign; assignment?: string; mission?: string; task?: string; title?: string; text?: string;
-    replaces?: string; sentAt?: number;
+    replaces?: string; sentAt?: number; actor?: string;
   } = {}): JournalEntry => {
     const to = o.to === by ? undefined : o.to;
     const assignment = o.a?.id ?? o.assignment;
@@ -121,7 +121,7 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
     const title = o.a?.title ?? o.title ?? task;
     const entry: JournalEntry = {
       event: {
-        ts, kind, actor: nameOf(by),
+        ts, kind, actor: o.actor ?? nameOf(by),
         ...(to !== undefined ? { to: nameOf(to) } : {}),
         ...(assignment !== undefined ? { assignment } : {}),
         ...(mission !== undefined ? { mission } : {}),
@@ -141,13 +141,21 @@ export function journalOf(input: JournalInput): { entries: JournalEntry[]; skipp
   const assigned = (a: Assign): void => {
     // owner:true on a kind:review entry is the server's automatic review, not an owner assignment
     const autoReview = a.kind === "review" && a.owner === true;
-    const by = !autoReview && (owned.has(a.id) || (a.entryId !== undefined && owned.has(a.entryId))) ? "owner" : a.from;
-    const entry = emit(a.ts, "assigned", by, {
+    const proven = owned.has(a.id) || (a.entryId !== undefined && owned.has(a.entryId));
+    const by = !autoReview && proven ? "owner" : a.from;
+    // [w114-b4f] only the entry itself with ext and no owner proof is from the assistant; reworks, parts and
+    // reviews keep their real actor and handoff.
+    const outside = a.ext !== undefined && !proven;
+    const actor = outside
+      ? clean(`From ${clean(input.nameOf(a.ext!), NAME_MAX) || clean(a.ext!, NAME_MAX)}`, NAME_MAX)
+      : undefined;
+    const entry = emit(a.ts, "assigned", outside ? a.ext! : by, {
       to: a.worker, a, text: a.title,
+      ...(actor !== undefined ? { actor } : {}),
       ...(a.replaces !== undefined ? { replaces: a.replaces } : {}),
       ...(a.sentAt !== undefined ? { sentAt: a.sentAt } : {}),
     });
-    if (by !== "owner" && by !== "lead" && entry.to !== undefined) entry.handoff = true;
+    if (!outside && by !== "owner" && by !== "lead" && entry.to !== undefined) entry.handoff = true;
   };
 
   const started = new Set<string>();

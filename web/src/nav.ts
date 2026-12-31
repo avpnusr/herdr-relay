@@ -12,6 +12,7 @@ export type Resolved =
   | { kind: "deliverables"; session: string; id?: string; query?: string }
   | { kind: "room"; session: string; view?: "queue" | "messages" | "decisions"; item?: string; scope?: "all" } // the Team Room of a running or disconnected session: it needs no tree; the home of a session
   | { kind: "setup" } // the setup wizard: no session, no tree, never redirected
+  | { kind: "agents"; id: string } // one request of a connected assistant: no session, no tree [w114e39fb]
   | { kind: "usage"; limit?: string; meter?: "claude" | "ollama" } // Usage & budget [lc67 C2]: no session, no tree, never redirected
   | { kind: "timeline"; activity?: true; query?: string } // the Activity page: no session, no tree, never redirected
   | { kind: "home" } // `#/`: all sessions [lc130]: no session, no tree, no order, never redirected
@@ -65,6 +66,7 @@ export function resolveRoute(route: Route, trees: ReadonlyMap<string, SessionTre
   };
 
   if (route.name === "setup") return { kind: "setup" };
+  if (route.name === "agents") return route.id === undefined ? { kind: "home" } : { kind: "agents", id: route.id }; // no id: the shell opens the settings panel over Home
   if (route.name === "usage") { const { name, ...land } = route; return { kind: name, ...land }; } // like the timeline
   if (route.name === "timeline") return { kind: "timeline", ...(route.activity ? { activity: route.activity } : {}), ...(route.query !== undefined ? { query: route.query } : {}) }; // never waits for a tree
 

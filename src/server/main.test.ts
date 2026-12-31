@@ -402,3 +402,35 @@ test("[b4-r 12] main.ts drops the logins before createServer loads them", { time
     await p.exited;
   }
 });
+
+test("[w114e39fb-b15] setup mode: an agent API file that says on opens no agent port until there is a login token", { timeout: 30_000 }, async () => {
+  const s = setup();
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  let agentPort = 0; // the settings accept only ports below 32768
+  while (agentPort === 0) {
+    const p = 20000 + Math.floor(Math.random() * 10000);
+    if (await tryBind(p) === "bound") agentPort = p;
+  }
+  writeFileSync(s.configPath, JSON.stringify({ port, herdrBin: s.bin, cookieSecure: false, allowedOrigins: [origin] }));
+  chmodSync(s.configDir, 0o700);
+  writeFileSync(join(s.configDir, "integrations.json"), JSON.stringify({
+    v: 1, on: true, remote: false, loginFp: "a".repeat(64), listen: { port: agentPort, proxies: [] }, sessions: [], integrations: [],
+  }) + "\n", { mode: 0o600 });
+  writeSetupCode(s.configDir, newSetupCode(), Date.now());
+  const env = { HOME: s.home, HERDR_WEBUI_CONFIG: s.configPath };
+  const p = spawnMain(["serve"], env);
+  const info = await waitUrl(`${origin}/api/setup`);
+  assert.ok(info !== undefined && info.status === 200, `gate answered (stderr: ${p.stderr()})`);
+  await assert.rejects(fetch(`http://127.0.0.1:${agentPort}/api/v1/sessions`), "the agent port refuses");
+  const api = await fetch(`${origin}/api/v1/sessions`, { headers: { Authorization: `Bearer hrat_${"x".repeat(56)}` } });
+  assert.equal(api.status, 404);
+  // the same file does open the port once setup is over, so what refused above was setup mode
+  const init = spawnMain(["init"], env);
+  assert.equal((await init.exited).code, 0);
+  let open = false;
+  for (let i = 0; i < 500 && !open; i++) { open = await tryBind(agentPort) === "inuse"; if (!open) await sleep(20); }
+  assert.ok(open, `the agent port opens after setup (stdout: ${p.stdout()})`);
+  p.child.kill("SIGTERM");
+  await p.exited;
+});

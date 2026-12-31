@@ -53,6 +53,7 @@ The file is one encrypted archive. The names, the sizes and the counts of the fi
 - the caches (`~/.cache/herdr-webui/`)
 - the signing agent and the ideas CLI (installed code and sockets, not state)
 - Relay's provider records and test marks (`providers.json`, `provider-marks.json`): after a restore, reconnect local/custom servers and test providers again
+- the agent API files (`integrations.json` and `agent-oauth.json` in the config folder and everything under `agent-api/` in the data folder): they are never backed up or written by a restore and are listed as left out when they exist (`config/integrations.json`, `config/agent-oauth.json`, `data/agent-api/*`), so a new host starts with Integrations off and assistants and remote clients are set up again
 - pi's own files (`~/.pi/agent/auth.json`, `~/.pi/agent/models.json`): provider keys and local connections live there, pi manages them and Relay's backup does not include them. On the new host sign in or enter keys again and reconnect local servers; a Relay local/custom connection Relay wrote into `models.json` needs its connection record too
 
 **The Claude credentials are not copied.** The path stays in the configuration, but the secret behind it stays on the old host. **Log in to Claude again on the new host.**

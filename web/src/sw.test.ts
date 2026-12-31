@@ -176,6 +176,15 @@ async function click(f: Fake, data: unknown): Promise<{ closed: number; waits: n
 
 const HASH = "#/s/webui-test-1/t/w1%3At1";
 
+test("[w114e39fb-f2] agent: one fixed text, nothing of the payload in it, and a tap opens Integrations", async () => {
+  const fake = load();
+  await push(fake, { v: 1, kind: "agent", title: "Fix it", label: "My assistant", session: "shop", id: "req_x", url: "https://evil.example", seq: 4 });
+  assert.deepEqual(fake.shown, [{ title: "herdr", options: { body: "An assistant is waiting for your approval.", tag: "hw-agent", renotify: true, icon: "./icon-192.png", data: { to: "integrations" } } }]);
+  await click(fake, { to: "integrations" });
+  assert.deepEqual(fake.opened, ["./#/agents"]);
+  assert.equal(openHashOf({ type: "hw-open", hash: "#/agents" }), "#/agents");
+});
+
 test("click: window open -> close, focus, postMessage hw-open with the encoded hash, no openWindow", async () => {
   const f = load({ windows: true });
   const r = await click(f, { session: "webui-test-1", tab: "w1:t1" });

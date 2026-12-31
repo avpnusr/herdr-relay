@@ -127,6 +127,29 @@ test("readPrivateBuffer refuses a symlink", () => {
   assert.deepEqual(readPrivateBuffer(join(d, "link"), 100), { ok: false, reason: "not a regular file" });
 });
 
+
+test("writePrivateFile: directory fsync is optional and off by default", () => {
+  const d = tmp();
+  writePrivateFile(d, "plain.json", "one");
+  assert.equal(readFileSync(join(d, "plain.json"), "utf8"), "one");
+  writePrivateFile(d, "synced.json", "two", { fsyncDir: true });
+  assert.equal(readFileSync(join(d, "synced.json"), "utf8"), "two");
+  assert.deepEqual(readdirSync(d).sort(), ["plain.json", "synced.json"]);
+  if (process.getuid?.() === 0) return; // root opens any directory
+  // 0300 allows creating, renaming and unlinking entries but not opening the directory for fsync
+  const d2 = tmp();
+  writePrivateFile(d2, "old.json", "old");
+  chmodSync(d2, 0o300);
+  try {
+    writePrivateFile(d2, "off.json", "x");
+    assert.equal(readFileSync(join(d2, "off.json"), "utf8"), "x");
+    assert.throws(() => writePrivateFile(d2, "on.json", "x", { fsyncDir: true }));
+    assert.equal(readFileSync(join(d2, "on.json"), "utf8"), "x", "the rename happened before the directory fsync failed");
+  } finally {
+    chmodSync(d2, 0o700);
+  }
+});
+
 test("readPrivateBuffer refuses a too large file", () => {
   const d = tmp();
   writeFileSync(join(d, "big"), "x".repeat(11));

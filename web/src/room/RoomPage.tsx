@@ -21,6 +21,8 @@ import { assigning, openAssign, readOf, workReads } from "../work/workclient.ts"
 import { FirstTaskHint } from "../setup/FirstTaskHint.tsx";
 import { RoomMissions } from "./RoomMissions.tsx";
 import { activeMissions, resultsKnown, reviewItems, withReviews } from "./roomwork.ts";
+import { forSession, noneWaiting } from "../agents/agentslogic.ts";
+import { useWaiting, WaitingRequests } from "../agents/Waiting.tsx";
 import { AgentDrawer } from "./AgentDrawer.tsx";
 import { AttentionCard } from "./AttentionCard.tsx";
 import { DecisionInbox } from "./DecisionInbox.tsx";
@@ -187,6 +189,8 @@ export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen 
   const inbox: Source = { open: session, all: inboxAll, qa, asked, conn, loaded, sessions: list, trees: all, fed: feed !== undefined && feed.status !== "loading" && tree !== undefined && tree.instance !== "", ...(leadPane !== undefined ? { leadPane } : {}), read: (s) => readOf(reads, { t: "work.decisions", session: s }), hidden: (s) => hiddenFor(hiddenAll, s) };
   const decisionList = decisionsOf(inbox);
   const inboxLink = headerOf(inbox);
+  const waiting = useWaiting();
+  const ownWaiting = forSession(waiting, session);
   const [focused, setFocused] = useState(false); // Focus Mode [lc85 F5]: memory only
   const focusOn = focused && view === undefined;
   useEffect(() => { if (view !== undefined) setFocused(false); }, [view]);
@@ -244,7 +248,8 @@ export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen 
         <RoomToast session={session} cards={cards} asks={asksFor(qa, session, tree, leadPane, hidden)} {...(drawerCard !== undefined && drawerPane !== undefined ? { openPane: drawerCard.paneId } : {})} />
         {view === "queue" && <RoomQueue session={session} cards={cards} item={item} />}
         {view === "messages" && <MessagesView session={session} tree={tree} feed={feed} cards={cards} attention={needsYou} onMessage={messageFromFeed} />}
-        {view === "decisions" && <DecisionInbox session={session} items={decisionList} cards={cards} trees={all} now={now} all={inboxAll} coverage={coverageOf(inbox)} others={inboxAll ? 0 : othersBlocked(inbox)} narrow={narrow} onOpen={(c, back) => setOpen(c.paneId, false, back, "conversation", true)} />}
+        {view === "decisions" && <DecisionInbox session={session} items={decisionList} cards={cards} trees={all} now={now} all={inboxAll} coverage={coverageOf(inbox)} others={inboxAll ? 0 : othersBlocked(inbox)} narrow={narrow} assistants={inboxAll ? waiting : ownWaiting} onOpen={(c, back) => setOpen(c.paneId, false, back, "conversation", true)} />}
+        {view === undefined && <WaitingRequests {...ownWaiting} quiet />}
         {view === undefined && state === "skeleton" && <Skeleton />}
         {view === undefined && (state === "empty" || state === "stopped" || state === "disconnected") && (
           <div class="r-empty" data-testid="room-empty" data-kind={state}>
@@ -255,7 +260,7 @@ export function RoomPage({ session, view, item, scope, onNewSession, dialogOpen 
           </div>
         )}
         {view === undefined && state === "ready" && tree !== undefined && <AttentionCard tree={tree} cards={cards} session={session} items={banner} now={now} openId={open} focusPane={focusPane} narrow={narrow} {...(leadPane !== undefined ? { leadPane } : {})} onReply={(id) => setOpen(id, true, "room-hero-open-chat", "conversation", true)} />}
-        {view === undefined && state === "ready" && tree !== undefined && <Briefing session={session} cards={cards} heroCount={decisions} heroPanes={heroPanes} results={reviews.length} resultsUnread={!resultsKnown(records)} resultHref={firstResult} assignments={qa?.session === session ? qa.a.assignments ?? [] : []} asksKnown={asked !== "noanswer" && qa?.session === session && (qa.a.state === "ok" || qa.a.state === "none")} onOpen={openCard} now={now} narrow={narrow} running {...(leadCard !== undefined ? { leadCard } : {})} onMessage={(c) => message(c, "room-hero-message-lead")}>
+        {view === undefined && state === "ready" && tree !== undefined && <Briefing session={session} cards={cards} heroCount={decisions} heroPanes={heroPanes} results={reviews.length} resultsUnread={!resultsKnown(records)} resultHref={firstResult} assignments={qa?.session === session ? qa.a.assignments ?? [] : []} asksKnown={noneWaiting(ownWaiting) && asked !== "noanswer" && qa?.session === session && (qa.a.state === "ok" || qa.a.state === "none")} onOpen={openCard} now={now} narrow={narrow} running {...(leadCard !== undefined ? { leadCard } : {})} onMessage={(c) => message(c, "room-hero-message-lead")}>
           <AwayPanel key={session} session={session} cards={cards} decisions={decisionList.filter((d) => d.kind !== "result").length} onOpen={openCard} resultHref={firstResult} {...(leadCard !== undefined ? { leadCard } : {})} {...(awayQueue !== undefined ? { queue: awayQueue, queueAt: qa!.at } : {})} />
         </Briefing>}
         {view === undefined && state === "ready" && lines.length > 0 && <RoomMissions session={session} lines={lines} />}

@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../room/Icon.tsx";
 import { lockBehind } from "../room/useModalLock.ts";
 import { buttonClass } from "../ui/uiview.ts";
-import { MISSION_NAME_MAX, TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, steerDraft, titleOf, type AssignForm } from "./assignlogic.ts";
+import { MISSION_NAME_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receivesLine, reviewerOf, reviewersOf, shortAvailability, steerDraft, titleOf, tooBigFile, withFile, type AssignForm } from "./assignlogic.ts";
 import { FaceImg } from "./parts.tsx";
 import { SAMPLE_TASK } from "../team.ts";
 import { safeTitle, type AssignmentDraft, type AssignmentInitial, type LeadChoice, type MemberChoice, type MissionChoice, type Priority, type Start } from "./types.ts";
@@ -37,7 +37,15 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const [more] = useState(() => initial.title !== undefined); // a mission alone keeps it closed: the breadcrumb names it
   const root = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [fileError, setFileError] = useState<string>();
+  const [reading, setReading] = useState(false);
+  // [w613e382e-f1] what a slow read must find as it left it. After a close there is nothing to guard: the form is this instance's own state.
+  const now = useRef({ f, members, busy });
+  now.current = { f, members, busy };
   const reason = blocked ?? problemOf(f, members, missions);
+  // [w613e382e-f2] nothing goes out while a file is still being read
+  const why = blocked === undefined && reading ? "Reading the file…" : reason;
   const patch = (p: Partial<AssignForm>) => { setAsk(undefined); setF((c) => ({ ...c, ...p })); };
   const picked = members.filter((m) => f.picked.includes(m.key));
   const reviewers = reviewersOf(f, members, lead);
@@ -61,12 +69,34 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
   const close = () => { if (!busy && isDirty(f, initial, members)) setAsk("discard"); else onClose(); };
   const escape = () => { if (ask !== undefined) setAsk(undefined); else close(); };
   const submit = () => {
-    if (busy || reason !== undefined || ask !== undefined) return;
+    if (busy || why !== undefined || ask !== undefined) return;
     if (needsSteer(f, lead)) setAsk("steer");
     else onSubmit(draftOf(f, members, lead));
   };
   const answer = (steer: boolean) => { setAsk(undefined); onSubmit(steerDraft(f, members, lead, steer)); };
   const toggle = (key: string) => patch({ picked: f.picked.includes(key) ? f.picked.filter((k) => k !== key) : [...f.picked, key] });
+
+  const load = async (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ""; // so that picking the same file again is a change
+    if (file === undefined || busy || reading) return;
+    const big = tooBigFile(file.size);
+    setFileError(big);
+    if (big !== undefined) return;
+    const was = now.current.f.text;
+    setReading(true);
+    setAsk((a) => (a === "steer" ? undefined : a)); // its two answers would send without the file
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const at = now.current;
+      if (at.busy || at.f.text !== was) { setFileError("Nothing was loaded: the form changed while the file was read."); return; }
+      const r = withFile(at.f, at.members, bytes);
+      if ("error" in r) setFileError(r.error);
+      else { setFileError(undefined); setF((c) => ({ ...c, text: r.text })); } // not patch: an open "Discard?" stays under the finger
+    } catch { setFileError("The file could not be read."); }
+    finally { setReading(false); }
+  };
 
   return (
     <div class="backdrop" ref={root} onKeyDown={(e: KeyboardEvent) => {
@@ -82,8 +112,12 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
         <div class="w-dlg-body">
           <label class="w-field">
             What should the team accomplish?
-            <textarea class="w-brief" rows={3} data-testid="assign-text" maxLength={TEXT_TOTAL_MAX} value={f.text} onInput={(e) => patch({ text: value(e) })} />
+            <textarea class="w-brief" rows={3} data-testid="assign-text" value={f.text} onInput={(e) => { setFileError(undefined); patch({ text: value(e) }); }} />
           </label>
+          {/* read here, in the browser: nothing leaves before "Assign task" */}
+          <button type="button" class={buttonClass("secondary", "sm", "w-load")} disabled={busy} onClick={() => picker.current?.click()}>Load a text file…</button>
+          <input ref={picker} type="file" hidden accept=".md,.markdown,.txt,text/markdown,text/plain" data-testid="assign-file" disabled={busy} onChange={load} />
+          {fileError !== undefined && <p class="w-bad" role="alert" data-testid="assign-file-error" dir="auto">{fileError}</p>}
           {initial.sample === true && f.text === "" && (
             // the button leaves with the empty text: the focus goes to what it filled
             <button type="button" data-testid="assign-sample" onClick={() => { patch({ text: SAMPLE_TASK }); root.current?.querySelector<HTMLElement>("textarea")?.focus(); }}>Use the sample task</button>
@@ -209,7 +243,7 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
         <footer class="w-dlg-foot">
           <p class="w-note" data-testid="assign-receives" dir="auto">{receivesLine(f, members, lead)}</p>
           {error !== undefined && <p class="w-bad" role="alert" data-testid="assign-error" dir="auto">{error}</p>}
-          <p class="w-note" id="w-assign-why" aria-live="polite" data-testid="assign-why" dir="auto">{reason}</p>
+          <p class="w-note" id="w-assign-why" aria-live="polite" data-testid="assign-why" dir="auto">{why}</p>
           {ask !== undefined ? (
             <div class="w-ask" role="group" aria-labelledby="w-assign-ask">
               <p id="w-assign-ask" dir="auto">{ask === "steer" ? `${lead.name} is working. Send it into the running turn?` : draft ? "Discard your changes? Your message draft is kept." : "Discard what you entered?"}</p>
@@ -223,7 +257,7 @@ export function AssignmentDialog({ members, lead, missions, initial = {}, busy =
           ) : (
             <div class="w-foot">
               <button type="button" class={buttonClass("secondary")} data-testid="assign-cancel" onClick={close}>Cancel</button>
-              <button type="button" class={buttonClass("primary")} data-testid="assign-submit" aria-describedby="w-assign-why" disabled={busy || reason !== undefined} onClick={submit}>
+              <button type="button" class={buttonClass("primary")} data-testid="assign-submit" aria-describedby="w-assign-why" disabled={busy || why !== undefined} onClick={submit}>
                 {busy ? "Assigning…" : "Assign task"}
                 <Icon name="arrow-right" />
               </button>

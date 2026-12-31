@@ -13,7 +13,8 @@ import { readPrivateFile } from "./privatefile.ts";
 import { BRIEF_MAX_BYTES } from "../shared/queue.ts";
 import { writeBrief, replaceBrief, briefText, reviewName, safeTitle, type BriefTo } from "./workbrief.ts";
 import { readBlob, readBlobHead, putBytes, ingestFile } from "./blobstore.ts";
-import { createWorkWrites, ownerBriefCheck, isWorkWriteMsg, type WorkWritesDeps, type WorkWriteMsg, type WorkWriteContext, type AssignHistory } from "./workwrites.ts";
+import { createWorkWrites, ownerBriefCheck, isWorkWriteMsg, locateOutsideOrigin, type WorkWritesDeps, type WorkWriteMsg, type WorkWriteContext, type AssignHistory } from "./workwrites.ts";
+import type { OutsideGate } from "./workerqueue.ts";
 import { FEED_WINDOW_MS } from "../shared/teamfeed.ts";
 import { ASK_MAX_AGE_MS } from "../shared/queueview.ts";
 import { bareHistory, chainLinks, createPick, withLive, type ChainLinks, type OldHistory, type ProgressMap, type QueueHistory, type QueueHistoryReader } from "./queuehistory.ts";
@@ -21,7 +22,7 @@ import type { WorkStore } from "./workstore.ts";
 import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
 import {
   workMissions, workMission, workAssignment, workDeliverables, workMembers, workMissionCounts, workDecisions,
-  workDecisionCandidates, parseBriefFields, workIndex,
+  workDecisionCandidates, parseBriefFields, workIndex, assignmentFacts, type AssignmentFacts,
   type BriefFields, type WorkViewsInput, type WorkObserved, type WorkTeamInput, type WorkDecisionCandidates, workNeeds, workNeedsAt,
 } from "./workviews.ts";
 import type { DecisionAlerts, DecisionCandidates } from "./decisionalerts.ts";
@@ -87,12 +88,16 @@ export interface WorkServiceDeps {
   lateMax?: number;
   /** Test seam: blob reader (counts/denies file classification reads). */
   blobRead?: (workDir: string, session: string, sha: string) => ReturnType<typeof readBlob>;
+  /** [w114-b5f] agent gate for automatic reviews of outside work; absent = no automatic review of outside work. */
+  gate?: Pick<OutsideGate, "reviewAllowed">;
   /** [lc113-a2] opt-in decision alerts on the existing tick; absent = no decision alerts. */
   decisionAlerts?: Pick<DecisionAlerts, "check" | "forget">;
   /** [lc113-a2] test seam: candidate builder; default workDecisionCandidates (calls workviews stateOf). */
   decisionCandidates?: (input: WorkViewsInput) => WorkDecisionCandidates;
   /** [lc130-n] session-name prefixes the Home needs row leaves out (cfg.hideSessions). */
   hideSessions?: readonly string[];
+  /** [w114e39fb-b8b] assistant label for an outside assignment's request id (design 11.2). */
+  extLabel?: (requestId: string) => string | undefined;
   /** [lc130-n] test seam: needs row builder; default workNeeds. */
   needsRow?: (input: WorkViewsInput) => NeedsRow;
 }
@@ -111,6 +116,9 @@ export interface WorkService {
   decided(session: string): ReadonlySet<string>; // [lc113-a1] recorded decision ask ids
   tick(sessions: readonly string[]): void;
   assigns(session: string): AssignHistory | undefined;
+  /** [w114e39fb-b10] One assignment from the live queue, the archive and the work log. undefined = could not
+   *  be read; {} = all of it was read and nothing is known of the id. */
+  requestFacts(session: string, id: string): AssignmentFacts | Record<string, never> | undefined;
   briefCheck: (session: string, entry: QueueEntry) => string | undefined;
   artifactLookup(session: string, a: string, rev: number, index: number): { name: string; sha: string; size: number } | undefined;
 }
@@ -319,6 +327,23 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
     if (!isSessionName(session) || !known(session)) return undefined;
     const b = baseOf(session);
     return { assigns: b.assigns, incomplete: b.incomplete };
+  };
+
+  const requestFacts = (session: string, id: string): AssignmentFacts | Record<string, never> | undefined => {
+    if (!isSessionName(session)) return undefined;
+    const b = baseOf(session);
+    if (b.readFailed) return undefined;
+    const now = d.now();
+    const facts = assignmentFacts(
+      { session, fold: { assigns: b.assigns, asks: b.q.asks }, work: b.fold, now, hash }, id,
+      (cur) => observedOf(session, b.q, [cur], d.hub.tree(session),
+        d.hub.sessions().find((x) => x.name === session)?.state, teamState(session), now, d.pausedSessions()),
+    );
+    if (facts !== undefined) return facts;
+    // queued and not an assignment yet (an outside lead entry has no owner flag)
+    const entry = b.q.entries.find((e) => e.id === id);
+    if (entry !== undefined) return { state: entry.sentAt === undefined ? "queued" : "delivered", progress: null };
+    return b.incomplete ? undefined : {};
   };
 
   /** [lc113-a1] the ask ids with a recorded decision; an unreadable work log gives an empty set. */
@@ -585,6 +610,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       ...(team !== undefined ? { team } : {}), observed, incomplete: b.incomplete,
       now, hash, workEvents: b.workEvents, fileMeta: fileMetaOf(session),
       briefOf, briefFieldsOf, progressBy: b.progressBy, paneKey, conversationHref, hasQueueCli: hasCli(), leadKnown: paneFor("lead") !== undefined,
+      ...(d.extLabel !== undefined ? { extLabel: d.extLabel } : {}),
       ...(feed !== undefined ? { feed } : {}),
     };
   };
@@ -1086,7 +1112,24 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       for (const r of revs) revOwner.set(r.rev, r.assignmentId);
       // the parent rule was asked above; the numbered one holds only while this assignment owns that revision
       if (revs.some((r) => r.assignmentId === a.id && links!.hasNumbered(rootTaskAssign.task, r.rev)) || b.q.entries.some(existingReview(rootTaskAssign.task, a, revOwner))) continue;
-      if (!d.work.isOwnerEntry(session, a.entryId ?? a.id)) continue; // [T5] only an owner-proven assignment
+      // [T5]+[w114-b5f] an owner-proven assignment as before; outside work needs a named reviewer, a sent source
+      // and a synchronous yes from the agent gate (A29). Closing approval is a separate choice and plays no part.
+      const owned = d.work.isOwnerEntry(session, a.entryId ?? a.id);
+      if (!owned) {
+        if (a.ext === undefined || typeof a.review !== "string" || a.review.length === 0 || a.sentAt === undefined) continue;
+        const g = d.gate;
+        if (g === undefined) continue;
+        let allowed = false;
+        try { allowed = g.reviewAllowed(session, a.ext) === true; } catch { allowed = false; }
+        if (!allowed) continue;
+      }
+      const located = a.ext !== undefined
+        ? locateOutsideOrigin(
+          { session, q: { assigns: b.assigns, entries: b.q.entries }, work: d.work, workDir: d.workDir },
+          { root, chain: links.members(root), newestTask: tasks.find((x) => x.id === newest.assignmentId) ?? tasks[tasks.length - 1]! },
+        )
+        : { ext: undefined, origin: undefined };
+      const origin = located.origin ?? (located.ext !== undefined ? { label: "unknown assistant", requestId: located.ext } : undefined);
       const existed = b.q.assigns.find((x) => x.id === target.id);
       if (existed === undefined) continue; // target archived/unreadable: do not guess
       const member = record.members.find((m) => m.key === reviewer);
@@ -1104,6 +1147,7 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       try {
         text = briefText({
           kind: "review", task: reviewTask, prefix: state.prefix, title, text: "", to,
+          ...(origin !== undefined ? { origin } : {}),
           rootTask: rootTaskAssign.task, revision: rev.rev, data: { files: rev.files.map((f) => f.name) },
         });
       } catch { continue; }
@@ -1144,7 +1188,8 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
       if (failed) continue;
       const ae = addEntry({
         dir: d.dir, session, worker: reviewer, briefPath, caller: { review: target.id }, by: "lead",
-        now, at: now, title: title, kind: "review", parent: rootTaskAssign.task, rand: () => entryId,
+        now, at: now, title: title, kind: "review", parent: rootTaskAssign.task,
+        ...(origin !== undefined ? { ext: origin.requestId } : {}), rand: () => entryId,
       } as never);
       if (ae.ok) {
         reviewTried.delete(tried);
@@ -1411,6 +1456,6 @@ export function createWorkService(d: WorkServiceDeps): WorkService {
 
   return {
     known, read, write, handle, subscribe, subscribeNeeds, rev: revOf, bump, recordDecision, decided, tick,
-    assigns, briefCheck, artifactLookup,
+    assigns, requestFacts, briefCheck, artifactLookup,
   };
 }

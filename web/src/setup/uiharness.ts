@@ -9,11 +9,11 @@ interface Slots { slots: unknown[]; i: number; effects: { k: number; f: () => un
 const h: Slots = { slots: [], i: 0, effects: [] };
 (globalThis as unknown as { hwSteps: Slots }).hwSteps = h;
 // effects run after a render when their deps changed, as in preact
-const HOOKS = `data:text/javascript,${encodeURIComponent("const h=globalThis.hwSteps;export const useState=(v)=>{const k=h.i++,s=h.slots;if(!(k in s))s[k]=typeof v==='function'?v():v;return [s[k],(n)=>{s[k]=typeof n==='function'?n(s[k]):n}]};export const useRef=(v)=>{const k=h.i++;if(!(k in h.slots))h.slots[k]={current:v};return h.slots[k]};export const useEffect=(f,deps)=>{h.effects.push({k:h.i++,f,deps})};export const useLayoutEffect=useEffect")}`;
+const HOOKS = `data:text/javascript,${encodeURIComponent("const h=globalThis.hwSteps;export const useState=(v)=>{const k=h.i++,s=h.slots;if(!(k in s))s[k]=typeof v==='function'?v():v;return [s[k],(n)=>{s[k]=typeof n==='function'?n(s[k]):n}]};export const useRef=(v)=>{const k=h.i++;if(!(k in h.slots))h.slots[k]={current:v};return h.slots[k]};export const useEffect=(f,deps)=>{h.effects.push({k:h.i++,f,deps})};export const useLayoutEffect=useEffect;export const useMemo=(f)=>f()")}`;
 registerHooks({
   resolve(spec, context, next) {
     if (spec.endsWith(".css")) return { url: "data:text/javascript,", shortCircuit: true };
-    return spec === "preact/hooks" && (context.parentURL?.includes("/setup/") || context.parentURL?.includes("/providers/") || context.parentURL?.endsWith("/useSignal.ts") || context.parentURL?.endsWith("/useNow.ts") || context.parentURL?.endsWith("/NewSessionDialog.tsx") || context.parentURL?.endsWith("/SessionIcon.tsx") || context.parentURL?.endsWith("/SessionIconDialog.tsx") || context.parentURL?.endsWith("/HomePage.tsx") || context.parentURL?.endsWith("/HomeFacts.tsx") || context.parentURL?.endsWith("/work/AssignmentDialog.tsx") || context.parentURL?.endsWith("/TodayUsage.tsx") || context.parentURL?.endsWith("/BudgetLimits.tsx")) ? { url: HOOKS, shortCircuit: true } : next(spec, context);
+    return spec === "preact/hooks" && (context.parentURL?.includes("/setup/") || context.parentURL?.includes("/providers/") || context.parentURL?.includes("/agents/") || context.parentURL?.endsWith("/useSignal.ts") || context.parentURL?.endsWith("/useNow.ts") || context.parentURL?.endsWith("/NewSessionDialog.tsx") || context.parentURL?.endsWith("/SessionIcon.tsx") || context.parentURL?.endsWith("/SessionIconDialog.tsx") || context.parentURL?.endsWith("/HomePage.tsx") || context.parentURL?.endsWith("/HomeFacts.tsx") || context.parentURL?.endsWith("/work/AssignmentDialog.tsx") || context.parentURL?.endsWith("/work/AssignmentRow.tsx") || context.parentURL?.endsWith("/work/useRead.ts") || context.parentURL?.endsWith("/work/RowDialogs.tsx") || context.parentURL?.endsWith("/work/DeliverableViewer.tsx") || context.parentURL?.endsWith("/TodayUsage.tsx") || context.parentURL?.endsWith("/BudgetLimits.tsx")) ? { url: HOOKS, shortCircuit: true } : next(spec, context);
   },
   load(url, context, next) {
     if (!url.endsWith(".tsx")) return next(url, context);
@@ -57,7 +57,8 @@ export function mount<P>(C: (p: P) => unknown, props: P, dom?: (n: Node) => unkn
   const find = (p: (n: Node) => boolean): Node | undefined => all(tree()).find(p);
   const of = (type: unknown) => all(tree()).filter((n) => n.type === type);
   const button = (label: string) => find((n) => n.type === "button" && text(n).trim() === label);
-  return { props, tree, find, of, button, text: () => text(tree()), field: (id: string) => all(tree()).find((n) => n.props.question?.id === id) };
+  const unmount = () => { for (const e of ran.values()) e.stop?.(); ran.clear(); };
+  return { props, tree, find, of, button, unmount, text: () => text(tree()), field: (id: string) => all(tree()).find((n) => n.props.question?.id === id) };
 }
 export const settle = () => new Promise((r) => setTimeout(r, 5));
 export const ev = (value?: string) => ({ preventDefault() {}, target: { value }, currentTarget: { value } });

@@ -5,7 +5,7 @@
 // the brief requires a stop. Never touches the Claude credentials, the container token,
 // install.json, session-backends.json, uploads or container-assets.
 import { basename, dirname, join, resolve } from "node:path";
-import { readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { validateConfig } from "../config.ts";
 import { isSessionName } from "../ids.ts";
 import { ideasDir } from "../ideasfile.ts";
@@ -39,6 +39,7 @@ const BACKGROUNDS_MAX = 40 * 1024 * 1024;
 const BACKGROUNDS_OVER = "left out: the pictures are over their size limit";
 
 const SECRET_OMITTED = "left out by --no-secrets";
+const AGENT_API_OMITTED = "not backed up: set up assistants again after a restore";
 
 
 const isDir = (p: string): boolean => {
@@ -197,6 +198,15 @@ export function collectState(o: { configPath: string; home: string; noSecrets: b
       continue;
     }
     readInto(files, omitted, name, "identity", join(configDir, base), cap, uid);
+  }
+
+  // [w114e39fb-b10] agent API (design 2.5): access for assistants is set up again, never carried over
+  for (const [name, path] of [
+    ["config/integrations.json", join(configDir, "integrations.json")],
+    ["config/agent-oauth.json", join(configDir, "agent-oauth.json")],
+    ["data/agent-api/*", join(dataRoot, "agent-api")],
+  ] as const) {
+    if (existsSync(path)) omitted.push({ name, reason: AGENT_API_OMITTED });
   }
 
   // the whole data tree stands or falls with the data root walk (the "x" includes the root)

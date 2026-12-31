@@ -460,3 +460,50 @@ test("[af1] the journal of a long history costs per line, not per line times ass
   assert.equal(entries.length, 60_000);
   assert.ok(performance.now() - from < 5000, `took ${Math.round(performance.now() - from)} ms`);
 });
+
+// ---------- w114e39fb-b4: "From <label>" for outside work (A16); b4f actor only on the unproven outside entry ----------
+
+const REQ = "req_0123456789abcdefABCDEF";
+
+test("[w114e39fb-b4f] journal shows the unproven outside entry as From <label>, falls back to the request id; parts keep the lead", () => {
+  const log = q(
+    add(A, "w12345678", "lead", 10, { title: "Outside task", owner: true, ext: REQ }),
+    add(B, "w12345678-backend", "backend", 11, { title: "A part", parent: "w12345678" }),
+  );
+  const nameOf = (k: string): string | undefined => ({ owner: "You", lead: "Milo", backend: "Kit", [REQ]: "My assistant" })[k];
+  const got = journalOf({ queue: [log], work: "", nameOf }).entries.reverse();
+  const assigned = got.filter((e) => e.event.kind === "assigned");
+  assert.equal(assigned.length, 2);
+  assert.equal(assigned[0]!.event.actor, "From My assistant");
+  assert.equal(assigned[0]!.event.to, "Milo");
+  assert.equal(assigned[0]!.by, REQ);
+  assert.equal("handoff" in assigned[0]!, false, "not a team handoff");
+  assert.equal(assigned[1]!.event.actor, "Milo", "a part is assigned by the lead, not the assistant");
+  assert.equal(assigned[1]!.by, "lead");
+  assert.equal(assigned[1]!.event.to, "Kit");
+  assert.equal("handoff" in assigned[1]!, false);
+  // no label available: the checked request id is shown, never the lead
+  const fallback = journalOf({ queue: [log], work: "", nameOf: () => undefined }).entries.find((e) => e.event.kind === "assigned" && e.event.assignment === A)!;
+  assert.equal(fallback.event.actor, `From ${REQ}`);
+  assert.notEqual(fallback.event.actor, "Milo");
+  // an owner-proven rework of outside work keeps its real actor (the owner) and proof
+  const work = w({ t: "request", ts: 9, op: OP, hash: "0".repeat(64), planned: [C] });
+  const rework = q(add(C, "w12345678-r1", "lead", 20, { title: "Rework", owner: true, ext: REQ }));
+  const r = journalOf({ queue: [rework], work, nameOf: (k) => ({ owner: "You", [REQ]: "My assistant" })[k] }).entries.find((e) => e.event.kind === "assigned")!;
+  assert.equal(r.event.actor, "You");
+  assert.equal(r.by, "owner");
+  assert.equal("handoff" in r, false);
+});
+
+test("[w114e39fb-b4f] journal keeps member handoffs under an outside parent", () => {
+  const log = q(
+    add(A, "w12345678", "lead", 10, { title: "Outside task", owner: true, ext: REQ }),
+    assign(D, "w12345678-frontend", "frontend", 12, { from: "backend", by: "worker", parent: "w12345678", title: "Part" }),
+  );
+  const nameOf = (k: string): string | undefined => ({ owner: "You", lead: "Milo", backend: "Kit", frontend: "Ada", [REQ]: "My assistant" })[k];
+  const h = journalOf({ queue: [log], work: "", nameOf }).entries.find((e) => e.event.kind === "assigned" && e.event.assignment === D)!;
+  assert.equal(h.event.actor, "Kit");
+  assert.equal(h.event.to, "Ada");
+  assert.equal(h.by, "backend");
+  assert.equal(h.handoff, true);
+});

@@ -3,6 +3,7 @@ import "./work.css";
 import { useState } from "preact/hooks";
 import { Button } from "../ui/Button.tsx";
 import { WorkDialog } from "./dialog.tsx";
+import { tooLong } from "./assignlogic.ts";
 import { assignPatch, type EditForm } from "./missionlogic.ts";
 import { FaceImg } from "./parts.tsx";
 import type { AssignmentView, LeadChoice, MemberChoice, PartView } from "./types.ts";
@@ -26,15 +27,21 @@ export function EditAssignmentDialog({ row, detail, readError, onRetry, busy, er
   const f: EditForm = { ...now, pri: "", ...typed };
   const patch = assignPatch(now, f);
   const changed = Object.keys(patch).length > 0;
+  // [w613e382e-f2] the server counts only the changed fields, so the total is kept here
+  const after = { ...now, ...patch };
+  // shortcut: the dialog is not told which part of a group it edits, so the longest responsibility counts; pass the part in if that ever refuses a save it should not
+  const part = Math.max(0, ...row.parts.map((p) => p.responsibility?.trim().length ?? 0));
+  const long = tooLong([after.text, after.expect, after.extra, "x".repeat(part)]);
   const set = (p: Partial<EditForm>) => setTyped({ ...typed, ...p });
   return (
     <WorkDialog title="Edit assignment" testid="mission-edit-assignment" onEscape={onClose} footer={
       <>
         {error !== undefined && <p class="w-bad" role="alert" data-testid="mission-edit-error" dir="auto">{error}</p>}
         {!changed && <p class="w-note">Nothing has been changed.</p>}
+        {long !== undefined && <p class="w-bad" role="alert">{long}</p>}
         <div class="w-foot">
           <Button data-testid="mission-edit-cancel" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" data-testid="mission-edit-save" disabled={busy || !changed} onClick={() => onSubmit(patch)}>{busy ? "Saving…" : "Save"}</Button>
+          <Button variant="primary" data-testid="mission-edit-save" disabled={busy || !changed || long !== undefined} onClick={() => onSubmit(patch)}>{busy ? "Saving…" : "Save"}</Button>
         </div>
       </>
     }>

@@ -53,6 +53,25 @@ journal.
 At every start the service logs `token_fingerprint` (8 hex characters derived from the token hash). **Compare it after each update:** if it changed
 and you did not run `rotate`, the token was replaced behind your back.
 
+## Agent API
+
+Herdr Relay can also expose an **agent API** so an external assistant can list granted sessions, submit assignment requests, follow or cancel its own requests and download files you released. It is off by default; turn it on in **Settings > Integrations**. The full setup, limits and error list are in [Agent API](Agent-API.md).
+
+**What it can honestly claim (the limits text, unchanged):**
+
+> The agent API protects your Relay against remote clients and against each other. It does not protect it against programs that run as your own user on this computer, and that includes the agents in host sessions.
+
+- **May claim:** a remote client can do only the five operations, only on granted sessions and its own requests; nothing from a client is sent by Relay to an agent before the owner approved that exact text; revocation stops Relay from dispatching and answering; Relay hands out only bytes the owner released.
+- **Must not claim:** isolation from local agents; that a token on the same machine is secret from agents there; that a local agent cannot forge an approval, a request or a result; that approved text is byte for byte what the agent read; that the audit trail is evidence against a local agent; that a spend limit is hard.
+
+**The second port and the proxy.** The agent API has its own HTTP listener, separate from the web app: it serves `/api/v1/*` and, while remote sign-in is on, `/mcp`, `/oauth/*` and the two `/.well-known` sign-in metadata paths. It serves no web app page, has no WebSocket and does not accept your browser login cookie; its only pages are the OAuth sign-in pages under `/oauth` while remote sign-in is on. Unless you configure a proxy it listens on `127.0.0.1` only, on its own port from 1024 to 32767 (8788 when you first turn Integrations on without saving a port); port, public name and proxy addresses live in `integrations.json`, never in `config.json`. For a proxy on another computer, set a public name and up to 4 proxy addresses; this needs Relay's own `host` in `config.json` to be one specific address on a WireGuard interface. Relay then also listens on that address for the agent port and accepts a request there only from a listed proxy address, with `Host` exactly the public name and exactly one `X-Forwarded-Proto: https`. A TLS proxy on the Relay computer can use a public name with no proxy addresses from loopback. TLS ends at the proxy; the last hop to Relay is plain HTTP over the private network or loopback. Forwarded headers are only used to refuse, never to grant; a foreign `Host` gets `421` and REST and `/mcp` requests with any `Origin` are refused. Never expose the API name to the public internet.
+
+**Remote sign-in (`/mcp`).** Remote sign-in is a second switch, off by default; it needs a public name and clients that reach `/mcp` and the sign-in paths through that name (a TLS proxy on the Relay computer is enough). Turn it on with your login token. You register each client in **Settings > Integrations** with a label and its exact redirect URI; there is no dynamic registration and Relay fetches no URL a client names. The assistant signs in on Relay's own consent page: your login token is required, session names appear only after it, the page cannot be framed and a decision needs a one-time nonce and the right `Origin`. OAuth uses the authorization code flow with PKCE `S256` and exact redirects; access tokens are opaque and last 10 minutes, refresh tokens rotate and expire after 30 days unused, and are bound to the exact `https://<public name>/mcp` address. A reused code ends the sign-in; a refresh token reused after 10 seconds also ends it. An OAuth token acts as its assistant with the same five operations, grants, limits and owner approval; REST tokens and OAuth tokens are not interchangeable. Turning remote sign-in off, turning Integrations off, changing the public name, removing a client, revoking the assistant or confirming after a login token change ends the sign-ins; rotating an assistant's token does not.
+
+**Where the files are.** The API's state lives in `integrations.json` and `agent-oauth.json` in the config folder and in `agent-api/` in the data folder (listed in [Where things are stored](#where-things-are-stored)); none of them is in a backup.
+
+**A stolen browser login.** A stolen browser login can approve or reject pending assistant requests, release or withdraw released files, and switch Integrations or remote sign-in off, revoke or narrow an assistant or remove a registered client. It cannot turn Integrations or remote sign-in on, create, widen, extend, raise the limits of or rotate an assistant, register a client, change the port or proxy, or continue after a login token change without your login token. Only you can revoke a token, in **Settings > Integrations**; use **Log out all browsers** and change the login token, and the dialog also offers **Also turn off Integrations**.
+
 ## Where things are stored
 
 | Where | What | Protection |
@@ -62,6 +81,9 @@ and you did not run `rotate`, the token was replaced behind your back.
 | `~/.config/herdr-webui/setup.code` | sha256 hash and 60-minute expiry of the one-time setup code (100 bits of code) | `0600`, directory `0700`; deleted when a token exists or is rotated |
 | `~/.local/share/herdr-webui/setup/draft.json` | an unfinished setup wizard draft (settings, provider and model choices; no token or provider secret) | `0600`, directory `0700` |
 | `~/.config/herdr-webui/sessions.json` | saved browser logins: sha256 hashes of the cookie ids and their expiry, tied to the token hash (at most 50) | `0600`, directory `0700`, written by the service; never a cookie or token; not in a backup |
+| `~/.config/herdr-webui/integrations.json` | Integrations and remote sign-in settings (switch, login fingerprint, port, public name, proxy addresses), granted sessions, connected assistants with their labels, dates and limits, and hashed client credentials and grants; never the plain client token or the login token | `0600`, directory `0700`, own user, at most 256 KiB, strict parser; not in a backup |
+| `~/.config/herdr-webui/agent-oauth.json` | registered remote clients (label, redirect address, assistant), consents and hashed refresh-token records; access tokens and codes live in memory only | `0600`, directory `0700`, own user, at most 256 KiB, strict parser; a file Relay cannot use makes remote sign-in show why and refuse to start; not in a backup |
+| `~/.local/share/herdr-webui/agent-api/` | assistant request records (the submitted text, approvals, dispatch marks and releases), tombstones of closed requests' idempotency keys, the Integrations audit view (`audit.jsonl` and `.1`, kept 90 days) and last-use marks (`last-use.json`) | `0600`, directories `0700`, own user, no links, strict parsers, bounded (512 KiB per request, at most 1,000; 1 MiB per audit file; 2 MiB per tombstone file; 16 KiB for last use); an unreadable or unsafe file pauses the API (except `last-use.json`, which then starts empty); not in a backup |
 | `~/.config/herdr-webui/settings.json` | the settings you change in the web UI ([the list](Settings-palettes-and-backgrounds.md)) | `0600`, written by the service |
 | `~/.config/herdr-webui/providers.json` | Relay's records of local/custom connections: id, origin, saved URL, label, address class, timestamps, whether a key was saved and the last test marks | `0600`, directory `0700`, at most 256 KiB; no key or provider text; not in a backup |
 | `~/.config/herdr-webui/provider-marks.json` | the last reply and tool test mark per provider (model id, fixed word, time, milliseconds) | `0600`, directory `0700`, at most 64 providers and 64 KiB; no secret or provider response; a corrupt, foreign-owned or others-readable file is ignored; not in a backup |
@@ -92,6 +114,7 @@ delete sessions, send replies, change settings. A copied cookie is not tied to a
 **Log out all browsers** or change the token (`rotate` + restart). All of that a program in one of your panes could do already, because it runs as you. Specifically for
 the data the app stores:
 
+- **Agent API.** It can approve or reject pending assistant requests, release or withdraw released files, and switch Integrations or remote sign-in off, revoke or narrow an assistant or remove a registered client; it cannot turn Integrations or remote sign-in on, create, widen, extend, raise the limits of or rotate an assistant, register a client, change the port or proxy, or continue after a login token change without your login token. See [Agent API](Agent-API.md).
 - **Pictures.** It can fill the upload store (64 files), learn your absolute home path from the answer, and look at the background pictures
   you uploaded (those are served to every logged-in browser). It **cannot read the reply pictures back**: no route serves them.
 - **Activity.** It can read the last 200 events of the activity log (the app itself asks for them no more, the server still answers): the session names, when your agents finished, and your snooze and quiet-hours
@@ -150,8 +173,7 @@ A team start can carry a model choice per role and for the lead. The browser sen
 
 The service makes outbound HTTPS requests to four push services and to nothing else: `fcm.googleapis.com`, `push.apple.com`,
 `updates.push.services.mozilla.com` and `notify.windows.com`. A subscription that points anywhere else is never contacted. With no subscribed device it makes no
-push request at all. A notification holds a fixed sentence (*Needs your input*, *Finished, waiting for you*), the session name as title and three ids.
-Never terminal text, a prompt, a pane title or a directory. [Notifications and activity](Notifications-and-activity.md).
+push request at all. A notification holds only a fixed sentence and at most the session name and ids needed to open the right page (the blocked and finished alerts carry the session name as title and three ids; the question and result alerts carry the session name and a fixed sentence, plus a short result id for a result; the usage and monthly-limit alerts carry a fixed sentence, with the session name in a monthly-limit alert; the assistant alert carries only `An assistant is waiting for your approval.` with no session name and no ids, opens Integrations behind the login, is suppressed by snooze and quiet hours and is sent at most once every 5 minutes), and never terminal text, a prompt, a pane title or a directory. [Notifications and activity](Notifications-and-activity.md).
 
 ## Good to know
 
@@ -180,6 +202,7 @@ fingerprint check above. That check is your alarm for a replaced token: **look a
 ## See also
 
 - [Install](Install.md)
+- [Agent API](Agent-API.md)
 - [Configuration reference](Configuration-reference.md)
 - [Container sessions: network and security](Container-sessions-network-and-security.md)
 - [Troubleshooting](Troubleshooting.md)

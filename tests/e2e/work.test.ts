@@ -538,6 +538,8 @@ test("work (t3a): a failed dispatch is refused while the pane holds a draft and 
   assert.equal(await activeTestId(), "assign-text", "focus lands in the brief textarea");
   await page.keyboard.type("Keyboard task\nWrite this with keys only.");
   await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Load a text file…", "Tab reaches the file button");
+  await page.keyboard.press("Tab");
   assert.equal(await activeTestId(), "assign-lead", "Tab reaches the lead choice");
   await page.keyboard.press("Tab");
   assert.equal(await activeTestId(), "assign-team", "Tab reaches the team choice");

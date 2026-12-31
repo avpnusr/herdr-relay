@@ -92,7 +92,7 @@ const PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/; // the script's HT_NAME_R
 const PANE_RE = /^w[0-9A-Z]+:p[0-9A-Z]+$/;
 const TAB_RE = /^w[0-9A-Z]+:t[0-9A-Z]+$/;
 const PERSONA_RE = /^[a-z][a-z0-9-]{0,40}$/;
-const INVISIBLE_RE = /[\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800]/u;
+const INVISIBLE_RE = /[\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800\u{1D159}\u{13441}\u{13442}]/u;
 const TAG_RE = /<\/(?:addendum|team_roster)>/i;
 const HISTORY_FIELDS_SET: ReadonlySet<string> = new Set(HISTORY_FIELDS);
 
@@ -110,12 +110,10 @@ export const isValidThinking = (v: unknown): v is LinkThinking => (MEMBER_THINKI
 export type RoleTextWhy = "type" | "empty" | "long" | "line_ends" | "control" | "invisible" | "surrogate" | "tag";
 export type RoleTextCheck = { ok: true } | { ok: false; why: RoleTextWhy; line?: number };
 
-/** Role instructions: 1..16000 chars, LF only, no control except LF/TAB, no lone surrogates or
- *  hidden/bidi characters, no closing pi section tags; the line of the first violation is reported. */
-export function checkRoleText(v: unknown): RoleTextCheck {
-  if (typeof v !== "string") return { ok: false, why: "type" };
-  if (v.length > ROLE_TEXT_MAX) return { ok: false, why: "long", line: 1 };
-  if (v.trim() === "") return { ok: false, why: "empty", line: 1 };
+/** The character scan shared with other server-side text checks: LF/TAB only (a CR is refused),
+ *  no control, hidden/bidi/filler characters, lone surrogates or closing pi section tags; reports
+ *  the line of the first violation. The caller owns type, length and emptiness limits. */
+export function scanRoleText(v: string): RoleTextCheck {
   let line = 1;
   for (let i = 0; i < v.length; i++) {
     const c = v.charCodeAt(i);
@@ -143,6 +141,15 @@ export function checkRoleText(v: unknown): RoleTextCheck {
     return { ok: false, why: "tag", line: tagLine };
   }
   return { ok: true };
+}
+
+/** Role instructions: 1..16000 chars, LF only, no control except LF/TAB, no lone surrogates or
+ *  hidden/bidi characters, no closing pi section tags; the line of the first violation is reported. */
+export function checkRoleText(v: unknown): RoleTextCheck {
+  if (typeof v !== "string") return { ok: false, why: "type" };
+  if (v.length > ROLE_TEXT_MAX) return { ok: false, why: "long", line: 1 };
+  if (v.trim() === "") return { ok: false, why: "empty", line: 1 };
+  return scanRoleText(v);
 }
 
 type Obj = Record<string, unknown>;

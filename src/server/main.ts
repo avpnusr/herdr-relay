@@ -74,6 +74,8 @@ import { createSetupService, dropLoginsIfMarked } from "./setupservice.ts";
 import { createProvidersService } from "./providers/service.ts";
 import { createKeyLogin } from "./providers/keylogin.ts";
 import { collectRunningSessionRefs } from "./providers/sessions.ts";
+import { createAgentRuntime, type AgentRuntime } from "./agentapi/runtime.ts";
+import { agentRuntimeDeps, agentWorkHooks } from "./agentapi/hostdeps.ts";
 
 const configPath = process.env.HERDR_WEBUI_CONFIG ?? join(homedir(), ".config", "herdr-webui", "config.json");
 const authDir = dirname(configPath); // token.hash lives next to config.json
@@ -180,8 +182,16 @@ async function serve(): Promise<void> {
     catalog: () => team.catalog(),
     audit,
   });
+  let agentRuntime: AgentRuntime | undefined;
   const lifecycle = createLifecycle({
-    cfg, hub, audit, team, memberWiring, templates,
+    cfg, hub, audit, team,
+    memberWiring: {
+      teamStarting: (name) => memberWiring.teamStarting(name),
+      teamStarted: (name) => memberWiring.teamStarted(name),
+      sessionCreating: (name) => { memberWiring.sessionCreating(name); agentRuntime?.sessionCreating(name); },
+      sessionDeleted: (name) => { memberWiring.sessionDeleted(name); agentRuntime?.sessionDeleted(name); },
+    },
+    templates,
     modelDefault: () => settings.get().modelDefault, // [lc130-p1/L]
     leftovers: createSessionLeftovers({ queueDir: queueDir(homedir()), store: memberStore }),
     members: { add: (input) => memberOps.add({ ...input, internal: true }) },
@@ -348,6 +358,7 @@ async function serve(): Promise<void> {
   const threadService = createThreadService({ reader: convReader, root: sessionsRoot, now: Date.now });
   const feedService = createFeedService({ scanner: createFeedScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now, pending: (session, pane) => modelLink.pendingOf(session, pane) });
   const activityService = createActivityService({ scanner: createActivityScanner({ reader: convReader, root: sessionsRoot }), hub, now: Date.now });
+  const dataDir = join(homedir(), ".local", "share", "herdr-webui");
   // [lc98-w4e] the work screens: one service over the queue (live + history), work store and team record.
   const workStore = createWorkStore({ dir: workDir(homedir()) });
   const queueHistory = createQueueHistory({ dir: queueDir(homedir()) });
@@ -377,8 +388,25 @@ async function serve(): Promise<void> {
     now: Date.now,
     feed: feedService,
     audit: (event, fields, login) => audit.log(event, fields, login),
+    ...agentWorkHooks(() => agentRuntime),
     ...(decisionAlerts !== undefined ? { decisionAlerts } : {}),
   });
+  agentRuntime = createAgentRuntime(agentRuntimeDeps({
+    configDir: authDir, dataDir, home: homedir(), uid: process.getuid?.() ?? 0,
+    loadHostSessions: () => listSessions(cfg.herdrBin),
+    hub,
+    pausedSessions: () => budgetService.pausedSessions(),
+    paused: (s, p) => memberOps.paused?.(s, p) === true,
+    promptLimiter: workPromptLimiter,
+    members: memberStore,
+    hideSessions: cfg.hideSessions,
+    isContainer: (n) => containers?.reachOf(n) !== undefined,
+    work: workStore, works,
+    proxyHost: cfg.host,
+    workAudit: (event, fields, login) => audit.log(event, fields, login),
+    onPending: () => { if (quietReason() === undefined) void push?.deliverAgent(); },
+    log: (event, fields) => audit.log(event, fields),
+  }));
   // [lc56] the worker-queue delivery service: reads the queue logs, decides, prompts the worker panes.
   const workerQueue = createWorkerQueue({
     dir: queueDir(homedir()),
@@ -391,13 +419,16 @@ async function serve(): Promise<void> {
     paused: (s, p) => memberOps.paused?.(s, p) === true,
     settleLeaving: (s) => memberOps.settleLeaving?.(s) ?? Promise.resolve(),
     briefCheck: (session, entry) => works.briefCheck(session, entry),
-    onTick: (live) => works.tick(live),
+    gate: agentRuntime.approval.gate,
+    onTick: (live) => {
+      works.tick(live);
+      agentRuntime?.tick();
+    },
   });
   workerQueueRef = workerQueue;
   const stopWorkerQueue = workerQueue.start(); // the first tick finds the budget state unknown and delivers nothing
   const queueView = createQueueView({ dir: queueDir(homedir()), hub, isContainer: (n: string) => containers?.reachOf(n) !== undefined, decided: (s) => works.decided(s), waitingOf: (n, w) => workerQueue.waitingOf(n, w) });
   // [w99197bf0-b4] the setup wizard: the engine and the team catalogue are this release's own files
-  const dataDir = join(homedir(), ".local", "share", "herdr-webui");
   const catalogue = cfg.teamSetupDir !== undefined ? team : createTeamService({ cfg: { ...cfg, teamSetupDir: join(repoRoot, "team-setup") }, env: process.env, now: Date.now, audit, models: modelProbe });
   // q1 rule 6: container roots, the data folder, mode-file folders, the config dir and Relay's own trees
   const keyRefuseDirs = [dataDir, join(repoRoot, "dist"), join(repoRoot, "node_modules"), authDir, ...(cfg.containers?.roots ?? [])];
@@ -456,7 +487,7 @@ async function serve(): Promise<void> {
   dropLoginsIfMarked(dataDir, authDir, cfg.cookieSecure); // before createServer loads the logins
   let server: ReturnType<typeof createServer>;
   try {
-    server = createServer({ inputLog, queue: queueView, setup, providers, providerKey: keyLogin, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } }, gate?.server);
+    server = createServer({ inputLog, queue: queueView, setup, providers, agents: agentRuntime, providerKey: keyLogin, hideSessions: cfg.hideSessions, hub, lifecycle, streams, audit, settings, usage, authDir, allowedHosts, allowedOrigins, staticDir, cookieSecure: cfg.cookieSecure, push, views, team, models: modelProbe, modelLink, members: memberOps, templates, ideas, backgrounds, activity, uploads, diag, usageToday, timeline: (range) => timeline.get(range), budget: () => budgetService.get(), works, artifacts: { workDir: workDir(homedir()), lookup: (s, a, rev, idx) => works.artifactLookup(s, a, rev, idx) }, promptLimiter: workPromptLimiter, ...(containers !== undefined ? { containers } : {}), conversation: { reader: convReader, root: sessionsRoot, thread: threadService, feed: feedService, activity: activityService } }, gate?.server);
   // [T17] the startup reconcile: after the server is up (the hub can prove ownership), adopt
   // the running net units + sweep this instance's orphans; a restart never stops a session
   } catch (err) { hub.close(); gate?.close(); return die((err as Error).message); }
@@ -466,6 +497,8 @@ async function serve(): Promise<void> {
   }
   server.on("error", (err: NodeJS.ErrnoException) => die(`cannot listen on ${gate !== undefined ? "127.0.0.1" : cfg.host}:${cfg.port}: ${err.code ?? "error"}`));
   if (gate === undefined) await new Promise<void>((resolve) => server.listen(cfg.port, cfg.host, resolve));
+  // [w114e39fb-b8b] the agent API composition: off, on or paused from its own files; binds nothing while off
+  try { await agentRuntime.start(); } catch { audit.log("agent_start_failed", { reason: "failed" }); }
   // [T17-fix m5] the startup reconcile runs AFTER listen, IN THE BACKGROUND: the 10 s
   // unit-state runners must not delay the listen; the status says why 'net' until adopt ran
   if (containers !== undefined) void containers.reconcile().catch(() => { /* the app still serves; the status says why */ });
@@ -484,6 +517,7 @@ async function serve(): Promise<void> {
     // an in-flight lifecycle operation (create with cleanup, stop) finishes or cleans
     // up on its own: bounded by 15 s, well under the unit's TimeoutStopSec=20
     try { await lifecycle.waitIdle(15_000); } catch { /* the app exits anyway */ }
+    try { await agentRuntime?.stop(); } catch { /* the app exits anyway */ }
     try { await settings.flush(); } catch { /* the value stays in memory; never block the exit */ }
     usage.stop(); // SPIKE usage meters: no poll outlives the shutdown
     clearInterval(usageTimer); // the usage observer's background timer is gone before exit

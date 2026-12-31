@@ -9,6 +9,8 @@ import type { RawData, WebSocket } from "ws";
 import { ERROR_CODES, modelRef, parseClientMsg, type ClientMsg, type ErrorCode, type ServerMsg, type SessionState, type SessionSummary, type SessionTree } from "../shared/protocol.ts";
 import { isSetupClientType, type SetupClientMsg, type SetupClientType } from "../shared/setup.ts";
 import { isProvidersClientType, type ProvidersClientMsg, type ProvidersClientType } from "../shared/providers.ts";
+import { isAgentsClientType, parseAgentsServerMsg } from "../shared/agentui.ts";
+import { REQUEST_ID_RE as AGENT_REQUEST_ID_RE } from "../shared/agentapi.ts";
 import type { ProvidersService } from "./providers/service.ts";
 import type { SetupService } from "./setupservice.ts";
 import { TEAM_MODEL_RE } from "../shared/team.ts";
@@ -35,7 +37,7 @@ import type { PushService } from "./pushservice.ts";
 import type { ViewRegistry } from "./views.ts";
 import type { TeamService } from "./team.ts";
 import type { PromptLimiter } from "./promptlimits.ts";
-import type { SettingsLimiter } from "./settingslimits.ts";
+import { createSettingsLimiter, type SettingsLimiter } from "./settingslimits.ts";
 import type { IdeasStore, IdeaInput } from "./ideasstore.ts";
 import type { ActivityStore } from "./activitystore.ts";
 import { normalizePrompt, promptRef } from "../shared/prompt.ts";
@@ -49,6 +51,7 @@ import type { ActivityService } from "./activityservice.ts";
 import type { WorkService } from "./workservice.ts";
 import { isWorkWriteMsg, type WorkWriteMsg } from "./workwrites.ts";
 import type { WorkClientMsg } from "../shared/workproto.ts";
+import type { AgentRuntime } from "./agentapi/runtime.ts";
 
 export interface Limits {
   loginMax: number; // attempts per source address per window
@@ -265,6 +268,10 @@ export function runConnection(ws: WebSocket, ctx: {
   setup?: SetupService;
   /** [lc130-p2a] the endpoint/providers service; absent = every providers.* answers failed. */
   providers?: ProvidersService;
+  /** [w114e39fb-b8b] the Integrations owner surface; absent = every agents.* answers failed. */
+  agents?: AgentRuntime;
+  /** [w114e39fb-b8b] Integrations messages per login, their own budget (one per server). */
+  agentsLimiter?: SettingsLimiter;
   /** [w99197bf0-b4] the Origin of this socket's upgrade request (already checked). */
   origin: string;
   /** [lc90-t2] the server-wide model probe; absent = models.list answers nothing. */
@@ -421,6 +428,8 @@ export function runConnection(ws: WebSocket, ctx: {
   const treeUnsubs = new Map<string, () => void>();
   const memberSubs = new Map<string, () => void>(); // [lc94-p5a] members.get subscriptions per session
   const workSubs = new Map<string, () => void>(); // [lc98-w4e] work.sub subscriptions per connection
+  let agentsUnsub: (() => void) | undefined; // [w114e39fb-b8b] ONE agents.state subscription per connection
+  const agentLimiter = ctx.agentsLimiter ?? createSettingsLimiter({ now: ctx.now, perSec: 4, perMin: 120 });
   let workReadWindowStart = 0;
   let workReadCount = 0;
   let templatesUnsub: (() => void) | undefined; // [lc94-p7w] ONE templates.get subscription per connection
@@ -472,6 +481,8 @@ export function runConnection(ws: WebSocket, ctx: {
     memberSubs.clear();
     for (const u of workSubs.values()) u();
     workSubs.clear();
+    agentsUnsub?.();
+    agentsUnsub = undefined;
     templatesUnsub?.();
     templatesUnsub = undefined;
     for (const u of ideaSubs.values()) u();
@@ -548,9 +559,55 @@ export function runConnection(ws: WebSocket, ctx: {
     );
   };
 
+  const sendAgentsSafe = (raw: unknown, fallback: { op?: string; id?: string }): void => {
+    const p = parseAgentsServerMsg(JSON.stringify(raw));
+    if (p !== undefined) { send(p as ServerMsg); return; }
+    send({
+      t: "agents.result", ok: false, code: "failed",
+      ...(fallback.op !== undefined ? { op: fallback.op } : {}),
+      ...(fallback.id !== undefined ? { id: fallback.id } : {}),
+    });
+  };
+  const handleAgents = (m: Extract<ClientMsg, { t: `agents.${string}` }>): void => {
+    const op = "op" in m && typeof m.op === "string" ? m.op : undefined;
+    const id = m.t === "agents.request" ? m.id : "id" in m && typeof m.id === "string" ? m.id : undefined;
+    if (ctx.agents === undefined) {
+      send({ t: "agents.result", ok: false, code: "failed", ...(op !== undefined ? { op } : {}), ...(id !== undefined ? { id } : {}) });
+      return;
+    }
+    if (!ctx.stillValid()) return; // live login as for setup.*
+    if (!agentLimiter.take(ctx.browserFp)) {
+      send({ t: "agents.result", ok: false, code: "limit", ...(op !== undefined ? { op } : {}), ...(id !== undefined ? { id } : {}) });
+      return;
+    }
+    if (m.t === "agents.sub") {
+      agentsUnsub?.();
+      sendAgentsSafe(ctx.agents.state(), {});
+      agentsUnsub = ctx.agents.subscribe((st) => sendAgentsSafe(st, {}));
+      return;
+    }
+    let call: Promise<unknown>;
+    try { call = Promise.resolve(ctx.agents.message(m, ctx.browserFp)); } catch { call = Promise.reject(new Error("agent failed")); }
+    void call.then(
+      (r) => {
+        if (m.t === "agents.request" && r !== null && typeof r === "object" && (r as { t?: unknown }).t === "agents.result" && (r as { ok?: unknown }).ok === false) {
+          const rr = r as { id?: string; op?: string; code?: unknown };
+          sendAgentsSafe({ ...rr, id: rr.id ?? m.id }, { id: m.id, ...(op !== undefined ? { op } : {}) });
+          return;
+        }
+        sendAgentsSafe(r, { ...(op !== undefined ? { op } : {}), ...(id !== undefined ? { id } : {}) });
+      },
+      () => sendAgentsSafe(undefined, { ...(op !== undefined ? { op } : {}), ...(id !== undefined ? { id } : {}) }),
+    );
+  };
+
   const handle = (m: ClientMsg) => {
     if (m.t.startsWith("work.") || isWorkWriteMsg(m as WorkClientMsg)) {
       handleWork(m as WorkClientMsg);
+      return;
+    }
+    if (isAgentsClientType(m.t)) {
+      handleAgents(m as Extract<ClientMsg, { t: `agents.${string}` }>);
       return;
     }
     if (isSetupClientType(m.t)) {
@@ -1693,6 +1750,11 @@ export function runConnection(ws: WebSocket, ctx: {
         // [w99197bf0-b4] the wizard's page waits per request: a malformed one is answered in its own shape
         if (raw && typeof raw === "object" && typeof r.t === "string" && isSetupClientType(r.t)) return send({ t: "setup.error", code: "bad_request", ref: r.t as SetupClientType });
         if (raw && typeof raw === "object" && typeof r.t === "string" && isProvidersClientType(r.t)) return send({ t: "providers.error", code: "bad_request", ref: r.t as ProvidersClientType });
+        if (raw && typeof raw === "object" && typeof r.t === "string" && isAgentsClientType(r.t)) {
+          const aop = typeof r.op === "string" && /^[0-9a-f]{16}$/.test(r.op) ? r.op : undefined;
+          const aid = typeof r.id === "string" && AGENT_REQUEST_ID_RE.test(r.id) ? r.id : undefined;
+          return send({ t: "agents.result", ok: false, code: "bad_request", ...(aop !== undefined ? { op: aop } : {}), ...(aid !== undefined ? { id: aid } : {}) });
+        }
         if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("term.") && Number.isSafeInteger(r.sid) && (r.sid as number) >= 0) ref = String(r.sid);
         else if (raw && typeof raw === "object" && typeof r.t === "string" && r.t.startsWith("settings.")) {
           // settings.put routes to its key, a malformed order to settings:order, anything else stays bare

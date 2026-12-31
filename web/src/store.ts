@@ -308,6 +308,8 @@ export const diagHooks: { snapshot?(d: Diag): void; error?(code: ErrorCode, bare
 
 /** setup/setupstore.ts registers here (the setup wizard): every setup.* answer, which it parses itself; same reason as workHooks. */
 export const setupHooks: { msg?(m: SetupServerMsg): void; down?(): void; reset?(): void } = {};
+/** [w114e39fb] agents/agentsclient.ts registers here: every agents.* message, which it parses itself (protocol.ts does not list them yet). */
+export const agentsHooks: { msg?(m: unknown): void; reset?(): void } = {};
 /** [lc130-u2b] the last providers.* answer; the form that asked compares it with what was there before. */
 export const providersAnswer = signal<ProvidersServerMsg | undefined>(undefined);
 
@@ -344,6 +346,7 @@ export const scrollHooks: {
 } = {};
 
 export function applyServerMsg(m: ServerMsg): void {
+  if (typeof m.t === "string" && (m.t as string).startsWith("agents.")) { agentsHooks.msg?.(m); return; }
   switch (m.t) {
     case "list": {
       sessions.set(m.sessions);
@@ -665,6 +668,7 @@ export function resetOnLogout(): void {
   teamActivityHooks.reset?.();
   membersHooks.reset?.();
   workHooks.reset?.();
+  agentsHooks.reset?.();
   setupHooks.reset?.();
   providersAnswer.set(undefined);
   memberAddHooks.reset?.();

@@ -28,6 +28,7 @@ import type { ActivityFrame } from "./teamactivity.ts";
 import { isWorkClientType, parseWorkClientMsg, type WorkClientMsg, type WorkServerMsg } from "./workproto.ts";
 import { isSetupClientType, parseSetupClientMsg, type SetupClientMsg, type SetupServerMsg } from "./setup.ts"; // [w99197bf0-b1] the setup wizard protocol
 import { isProvidersClientType, parseProvidersClientMsg, type ProvidersClientMsg, type ProvidersServerMsg } from "./providers.ts"; // [lc130-p2a] endpoints
+import { isAgentsClientType, parseAgentsClientMsg, type AgentsClientMsg, type AgentsServerMsg } from "./agentui.ts"; // [w114e39fb-b8b] Integrations owner messages
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type SessionState = "running" | "stopped" | "incompatible" | "disconnected";
@@ -219,7 +220,8 @@ export type ClientMsg =
   | { t: "template.delete"; id: string; rev: number } // [lc94-p7w]
   | WorkClientMsg // [lc98-w1c] Team Room 3.0 client messages
   | SetupClientMsg // [w99197bf0-b1] the first-run setup wizard client messages
-  | ProvidersClientMsg; // [lc130-p2a] local/custom endpoint commands
+  | ProvidersClientMsg // [lc130-p2a] local/custom endpoint commands
+  | AgentsClientMsg; // [w114e39fb-b8b] Integrations owner messages
 
 export type ErrorCode =
   | "bad_request"
@@ -290,7 +292,8 @@ export type ServerMsg =
   | { t: "template.result"; op?: string; ok: boolean; id?: string; rev?: number; code?: TemplateCode }
   | WorkServerMsg // [lc98-w1c] Team Room 3.0 answers and pushes
   | SetupServerMsg // [w99197bf0-b1] the first-run setup wizard answers
-  | ProvidersServerMsg; // [lc130-p2a] local/custom endpoint answers
+  | ProvidersServerMsg // [lc130-p2a] local/custom endpoint answers
+  | AgentsServerMsg; // [w114e39fb-b8b] Integrations owner answers and state pushes
 
 // Max bytes of terminal input accepted in one term.input message (spec: one paste <= 1 MB).
 export const MAX_INPUT_CHARS = 1024 * 1024;
@@ -399,6 +402,7 @@ export function parseClientMsg(raw: string): ClientMsg | undefined {
   if (isWorkClientType(m.t)) return parseWorkClientMsg(raw); // [lc98-w1c] strict work protocol parser
   if (isSetupClientType(m.t)) return parseSetupClientMsg(raw); // [w99197bf0-b1] strict setup wizard parser
   if (isProvidersClientType(m.t)) return parseProvidersClientMsg(raw); // [lc130-p2a] strict providers parser
+  if (isAgentsClientType(m.t)) return parseAgentsClientMsg(raw); // [w114e39fb-b8b] strict Integrations owner parser
   const sidOk = (v: unknown): v is number => isInt(v) && v >= 0;
 
   switch (m.t) {

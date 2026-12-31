@@ -3,10 +3,16 @@ import "./work.css";
 import type { ComponentChildren } from "preact";
 import { Icon } from "../room/Icon.tsx";
 import type { IconName } from "../room/icons.ts";
+import { agentsHref } from "../route.ts";
 import { avatarUrl } from "../room/personas.ts";
 
 /** A person's art file (`personaFor(...)`, or `{ file: avatar }` for a former member). */
 export interface Face { file: string }
+
+/** Where outside work came from [w114e39fb-f9]: a link to its request. The label is hostile: a text node, cut by the stylesheet. */
+export function FromChip({ ext }: { ext: { request: string; label: string } }) {
+  return <a class="w-from" data-testid="from-assistant" href={`${agentsHref}/${ext.request}`}><span>From <bdi>{ext.label}</bdi></span></a>;
+}
 
 export function WorkPage({ testid, children }: { testid: string; children: ComponentChildren }) {
   return <div class="main-area w-page" data-testid={testid}>{children}</div>;

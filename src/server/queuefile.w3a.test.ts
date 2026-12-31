@@ -300,3 +300,53 @@ test("[lc98-w3a] isClosed: a final-cancelled unsent entry does not count toward 
   assert.equal(second.ok, true, JSON.stringify(second));
   assert.equal(isClosed(foldQueue(f.log()).entries[0]!), true);
 });
+
+// ---------- w114e39fb-b4: addEntry outside caller and ext ----------
+
+const OUT_REQ = "req_0123456789abcdefABCDEF";
+
+test("[w114e39fb-b4] outside caller: lead only, writes owner:true and ext; bad ids and other kinds refused", () => {
+  const f = mk();
+  f.rec([member("backend"), member("docs", { access: "read" })]);
+  const r = addEntry(base(f, { worker: "lead", briefPath: f.brief("w11111111"), title: "Outside", caller: { outside: OUT_REQ } }) as never);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const ev = lastEvent(f);
+  assert.equal(ev.t, "add");
+  if (ev.t === "add") {
+    assert.equal(ev.owner, true);
+    assert.equal(ev.ext, OUT_REQ);
+    assert.equal(ev.worker, "lead");
+  }
+  const q = f.q();
+  assert.equal(q.entries[0]!.ext, OUT_REQ);
+  assert.equal(q.assigns[0]!.ext, OUT_REQ);
+  assert.equal(q.assigns[0]!.owner, true);
+  const before = f.log();
+  for (const [over, why] of [
+    [{ worker: "backend", briefPath: f.brief("w11111112"), caller: { outside: OUT_REQ } }, "outside work goes to the lead"],
+    [{ worker: "docs", briefPath: f.brief("w11111113"), caller: { outside: OUT_REQ } }, "outside work goes to the lead"],
+    [{ worker: "lead", briefPath: f.brief("w11111114"), caller: { outside: "req_short" } }, "bad caller"],
+    [{ worker: "lead", briefPath: f.brief("w11111115"), caller: { outside: OUT_REQ, owner: true } }, "bad caller"],
+    [{ worker: "lead", briefPath: f.brief("w11111116"), caller: { outside: 5 } }, "bad caller"],
+  ] as const) {
+    const x = addEntry(base(f, { title: "Outside", ...over }) as never);
+    assert.equal(x.ok, false, JSON.stringify(over));
+    if (!x.ok) assert.equal(x.why, why);
+  }
+  assert.equal(f.log(), before, "nothing written for a refused outside caller");
+});
+
+test("[w114e39fb-b4] an owner/review caller may carry ext for a rework; a pane caller may not forge it", () => {
+  const f = mk();
+  f.rec([member("backend")]);
+  const r = addEntry(base(f, { worker: "backend", briefPath: f.brief("w22222221"), title: "Rework", ext: OUT_REQ }) as never);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const ev = lastEvent(f);
+  assert.equal(ev.t === "add" && ev.ext === OUT_REQ && ev.owner === true, true);
+  const badExt = addEntry(base(f, { worker: "backend", briefPath: f.brief("w22222222"), title: "Bad", ext: "req_short", caller: { owner: true } }) as never);
+  assert.equal(badExt.ok, false);
+  if (!badExt.ok) assert.equal(badExt.why, "bad ext");
+  const pane = addEntry({ dir: f.dir, session: "s1", worker: "backend", briefPath: f.brief("w22222223"), pane: "w1:p1", by: "lead", now: NOW, title: "Forge", ext: OUT_REQ } as never);
+  assert.equal(pane.ok, false);
+  if (!pane.ok) assert.equal(pane.why, "bad caller");
+});

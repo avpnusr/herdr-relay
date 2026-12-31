@@ -6,11 +6,12 @@ const LOGOUT_TEXT: Record<Exclude<LogoutResult, "saved">, string> = {
   expired: "Your login had expired, so other browsers were not logged out. Sign in and try again.",
   unsaved: "Logged out here, but the server could not save it. A restart may bring the login back.",
   unreached: "Could not reach the server. This browser is still logged in.",
+  agents_on: "All browsers are logged out, but turning off Integrations failed. Assistants may still be able to connect. Sign in and check Settings > Integrations.",
 };
 
 /** Token login: the token lives only in this form state, never in storage or the URL. */
 /** `after`: how the logout that led here went. `alertsOff`: this device's alerts were turned off on the way here; said unless the owner's own logout went through. */
-export function Login({ onLogin, after, alertsOff }: { onLogin(): void; after?: LogoutResult; alertsOff?: boolean }) {
+export function Login({ onLogin, after, alertsOff, agentsAsked }: { onLogin(): void; after?: LogoutResult; alertsOff?: boolean; /** the owner asked to turn Integrations off with that logout */ agentsAsked?: boolean }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -40,7 +41,9 @@ export function Login({ onLogin, after, alertsOff }: { onLogin(): void; after?: 
     <main class="login">
       <h1>herdr relay</h1>
       {after !== undefined && after !== "saved" && <p class="error" role="alert">{LOGOUT_TEXT[after]}</p>}
-      {alertsOff === true && after !== "saved" && <p class="error" role="alert">Alerts on this device were turned off. Turn them on again after signing in.</p>}
+      {agentsAsked === true && after === "expired" && <p class="error" role="alert">Integrations was not turned off.</p>}
+      {agentsAsked === true && (after === "unsaved" || after === "unreached") && <p class="error" role="alert">It is not known whether Integrations was turned off. Check Settings &gt; Integrations.</p>}
+      {alertsOff === true && after !== "saved" && after !== "agents_on" && <p class="error" role="alert">Alerts on this device were turned off. Turn them on again after signing in.</p>}
       <form onSubmit={submit}>
         <label for="token">Token</label>
         <input

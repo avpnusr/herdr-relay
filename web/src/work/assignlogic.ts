@@ -4,7 +4,7 @@ import type { QueueReason, WorkStateName } from "../../../src/shared/workstate.t
 import { REASON_TEXT, STATE_TAGS } from "./missionlogic.ts";
 import { safeTitle, type AssignmentDraft, type AssignmentInitial, type LeadChoice, type MemberChoice, type MissionChoice, type Priority, type Start } from "./types.ts";
 
-export const TEXT_TOTAL_MAX = 16_000; // design 6.1: the server's cap over all free text
+export const TEXT_TOTAL_MAX = 64_000; // design 6.1: the server's cap over all free text (WORK_TEXT_MAX)
 export const MISSION_NAME_MAX = 80; // WORK_TITLE_MAX
 
 export interface AssignForm {
@@ -45,7 +45,8 @@ export function initialForm(initial: AssignmentInitial, members: readonly Member
 export function titleOf(f: AssignForm): string {
   const own = safeTitle(f.title ?? "");
   if (own !== "") return own;
-  const line = f.text.split("\n").find((l) => l.trim() !== "") ?? "";
+  // [w613e382e-f1] a loaded Markdown file: "# Title" is the title, a "---" line is not one
+  const line = (f.text.split("\n").find((l) => /[\p{L}\p{N}]/u.test(l)) ?? "").replace(/^\s*#{1,6}\s+/, "");
   const whole = [...safeTitle(line, Infinity)];
   const cut = whole.slice(0, 81).join("").lastIndexOf(" ");
   return whole.length <= 80 || cut <= 0 ? safeTitle(line) : safeTitle(line).slice(0, cut).trim(); // a suggestion ends on a whole word
@@ -73,6 +74,38 @@ export function reviewerOf(f: AssignForm, members: readonly MemberChoice[], lead
   return [f.reviewer, "reviewer", "lead"].find((k) => keys.includes(k)) ?? keys[0] ?? "";
 }
 
+const lengthOf = (texts: readonly string[]): number => texts.reduce((n, s) => n + s.trim().length, 0);
+
+/** What counts against `TEXT_TOTAL_MAX`. */
+function totalOf(f: AssignForm, members: readonly MemberChoice[]): number {
+  const parts = f.method === "team" ? pickedOf(f, members).map((m) => f.parts[m.key] ?? "") : [];
+  return lengthOf([f.text, f.expect, f.extra, ...parts]);
+}
+
+const overText = (total: number): string | undefined => (total > TEXT_TOTAL_MAX ? `Too long: ${total} of ${TEXT_TOTAL_MAX} characters.` : undefined);
+/** Why these free texts together are too long, or undefined. */
+export const tooLong = (texts: readonly string[]): string | undefined => overText(lengthOf(texts));
+
+// [w613e382e-f1] a text file for the description. A character takes at most three bytes; a BOM three more.
+export const FILE_BYTES_MAX = TEXT_TOTAL_MAX * 3 + 3;
+/** Asked with the file's size, before a byte of it is read. */
+export const tooBigFile = (size: number): string | undefined =>
+  size > FILE_BYTES_MAX ? `The file is too large: ${size} bytes. An assignment takes at most ${TEXT_TOTAL_MAX} characters.` : undefined;
+
+/** The description with the file in it (after what is already typed), or why it cannot go in. */
+export function withFile(f: AssignForm, members: readonly MemberChoice[], bytes: Uint8Array): { text: string } | { error: string } {
+  let file: string;
+  try { file = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r\n?/g, "\n"); } catch { return { error: "The file is not UTF-8 text." }; } // the decoder drops a BOM
+  // what the server refuses (workproto.ts, wireBody)
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(file)) return { error: "The file has control characters, so it is not plain text." };
+  // [w613e382e-f2] what the field cannot show but the agent would read. Joiners and direction marks (U+200C-U+200F) stay: emoji and RTL text need them.
+  if (/[\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u.test(file)) return { error: "The file has hidden characters." };
+  if (file.trim() === "") return { error: "The file is empty." };
+  const text = f.text.trim() === "" ? file : `${f.text.replace(/\n{0,2}$/, "")}\n\n${file}`;
+  const total = totalOf({ ...f, text }, members);
+  return total > TEXT_TOTAL_MAX ? { error: `Too long with this file: ${total} of ${TEXT_TOTAL_MAX} characters.` } : { text };
+}
+
 /** The one thing that keeps the draft from being sent, or undefined. */
 export function problemOf(f: AssignForm, members: readonly MemberChoice[], missions: readonly MissionChoice[]): string | undefined {
   if (f.text.trim() === "") return "Describe what the team should accomplish.";
@@ -86,10 +119,7 @@ export function problemOf(f: AssignForm, members: readonly MemberChoice[], missi
   if (f.mission === "new" && f.missionName.trim() === "") return "Name the new mission.";
   if (f.mission !== "" && f.mission !== "new" && !missions.some((m) => m.id === f.mission)) return "The chosen mission is no longer there.";
   if (f.review && f.method === "lead" && !members.some((m) => m.disabled === undefined)) return "There is nobody to be the reviewer.";
-  const parts = f.method === "team" ? pickedOf(f, members).map((m) => f.parts[m.key] ?? "") : [];
-  const total = [f.text, f.expect, f.extra, ...parts].reduce((n, s) => n + s.trim().length, 0);
-  if (total > TEXT_TOTAL_MAX) return `Too long: ${total} of ${TEXT_TOTAL_MAX} characters.`;
-  return undefined;
+  return overText(totalOf(f, members));
 }
 
 export function draftOf(f: AssignForm, members: readonly MemberChoice[], lead: LeadChoice): AssignmentDraft {

@@ -35,6 +35,12 @@ export function closePanel(): void {
   if (m) win!.history.back();
 }
 
+/** For an address that is not a page (`#/agents`, a notification tap): go Home, then open the panel there. After the hashchange, which closes an open one. */
+export function openPanelAtHome(section: string): void {
+  addEventListener("hashchange", () => openPanel(section), { once: true });
+  location.replace("#/");
+}
+
 /** Closes the panel, THEN runs `fn` (a navigation): history.back() is asynchronous, so `fn` waits for the popstate of the marker entry, else Back would land on an empty marker.
  *  shortcut: no timeout if the popstate never comes (it always does for a marked entry); add one if a browser is seen to drop it. */
 export function closePanelThen(fn: () => void): void {

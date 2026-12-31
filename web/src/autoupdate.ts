@@ -55,8 +55,8 @@ export function startAutoUpdate(): void {
   const deps: UpdateDeps = {
     running,
     get: (url) => fetch(url, { cache: "no-store" }),
-    // a dialog's choices and a picture on its way live only in this page; a hidden page waits too (a phone's photo picker hides it)
-    busy: () => hasDraft() || attachBusy() || document.querySelector(".dialog") !== null || [...typed].some((el) => el.isConnected && el.value.trim() !== "") || Date.now() - lastInput < QUIET_MS,
+    // a dialog's choices, a picture on its way, a new client token and the choices about an assistant's request live only in this page; a hidden page waits too (a phone's photo picker hides it)
+    busy: () => hasDraft() || attachBusy() || document.querySelector(".dialog, .ag-token, .ag-page input:checked, .ag-page [data-held], .ag-release input:checked") !== null || [...typed].some((el) => el.isConnected && el.value.trim() !== "") || Date.now() - lastInput < QUIET_MS,
     reloadedFor: () => recentTarget(memory()?.getItem(DONE_KEY) ?? null, Date.now()),
     reload: (script) => { memory()?.setItem(DONE_KEY, `${script} ${Date.now()}`); location.reload(); },
   };

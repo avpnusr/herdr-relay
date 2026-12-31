@@ -14,11 +14,15 @@ herdr-relay is a web app (and installable phone app) for the herdr sessions of *
 
 | On the phone | Settings: the alerts tab |
 |---|---|
-| ![A single pane on a phone: the session switcher, search and a usage ring on top, the Team room link and Spaces, the tabs, and the pane with its Take control, History, Reply and more buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the six tabs Appearance, Alerts, Quota, Replies, Providers & models and System health: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
+| ![A single pane on a phone: the session switcher, search and a usage ring on top, the Team room link and Spaces, the tabs, and the pane with its Take control, History, Reply and more buttons](docs/screenshots/phone-terminal.png) | ![The settings panel on a phone with the seven tabs Appearance, Alerts, Quota, Replies, Providers & models, Integrations and System health: the Alerts tab is open, with the alerts switch, the snooze buttons, the wait before alerting chips and the quiet hours row](docs/screenshots/phone-settings.png) |
 
 | A mission: its assignments and their state | What an agent handed in |
 |---|---|
 | ![The mission page of Guest checkout: the header with Needs attention, Message Milo and the actions button; the briefing from Milo · Mission lead with the newest result and that one result is ready and one assignment is queued; Assignments 3 of 5 complete with rows for Define the guest flow, Allow orders without a login, Build the payment form, Test desktop checkout (Ready for your review) and Verify guest checkout on mobile with a declined card retry (Queued, Waiting: the agent is busy); New assignment and Review results; and the Objective with its success criteria](docs/screenshots/mission-page.png) | ![The Deliverables viewer for Test desktop checkout: Pip · Tester, Guest checkout, the time, Ready for your review and the expand button; the Report, Screenshot and Code tabs with Report selected; the file desktop-report.md; the report heading Guests can now pay without an account, its paragraph and three bullets; Copy and Download; the Evidence section with Requested, Delivered and Independent review; and the buttons Mission, Assignment, Ask a question, Request changes and Approve](docs/screenshots/deliverable-viewer.png) |
+
+| Your own assistant asks, you decide | What each assistant may do |
+|---|---|
+| ![A request from a connected assistant on a phone: Check the guest checkout, Waiting for your approval, the note that it runs with your user's rights on this computer, who it is from, the session, the assistant's rights and limits, when its access ends, when the request arrived and expires, and the start of the request text](docs/screenshots/phone-request-approval.png) | ![Settings, Integrations on a phone: under Waiting for you the request Check the guest checkout from docs for the session shop; below it the assistant docs, marked Active, with its expiry and last use, its request counts, its access to the session shop with the rights in words, and the buttons Add access, Remove access, Raise limits, Extend, New token and Revoke](docs/screenshots/phone-integrations.png) |
 
 The app has one design (the Team look) in light, dark and high contrast.
 
@@ -36,6 +40,7 @@ The app has one design (the Team look) in light, dark and high contrast.
 - **Give work from the browser:** describe what the team should accomplish and let the lead coordinate, or pick teammates; set the priority, start now or when they are free, ask for your approval or an independent review, and edit, reassign, cancel or stop it later. [New assignment](docs/wiki/New-assignment.md)
 - **Missions:** a larger goal with its assignments, progress, blockers, open questions and a briefing written from the team's records. [Missions](docs/wiki/Missions.md)
 - **Deliverables:** the files agents hand in, in one searchable library with a viewer for reports, code, changes and pictures; approve the version you read or send it back with feedback. [Deliverables](docs/wiki/Deliverables.md)
+- **Hand work over from your own assistant (opt-in, off by default):** another assistant or script gets its own token for the sessions you name, submits a request and follows it; nothing runs before you approve it on your phone, and it only receives the files you release. REST, an MCP adapter, and a remote `/mcp` address with sign-in. [Agent API](docs/wiki/Agent-API.md)
 - **Teams:** pick a preset (Pair, Small, Medium, Full), change roles and models per role, and the app starts a lead plus the workers. Each pi agent reports the model it is set to, before its first reply. [New sessions and teams](docs/wiki/New-sessions-and-teams.md)
 - **Change a running team:** add, edit, duplicate and remove members from the sidebar, give each one a name, a face, a model and its own role instructions, and keep your own specialists as templates. [Managing your team](docs/wiki/Managing-your-team.md)
 - **A phone app:** add it to the Home Screen and get push alerts when the lead agent finishes or is blocked, with snooze and quiet hours. A tap on an alert opens the Team room with that agent's reply field. [Notifications and activity](docs/wiki/Notifications-and-activity.md)
@@ -122,7 +127,7 @@ The full user guide lives in [`docs/wiki/`](docs/wiki/Home.md) (also published a
 
 **Start here:** [Home](docs/wiki/Home.md) · [Install](docs/wiki/Install.md) · [Setup wizard](docs/wiki/Setup-wizard.md) · [Install pi and providers](docs/wiki/Install-pi-and-providers.md) · [Provider compatibility](docs/wiki/Provider-compatibility.md) · [Local models and offline use](docs/wiki/Local-models-and-offline.md) · [First login and the phone app](docs/wiki/First-login-and-phone.md) · [FAQ](docs/wiki/FAQ.md)
 
-**Everyday use:** [Home page](docs/wiki/Home-page.md) · [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Managing your team](docs/wiki/Managing-your-team.md) · [Ideas](docs/wiki/Ideas.md) · [Team room](docs/wiki/Team-room.md) · [New assignment](docs/wiki/New-assignment.md) · [Missions](docs/wiki/Missions.md) · [Deliverables](docs/wiki/Deliverables.md) · [Worker queue](docs/wiki/Worker-queue.md)
+**Everyday use:** [Home page](docs/wiki/Home-page.md) · [Sessions and the pane grid](docs/wiki/Sessions-and-the-pane-grid.md) · [Terminals: reading, control and history](docs/wiki/Terminals-fill-and-control.md) · [Replying to agents](docs/wiki/Replying-to-agents.md) · [New sessions and teams](docs/wiki/New-sessions-and-teams.md) · [Managing your team](docs/wiki/Managing-your-team.md) · [Ideas](docs/wiki/Ideas.md) · [Team room](docs/wiki/Team-room.md) · [New assignment](docs/wiki/New-assignment.md) · [Missions](docs/wiki/Missions.md) · [Deliverables](docs/wiki/Deliverables.md) · [Worker queue](docs/wiki/Worker-queue.md) · [Agent API](docs/wiki/Agent-API.md)
 
 **Stay informed:** [Usage and quota](docs/wiki/Usage-and-quota.md) · [Activity](docs/wiki/Work-timeline.md) · [Spend limits](docs/wiki/Spend-limits.md) · [Diagnostics](docs/wiki/Diagnostics.md) · [Notifications and activity](docs/wiki/Notifications-and-activity.md)
 
@@ -148,7 +153,7 @@ A web terminal is a remote shell as your user. The service binds to loopback, re
 - A modern browser; iOS 16.4+ or Android Chrome for push.
 - Optional: HTTPS in front of the service (needed for a phone), the `herdr-queue` command (`deploy/queue/install.sh`, or the wizard's `ideas` feature) for assignments and the worker queue, Podman 5 for container sessions, the bundled `team-setup/` scripts (deployed with `scripts/deploy-team-setup.sh`) for teams, an Ollama key file for the Ollama meter, a Radius key file for the Radius meter and the provider failover, a pi login for OpenAI (`openaiAuthFile`) for the OpenAI meter.
 
-Runtime packages are only `ws`, `@xterm/xterm` and `web-push`. Details: [Install](docs/wiki/Install.md).
+Runtime packages are only `ws`, `@xterm/xterm`, `@xterm/addon-search`, `web-push`, and for the agent API `@modelcontextprotocol/server` and `oidc-provider`. Details: [Install](docs/wiki/Install.md).
 
 ## Scope
 

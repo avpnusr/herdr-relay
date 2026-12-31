@@ -101,6 +101,9 @@ It may be the quota guard: it waits until the quota window is back instead of fa
 **What does "Team" do?**
 It starts a [lead agent](Home.md#agent-lead-and-worker) plus the workers you pick, after you pick a preset (Pair, Small, Medium or Full) and adjust roles and models. You confirm the number of agents and their models first. See [New sessions and teams](New-sessions-and-teams.md).
 
+**Can my own AI assistant give work to the team?**
+Yes. The opt-in agent API (off by default) lets an assistant you add in **Settings > Integrations** submit work requests to granted sessions over REST, a local MCP adapter or a remote `/mcp` address. Nothing reaches an agent before you approve the exact text, and the assistant can download only the files you release. See [Agent API](Agent-API.md).
+
 **Can a team run in a container?**
 Yes: tick **Run in a container** with a team picked. The lead and all workers share ONE container and its tokens, so they are one trust domain (a reviewer's verdict is not independent). It needs a rebuilt image and package tree. See [Container sessions: setup](Container-sessions-setup.md#teams-in-a-container-optional).
 

@@ -28,6 +28,7 @@ function fakeWorks(o: { known?: (s: string) => boolean; failRead?: boolean; fail
   let needsUnsubs = 0;
   const w: WorkService = {
     known: (s) => (o.known ? o.known(s) : s === "shop"),
+    requestFacts: () => undefined,
     read: async (msg) => {
       calls.reads.push(msg as WorkClientMsg);
       if (o.failRead) throw new Error("boom");

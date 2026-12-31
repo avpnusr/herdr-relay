@@ -5,14 +5,14 @@ import { createAudit } from "./audit.ts";
 test("audit escapes and caps agent-controlled fields", () => {
   const lines: string[] = [];
   const audit = createAudit((l) => lines.push(l));
-  audit.log("take_control", { pane: "w1:p" + "A".repeat(300), title: 'ev"il\u001b[2J', cols: 500 }, "deadbeef");
+  audit.log("take_control", { pane: "w1:p" + "A".repeat(300), agent: 'ev"il\u001b[2J', cols: 500 }, "deadbeef");
   assert.equal(lines.length, 1);
   const rec = JSON.parse(lines[0]);
   assert.equal(rec.event, "take_control");
   assert.equal(rec.browser, "deadbeef");
   assert.ok(rec.pane.length <= 200, `pane capped, got ${rec.pane.length}`);
   assert.ok(rec.pane.startsWith("w1:pAAAA"));
-  assert.equal(rec.title, 'ev"il[2J'); // control chars stripped, quote kept (JSON escapes it)
+  assert.equal(rec.agent, 'ev"il[2J'); // control chars stripped, quote kept (JSON escapes it)
   assert.equal(rec.cols, 500); // numbers stay numbers
   // one JSON line, no raw control characters or newlines inside it
   assert.ok(!/[\u0000-\u001f]/.test(lines[0].replace(/\\[n"\\]/g, "")));
@@ -83,4 +83,13 @@ test("an idea note field is refused (ideas view spec: the note never reaches the
   const rec = JSON.parse(line) as { note: string; session: string };
   assert.equal(rec.note, "[refused]");
   assert.equal(rec.session, "webui-test-1");
+});
+
+test("[w114e39fb-b15] audit refuses the agent API's credential and request-text fields", () => {
+  const lines: string[] = [];
+  const names = ["authorization", "bearer", "verifier", "client_secret", "code_verifier", "access_token", "refresh_token", "title", "brief", "expect", "expectedOutcome"];
+  createAudit((l) => lines.push(l)).log("x", { ...Object.fromEntries(names.map((n) => [n, "w114-secret"])), code: "not_found" });
+  const got = JSON.parse(lines[0]!) as Record<string, string>;
+  for (const n of names) assert.equal(got[n], "[refused]", n);
+  assert.equal(got.code, "not_found", "reasons are logged as code");
 });

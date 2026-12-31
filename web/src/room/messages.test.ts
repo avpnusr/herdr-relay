@@ -63,7 +63,7 @@ test("RoomPage: the view type, the three skip texts and h1 words, EVERY room blo
   assert.match(page, /Skip to team/);
   assert.match(page, /"Conversations"/);
   assert.match(page, /view === "messages" && <MessagesView session=\{session\} tree=\{tree\} feed=\{feed\} cards=\{cards\} attention=\{needsYou\} onMessage=\{messageFromFeed\} \/>/);
-  assert.equal((page.match(/view === undefined && /g) ?? []).length, 6, "skeleton, empty states, briefing [lc67 D5], hero, roster, the mission lines [lc98-f8]");
+  assert.equal((page.match(/view === undefined && /g) ?? []).length, 7, "skeleton, empty states, briefing [lc67 D5], hero, roster, the mission lines [lc98-f8], waiting requests [w114e39fb-f4]");
   assert.match(page, /\(view === undefined \|\| view === "messages" \|\| view === "decisions"\) && state === "ready"[^\n]*drawer !== undefined/, "the drawer is on the room, the Conversations page [lc85 D4] and the decision inbox [lc85 F1], never on the queue");
   assert.match(page, /view === "queue" && <RoomQueue/);
   assert.match(page, /useEffect\(\(\) => holdFeed\(session\), \[session\]\);[^\n]*\n\s*useEffect\(\(\) => holdFeed\(session\), \[session, tree\?\.instance\]\)/);

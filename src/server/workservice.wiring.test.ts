@@ -14,7 +14,7 @@ test("main.ts builds one work service over the live+history queue, work store an
   const w = main.slice(main.indexOf("const works = createWorkService({"));
   const body = w.slice(0, w.indexOf("});"));
   for (const dep of ["dir: queueDir(homedir())", "workDir: workDir(homedir())", "work: workStore", "history: queueHistory",
-    "record:", "isContainer:", "paused:", "pausedSessions:", "promptLimiter: workPromptLimiter", "waitingOf:", "ideas:", "now: Date.now", "audit:"]) {
+    "...agentWorkHooks(() => agentRuntime)", "record:", "isContainer:", "paused:", "pausedSessions:", "promptLimiter: workPromptLimiter", "waitingOf:", "ideas:", "now: Date.now", "audit:"]) {
     assert.ok(body.includes(dep), `work service dep ${dep}`);
   }
 });
@@ -23,7 +23,7 @@ test("main.ts hands briefCheck and the tick hook to the worker queue, and works/
   const q = main.slice(main.indexOf("const workerQueue = createWorkerQueue({"));
   const qb = q.slice(0, q.indexOf("});"));
   assert.match(qb, /briefCheck: \(session, entry\) => works\.briefCheck\(session, entry\)/);
-  assert.match(qb, /onTick: \(live\) => works\.tick\(live\)/);
+  assert.match(qb, /onTick: \(live\) => \{\s*works\.tick\(live\);\s*agentRuntime\?\.tick\(\);/);
   assert.match(main, /server = createServer\(\{[^}]*\bworks,/);
   assert.match(main, /artifacts: \{ workDir: workDir\(homedir\(\)\), lookup: \(s, a, rev, idx\) => works\.artifactLookup\(s, a, rev, idx\) \}/);
   assert.match(main, /promptLimiter: workPromptLimiter/);

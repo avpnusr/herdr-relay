@@ -122,7 +122,7 @@ test("[lc98-w3a] lead: owner entry is delivered with goLeadText after sent is wr
   assert.equal(sawSent, true, "sent exists before the prompt");
   assert.deepEqual(fx.audits.map((a) => a.event), ["queue_sent"]);
   assert.deepEqual(fx.audits[0]!.fields, { session: "s1", worker: "lead", task: "wlead", result: "ok" });
-  assert.deepEqual(fx.briefCalls, [id], "briefCheck is asked for the owner entry");
+  assert.deepEqual(fx.briefCalls, [id, id], "briefCheck is asked before the screen read and repeated before typing");
 });
 
 test("[lc98-w4e R4] lead: idle/done only (a working lead is never prompted by the tick), idle settle 5 s with now / 60 s otherwise; unnamed idle lead and no previous-one-closed still work", async () => {
@@ -206,7 +206,7 @@ test("[lc98-w3a] read-only member: owner entry is delivered with the no-shell te
   // it was really docs (owner) and only once
   await createWorkerQueue(depsOf(fx)).tick();
   assert.equal(fx.prompts.length, 1);
-  assert.deepEqual(fx.briefCalls, [id]);
+  assert.deepEqual(fx.briefCalls, [id, id], "briefCheck before the screen read and repeated before typing");
 });
 
 test("[lc98-w3a] write worker still gets the old goText unchanged; owner entry to a write worker works", async () => {

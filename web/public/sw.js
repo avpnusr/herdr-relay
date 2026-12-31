@@ -90,6 +90,8 @@ function pushContent(event) {
       : `${d.session}: monthly limit of ${(d.limit / 100).toFixed(2)} USD reached (estimate), its agents wait. Tap to open its limit.`;
     return { title: "herdr", options: { body, tag: `hw-budget-${d.session}`, renotify: true, icon: "./icon-192.png", data: { to: "limit", session: d.session } } };
   }
+  // A connected assistant waits [w114e39fb, design 11.3]: one fixed text; nothing of the payload is read beyond the kind.
+  if (d.kind === "agent") return { title: "herdr", options: { body: "An assistant is waiting for your approval.", tag: "hw-agent", renotify: true, icon: "./icon-192.png", data: { to: "integrations" } } };
   if (d.kind === "asked" || d.kind === "result") {
     if (!okId(d.session) || (d.kind === "result" && !okRoot(d.a))) return generic;
     const data = d.kind === "asked" ? { to: "decisions", session: d.session } : { to: "result", session: d.session, a: d.a };
@@ -165,6 +167,7 @@ function hashOf(d) {
   if (!d || typeof d !== "object") return "";
   if (d.to === "limit") return okId(d.session) ? `#/usage?limit=${encodeURIComponent(d.session)}` : "";
   if (d.to === "meter") return d.meter === "claude" || d.meter === "ollama" ? `#/usage?meter=${d.meter}` : "";
+  if (d.to === "integrations") return "#/agents";
   if (d.to === "decisions") return okId(d.session) ? `#/s/${encodeURIComponent(d.session)}/room/decisions` : "";
   if (d.to === "result") return okId(d.session) && okRoot(d.a) ? `#/s/${encodeURIComponent(d.session)}/deliverables/${d.a}` : "";
   if (d.to !== undefined || !okId(d.session) || !okId(d.tab)) return "";

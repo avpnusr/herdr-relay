@@ -6,7 +6,7 @@
 
 The **settings** button in the sidebar footer (in the drawer on a phone) opens a **panel over the current view**: a right-hand panel on a desktop, a full-screen sheet on a phone. It is not a page: every terminal and control underneath stays alive, and a change shows live on the real terminals.
 
-The panel has **six tabs** along the top:
+The panel has **seven tabs** along the top:
 
 | Tab | Sections |
 |---|---|
@@ -15,6 +15,7 @@ The panel has **six tabs** along the top:
 | **Quota** | a link to **Usage & budget** (the quotas, today's spend and the monthly limits), **Alert when a usage limit is nearly used up**, **Pause agents near the quota limit** |
 | **Replies** | **Quick replies** |
 | **Providers & models** | **Default model** (which model new sessions and teams use), **Providers** (login, listed models, reply and tool tests, sign in, **Enter API key**), **Local and custom models** (**Add local Ollama**, **Add LM Studio, vLLM or another server**, **Manage connection**) |
+| **Integrations** | connected assistants: the switch, their sessions and rights, requests waiting for you, activity, the port, remote sign-in (see [Agent API](Agent-API.md)) |
 | **System health** | the verdict, the machine numbers and the versions (see [Diagnostics](Diagnostics.md)) |
 
 Only the chosen tab is drawn. **Appearance** is the first tab; the choice is not kept, so the panel always opens on **Appearance**. A control that lives in another tab takes you there: a tap on the alert chip in the top bar opens **Alerts**. A usage ring in the top bar does not open the panel: it shows its own popover with a link to the **Usage & budget** page.

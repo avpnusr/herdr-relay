@@ -12,7 +12,7 @@ import { useMedia } from "../usemedia.ts";
 import { diffLines, highlight, langOf } from "./codehl.ts";
 import { Choices, FaceImg, StatusTag } from "./parts.tsx";
 import type { DeliverableView, FileContent, FileView } from "./types.ts";
-import { approveBlock, approveWarnings, reviewTag, tabsOf } from "./viewlogic.ts";
+import { approveBlock, approveWarnings, HIDDEN_CHARACTERS, reviewTag, tabsOf } from "./viewlogic.ts";
 import type { Evidence } from "./workmap.ts";
 
 export interface DeliverableViewerProps {
@@ -66,7 +66,7 @@ function Diff({ text }: { text: string }) {
   );
 }
 
-function Body({ file, content, url, download }: { file: FileView; content: FileContent | undefined; url: string; download: string }) {
+export function Body({ file, content, url, download }: { file: FileView; content: FileContent | undefined; url: string; download: string }) {
   const [broken, setBroken] = useState(false);
   const save = <a class={buttonClass("secondary")} href={download} download>Download</a>;
   if (content?.state === "missing") return <p class="w-state" role="status">File no longer available.</p>;
@@ -82,6 +82,7 @@ function Body({ file, content, url, download }: { file: FileView; content: FileC
   const text = content.text ?? "";
   return (
     <>
+      {HIDDEN_CHARACTERS.test(text) && <p class="w-warn" role="alert" data-testid="deliverable-hidden">This file contains characters that cannot be seen here.</p>}
       {content.shortened === true && <p class="w-note">Shortened, download the full file.</p>}
       {file.type === "markdown" ? <Markdown text={text} copy truncated={content.shortened === true} />
         : file.type === "diff" ? <Diff text={text} />

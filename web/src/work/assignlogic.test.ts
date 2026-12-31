@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isTitle } from "../../../src/shared/queueassign.ts";
 import { safeTitle, type LeadChoice, type MemberChoice } from "./types.ts";
-import { TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receiptLine, receiptOf, receivesLine, recordedText, steerDraft, reviewerOf, reviewersOf, shortAvailability, titleOf } from "./assignlogic.ts";
+import { TEXT_TOTAL_MAX, draftOf, initialForm, isDirty, needsSteer, problemOf, receiptLine, receiptOf, receivesLine, recordedText, steerDraft, reviewerOf, reviewersOf, shortAvailability, titleOf, FILE_BYTES_MAX, tooBigFile, withFile } from "./assignlogic.ts";
 import { REASON_TEXT } from "./missionlogic.ts";
 
 const lead: LeadChoice = { name: "Milo", avatar: "milo", working: false };
@@ -177,4 +177,78 @@ test("receipt: mounted by the host after an ok write only; a held read, no polli
   assert.match(dialog, /data-testid="assign-queue" aria-describedby="w-assign-queue-help" onClick=\{\(\) => answer\(false\)\}/);
   assert.match(dialog, /Queue instead: \{lead\.name\} gets it when this turn ends\./);
   assert.match(dialog, /data-testid="assign-confirm" onClick=\{ask === "steer" \? \(\) => answer\(true\) : onClose\}/);
+});
+
+// [w613e382e-f1] a picked text file
+const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+test("[w613e382e-f1] a file becomes the text of an empty field: BOM gone, CRLF and lone CR as LF, tabs kept", () => {
+  assert.deepEqual(withFile(form(), members, bytes("\ufeff# Plan\r\n\r\n\tstep\rdone\r\n")), { text: "# Plan\n\n\tstep\ndone\n" });
+  assert.deepEqual(withFile({ ...form(), text: "  \n " }, members, bytes("new")), { text: "new" }, "white space is not typed text");
+});
+
+test("[w613e382e-f1] with text already there the file follows after one blank line; nothing typed is lost", () => {
+  for (const typed of ["Do this", "Do this\n", "Do this\n\n"]) assert.deepEqual(withFile({ ...form(), text: typed }, members, bytes("file")), { text: "Do this\n\nfile" }, JSON.stringify(typed));
+});
+
+test("[w613e382e-f1] what is not a plain UTF-8 text is refused with one fixed sentence", () => {
+  assert.deepEqual(withFile(form(), members, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff])), { error: "The file is not UTF-8 text." });
+  for (const bad of ["a\u0000b", "a\u000cb", "a\u001bb", "a\u007f", "a\u0085b"]) {
+    assert.deepEqual(withFile(form(), members, bytes(bad)), { error: "The file has control characters, so it is not plain text." }, JSON.stringify(bad));
+  }
+  for (const none of ["", "\ufeff", "\r\n \n\t"]) assert.deepEqual(withFile(form(), members, bytes(none)), { error: "The file is empty." }, JSON.stringify(none));
+});
+
+test("[w613e382e-f1] the total of all free text stays under the cap; the sentence says both numbers", () => {
+  const full = "x".repeat(TEXT_TOTAL_MAX);
+  assert.deepEqual(withFile(form(), members, bytes(full)), { text: full });
+  assert.deepEqual(withFile(form(), members, bytes(`${full}y`)), { error: `Too long with this file: ${TEXT_TOTAL_MAX + 1} of ${TEXT_TOTAL_MAX} characters.` });
+  const others = { ...form(), text: "ab", expect: "cd", extra: "ef", method: "team" as const, picked: ["tests"], parts: { tests: "gh", frontend: "not picked" } };
+  assert.deepEqual(withFile(others, members, bytes(full)), { error: `Too long with this file: ${TEXT_TOTAL_MAX + 10} of ${TEXT_TOTAL_MAX} characters.` }, "2 typed + blank line + file, 2 + 2 + 2");
+});
+
+test("[w613e382e-f1] the byte size is checked before the file is read: three bytes a character and a BOM is the most that can fit", () => {
+  assert.equal(FILE_BYTES_MAX, TEXT_TOTAL_MAX * 3 + 3);
+  assert.equal(tooBigFile(FILE_BYTES_MAX), undefined);
+  assert.equal(tooBigFile(FILE_BYTES_MAX + 1), `The file is too large: ${FILE_BYTES_MAX + 1} bytes. An assignment takes at most ${TEXT_TOTAL_MAX} characters.`);
+  assert.deepEqual(withFile(form(), members, bytes("\ufeff" + "€".repeat(TEXT_TOTAL_MAX))), { text: "€".repeat(TEXT_TOTAL_MAX) });
+});
+
+test("[w613e382e-f1] title: the first line with a letter or digit, without its Markdown heading marks", () => {
+  const of = (text: string) => titleOf({ ...form(), text });
+  assert.equal(of("# Title\nbody"), "Title");
+  assert.equal(of("---\n\n### Second title"), "Second title");
+  assert.equal(of("  ## Indented"), "Indented");
+  assert.equal(of("#hashtag stays"), "#hashtag stays");
+  assert.equal(of("***\n---\n12"), "12");
+  assert.equal(of("---"), "");
+  assert.match(problemOf({ ...form(), text: "---" }, members, missions)!, /title/i);
+});
+
+// [w613e382e-f2] what the owner cannot see in the field must not reach the agent
+const HIDDEN = "The file has hidden characters.";
+for (const [group, points] of [
+  ["zero width space", [0x200b]], ["bidi embedding and override", [0x202a, 0x202e]], ["word joiner and invisible operators", [0x2060, 0x2064]],
+  ["bidi isolates", [0x2066, 0x2069]], ["a BOM inside", [0xfeff]], ["tag characters", [0xe0000, 0xe0041, 0xe007f]],
+] as const) {
+  test(`a text file with hidden characters is refused: ${group}`, () => {
+    const f = initialForm({}, []);
+    for (const p of points) {
+      const bytes = new TextEncoder().encode(`a${String.fromCodePoint(p)}b`);
+      assert.deepEqual(withFile(f, [], bytes), { error: HIDDEN }, p.toString(16));
+    }
+  });
+}
+
+test("a text file with a joined emoji and direction marks loads; a second BOM does not", () => {
+  const f = initialForm({}, []);
+  const body = "\u{1f468}‍\u{1f4bb} a‌b ‎‏";
+  assert.deepEqual(withFile(f, [], new TextEncoder().encode(`\uFEFF${body}`)), { text: body });
+  assert.deepEqual(withFile(f, [], new TextEncoder().encode("\uFEFF\uFEFFx")), { error: HIDDEN });
+});
+
+// cut before NFC: a first line of tens of thousands of combining marks took over a second
+test("safeTitle looks at the first 2,000 characters only", () => {
+  assert.equal(safeTitle(`${" ".repeat(1999)}xy`), "x");
+  assert.equal(safeTitle(`${" ".repeat(2000)}x`), "");
 });

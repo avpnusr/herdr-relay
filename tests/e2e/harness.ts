@@ -779,8 +779,8 @@ export async function closePaneMenu(scope: Locator | Page): Promise<void> {
   await body.waitFor({ state: "detached" });
 }
 
-/** Opens one tab of the settings panel (settings-tab-look|alerts|quota|replies|diagnostics) and waits until it is selected [lc46, lc49]. */
-export async function openSettingsTab(page: Page, id: "look" | "alerts" | "quota" | "replies" | "diagnostics"): Promise<void> {
+/** Opens one tab of the settings panel (settings-tab-look|alerts|quota|replies|models|integrations|diagnostics) and waits until it is selected [lc46, lc49]. */
+export async function openSettingsTab(page: Page, id: "look" | "alerts" | "quota" | "replies" | "models" | "integrations" | "diagnostics"): Promise<void> {
   const tab = page.getByTestId(`settings-tab-${id}`);
   await tab.click();
   await waitUntil(`the ${id} settings tab`, async () => (await tab.getAttribute("aria-selected")) === "true", 10_000);

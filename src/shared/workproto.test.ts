@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  WORK_ANSWER_MAX_BYTES, WORK_ASSIGNMENTS_MAX, WORK_DELIVERABLES_MAX, WORK_JOURNAL_MAX, WORK_MISSIONS_MAX,
+  WORK_ANSWER_MAX_BYTES, WORK_ASSIGNMENTS_MAX, WORK_DELIVERABLES_MAX, WORK_JOURNAL_MAX, WORK_MISSIONS_MAX, WORK_TEXT_MAX,
   WORK_RESULT_CODES, WORK_CLIENT_TYPES, JOURNAL_KINDS, parseWorkClientMsg, parseWorkServerMsg,
   type WorkClientMsg, type WorkServerMsg,
 } from "./workproto.ts";
@@ -161,16 +161,16 @@ test("[lc98-w1c] writes with limits and result codes refuse bad shapes", () => {
   bad({ op: "XYZ" });
   bad({ title: "bad <title>" });
   bad({ text: "" });
-  bad({ text: "x".repeat(16_001) });
-  bad({ expect: "x".repeat(16_001) });
-  bad({ text: "a".repeat(16_000), extra: "b" }, { ...CLIENT_OK["assign.create"], expect: undefined, to: "lead", extra: "b" });
+  bad({ text: "x".repeat(64_001) });
+  bad({ expect: "x".repeat(64_001) });
+  bad({ text: "a".repeat(64_000), extra: "b" }, { ...CLIENT_OK["assign.create"], expect: undefined, to: "lead", extra: "b" });
   bad({ pri: "urgent" });
   bad({ start: "soon" });
   bad({ to: "someone" });
   bad({ to: [] });
   bad({ to: [{ key: "backend" }, { key: "backend" }] });
   bad({ to: [{ key: "lead" }] });
-  bad({ to: [{ key: "backend", part: "x".repeat(16_001) }] });
+  bad({ to: [{ key: "backend", part: "x".repeat(64_001) }] });
   bad({ to: [{ key: "backend", other: 1 }] });
   bad({ mission: "Ship release" });
   bad({ mission: MID, newMission: "Other" });
@@ -181,7 +181,7 @@ test("[lc98-w1c] writes with limits and result codes refuse bad shapes", () => {
   bad({ review: "a b" });
   bad({ steerLead: false });
   bad({ mission: MID }, { ...CLIENT_OK["assign.create"], newMission: "Other" });
-  for (const over of [{ id: "XYZ" }, { title: "bad <" }, { pri: "x" }, { mission: "bad" }, { review: "a b" }, { text: "x".repeat(16_001) }]) {
+  for (const over of [{ id: "XYZ" }, { title: "bad <" }, { pri: "x" }, { mission: "bad" }, { review: "a b" }, { text: "x".repeat(64_001) }]) {
     bad(over, CLIENT_OK["assign.edit"]!);
   }
   bad({}, { t: "assign.edit", session: S, op: OP, id: ID } as unknown as WorkClientMsg);
@@ -530,4 +530,33 @@ test("[lc116-sfix] work.decisions refuses duplicate question ids", () => {
   const ask = { id: ID, text: "Which one?", since: T };
   const msg = { t: "work.decisions", session: S, state: "ok", asks: [ask, { ...ask, task: "t2" }], results: [] };
   assert.equal(parseWorkServerMsg(JSON.stringify(msg)), undefined);
+});
+
+test("[w613e382e-f1] the free text of an assignment: 64,000 characters pass the parser, even three bytes each in many short lines; one more is refused", () => {
+  assert.equal(WORK_TEXT_MAX, 64_000);
+  const create = (text: string) => JSON.stringify({ ...(CLIENT_OK["assign.create"] as Record<string, unknown>), to: "lead", expect: undefined, extra: undefined, text });
+  for (const text of ["€\n".repeat(31_999) + "€€", "€".repeat(64_000)]) {
+    assert.equal(text.length, WORK_TEXT_MAX);
+    const m = parseWorkClientMsg(create(text));
+    assert.equal(m?.t === "assign.create" ? m.text : undefined, text, "whole, never cut");
+    assert.equal(parseWorkClientMsg(create(`${text}x`)), undefined);
+  }
+});
+
+test("[w114e39fb-b8b] assignment row ext {request,label} parses strictly", () => {
+  const parse = (m: unknown) => parseWorkServerMsg(JSON.stringify(m));
+  const request = `req_${"A".repeat(22)}`;
+  const base = { ...SERVER_OK["work.missions"] as Record<string, unknown> };
+  const ok = parse({ ...base, assignments: [{ ...ASSIGNMENT_VIEW, ext: { request, label: "Shop assistant" } }] });
+  assert.ok(ok && ok.t === "work.missions");
+  if (ok?.t === "work.missions") assert.deepEqual(ok.assignments[0]?.ext, { request, label: "Shop assistant" });
+  for (const badExt of [
+    { request: "bad", label: "Shop" },
+    { request, label: `hrat_${"a".repeat(16)}_${"A".repeat(43)}` },
+    { request, label: "" },
+    { request, label: "Shop", extra: true },
+    null,
+  ]) {
+    assert.equal(parse({ ...base, assignments: [{ ...ASSIGNMENT_VIEW, ext: badExt }] }), undefined, JSON.stringify(badExt));
+  }
 });

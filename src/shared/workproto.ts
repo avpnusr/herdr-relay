@@ -7,6 +7,7 @@ import { ASK_OPTIONS_MAX, isAssignFrom, isDeliverFile, isKind, isMission, isOpti
 import { ASKS_MAX, TIME_MAX, TASK_RE, BRIEF_MAX_BYTES, type QueueBy } from "./queue.ts";
 import { parseAsk, type AskView } from "./queueview.ts";
 import { isValidAvatarId, isValidMemberKey, isValidMemberName, isValidRoleLabel, MEMBERS_MAX, type AvatarId } from "./members.ts";
+import { carriesToken } from "./agentui.ts";
 import {
   MISSION_STATES, WORK_ASSIGN_ID_RE, WORK_CRITERIA_MAX, WORK_CRITERION_MAX, WORK_DECISION_MAX, WORK_ID_RE,
   WORK_IDEAS_MAX, WORK_LABELS_MAX, WORK_LINE_MAX, WORK_NOTE_MAX, WORK_OBJECTIVE_MAX, WORK_OP_RE, WORK_PLANNED_MAX,
@@ -18,7 +19,7 @@ import {
 
 // --- bounds and closed sets ------------------------------------------------------------------
 
-export const WORK_TEXT_MAX = 16_000;
+export const WORK_TEXT_MAX = 64_000;
 export const WORK_CLIENT_MAX_BYTES = 256 * 1024;
 export const WORK_ANSWER_MAX_BYTES = 512 * 1024;
 export const WORK_MISSIONS_MAX = 200;
@@ -146,6 +147,8 @@ export interface WorkPartView {
 }
 export interface WorkAssignmentView {
   id: string; root: string; title: string; state: WorkStateName; reason?: QueueReason; openParts?: number;
+  /** [w114e39fb-b8b] origin of outside work (design 11.2): the request id and the assistant's label. */
+  ext?: { request: string; label: string };
   parts: WorkPartView[]; meta?: string; text?: string; expect?: string;
   buildsOn: string[]; buildsOnIds?: string[]; handoffs: string[]; reviews: string[];
   decisions: WorkDecisionView[]; messages: WorkMessageView[];
@@ -674,7 +677,7 @@ const parseTextList = (v: unknown, maxItems: number, maxText: number): string[] 
   parseArray(v, maxItems, (x) => exactText(x, maxText));
 
 const parseAssignmentView = (v: unknown): WorkAssignmentView | undefined => {
-  const keys = ["id", "root", "title", "state", "reason", "openParts", "parts", "meta", "text", "expect", "extra", "notReviewed", "buildsOn", "buildsOnIds", "handoffs", "reviews", "decisions", "messages", "conversations", "deliverables", "historyHref", "fileCount", "mission", "worker", "ts", "usage"];
+  const keys = ["id", "root", "title", "state", "reason", "openParts", "ext", "parts", "meta", "text", "expect", "extra", "notReviewed", "buildsOn", "buildsOnIds", "handoffs", "reviews", "decisions", "messages", "conversations", "deliverables", "historyHref", "fileCount", "mission", "worker", "ts", "usage"];
   const o = rec(v, keys); if (o === undefined) return undefined;
   if (!isAssignId(o.id) || !isAssignId(o.root) || !isStr(o.title) || !isTitle(o.title) || !isState(o.state)) return undefined;
   if (!isTs(o.ts) || !isIntIn(o.fileCount, 0, 1_000_000)) return undefined;
@@ -710,6 +713,12 @@ const parseAssignmentView = (v: unknown): WorkAssignmentView | undefined => {
   const worker = exactOpt(o, "worker", 60);
   if (worker === null) return undefined; if (worker !== undefined) { if (!isLeadOrKey(worker)) return undefined; out.worker = worker; }
   if (has(o, "usage")) { const u = parseUsage(o.usage, true); if (u === undefined) return undefined; out.usage = u; }
+  if (has(o, "ext")) {
+    const e = rec(o.ext, ["request", "label"]); if (e === undefined) return undefined;
+    if (!isStr(e.request) || !/^req_[A-Za-z0-9_-]{22}$/.test(e.request)) return undefined;
+    const label = exactText(e.label, 80); if (label === undefined || carriesToken(label)) return undefined;
+    out.ext = { request: e.request, label };
+  }
   return out;
 };
 

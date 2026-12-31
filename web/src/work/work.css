@@ -53,6 +53,7 @@
 .w-field { display: flex; flex-direction: column; gap: 0.4375rem; min-width: 0; margin: 0; color: var(--fg); font-size: 0.8125rem; font-weight: 550; }
 .w-field textarea, .w-field input, .w-field select { width: 100%; min-width: 0; min-height: max(2.5rem, var(--tap)); padding: 0.625rem 0.75rem; resize: vertical; border: 1px solid var(--line-strong); border-radius: 0.5625rem; background: var(--bg); color: var(--fg); font-size: 0.875rem; font-weight: 400; }
 .w-field textarea.w-brief { font-size: 0.9375rem; }
+.w-load { align-self: flex-start; }
 .w-inline { flex-direction: row; align-items: center; }
 .w-inline select { width: auto; }
 .w-methods, .w-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
@@ -164,6 +165,7 @@
   .w-actions .w-foot > * { flex: 1 1 auto; padding-inline: 0.625rem; font-size: 0.8125rem; }
   .w-doc-head > button, .w-doc-head > a { min-height: 2.75rem; }
   .w-by .ui-ibtn, .w-revs button, .w-revs select { min-width: 2.75rem; min-height: 2.75rem; }
+  .w-from { min-height: 2.75rem; }
 }
 @media (max-width: 33rem) {
   .w-owner-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -209,6 +211,9 @@
 .w-row-panel p { margin: 0; }
 .w-row-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding-bottom: 0.625rem; color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
 .w-row-extra small { font-size: inherit; }
+.w-row-from { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; min-width: 0; padding-bottom: 0.375rem; contain: inline-size; }
+.w-from { display: inline-flex; align-items: center; max-width: 100%; min-height: var(--tap); color: var(--accent-fg); font-size: 0.75rem; font-weight: 600; text-decoration: none; }
+.w-from > span { min-width: 0; overflow: hidden; padding: 0.25rem 0.5625rem; border-radius: var(--radius-pill); background: var(--accent-bg); white-space: nowrap; text-overflow: ellipsis; }
 .w-box > h3 + .w-decision { margin-top: 0.625rem; }
 .w-sec { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
 .w-sec h4 { margin: 0; }

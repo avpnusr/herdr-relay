@@ -48,6 +48,7 @@
 
 - [Backup and restore](Backup-and-restore.md)
 - [Configuration reference](Configuration-reference.md)
+- [Agent API](Agent-API.md)
 - [Security model](Security-model.md)
 - [Troubleshooting](Troubleshooting.md)
 - [Known limits and untested cases](Known-limits-and-untested-cases.md)

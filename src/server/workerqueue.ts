@@ -2,7 +2,7 @@
 // facts (panes, status, idleMs) and hands them in. A worker gets a delivery iff it is free: not held, acked
 // everything it was sent, idle long enough, and the container/budget gates are open. Order and uniqueness follow
 // the worker list (the four built-ins, or what the team record says): at most ONE delivery per worker per call.
-import { QUEUE_WORKERS, goLeadText, goReadOnlyText, goText, isClosed, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
+import { QUEUE_WORKERS, goLeadText, goOutsideText, goReadOnlyText, goText, isClosed, isHeld, lastSent, openEntries, type QueueEntry, type QueueState } from "../shared/queue.ts";
 import type { PaneNode, SessionTree } from "../shared/protocol.ts";
 import type { QueueWaiting } from "../shared/queueview.ts";
 import { editorState } from "./editorstate.ts";
@@ -16,10 +16,37 @@ import {
 import { createNoticeState, type NoticeState } from "./noticestate.ts";
 import { lstatSync } from "node:fs";
 import { ROTATE_MIN_GAIN, rotateQueue, type RotateResult } from "./queuerotate.ts";
+import { OUTSIDE_GATE_WHY } from "./workwrites.ts";
 
 export const FREE_IDLE_MS = 60_000;
 /** [lc98-w3a] An immediate (now:true) entry settles after 5 s; every other condition is the same. */
 export const NOW_IDLE_MS = 5_000;
+/** [w114-b5] A14: an outside entry refused with Wait is left this long, then dropped. */
+export const OUTSIDE_WAIT_DROP_MS = 10 * 60_000;
+export const OUTSIDE_SKIP_MS = 60_000;
+
+/** [w114-b5f] A29: the gate answers yes, end (drop now), wait (leave, drop after 10 minutes) or skip (leave and pass over). */
+export type GateRefusal = "end" | "wait" | "skip";
+export type GateDropRefusal = "end" | "wait";
+export type GateCommitResult = { ok: true } | { ok: false; refusal: GateRefusal };
+export type GateCommit = GateCommitResult;
+export type GateOutcome = "typed" | "unsent" | "unconfirmed";
+
+/** [w114-b5] The agent gate for outside entries (ext present and no owner proof); B6 implements it. */
+export interface OutsideGate {
+  /** [w114e39fb-b6b] Synchronous: API loaded, store ready and the listen lock ours. Not ready counts like no gate. */
+  ready(): boolean;
+  /** Synchronous full policy check, then the durable dispatching mark; ok true means the tick may type. */
+  commit(session: string, entry: QueueEntry): GateCommit;
+  /** The prompt's last-moment paused hook asks this for outside entries (A9). */
+  stillAllowed(entry: QueueEntry): boolean;
+  /** Called after the prompt: typed, unsent (nothing was typed) or unconfirmed (may have been typed). */
+  outcome(session: string, entry: QueueEntry, outcome: GateOutcome): void;
+  /** Called after the tick dropped a refused entry: End immediately, Wait after 10 minutes. */
+  dropped(session: string, entry: QueueEntry, refusal: GateDropRefusal): void;
+  /** [w114-b5f] A29: synchronous check before an automatic review of outside work is written; false for an ended session or a missing request. */
+  reviewAllowed(session: string, requestId: string): boolean;
+}
 
 export type PaneStatus = "idle" | "done" | "working" | "blocked" | "unknown";
 
@@ -101,6 +128,8 @@ export interface WorkerQueueDeps {
   onTick?: (sessions: readonly string[]) => void;
   /** [lc98-x5] Rotation seam: default is rotateQueue, called from the existing tick. */
   rotate?: (dir: string, session: string) => RotateResult;
+  /** [w114-b5f] Agent gate for outside entries without owner proof; absent = such entries are skipped over. Wire it when the queue is created. */
+  gate?: OutsideGate;
 }
 
 /** prompt rejections that mean "nothing was typed": reopen the entry. Everything else keeps `sent`. */
@@ -116,6 +145,13 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
   // session|entry-id of heads whose recheck failure was already audited: dedupes queue_skipped, pruned to the
   // current heads each tick so it cannot grow
   const skippedSeen = new Set<string>();
+  // [w114-b5] session|entry-id -> first Wait refusal time; an entry waiting 10 minutes is dropped (A14)
+  const waitSince = new Map<string, number>();
+  // [w114-b5f] session|entry-id of outside entries passed over (no gate, or the gate answered skip)
+  // key -> until when the entry is passed over; then the gate is asked again (a "skip" may be temporary)
+  const skippedOutside = new Map<string, number>();
+  const passOver = (k: string): void => void skippedOutside.set(k, d.now() + OUTSIDE_SKIP_MS);
+  const passedOver = (k: string): boolean => (skippedOutside.get(k) ?? 0) > d.now();
   // [lc98-x5] rotation backoff: after no_gain or a failure, try again once the live log has grown by ROTATE_MIN_GAIN
   const rotHold = new Map<string, { size: number }>();
   const liveStat = (session: string): { size: number; sig: string } | undefined => {
@@ -390,6 +426,37 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
     }
   };
 
+  const dropOutside = (session: string, entry: QueueEntry): boolean => {
+    try { return appendQueue(d.dir, session, { t: "drop", id: entry.id, ts: d.now() }) === "ok"; } catch { return false; }
+  };
+  const gateReady = (g: OutsideGate | undefined): g is OutsideGate => {
+    if (g === undefined) return false;
+    try { return g.ready() === true; } catch { return false; }
+  };
+  const notifyDropped = (gate: OutsideGate | undefined, session: string, entry: QueueEntry, refusal: GateDropRefusal): void => {
+    if (gate === undefined) return;
+    try { gate.dropped(session, entry, refusal); } catch { /* a gate callback never breaks the tick */ }
+  };
+  const tellOutcome = (gate: OutsideGate, session: string, entry: QueueEntry, outcome: GateOutcome): void => {
+    try { gate.outcome(session, entry, outcome); } catch { /* a gate callback never breaks the tick */ }
+  };
+  const stillAllowedSafe = (gate: OutsideGate, entry: QueueEntry): boolean => {
+    try { return gate.stillAllowed(entry) === true; } catch { return false; }
+  };
+  // [w114-b5f] P2-2: one audit line for every successful drop, outside skip()'s dedupe
+  const auditDrop = (session: string, worker: string, task: string, refusal: GateDropRefusal): void => {
+    try {
+      d.audit("queue_skipped", { session, worker, task, reason: refusal === "end" ? "outside gate refused" : "outside gate waited" });
+    } catch { /* an audit failure never breaks the tick */ }
+  };
+  const dropAndNotify = (session: string, worker: string, task: string, entry: QueueEntry, gate: OutsideGate | undefined, refusal: GateDropRefusal): boolean => {
+    if (!dropOutside(session, entry)) return false;
+    waitSince.delete(`${session}|${entry.id}`);
+    auditDrop(session, worker, task, refusal);
+    if (gateReady(gate)) notifyDropped(gate, session, entry, refusal);
+    return true;
+  };
+
   const tickOnce = async (): Promise<void> => {
     if (ensureQueueDir(d.dir, d.uid) !== "ok") return; // a symlinked or wrongly owned queue dir: nothing delivered
     // only LIVE sessions are read: the hub's running sessions, valid names, sorted, capped (a session without a
@@ -426,6 +493,19 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         if (tree === undefined) continue;
         const r = readQueue(d.dir, name);
         if (r === undefined || r.state !== "ok") continue;
+        // [w114-b5f] forget skip marks and Wait marks only when the queue shows the entry is no longer open
+        for (const k of [...skippedOutside.keys()]) {
+          if (!k.startsWith(`${name}|`)) continue;
+          const id = k.slice(name.length + 1);
+          const e = r.q.entries.find((x) => x.id === id);
+          if (e === undefined || e.dropped === true || isClosed(e)) skippedOutside.delete(k);
+        }
+        for (const k of [...waitSince.keys()]) {
+          if (!k.startsWith(`${name}|`)) continue;
+          const id = k.slice(name.length + 1);
+          const e = r.q.entries.find((x) => x.id === id);
+          if (e === undefined || e.dropped === true || isClosed(e)) waitSince.delete(k);
+        }
         // one queue_skipped audit per head entry until the head changes or is gone
         const blockedNow = new Set<string>(); // workers whose head failed the recheck this tick (the notice's `blocked`)
         const skip = (entryId: string, worker: string, task: string, reason: string): void => {
@@ -438,6 +518,40 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           } catch {
             /* an audit failure never breaks the tick */
           }
+        };
+        // [w114-b5f] A29: an outside entry failing team check or gate Wait counts time while it is open
+        const outsideWait = (entry: QueueEntry, w: string, reason: string): void => {
+          skip(entry.id, w, entry.task, reason);
+          const k = `${name}|${entry.id}`;
+          const start = waitSince.get(k) ?? d.now();
+          if (!waitSince.has(k)) waitSince.set(k, start);
+          if (d.now() - start >= OUTSIDE_WAIT_DROP_MS) dropAndNotify(name, w, entry.task, entry, d.gate, "wait");
+        };
+        // [w114-b5f] the head skips over entries passed over (no gate or a gate skip); owner proof needs the briefCheck
+        const pickHead = (w: string): { entry?: QueueEntry; ownerWhy?: string; ownerChecked?: boolean } => {
+          for (const cand of openEntries(r.q, w)) {
+            const key = `${name}|${cand.id}`;
+            if (passedOver(key)) { heads.add(key); continue; }
+            if (cand.ext === undefined) return { entry: cand };
+            if (gateReady(d.gate)) return { entry: cand };
+            if (cand.owner !== true) {
+              passOver(key);
+              heads.add(key);
+              skip(cand.id, w, cand.task, OUTSIDE_GATE_WHY);
+              continue;
+            }
+            if (d.briefCheck === undefined) return { entry: cand };
+            let why: string | undefined;
+            try { why = d.briefCheck(name, cand); } catch { why = "brief check failed"; }
+            if (why === OUTSIDE_GATE_WHY) {
+              passOver(key);
+              heads.add(key);
+              skip(cand.id, w, cand.task, OUTSIDE_GATE_WHY);
+              continue;
+            }
+            return { entry: cand, ownerWhy: why, ownerChecked: true };
+          }
+          return {};
         };
         const roles: string[] = []; // the workers that passed the recheck
         const workers: Record<string, WorkerFacts> = {};
@@ -458,29 +572,92 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           record !== null && record !== UNUSABLE_RECORD && record !== OTHER_PROJECT_RECORD
           && record.members.some((m) => m.key === w && m.access === "read" && m.foreign !== true);
         for (const w of names) {
-          const open = openEntries(r.q, w);
+          const head = pickHead(w);
           const wk = waitingKey(name, w);
-          if (open.length === 0) { waiting.delete(wk); continue; }
-          const entry = open[0]!;
+          if (head.entry === undefined) { waiting.delete(wk); continue; }
+          const entry = head.entry;
           heads.add(`${name}|${entry.id}`);
-          // [lc98-w3a] owner entries need the injected brief check; absent = fail closed
+          let outsideNeedsGate = false;
+          // [lc98-w3a]+[w114-b5f] the first briefCheck stays before the awaited screen read, so a refusal reaches
+          // the blocked notice; only the gate sentinel with ext goes on to the gate instead of skipping here.
           if (entry.owner === true) {
-            if (d.briefCheck === undefined) { skip(entry.id, w, entry.task, "brief check unavailable"); continue; }
+            if (!head.ownerChecked && d.briefCheck === undefined) { skip(entry.id, w, entry.task, "brief check unavailable"); continue; }
             let why: string | undefined;
-            try { why = d.briefCheck(name, entry); } catch { why = "brief check failed"; }
-            if (why !== undefined) { skip(entry.id, w, entry.task, typeof why === "string" && why !== "" ? why : "brief check failed"); continue; }
+            if (head.ownerChecked) why = head.ownerWhy;
+            else {
+              try { why = d.briefCheck!(name, entry); } catch { why = "brief check failed"; }
+            }
+            if (entry.ext !== undefined && why === OUTSIDE_GATE_WHY) outsideNeedsGate = true;
+            else if (why !== undefined) {
+              skip(entry.id, w, entry.task, typeof why === "string" && why !== "" ? why : "brief check failed");
+              continue;
+            }
+          } else if (entry.ext !== undefined) {
+            outsideNeedsGate = true;
+          }
+          if (outsideNeedsGate && !gateReady(d.gate)) {
+            passOver(`${name}|${entry.id}`);
+            heads.add(`${name}|${entry.id}`);
+            skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY);
+            waiting.delete(wk);
+            continue;
           }
           // the delivery recheck, all FRESH (any failure = one queue_skipped audit, silently skipped, nothing written)
           const b = checkBrief(entry.brief, { uid: d.uid, gid: d.gid });
-          if (!b.ok || b.dir !== entry.dir || b.task !== entry.task) { skip(entry.id, w, entry.task, "brief"); continue; }
+          if (!b.ok || b.dir !== entry.dir || b.task !== entry.task) {
+            if (outsideNeedsGate) {
+              if (gateReady(d.gate)) {
+                skip(entry.id, w, entry.task, "brief");
+                dropAndNotify(name, w, entry.task, entry, d.gate, "end");
+              } else {
+                passOver(`${name}|${entry.id}`);
+                heads.add(`${name}|${entry.id}`);
+                skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY);
+              }
+              continue;
+            }
+            skip(entry.id, w, entry.task, "brief");
+            continue;
+          }
           const team = readTeam(b.dir, name, { uid: d.uid }); // never cached: state.json may have changed
-          if (!team.ok) { skip(entry.id, w, entry.task, "team"); continue; }
+          if (!team.ok) {
+            if (outsideNeedsGate) {
+              if (gateReady(d.gate)) outsideWait(entry, w, "team");
+              else { passOver(`${name}|${entry.id}`); heads.add(`${name}|${entry.id}`); skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY); }
+              continue;
+            }
+            skip(entry.id, w, entry.task, "team");
+            continue;
+          }
           if (w === "lead") {
             const lm = matchLead(tree, { pane: team.leadPane, terminal: team.leadTerminal });
-            if (!lm.matches) { skip(entry.id, w, entry.task, "team"); continue; }
+            if (!lm.matches) {
+              if (outsideNeedsGate) {
+                if (gateReady(d.gate)) outsideWait(entry, w, "team");
+                else { passOver(`${name}|${entry.id}`); heads.add(`${name}|${entry.id}`); skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY); }
+                continue;
+              }
+              skip(entry.id, w, entry.task, "team");
+              continue;
+            }
             if (d.paused?.(name, team.leadPane)) continue; // [lc94-p5c] removal pauses delivery to that pane
             let text: string;
-            try { text = goLeadText({ task: b.task, brief: entry.brief }); } catch { skip(entry.id, w, entry.task, "text"); continue; }
+            try { text = entry.ext !== undefined ? goOutsideText({ task: b.task, brief: entry.brief }) : goLeadText({ task: b.task, brief: entry.brief }); }
+            catch {
+              if (outsideNeedsGate) {
+                if (gateReady(d.gate)) {
+                  skip(entry.id, w, entry.task, "text");
+                  dropAndNotify(name, w, entry.task, entry, d.gate, "end");
+                } else {
+                  passOver(`${name}|${entry.id}`);
+                  heads.add(`${name}|${entry.id}`);
+                  skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY);
+                }
+                continue;
+              }
+              skip(entry.id, w, entry.task, "text");
+              continue;
+            }
             // [lc98-w4e R4] the lead gets the same idle clock as a worker for its GO (idle/done required below)
             const lkey = `${name}|${team.leadPane}|${lm.p!.gen ?? ""}|${lm.p!.status ?? ""}`;
             if (!firstSeen.has(lkey)) firstSeen.set(lkey, d.now());
@@ -488,7 +665,15 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
             prepped.set(w, { text, pane: team.leadPane, gen: lm.p!.gen!, task: b.task, id: entry.id, entry, lead: true });
             continue;
           }
-          if (!Object.hasOwn(team.roles, w)) { skip(entry.id, w, entry.task, "team"); continue; }
+          if (!Object.hasOwn(team.roles, w)) {
+            if (outsideNeedsGate) {
+              if (gateReady(d.gate)) outsideWait(entry, w, "team");
+              else { passOver(`${name}|${entry.id}`); heads.add(`${name}|${entry.id}`); skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY); }
+              continue;
+            }
+            skip(entry.id, w, entry.task, "team");
+            continue;
+          }
           const rec = team.roles[w]!;
           if (d.paused?.(name, rec.pane)) continue; // [lc94-p5c] removal pauses delivery to that pane
           let text: string;
@@ -497,6 +682,17 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
               ? goReadOnlyText({ task: b.task, brief: entry.brief, prefix: team.prefix })
               : goText({ task: b.task, brief: entry.brief, prefix: team.prefix }); // built BEFORE anything is written
           } catch {
+            if (outsideNeedsGate) {
+              if (gateReady(d.gate)) {
+                skip(entry.id, w, entry.task, "text");
+                dropAndNotify(name, w, entry.task, entry, d.gate, "end");
+              } else {
+                passOver(`${name}|${entry.id}`);
+                heads.add(`${name}|${entry.id}`);
+                skip(entry.id, w, entry.task, OUTSIDE_GATE_WHY);
+              }
+              continue;
+            }
             skip(entry.id, w, entry.task, "text");
             continue;
           }
@@ -516,10 +712,12 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           prepped.set(w, { text, pane: rec.pane, gen: matches ? p!.gen! : "", task: b.task, id: entry.id, entry, lead: false });
         }
         // prune waiting entries whose head entry is gone or changed
+        const nextOpen = (qq: QueueState, ww: string): QueueEntry | undefined =>
+          openEntries(qq, ww).find((e) => !passedOver(`${name}|${e.id}`));
         for (const [k, v] of [...waiting]) {
           if (!k.startsWith(`${name}|`)) continue;
           const w = k.slice(name.length + 1);
-          const head = openEntries(r.q, w)[0];
+          const head = nextOpen(r.q, w);
           if (head === undefined || head.id !== v.entryId) waiting.delete(k);
         }
         const result = decide({ queue: r.q, roles, workers, container: false, budgetPaused: false, names });
@@ -545,7 +743,7 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
         for (const [k, v] of [...waiting]) {
           if (!k.startsWith(`${name}|`)) continue;
           const w = k.slice(name.length + 1);
-          const head = openEntries(r.q, w)[0];
+          const head = nextOpen(r.q, w);
           if (head === undefined || head.id !== v.entryId || !delivering.has(w)) { waiting.delete(k); continue; }
           blockedNow.add(w); // gives the lead notice after 2 min while it is still a candidate
         }
@@ -589,7 +787,8 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
           if (pausedNow === undefined || pausedNow.has(name)) continue;
           const f = readQueue(d.dir, name);
           if (f === undefined || f.state !== "ok") continue;
-          const o = openEntries(f.q, del.worker)[0];
+          // [w114-b5f] both head choices pass over skipped outside entries
+          const o = nextOpen(f.q, del.worker);
           const ls = lastSent(f.q, del.worker);
           if (o?.id !== prep.id || isHeld(f.q, del.worker)) continue;
           if (!prep.lead && ls !== undefined && !isClosed(ls)) continue;
@@ -599,26 +798,92 @@ export function createWorkerQueue(d: WorkerQueueDeps): {
             const lp = lt !== undefined && Object.hasOwn(lt.panes, prep.pane) ? lt.panes[prep.pane] : undefined;
             if (lp === undefined || lp.gen === undefined || lp.gen !== prep.gen || (lp.status !== "idle" && lp.status !== "done")) continue;
           }
+          // [w114-b5] 1.6: repeat briefCheck right before typing, after all awaits of this delivery. For outside work
+          // without owner proof ownerBriefCheck returns the sentinel and the gate decides instead.
+          let outsideGate = false;
+          if (o.owner === true) {
+            if (d.briefCheck === undefined) { skip(o.id, del.worker, o.task, "brief check unavailable"); continue; }
+            let briefWhy: string | undefined;
+            try { briefWhy = d.briefCheck(name, o); } catch { briefWhy = "brief check failed"; }
+            if (o.ext !== undefined && briefWhy === OUTSIDE_GATE_WHY) outsideGate = true;
+            else if (briefWhy !== undefined) {
+              skip(o.id, del.worker, o.task, typeof briefWhy === "string" && briefWhy !== "" ? briefWhy : "brief check failed");
+              continue;
+            }
+          } else if (o.ext !== undefined) {
+            outsideGate = true;
+          }
+          let gateForEntry: OutsideGate | undefined;
+          if (outsideGate) {
+            const g = d.gate;
+            if (!gateReady(g)) {
+              passOver(`${name}|${o.id}`);
+              heads.add(`${name}|${o.id}`);
+              skip(o.id, del.worker, o.task, OUTSIDE_GATE_WHY);
+              continue;
+            }
+            let res: unknown;
+            try { res = g.commit(name, o); } catch { res = undefined; }
+            const obj = typeof res === "object" && res !== null ? res as { ok?: unknown; refusal?: unknown } : undefined;
+            const committed = obj !== undefined && obj.ok === true;
+            if (!committed) {
+              const refusal = obj !== undefined && obj.ok === false ? obj.refusal : undefined;
+              if (refusal === "end") {
+                if (!dropAndNotify(name, del.worker, o.task, o, g, "end")) {
+                  skip(o.id, del.worker, o.task, "outside gate refused");
+                }
+                continue;
+              }
+              if (refusal === "skip") {
+                passOver(`${name}|${o.id}`);
+                skip(o.id, del.worker, o.task, "outside gate skipped");
+                continue;
+              }
+              // explicit Wait, a throw or any other answer: Wait (A29)
+              const waitKey = `${name}|${o.id}`;
+              const start = waitSince.get(waitKey) ?? d.now();
+              if (!waitSince.has(waitKey)) waitSince.set(waitKey, start);
+              if (d.now() - start >= OUTSIDE_WAIT_DROP_MS) {
+                dropAndNotify(name, del.worker, o.task, o, g, "wait");
+              } else {
+                skip(o.id, del.worker, o.task, "outside gate waiting");
+              }
+              continue;
+            }
+            waitSince.delete(`${name}|${o.id}`);
+            gateForEntry = g;
+          }
           // the write-ahead: no prompt without the `sent` line on disk
-          if (appendQueue(d.dir, name, { t: "sent", id: prep.id, ts: d.now() }) !== "ok") continue;
+          if (appendQueue(d.dir, name, { t: "sent", id: prep.id, ts: d.now() }) !== "ok") {
+            if (gateForEntry !== undefined) tellOutcome(gateForEntry, name, o, "unsent");
+            continue;
+          }
           attempted = true; // a prompt is attempted from here
           let outcome: "ok" | "unconfirmed" | "failed" = "ok";
           let unsent = false;
+          let gateOutcome: GateOutcome | undefined;
           try {
             await d.hub.prompt(name, prep.pane, tree.instance, prep.gen, prep.text, {
               requireEmpty: true,
-              ...(d.paused !== undefined ? { paused: () => d.paused!(name, prep.pane) === true } : {}),
+              ...(d.paused !== undefined || gateForEntry !== undefined ? {
+                paused: () => (d.paused !== undefined && d.paused!(name, prep.pane) === true)
+                  || (gateForEntry !== undefined && !stillAllowedSafe(gateForEntry, o)),
+              } : {}),
             });
+            gateOutcome = "typed";
           } catch (e) {
             const code = e instanceof Error ? e.message : "";
             if (UNSENT_CODES.has(code)) {
-              appendQueue(d.dir, name, { t: "unsent", id: prep.id }); // nothing was typed: open again
+              const reopened = appendQueue(d.dir, name, { t: "unsent", id: prep.id }); // nothing was typed: open again
               unsent = true;
+              gateOutcome = reopened === "ok" ? "unsent" : "unconfirmed";
             } else {
               // unconfirmed, failed or a non-Error: the text may have been typed, never resend
               outcome = code === "unconfirmed" ? "unconfirmed" : "failed";
+              gateOutcome = "unconfirmed";
             }
           }
+          if (gateForEntry !== undefined && gateOutcome !== undefined) tellOutcome(gateForEntry, name, o, gateOutcome);
           // the audit runs AFTER the try (its own throw must never trigger an unsent) and never breaks the tick
           try {
             if (unsent) d.audit("queue_unsent", { session: name, worker: del.worker, task: prep.task });

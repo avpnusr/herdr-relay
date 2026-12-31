@@ -57,7 +57,7 @@ test("RoomPage.tsx: Briefing first (ready, no view), the hero count is the hero'
   assert.match(page, /assignments=\{qa\?\.session === session \? qa\.a\.assignments \?\? \[\] : \[\]\}/);
   assert.match(page, /const decisions = askBadge\(qa, session, hidden\) \+ heroBlocked;/, "[lc85] the badges' number, also when no lead pane is known to show the ask on; a finished lead is no decision");
   assert.match(page, /<Briefing session=\{session\} cards=\{cards\} heroCount=\{decisions\}/);
-  assert.match(page, /asksKnown=\{asked !== "noanswer" && qa\?\.session === session && \(qa\.a\.state === "ok" \|\| qa\.a\.state === "none"\)\}/);
+  assert.match(page, /asksKnown=\{noneWaiting\(ownWaiting\) && asked !== "noanswer" && qa\?\.session === session && \(qa\.a\.state === "ok" \|\| qa\.a\.state === "none"\)\}/);
   assert.match(page, /onOpen=\{openCard\}/);
   assert.match(page, /<Briefing [^>]*\{\.\.\.\(leadCard !== undefined \? \{ leadCard \} : \{\}\)\}/, "the trusted lead card (by feed.leadPane) goes to the briefing too [lc67 FX2]");
   assert.doesNotMatch(page, /<AttentionCard [^>]*onMessage/);

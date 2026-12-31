@@ -73,9 +73,10 @@ const source = (leadPane = "w2:p1") => ({
   read: (s: string) => ({ phase: "ok" as const, data: { t: "work.decisions" as const, session: s, state: "ok" as const, asks: s === "docs" ? [DOCS] : [], results: [], ...(s === "docs" ? { leadPane } : {}) } }),
   hidden: (s: string) => hiddenFor(hiddenAsks.get(), s),
 });
+const NONE = { read: "read" as const, rows: [] };
 const render = (leadPane?: string): Node[] => {
   const src = source(leadPane);
-  return nodes(hooks.run("inbox", () => DecisionInbox({ session: "shop", all: true, items: decisionsOf(src), coverage: coverageOf(src), others: 0, cards: [], trees: src.trees, now: T + 1000, narrow: false, onOpen: () => {} })), "root");
+  return nodes(hooks.run("inbox", () => DecisionInbox({ session: "shop", all: true, items: decisionsOf(src), coverage: coverageOf(src), others: 0, cards: [], trees: src.trees, now: T + 1000, narrow: false, assistants: NONE, onOpen: () => {} })), "root");
 };
 /** The button `testid` inside the group of `session`, after the tap guard has let go. */
 const inGroup = (session: string, testid: RegExp, leadPane?: string): Node | undefined => {
@@ -156,7 +157,7 @@ test("bounds: 20 sessions give at most 16 subscriptions and reads; a new head re
 test("a stopped session: no link into its pages, the reason instead [lc116 review P2-4]", () => {
   const stopped = [sessions[0]!, { name: "docs", state: "stopped" }] as unknown as SessionSummary[];
   const src = { ...source(), sessions: stopped, trees: new Map(), read: (s: string) => ({ phase: "ok" as const, data: { t: "work.decisions" as const, session: s, state: "ok" as const, asks: s === "docs" ? [DOCS] : [], results: s === "docs" ? [{ id: "cccccccc", title: "Guide", member: { name: "Ada", avatar: "milo" as const } }] : [] } }) };
-  const out = nodes(hooks.run("inbox", () => DecisionInbox({ session: "shop", all: true, items: decisionsOf(src), coverage: coverageOf(src), others: 0, cards: [], trees: src.trees, now: T + 1000, narrow: false, onOpen: () => {} })), "root");
+  const out = nodes(hooks.run("inbox", () => DecisionInbox({ session: "shop", all: true, items: decisionsOf(src), coverage: coverageOf(src), others: 0, cards: [], trees: src.trees, now: T + 1000, narrow: false, assistants: NONE, onOpen: () => {} })), "root");
   const group = nodes(out.find((n) => n.props["data-session"] === "docs")!, "g-docs");
   const ids = group.map((n) => String(n.props["data-testid"] ?? ""));
   assert.equal(ids.some((i) => /^decision-(review|session)-/.test(i)), false, ids.join(" "));
@@ -164,4 +165,22 @@ test("a stopped session: no link into its pages, the reason instead [lc116 revie
   const said = group.filter((n) => typeof n.props.children === "string").map((n) => n.props.children);
   assert.ok(said.includes("This session is not running."), said.join("|"));
   assert.ok(said.includes("This session is not running. Start it to review the result."), said.join("|"));
+});
+
+test("[w114e39fb-f4] the inbox never says nothing waits while a request from an assistant waits or is unread", () => {
+  const empty = (assistants: object, over: object = {}) => {
+    hooks.reset();
+    const out = nodes(hooks.run("inbox", () => DecisionInbox({ session: "shop", all: true, items: [], coverage: { state: "complete", head: "", lines: [], sessions: 2 }, others: 0, cards: [], trees: trees.get(), now: T, narrow: false, onOpen: () => {}, assistants: assistants as typeof NONE, ...over })), "root");
+    return { said: out.filter((n) => n.props["data-testid"] === "decision-empty").map((n) => String(n.props.children)), box: out.find((n) => typeof n.type === "function" && n.type.name === "WaitingRequests") };
+  };
+  const waits = { read: "read", rows: [{ id: "req_aaaaaaaaaaaaaaaaaaaaaa", session: "shop" }] };
+  assert.deepEqual(empty(NONE).said, ["Nothing waits for you in these 2 sessions."]);
+  for (const [name, a] of [["waiting", waits], ["pending", { read: "pending", rows: [] }], ["cannot", { read: "cannot", rows: [] }]] as const) {
+    assert.deepEqual(empty(a).said, [], name);
+    assert.deepEqual(empty(a, { all: false }).said, [], `${name}, this session`);
+    assert.deepEqual(empty(a).box?.props, a, "the block gets what there is to show");
+  }
+  const gaps = { coverage: { state: "gaps" as const, head: "", lines: [], sessions: 2 } };
+  assert.equal(empty(waits, gaps).said.length, 0, "something was found");
+  assert.equal(empty({ read: "cannot", rows: [] }, gaps).said.length, 1, "no all-clear is claimed by that line");
 });

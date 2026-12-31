@@ -4,6 +4,8 @@
 import { useState } from "preact/hooks";
 import type { SessionTree } from "../../../src/shared/protocol.ts";
 import { sanitizeLabel } from "../../../src/shared/text.ts";
+import { noneWaiting, type Waiting } from "../agents/agentslogic.ts";
+import { WaitingRequests } from "../agents/Waiting.tsx";
 import { ageOf, ageText } from "../age.ts";
 import { Ago } from "../Ago.tsx";
 import { composerState } from "../composer.ts";
@@ -28,7 +30,7 @@ import { personasOf, type Card } from "./roomview.ts";
 const GAPS_ON_PHONE = 3;
 const kindText = (d: Decision): string => d.kind === "ask" ? "Question" : d.kind === "blocked" ? "Needs approval in the terminal" : d.result!.changes ? "Result: changes requested" : "Result to review";
 
-export function DecisionInbox({ session, all, items, coverage, others, cards, trees, now, narrow, onOpen }: { session: string; all: boolean; items: readonly Decision[]; coverage: Coverage; others: number; cards: Card[]; trees: ReadonlyMap<string, SessionTree>; now: number; narrow: boolean; onOpen: (c: Card, back: string) => void }) {
+export function DecisionInbox({ session, all, items, coverage, others, cards, trees, now, narrow, assistants, onOpen }: { session: string; all: boolean; items: readonly Decision[]; coverage: Coverage; others: number; cards: Card[]; trees: ReadonlyMap<string, SessionTree>; now: number; narrow: boolean; /** requests from assistants that wait, in this scope */ assistants: Waiting; onOpen: (c: Card, back: string) => void }) {
   const cs = useSignal(composerState);
   const me = useSignal(owner);
   const [guard] = useState(tapGuard);
@@ -104,8 +106,9 @@ export function DecisionInbox({ session, all, items, coverage, others, cards, tr
           {gaps.length < coverage.lines.length && <button type="button" class="r-link" data-testid="decision-coverage-all" onClick={() => setEveryGap(true)}>Show all</button>}
         </div>
       )}
-      {items.length === 0 && known && <p class="r-none" data-testid="decision-empty">{!all ? <>No recorded questions, results or blocked agents.</> : coverage.sessions === 1 ? "Nothing waits for you in this session." : `Nothing waits for you in these ${coverage.sessions} sessions.`}</p>}
-      {items.length === 0 && all && coverage.state === "gaps" && <p class="r-none" data-testid="decision-empty">Nothing found in what could be read. This is not an all-clear.</p>}
+      <WaitingRequests {...assistants} />
+      {items.length === 0 && known && noneWaiting(assistants) && <p class="r-none" data-testid="decision-empty">{!all ? <>No recorded questions, results or blocked agents.</> : coverage.sessions === 1 ? "Nothing waits for you in this session." : `Nothing waits for you in these ${coverage.sessions} sessions.`}</p>}
+      {items.length === 0 && all && coverage.state === "gaps" && assistants.rows.length === 0 && <p class="r-none" data-testid="decision-empty">Nothing found in what could be read. This is not an all-clear.</p>}
       {groups.some((g) => g.items.filter((d) => d.kind === "ask").length >= 2) && <p class="r-dec-note" data-testid="decision-closes-all">Each answer closes only its own question.</p>}
       {groups.map((g) => {
         const asked = g.items.filter((d) => d.kind === "ask");

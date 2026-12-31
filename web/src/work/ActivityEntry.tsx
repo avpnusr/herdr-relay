@@ -11,7 +11,7 @@ import { Button } from "../ui/Button.tsx";
 import { useSignal } from "../useSignal.ts";
 import { eventText, type Entry, type EntryCtx } from "./activitylogic.ts";
 import { STATE_TAGS } from "./missionlogic.ts";
-import { FaceImg, StatusTag, type Face, type StatusTone } from "./parts.tsx";
+import { FaceImg, StatusTag, type Face, type StatusTone, FromChip } from "./parts.tsx";
 import { useRead } from "./useRead.ts";
 import { retryReads } from "./workclient.ts";
 import { HistoryList } from "./History.tsx";
@@ -71,6 +71,7 @@ function Records({ entry, facts, followOf }: { entry: Entry; facts: SessionFacts
   return (
     <div class="w-act-records">
       {(title !== undefined || context !== "") && <p class="w-act-context" dir="auto">{title !== undefined && <b>{title}</b>}{context}</p>}
+      {a.ext !== undefined && <div class="w-row-from"><FromChip ext={a.ext} /></div>}
       {a.buildsOn.map((title) => <p key={title} dir="auto">Builds on {title}</p>)}
       {a.handoffs.map((t, i) => <p key={i} dir="auto">{t}</p>)}
       {a.reviews.map((t, i) => <p key={`a${i}`} dir="auto">{t}</p>)}

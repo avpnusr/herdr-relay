@@ -51,6 +51,7 @@ export function assignmentView(w: WorkAssignmentView, now: number, session: stri
     id: w.id, title: w.title, state: w.state,
     ...(w.reason !== undefined ? { reason: w.reason } : {}),
     ...(w.openParts !== undefined ? { openParts: w.openParts } : {}),
+    ...(w.ext !== undefined ? { ext: w.ext } : {}),
     parts: w.parts.map((p) => ({
       id: p.id, member: { name: p.member.name, avatar: p.member.avatar }, task: p.task, state: p.state,
       ...(p.reason !== undefined ? { reason: p.reason } : {}),

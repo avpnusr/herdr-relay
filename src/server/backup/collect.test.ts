@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { openArchive, sealArchive } from "./format.ts";
 import { collectState } from "./collect.ts";
+import { STATE_FILE_BASES } from "./paths.ts";
 import { BackupError } from "./format.ts";
 
 const dirs: string[] = [];
@@ -658,4 +659,20 @@ test("lc126: the picture store has a size budget: the first pictures are taken, 
   assert.equal(left.length, 2, "the other two are listed");
   for (const o of left) assert.deepEqual(o, { name: o.name, reason: "left out: the pictures are over their size limit" });
   assert.deepEqual([...taken, ...left.map((o) => o.name)].sort(), [...names].sort(), "every picture is either taken or listed");
+});
+
+test("[w114e39fb-b10] the agent API's files are never carried: listed as left out when they exist", () => {
+  const { home, configPath } = makeHome();
+  assert.deepEqual(collectState({ configPath, home, noSecrets: false }).manifest.omitted.filter((o) => /integrations|agent/.test(o.name)), []);
+  writeFileSync(join(CONFIG_DIR(home), "integrations.json"), "sentinel-w114");
+  writeFileSync(join(CONFIG_DIR(home), "agent-oauth.json"), "sentinel-w114");
+  mkdirSync(join(DATA_ROOT(home), "agent-api"), { recursive: true });
+  writeFileSync(join(DATA_ROOT(home), "agent-api", "audit.jsonl"), "sentinel-w114");
+  for (const noSecrets of [false, true]) {
+    const p = collectState({ configPath, home, noSecrets });
+    assert.deepEqual(p.manifest.omitted.filter((o) => /integrations|agent/.test(o.name)).map((o) => o.name),
+      ["config/integrations.json", "config/agent-oauth.json", "data/agent-api/*"]);
+    assert.ok(!p.files.some((f) => f.data.includes("sentinel-w114")));
+  }
+  for (const base of ["integrations.json", "agent-oauth.json"]) assert.ok(STATE_FILE_BASES.includes(base), base);
 });

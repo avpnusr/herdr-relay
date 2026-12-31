@@ -37,8 +37,12 @@ export interface PushService {
   deliverUsage(window: UsageWindow, pct: number, seq?: number): Promise<void>; // usage alert spec + activity seq: a fixed vocabulary payload, same fan-out and pruning as deliver
   deliverBudget(e: { kind: "warn" | "reached"; session: string; limit: number }): Promise<boolean>; // [lc55] spend limits: true ONLY when a payload really went to a sender
   deliverDecision(a: DecisionAlert): Promise<void>; // [lc113-a2] asked/result with 12 h TTL
+  /** [w114e39fb-b10] an assistant's request waits for the owner (design 11.3): no content, at most one in 5 min. */
+  deliverAgent(): Promise<void>;
   test(endpoint: string): Promise<"ok" | "unknown" | "limit" | "failed">;
 }
+
+const AGENT_PUSH_GAP_MS = 5 * 60_000;
 
 export function createPushService(o: {
   store: PushStore;
@@ -106,6 +110,8 @@ export function createPushService(o: {
     await Promise.all(targets.map(async (t) => { outcomes.set(t.endpoint, await sendOne(t, payload, urgency, ttl)); }));
     return outcomes;
   };
+
+  let lastAgentAt = -Infinity;
 
   // ONE shared tail for every fan-out (deliver and deliverUsage): count the outcomes, apply the tripwire/prune table, audit. Never an endpoint or a key.
   const finish = (kind: string, subs: PushSub[], outcomes: Map<string, SendOutcome>): void => {
@@ -186,6 +192,20 @@ export function createPushService(o: {
         return false;
       } catch {
         return false; /* never throws: the next evaluation repeats the event */
+      }
+    },
+
+    async deliverAgent() {
+      try {
+        if (!available()) return;
+        const at = (o.now ?? Date.now)();
+        if (at - lastAgentAt < AGENT_PUSH_GAP_MS && at >= lastAgentAt) return;
+        const subs = liveSubs();
+        if (subs.length === 0) return;
+        lastAgentAt = at;
+        finish("agent", subs, await sendAll(subs, JSON.stringify({ v: 1, kind: "agent" }), "normal"));
+      } catch {
+        /* never throws: the request waits in the page either way */
       }
     },
 

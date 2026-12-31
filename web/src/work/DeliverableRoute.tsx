@@ -1,12 +1,14 @@
 // One deliverable [lc98-f1w]: the viewer of lc98-f1a on `work.assignment` and /api/artifact. Approve and request-changes name the revision and its digest: what was read is what is judged.
 import { useEffect, useState } from "preact/hooks";
+import { previewOf } from "../agents/agentslogic.ts";
+import { ReleaseBox } from "../agents/ReleaseBox.tsx";
 import { leadPaneOf, paneOfName } from "../../../src/shared/teamnames.ts";
 import { sanitizeLabel } from "../../../src/shared/text.ts";
 import { nowMs } from "../clock.ts";
 import { appendDraft, draftOf, setDraft } from "../composer.ts";
 import { goToAgent } from "../room/openagent.ts";
 import { nextResult } from "../room/roomwork.ts";
-import { deliverablesHref, missionsHref, queueItemHref } from "../route.ts";
+import { agentsHref, deliverablesHref, missionsHref, queueItemHref } from "../route.ts";
 import { trees } from "../store.ts";
 import { Button } from "../ui/Button.tsx";
 import { useSignal } from "../useSignal.ts";
@@ -28,8 +30,9 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
   const data = read.data;
   const missionId = data?.assignment.mission;
   const mission = useRead(missionId === undefined ? undefined : { t: "work.mission", session, id: missionId });
-  const [rev, setRev] = useState<number>(); // pinned once shown: a newer one is offered, never swapped in under the reader
-  const [picked, setPicked] = useState({ rev: 0, file: 0 });
+  const from = previewOf(query); // a request page's link names a version, a file and its request [w114e39fb-f2f]
+  const [rev, setRev] = useState<number | undefined>(from.rev); // pinned once shown: a newer one is offered, never swapped in under the reader
+  const [picked, setPicked] = useState({ rev: from.rev ?? 0, file: from.file ?? 0 });
   const [content, setContent] = useState<{ url: string; is: FileContent }>();
   const [last, setLast] = useState<string>();
   const [note, setNote] = useState<string>();
@@ -42,9 +45,9 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
   // an approve or change request made here, for the shown version (the intent ends in it): only then is the next one looked up
   const decided = write?.phase === "ok" && last?.endsWith(`:${view?.rev}`) === true;
   const others = useRead(decided ? { t: "work.missions", session } : undefined);
-  useEffect(() => { if (rev === undefined && view !== undefined) setRev(view.rev); }, [view?.rev]);
+  useEffect(() => { if (view !== undefined && view.rev !== rev) setRev(view.rev); }, [view?.rev]); // also when the linked version does not exist
 
-  const file = view === undefined ? 0 : picked.rev === view.rev ? picked.file : firstFile(view.files);
+  const file = view === undefined ? 0 : picked.rev === view.rev && view.files[picked.file] !== undefined ? picked.file : firstFile(view.files);
   const meta = view?.files[file];
   const url = view === undefined ? "" : artifactUrl(session, data!.root, view.rev, file);
   const gone = shown?.gone.includes(file) === true;
@@ -57,10 +60,10 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
     return () => stop.abort();
   }, [url, shown?.digest, needsText]);
 
-  const list = deliverablesHref(session, undefined, query); // the filtered list the reader came from
+  const list = deliverablesHref(session, undefined, from.query); // the filtered list the reader came from
   const head = (title: string) => (
     <PageHead crumbs={[{ label: "Deliverables", href: list }, { label: mission.data?.mission.title ?? sanitizeLabel(session) }]} title={title}>
-      <Button class="w-back" href={list} data-testid="deliverable-back">Back</Button>
+      <Button class="w-back" href={from.req === undefined ? list : `${agentsHref}/${from.req}`} data-testid="deliverable-back">Back</Button>
     </PageHead>
   );
   if (data === undefined || view === undefined) {
@@ -95,7 +98,7 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
     goToAgent(session, pane, false, undefined, true);
   };
   const error = writeText(write) ?? (read.error !== undefined ? readText(read.error) : undefined);
-  const next = decided ? nextResult(session, others.data, new Set([id, data.root, ...data.chain.map((c) => c.id)]), query) : undefined;
+  const next = decided ? nextResult(session, others.data, new Set([id, data.root, ...data.chain.map((c) => c.id)]), from.query) : undefined;
   const lines = [noticeOf(data), note].filter(Boolean).join(" ");
   return (
     <WorkPage testid="deliverables-page">
@@ -110,7 +113,10 @@ export function DeliverableRoute({ session, id, query }: { session: string; id: 
         onApprove={() => submit(`approve:${root}:${view.rev}`, { t: "review.approve", session, a: root, rev: view.rev, digest: shown!.digest })}
         onRequestChanges={(words, to) => submit(`changes:${root}:${view.rev}`, { t: "review.changes", session, a: root, rev: view.rev, digest: shown!.digest, note: words, ...(to !== undefined ? { to } : {}) })}
         onAsk={ask}
-        review={<ReviewRequest key={view.rev} session={session} id={root} author={view.creator.name} needed={view.notReviewed === true} rev={view.rev} digest={shown!.digest} />}
+        review={<>
+          <ReviewRequest key={view.rev} session={session} id={root} author={view.creator.name} needed={view.notReviewed === true} rev={view.rev} digest={shown!.digest} />
+          <ReleaseBox key={`release-${view.rev}`} session={session} root={root} ids={[root, ...data.chain.map((c) => c.id)]} rev={view.rev} files={data.revisions.find((r) => r.rev === view.rev)!.files} req={from.req} />
+        </>}
         {...(missionId !== undefined ? { onMission: () => { location.hash = missionsHref(session, missionId); } } : {})}
         onAssignment={() => { location.hash = queueItemHref(session, root); }} />
     </WorkPage>

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  QUEUE_LINE_MAX, encodeQueueEvent, foldQueue, isClosed, lastSent, openEntries, parseQueueLine,
+  QUEUE_LINE_MAX, encodeQueueEvent, foldQueue, goOutsideText, isClosed, lastSent, openEntries, parseQueueLine,
   type Assign, type QueueEvent,
 } from "./queue.ts";
 import { decide } from "../server/workerqueue.ts";
@@ -370,4 +370,42 @@ test("[lc98-x3] lastSent is the newest send, so one brief at a time holds when `
   // the same millisecond: the later line is the later send
   const tie = fold(extras("aaaaaa01", "a"), extras("aaaaaa02", "b"), { t: "sent", id: "aaaaaa02", ts: 5 }, { t: "sent", id: "aaaaaa01", ts: 5 });
   assert.equal(lastSent(tie, "backend")?.id, "aaaaaa02", "tie: the later entry");
+});
+
+// ---------- w114e39fb-b4: outside work keeps its own origin ----------
+
+const REQ = "req_0123456789abcdefABCDEF";
+
+test("[w114e39fb-b4] ext round-trips on add and assign, is refused when malformed, and old lines stay byte-identical", () => {
+  const fullAdd = add({ title: "Outside", owner: true, ext: REQ });
+  assert.deepEqual(parseQueueLine(encodeQueueEvent(fullAdd)), fullAdd);
+  const fullAssign = assign({ owner: true, ext: REQ });
+  assert.deepEqual(parseQueueLine(encodeQueueEvent(fullAssign)), fullAssign);
+  assert.equal(encodeQueueEvent(add()), '{"t":"add","id":"aaaaaa01","worker":"backend","brief":"/home/k/proj/.herdr-team/briefs/t1.md","task":"t1","dir":"/home/k/proj","by":"lead","ts":1765950000000}\n');
+  assert.equal(encodeQueueEvent(assign()), '{"t":"assign","id":"bbbbbb01","task":"t1","worker":"backend","from":"lead","by":"lead","kind":"task","title":"Do the thing","dir":"/home/k/proj","ts":1765950000000}\n');
+  for (const k of ["owner", "parent", "revises", "replaces", "pri", "now", "approval", "review", "ext"]) assert.equal(k in (parseQueueLine(encodeQueueEvent(assign())) as object), false, `no ${k}`);
+  assert.equal(raw(add(), { ext: REQ }), undefined, "ext is an extra: a title is required with it");
+  for (const bad of ["req_short", "req_0123456789abcdefABCDE", "req_0123456789abcdefABCDEFG", "ses_0123456789abcdefABCDEF", "req_0123456789abcdefABCDE!", " req_0123456789abcdefABCDEF", 5, null]) {
+    assert.equal(raw(add(), { title: "T", ext: bad }), undefined, `add ext=${JSON.stringify(bad)}`);
+    assert.equal(raw(assign(), { ext: bad }), undefined, `assign ext=${JSON.stringify(bad)}`);
+  }
+});
+
+test("[w114e39fb-b4] fold keeps ext on entries and assignments, including a merged owner add", () => {
+  const s = fold(add({ title: "Outside", owner: true, ext: REQ }));
+  assert.equal(s.entries[0]!.ext, REQ);
+  assert.equal(s.assigns[0]!.ext, REQ);
+  const a = fold(assign({ owner: true }), add({ title: "Merged", owner: true, ext: REQ, parent: "t0" }));
+  assert.equal(a.entries[0]!.ext, REQ);
+  assert.equal(a.assigns[0]!.parent, "t0");
+  assert.equal("ext" in fold(add({ title: "Owner", owner: true })).entries[0]!, false, "old lines add no ext key");
+});
+
+test("[w114e39fb-b4] goOutsideText is fixed text, never the owner objective wording, and refuses bad input", () => {
+  const brief = "/home/k/proj/.herdr-team/briefs/t1.md";
+  assert.equal(goOutsideText({ task: "t1", brief }), "GO t1: a connected assistant asked for this and the owner approved it. Read /home/k/proj/.herdr-team/briefs/t1.md and coordinate it.");
+  assert.ok(!goOutsideText({ task: "t1", brief }).includes("owner gave you"));
+  for (const bad of [{ task: "bad task", brief }, { task: "t1", brief: "rel/x.md" }, { task: "t1", brief: "/a b/x.md" }]) {
+    assert.throws(() => goOutsideText(bad));
+  }
 });

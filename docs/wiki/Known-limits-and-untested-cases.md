@@ -297,7 +297,7 @@ Feature page: [New assignment](New-assignment.md).
 - **What can change later.** While an assignment is queued, its title, description, expected outcome, additional instructions, priority and linked mission can be edited; an emptied title or description is left as it is, an emptied expected outcome or instruction clears it. Started assignments refuse edits and reassignment. Approval and independent review settings are fixed when the assignment is created.
 - **Work the lead queued with the command line** keeps the lead's brief: the browser can change only its title and priority, never its description, instructions or members, so it cannot be reassigned there. Use `herdr-queue` for that work.
 - **Assign again needs the record.** If the row's record cannot be read, no form opens and the page says "Nothing was opened."
-- **Text limits.** The free text of one assignment (text, expected outcome and instructions together) is limited to 16,000 characters; the form refuses more with "The text could not be used. Shorten it or remove unusual characters." A title is at most 80 characters stored. A description written with line breaks loses the breaks in the mission (the assignment keeps its text).
+- **Text limits.** The free text of one assignment (text, expected outcome and instructions together) is limited to 64,000 characters; the form refuses more with "Too long: N of 64000 characters." and a picked file that would pass the limit is not loaded. A title is at most 80 characters stored. A description written with line breaks loses the breaks in the mission (the assignment keeps its text).
 - **Writes are limited** to 2 per second and 30 per minute per login; above that the form asks you to wait and keeps your input.
 - **A verdict starts nothing by itself.** An approval counts only for the newest version and digest of a hand-in; a review verdict does not start a rework assignment on its own.
 - In the queue screen and the agent drawer a recorded queue row now expands on tap, so reaching the agent ("Open <name>") takes one more tap than before.
@@ -679,6 +679,28 @@ Feature page: [Team room](Team-room.md#how-to-use-it).
 - Zero-width and invisible "tag" characters in the agent's text are not removed (the escape byte and bidirectional controls are).
 - The file-owner check, the `/proc` re-check and the closing of the file are not covered by a test of their own.
 - Not tried by the maintainer: the block on a real phone with the on-screen keyboard open.
+
+## Agent API
+
+Feature page: [Agent API](Agent-API.md).
+
+**Not tried yet**
+
+- A real assistant product: pi 1.12.0 started the MCP adapter and listed its five tools, but never called one (that needs a model).
+- A real TLS proxy or WireGuard hop: the TLS proxy was a loopback stand-in, and nothing was tried live.
+- A real phone: the pages were checked in a headless browser at phone and desktop widths.
+- A rollback with remote sign-in set up: the rollback was run against 0.6.5 without it.
+- Real agents: the browser journeys ran a real throwaway herdr server with scripted agents; the server tests use a stand-in for herdr; crashes were simulated with fresh objects over the same files.
+
+**Good to know**
+
+- **No protection against programs running as your own user**, including the agents in host sessions. Such a process can read Relay's files, write queue lines or integration and request records, type into the lead without Relay and read a credential stored on this computer.
+- A stolen browser login can approve requests, release or withdraw files, switch Integrations or remote sign-in off, revoke or narrow an assistant and remove a registered client; it cannot turn them on or create, widen or rotate an assistant.
+- Whoever knows a client ID can block remote sign-in for 10 minutes; your normal login is not affected. A flood of sign-in attempts needs a limit at your own proxy.
+- You can release a file without opening its preview; then nothing warns you about hidden characters.
+- Work you **Assign again** keeps the outside mark, but its files cannot be released to the assistant's request.
+- Queue rows written without the outside mark's data show no `from <assistant>` label.
+- Development-only `npm audit` advisories that were already there remain.
 
 ## See also
 

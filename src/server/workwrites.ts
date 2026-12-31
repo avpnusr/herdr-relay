@@ -7,13 +7,14 @@ import { matchLead, matchWorker } from "./workermatch.ts";
 import { readPrivateBuffer, readPrivateFile } from "./privatefile.ts";
 import { putBytes, readBlob } from "./blobstore.ts";
 import { ASK_CLOSED_TEXT } from "../shared/askanswer.ts";
-import { addEntry, appendQueue, checkBrief, readQueue, readTeam, type RecordRead, type Team } from "./queuefile.ts";
-import { briefText, reworkName, reviewName, safeTitle, replaceBrief, writeBrief, type BriefData, type BriefKind, type BriefMission, type BriefTo } from "./workbrief.ts";
+import { addEntry, appendQueue, checkBrief, readQueue, readTeam, type AddCaller, type RecordRead, type Team } from "./queuefile.ts";
+import { briefText, reworkName, reviewName, safeTitle, replaceBrief, writeBrief, type BriefData, type BriefKind, type BriefMission, type BriefOrigin, type BriefTo } from "./workbrief.ts";
 import type { WorkStore } from "./workstore.ts";
 import type { IdeasRead, IdeaInput } from "./ideasfile.ts";
 import {
-  BRIEF_MAX_BYTES, TASK_RE, goLeadText, isClosed, isHeld, type Assign, type QueueEntry, type QueueEvent, type QueueState,
+  BRIEF_MAX_BYTES, EXT_RE, TASK_RE, goLeadText, goOutsideText, isClosed, isHeld, type Assign, type QueueEntry, type QueueEvent, type QueueState, type QueuePriority,
 } from "../shared/queue.ts";
+import { isTitle } from "../shared/queueassign.ts";
 import { newId } from "../shared/ideas.ts";
 import {
   WORK_DECISION_MAX, WORK_OBJECTIVE_MAX, WORK_OP_RE,
@@ -27,6 +28,9 @@ import type { TeamRecord } from "../shared/members.ts";
 /** [lc98] caller-side rates for work writes (same limiter type as ideas). */
 export const WORK_WRITES_PER_SEC = 2;
 export const WORK_WRITES_PER_MIN = 30;
+
+/** [w114-b5] Why ownerBriefCheck refuses outside work that needs the agent gate (sentinel used by the tick). */
+export const OUTSIDE_GATE_WHY = "outside assignment needs the agent gate";
 
 export type WorkWriteMsg = Extract<WorkClientMsg, { t: "assign.create" | "assign.edit" | "assign.move" | "assign.cancel" | "assign.done" | "mission.create" | "mission.edit" | "mission.state" | "mission.link" | "review.approve" | "review.changes" | "review.request" | "ask.close" }>;
 export const isWorkWriteMsg = (m: WorkClientMsg): m is WorkWriteMsg =>
@@ -64,7 +68,31 @@ export interface WorkWritesDeps {
   hash?: (input: string) => string;
   audit?: (event: string, fields: Record<string, string | number>, login?: string) => void;
 }
-export interface WorkWriteContext { login?: string }
+export interface WorkWriteContext {
+  login?: string;
+  /** [w114-b4] optional limiter for this write instead of the owner's prompt limiter (client cancel). */
+  limiter?: { takeLogin(fp: string): boolean; takeGlobal(): boolean };
+}
+
+/** [w114-b4] Input for an owner-approved outside assignment (no owner proof; origin on the queue line and brief). */
+export interface OutsideAssignmentInput {
+  session: string;
+  id: string; // 8 lowercase hex, planned by the caller (also the queue entry id)
+  requestId: string; // req_ + 22 chars: the ext mark and the origin's request id
+  label: string; // integration label for the brief origin section
+  title: string;
+  text: string; // the brief
+  expect?: string; // expected outcome
+  priority?: "normal" | "low";
+  approval?: boolean; // true = the owner wants to approve before closing
+  review?: string | null; // chosen reviewer key (never "lead", the lead is the assignee); null = none
+  op?: string; // 16 hex for the brief event; derived from the request id when absent
+  /** [w114-b4f] called synchronously after all checks, right before the writes; false = changed, nothing written. */
+  commit?: () => boolean;
+}
+export type OutsideAssignmentResult =
+  | { ok: true; id: string; task: string }
+  | { ok: false; code: WorkResultCode; why?: string };
 export interface AssignHistory { assigns: Assign[]; incomplete: boolean }
 
 const UNSENT_CODES = new Set(["not_found", "blocked", "bad_request", "draft", "busy"]);
@@ -105,7 +133,15 @@ const opHash = (msg: WorkWriteMsg): string => {
 /** The delivery check for the owner's entries, for the tick and for steering: the owner's proof, and the file
  *  is the newest version the server wrote. undefined = may be delivered, else why not. */
 export const ownerBriefCheck = (work: WorkStore, uid: number = process.getuid?.() ?? 0) => (session: string, entry: QueueEntry): string | undefined => {
-  if (!work.isOwnerEntry(session, entry.id)) return "not an assignment of the owner";
+  const owned = work.isOwnerEntry(session, entry.id);
+  // [w114-b4] outside work has no owner proof; B5 adds the agent gate there. A rework the owner ordered keeps its proof.
+  if (entry.ext !== undefined && !owned) {
+    // [w114e39fb-b6b] an unreadable work log is not outside approval to ask the gate about: the owner's own rework
+    // and review entries would look like outside work and the gate would end them.
+    if (work.text(session) === undefined) return "the work log cannot be read";
+    return OUTSIDE_GATE_WHY;
+  }
+  if (!owned) return "not an assignment of the owner";
   const sha = work.briefSha(session, entry.id);
   const r = readPrivateBuffer(entry.brief, BRIEF_MAX_BYTES, { requireUid: uid });
   if (sha === undefined || !r.ok || createHash("sha256").update(r.data).digest("hex") !== sha) return "the brief is not the version the server wrote";
@@ -144,6 +180,7 @@ interface ParsedBrief {
   revision?: number;
   rootTask?: string;
   data?: BriefData;
+  origin?: BriefOrigin;
 }
 
 const unquote = (lines: readonly string[]): string | undefined => {
@@ -201,7 +238,19 @@ function parseBrief(text: string): ParsedBrief | undefined {
     const a = sections.get(name);
     return a === undefined ? undefined : unquote(a);
   };
+  let origin: BriefOrigin | undefined;
+  const originBody = sections.get("Request origin")?.join("\n");
+  if (originBody !== undefined) {
+    const om = /^This is external work\. External request (req_[A-Za-z0-9_-]{22}) from the connected assistant ("(?:\\.|[^"\\])*")\..*$/m.exec(originBody);
+    if (om !== null) {
+      try {
+        const label = JSON.parse(om[2]!) as unknown;
+        if (typeof label === "string" && normalizeWorkText(label, 80) !== undefined) origin = { label, requestId: om[1]! };
+      } catch { /* malformed origin stays absent */ }
+    }
+  }
   const p: ParsedBrief = { kind, title, text: sec("Objective") ?? "" };
+  if (origin !== undefined) p.origin = origin;
   const expect = sec("Expected outcome"); if (expect !== undefined) p.expect = expect;
   const extra = sec("Additional instructions"); if (extra !== undefined) p.extra = extra;
   const resp = sec("Your responsibility"); if (resp !== undefined) p.responsibility = resp;
@@ -210,6 +259,71 @@ function parseBrief(text: string): ParsedBrief | undefined {
   if (rootTask !== undefined) p.rootTask = rootTask;
   if (data !== undefined) p.data = data;
   return p;
+}
+
+/** [w114-b5] The origin of outside work for a task: newest task, chain root, and through `parent` (max 32).
+ *  The queue `ext` and the stored brief origin are matched by request id; a missing brief leaves only `ext`.
+ *  Exported so workservice autoReviews reuses the exact reviewRequest lookup. */
+export interface OutsideOriginInfo { root: string; chain: readonly Assign[]; newestTask: Assign }
+export interface OutsideOrigin { ext?: string; origin?: BriefOrigin }
+export function locateOutsideOrigin(
+  s: {
+    session: string;
+    q: { assigns: readonly Assign[]; entries: readonly QueueEntry[] };
+    work: Pick<WorkStore, "briefSha">;
+    blobs?: { read(session: string, sha: string): { ok: true; data: Buffer } | { ok: false; why: string } };
+    workDir?: string;
+  },
+  info: OutsideOriginInfo,
+  old?: { origin?: BriefOrigin },
+): OutsideOrigin {
+  const tasks = info.chain.filter((a) => a.kind !== "review");
+  const chainRoot = info.chain.find((a) => a.id === info.root) ?? tasks[0];
+  const order: Assign[] = [];
+  const seen = new Set<Assign>();
+  const push = (a: Assign | undefined): void => {
+    if (a !== undefined && !seen.has(a)) { seen.add(a); order.push(a); }
+  };
+  const byParent = (key: string, cur: Assign): Assign | undefined => {
+    const a = s.q.assigns.filter((x) => (x.id === key || x.task === key || x.entryId === key) && x.dir === cur.dir && x.ts <= cur.ts).at(-1);
+    if (a !== undefined) return a;
+    const e = s.q.entries.filter((x) => (x.id === key || x.task === key) && x.dir === cur.dir && x.ts <= cur.ts).at(-1);
+    return e === undefined ? undefined : ({ ...(e as unknown as Assign), id: e.id, task: e.task } as Assign);
+  };
+  push(info.newestTask);
+  push(chainRoot);
+  const expand = (start: Assign | undefined): void => {
+    let cur = start;
+    const up = new Set<Assign>();
+    while (cur !== undefined && cur.parent !== undefined && !up.has(cur) && up.size < 32) {
+      up.add(cur);
+      const p = byParent(cur.parent, cur);
+      if (p === undefined) break;
+      push(p);
+      cur = p;
+    }
+  };
+  expand(info.newestTask);
+  expand(chainRoot);
+  let ext: string | undefined;
+  for (const a of order) if (a.ext !== undefined) { ext = a.ext; break; }
+  const readEntryBrief = (a: Assign): ParsedBrief | undefined => {
+    const sha = s.work.briefSha(s.session, a.id) ?? (a.entryId !== undefined ? s.work.briefSha(s.session, a.entryId) : undefined);
+    if (sha === undefined) return undefined;
+    const r = s.blobs !== undefined ? s.blobs.read(s.session, sha) : s.workDir !== undefined ? readBlob(s.workDir, s.session, sha) : undefined;
+    if (r === undefined || !r.ok || createHash("sha256").update(r.data).digest("hex") !== sha) return undefined;
+    return parseBrief(r.data.toString("utf8"));
+  };
+  let origin: BriefOrigin | undefined;
+  for (const a of order) {
+    const b = a === info.newestTask && old !== undefined ? old : readEntryBrief(a);
+    if (b?.origin !== undefined && (ext === undefined || b.origin.requestId === ext)) {
+      origin = b.origin;
+      if (ext === undefined) ext = b.origin.requestId;
+      break;
+    }
+  }
+  return { ...(ext !== undefined ? { ext } : {}), ...(origin !== undefined ? { origin } : {}) };
 }
 
 interface Ctx { session: string; record: TeamRecord; team: Team; fold: WorkFoldResult; q: QueueState; incomplete: boolean }
@@ -352,7 +466,53 @@ export function createWorkWrites(d: WorkWritesDeps) {
   const result = (op: string, ok: true, ids?: string[]): WorkResultMsg => ({ t: "work.result", op, ok: true, ...(ids !== undefined ? { ids } : {}) });
   const failed = (op: string, c: WorkResultCode, ids?: string[]): WorkResultMsg => ({ t: "work.result", op, ok: false, code: c, ...(ids !== undefined ? { ids } : {}) });
 
-  // ---- step 2: assign.create -------------------------------------------------------------
+  // ---- step 2: assign.create / outside work --------------------------------------------
+
+  interface EmitTaskEntry {
+    session: string; ctx: Ctx; op: string; ts: number;
+    id: string; task: string; worker: string;
+    title: string; qTitle: string; text: string; expect?: string; extra?: string;
+    to: BriefTo; origin?: BriefOrigin; mission?: BriefMission;
+    missionId?: string; pri?: QueuePriority; immediate?: true; approval?: true; review?: string;
+    replaces?: string; caller: AddCaller; ext?: string;
+  }
+  type EmitResult = { ok: true; id: string; task: string } | { ok: false; code: WorkResultCode; why?: string };
+
+  /** [w114-b4] The shared end of an assignment: blob, brief file, brief event, queue add (in this synchronous order). */
+  const emitTaskEntry = (a: EmitTaskEntry): EmitResult => {
+    let text: string;
+    try {
+      text = briefText({
+        kind: "task", task: a.task, prefix: a.ctx.team.prefix, title: a.title, text: a.text,
+        ...(a.expect !== undefined ? { expect: a.expect } : {}), ...(a.extra !== undefined ? { extra: a.extra } : {}),
+        to: a.to, ...(a.origin !== undefined ? { origin: a.origin } : {}),
+        ...(a.mission !== undefined ? { mission: a.mission } : {}),
+      });
+    } catch { return { ok: false, code: "text" }; }
+    const be = storeBlob(a.session, text);
+    if (be !== undefined) return { ok: false, code: be };
+    const wr = writeOrReuse(a.ctx, a.task, text);
+    if (!wr.ok) return { ok: false, code: "failed" };
+    const bErr = appendWork(a.session, { t: "brief", ts: a.ts, op: a.op, a: a.id, sha: wr.sha });
+    if (bErr !== undefined) return { ok: false, code: bErr };
+    const ae = addEntry({
+      dir: d.dir, session: a.session, worker: a.worker, briefPath: wr.path, caller: a.caller, by: "lead",
+      now: a.ts, at: a.ts, ...(a.immediate === true ? { immediate: true as const } : {}),
+      title: a.qTitle, ...(a.missionId !== undefined ? { mission: a.missionId } : {}),
+      ...(a.pri !== undefined ? { pri: a.pri } : {}),
+      ...(a.approval === true ? { approval: true as const } : {}),
+      ...(a.review !== undefined ? { review: a.review } : {}),
+      ...(a.replaces !== undefined ? { replaces: a.replaces } : {}),
+      ...(a.ext !== undefined ? { ext: a.ext } : {}),
+      rand: () => a.id,
+    } as never);
+    if (!ae.ok) {
+      const c: WorkResultCode = ae.code === "full" ? "full"
+        : ae.why.includes("leaving") ? "leaving" : ae.why.includes("unknown role") ? "member" : ae.why.includes("review") ? "member" : "failed";
+      return { ok: false, code: c, why: ae.why };
+    }
+    return { ok: true, id: ae.id, task: a.task };
+  };
 
   async function assignCreate(msg: Extract<WorkClientMsg, { t: "assign.create" }>, o: WorkWriteContext): Promise<WorkResultMsg> {
     const session = msg.session;
@@ -376,12 +536,22 @@ export function createWorkWrites(d: WorkWritesDeps) {
         if (ir.state === "too_large") code("full");
         if (!ir.items.some((x) => x.id === msg.idea)) code("not_found");
       }
+      let replacesExt: string | undefined;
+      let replacesOrigin: BriefOrigin | undefined;
       if (msg.replaces !== undefined) {
         const all = [...ctx.q.assigns, ...ctx.q.entries];
         const old = all.find((x) => x.id === msg.replaces);
         if (old === undefined) code("not_found");
         const closed = (old as Assign).dropped === true || isClosed(old as Assign) || (old as QueueEntry).dropped === true || isClosed(old as QueueEntry);
         if (!closed) code("changed");
+        replacesExt = (old as Assign).ext ?? (old as QueueEntry).ext;
+        const oldBrief = readEntryBrief(session, old as Assign);
+        const oldOrigin = oldBrief?.origin;
+        if (replacesExt !== undefined && oldOrigin?.requestId !== replacesExt) code("failed");
+        if (oldOrigin !== undefined) {
+          replacesOrigin = oldOrigin;
+          replacesExt = replacesExt ?? oldOrigin.requestId;
+        }
       }
       const payload = assignCreateHash(msg);
       const req = d.work.requestByOp(session, msg.op);
@@ -474,41 +644,26 @@ export function createWorkWrites(d: WorkWritesDeps) {
         const member = t.key === "lead" ? undefined : ctx.record.members.find((m) => m.key === t.key);
         const readOnly = member?.access === "read";
         const to: BriefTo = t.key === "lead" ? "lead" : { key: t.key, ...(readOnly ? { readOnly: true } : {}), ...(t.part !== undefined ? { responsibility: t.part } : {}) };
-        let text: string;
-        try {
-          text = briefText({ kind: "task", task, prefix: ctx.team.prefix, title: msg.title, text: msg.text,
-            ...(msg.expect !== undefined ? { expect: msg.expect } : {}), ...(msg.extra !== undefined ? { extra: msg.extra } : {}),
-            to, ...(mission !== undefined ? { mission } : {}) });
-        } catch {
-          perMember.push({ key: t.key, ok: false, code: "text" });
-          firstFail ??= "text";
-          continue;
-        }
-        const be = storeBlob(session, text);
-        if (be !== undefined) { perMember.push({ key: t.key, ok: false, code: be }); firstFail ??= be; continue; }
-        const wr = writeOrReuse(ctx, task, text);
-        if (!wr.ok) { perMember.push({ key: t.key, ok: false, code: "failed" }); firstFail ??= "failed"; continue; }
-        const bErr = appendWork(session, { t: "brief", ts: now, op: msg.op, a: id, sha: wr.sha });
-        if (bErr !== undefined) { perMember.push({ key: t.key, ok: false, code: bErr }); firstFail ??= bErr; continue; }
-        const ae = addEntry({
-          dir: d.dir, session, worker: t.key, briefPath: wr.path, caller: { owner: true }, by: "lead",
-          now, at: now, ...(msg.start === "now" ? { immediate: true as const } : {}),
-          title: qTitle, ...(missionId !== undefined ? { mission: missionId } : {}),
+        const em = emitTaskEntry({
+          session, ctx, op: msg.op, ts: now, id, task, worker: t.key,
+          title: msg.title, qTitle, text: msg.text,
+          ...(msg.expect !== undefined ? { expect: msg.expect } : {}),
+          ...(msg.extra !== undefined ? { extra: msg.extra } : {}),
+          to,
+          ...(mission !== undefined ? { mission } : {}),
+          ...(missionId !== undefined ? { missionId } : {}),
+          ...(msg.start === "now" ? { immediate: true as const } : {}),
           ...(msg.pri !== "normal" ? { pri: msg.pri } : {}),
           ...(msg.approval ? { approval: true as const } : {}),
           ...(msg.review !== undefined ? { review: msg.review } : {}),
           ...(msg.replaces !== undefined ? { replaces: msg.replaces } : {}),
-          rand: () => id,
-        } as never);
-        if (!ae.ok) {
-          const c: WorkResultCode = ae.code === "full" ? "full"
-            : ae.why.includes("leaving") ? "leaving" : ae.why.includes("unknown role") ? "member" : ae.why.includes("review") ? "member" : "failed";
-          perMember.push({ key: t.key, ok: false, code: c });
-          firstFail ??= c;
-          continue;
-        }
-        perMember.push({ key: t.key, ok: true, id: ae.id, task });
-        okIds.push(ae.id);
+          ...(replacesOrigin !== undefined ? { origin: replacesOrigin } : {}),
+          ...(replacesExt !== undefined ? { ext: replacesExt } : {}),
+          caller: { owner: true },
+        });
+        if (!em.ok) { perMember.push({ key: t.key, ok: false, code: em.code }); firstFail ??= em.code; continue; }
+        perMember.push({ key: t.key, ok: true, id: em.id, task });
+        okIds.push(em.id);
         wroteAny = true;
         failedCreates.delete(failedKey(session, msg.op)); // [lc98-x8 V7] one add succeeded clears the all-failed mark
         const me = ensureMission();
@@ -543,6 +698,69 @@ export function createWorkWrites(d: WorkWritesDeps) {
     }
   }
 
+  /** [w114-b4] Creates one outside assignment for the lead: all awaits (history load) first, then the writes in one
+   *  synchronous block through emitTaskEntry. No request event (no owner proof), no immediate flag, never steerLead. */
+  async function createOutside(input: OutsideAssignmentInput): Promise<OutsideAssignmentResult> {
+    let opForLog: string | undefined;
+    const finish = (r: OutsideAssignmentResult): OutsideAssignmentResult => {
+      if (opForLog !== undefined) log("assign.outside", input.session, r.ok ? "ok" : r.code, [input.id], { op: opForLog });
+      return r;
+    };
+    try {
+      const session = input.session;
+      if (!isSessionName(session)) return { ok: false, code: "not_found" };
+      if (typeof input.id !== "string" || !/^[0-9a-f]{8}$/.test(input.id)) return { ok: false, code: "failed", why: "bad assignment id" };
+      if (typeof input.requestId !== "string" || !EXT_RE.test(input.requestId)) return { ok: false, code: "failed", why: "bad request id" };
+      if (typeof input.title !== "string" || typeof input.text !== "string") return { ok: false, code: "text" };
+      if (!isTitle(input.title) || /^[\s]*$/.test(input.text)) return { ok: false, code: "text" };
+      if (input.expect !== undefined && typeof input.expect !== "string") return { ok: false, code: "text" };
+      if (input.review !== undefined && input.review !== null && typeof input.review !== "string") return { ok: false, code: "failed", why: "bad reviewer" };
+      if (input.priority !== undefined && input.priority !== "normal" && input.priority !== "low") return { ok: false, code: "failed", why: "bad priority" };
+      if (input.commit !== undefined && typeof input.commit !== "function") return { ok: false, code: "failed", why: "bad commit" };
+      const op = input.op ?? sha256(`outside:${session}:${input.requestId}`).slice(0, 16);
+      if (typeof op !== "string" || !WORK_OP_RE.test(op)) return { ok: false, code: "failed", why: "bad op" };
+      opForLog = op;
+      const ctx = await loadAll(session);
+      if (d.hasQueueCli !== undefined && !d.hasQueueCli()) return finish({ ok: false, code: "no_cli" });
+      if (input.review === "lead") return finish({ ok: false, code: "member" });
+      if (typeof input.review === "string") {
+        const why = memberWhy(ctx.record, input.review);
+        if (why !== undefined) return finish({ ok: false, code: why });
+      }
+      if (d.work.isOwnerEntry(session, input.id)) return finish({ ok: false, code: "changed", why: "assignment id has owner proof" });
+      const existingA = ctx.q.assigns.find((x) => x.id === input.id || x.entryId === input.id);
+      const existingE = ctx.q.entries.find((x) => x.id === input.id);
+      const existing = existingA ?? existingE;
+      if (existing !== undefined) {
+        const exExt = existingA?.ext ?? existingE?.ext;
+        const exOwner = existingA?.owner === true || existingE?.owner === true;
+        const dropped = existingA?.dropped === true || existingE?.dropped === true;
+        const closed = isClosed(existingA ?? {}) || isClosed(existingE ?? {});
+        if (exExt === input.requestId && existing.worker === "lead" && exOwner && !dropped && !closed) {
+          return finish({ ok: true, id: input.id, task: existing.task });
+        }
+        return finish({ ok: false, code: "changed", why: "assignment id already used or closed" });
+      }
+      const now = d.now();
+      const task = `w${input.id}`;
+      const qTitle = safeTitle(input.title) || safeTitle(firstLine(input.text)) || task;
+      if (input.commit !== undefined && input.commit() !== true) return finish({ ok: false, code: "changed", why: "approval changed" });
+      const em = emitTaskEntry({
+        session, ctx, op, ts: now, id: input.id, task, worker: "lead",
+        title: input.title, qTitle, text: input.text,
+        ...(input.expect !== undefined && input.expect !== "" ? { expect: input.expect } : {}),
+        to: "lead", origin: { label: input.label, requestId: input.requestId },
+        ...(input.priority === "low" ? { pri: "low" as const } : {}),
+        ...(input.approval === true ? { approval: true as const } : {}),
+        ...(typeof input.review === "string" ? { review: input.review } : {}),
+        caller: { outside: input.requestId }, ext: input.requestId,
+      });
+      return finish(em);
+    } catch (e) {
+      return finish({ ok: false, code: e instanceof Code ? e.code : "failed" });
+    }
+  }
+
   // ---- step 6: steering the lead (2.4, N1) ------------------------------------------------
 
   async function steerLead(session: string, id: string, o: WorkWriteContext): Promise<void> {
@@ -569,7 +787,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
       const b = checkBrief(entry.brief, { uid, gid });
       if (!b.ok || b.dir !== record.dir || b.task !== entry.task) return;
       let text: string;
-      try { text = goLeadText({ task: entry.task, brief: entry.brief }); } catch { return; }
+      try { text = entry.ext !== undefined ? goOutsideText({ task: entry.task, brief: entry.brief }) : goLeadText({ task: entry.task, brief: entry.brief }); } catch { return; }
       const pausedNow = d.pausedSessions?.();
       if (pausedNow === undefined || pausedNow.has(session)) return;
       if (d.paused?.(session, team.leadPane) === true) return;
@@ -619,8 +837,15 @@ export function createWorkWrites(d: WorkWritesDeps) {
       // only the owner's own brief is rewritten; one the lead wrote keeps its file, byte for byte
       const owned = d.work.isOwnerEntry(msg.session, e.id);
       if (!owned && (msg.text !== undefined || msg.expect !== undefined || msg.extra !== undefined)) code("failed");
+      // [w114-b4] an entry of outside work (also its owner-ordered rework) never takes a new title or priority
+      if (e.ext !== undefined && (msg.title !== undefined || msg.pri !== undefined)) code("failed");
       const old = owned ? readEntryBrief(msg.session, a) : undefined;
       if (owned && old === undefined) code("failed");
+      let origin: BriefOrigin | undefined;
+      if (owned) {
+        origin = old?.origin;
+        if (e.ext !== undefined && origin?.requestId !== e.ext) code("failed");
+      }
       const text = msg.text ?? old?.text ?? "";
       let title = msg.title !== undefined ? msg.title : a.title;
       if (title === "") title = safeTitle(firstLine(text)) || a.title;
@@ -665,6 +890,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
           brief = briefText({
             kind: old.kind, task: a.task, prefix: ctx.team.prefix, title, text,
             ...(expect !== undefined ? { expect } : {}), ...(extra !== undefined ? { extra } : {}), to,
+            ...(origin !== undefined ? { origin } : {}),
             ...(mission !== undefined ? { mission } : {}),
             ...(old.ownerNote !== undefined ? { ownerNote: old.ownerNote } : {}),
             ...(old.revision !== undefined ? { revision: old.revision } : {}),
@@ -737,6 +963,9 @@ export function createWorkWrites(d: WorkWritesDeps) {
       if (!d.work.isOwnerEntry(msg.session, e.id)) code("failed"); // the new entry is the owner's: only their own text
       const old = readEntryBrief(msg.session, a);
       if (old === undefined) code("failed");
+      let origin: BriefOrigin | undefined = old.origin;
+      if (e.ext !== undefined && origin?.requestId !== e.ext) code("failed");
+      const copiedExt = e.ext ?? origin?.requestId;
       const task = movedTask(a, target.key, newId8);
       const member = target.key === "lead" ? undefined : ctx.record.members.find((x) => x.key === target.key);
       const readOnly = member?.access === "read";
@@ -757,6 +986,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
         brief = briefText({
           kind: old.kind, task, prefix: ctx.team.prefix, title: a.title, text: old.text,
           ...(old.expect !== undefined ? { expect: old.expect } : {}), ...(old.extra !== undefined ? { extra: old.extra } : {}), to,
+          ...(origin !== undefined ? { origin } : {}),
           ...(mission !== undefined ? { mission } : {}),
           ...(old.ownerNote !== undefined ? { ownerNote: old.ownerNote } : {}),
           ...(old.revision !== undefined ? { revision: old.revision } : {}),
@@ -784,6 +1014,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
         ...(a.review !== undefined && a.review !== target.key ? { review: a.review } : {}),
         ...(a.parent !== undefined ? { parent: a.parent } : {}),
         ...(a.revises !== undefined ? { revises: a.revises } : {}),
+        ...(copiedExt !== undefined ? { ext: copiedExt } : {}),
         replaces: a.id,
         rand: () => newId8,
       } as never);
@@ -846,9 +1077,10 @@ export function createWorkWrites(d: WorkWritesDeps) {
         if (e !== undefined && e.sentAt === undefined) code("changed"); // never sent: nothing to stop
         const target = paneOf(ctx, a.worker);
         if (target === undefined) code("busy");
-        if (d.promptLimiter === undefined) code("busy");
-        if (!d.promptLimiter.takeLogin(o.login ?? "")) code("busy");
-        if (!d.promptLimiter.takeGlobal()) code("busy");
+        const limiter = o.limiter ?? d.promptLimiter;
+        if (limiter === undefined) code("busy");
+        if (!limiter.takeLogin(o.login ?? "")) code("busy");
+        if (!limiter.takeGlobal()) code("busy");
         if (!TASK_RE.test(a.task)) code("busy");
         const partCount = a.worker !== "lead" ? 0 : ctx.q.assigns.filter((x) =>
           x.parent === a.task && x.id !== a.id && x.dir === a.dir && x.dropped !== true && !isClosed(x)).length;
@@ -1147,6 +1379,16 @@ export function createWorkWrites(d: WorkWritesDeps) {
     return { root: chain.root, baseTask: rootAssign.task, chain: chain.assignments, newestTask, revision, digest: hash(revisionDigestInput(revision)) };
   };
 
+  /** [w114-b5] Shared lookup lives in locateOutsideOrigin; this keeps the reviewRequest call site unchanged. */
+  const locateOrigin = (ctx: Ctx, info: ReviewInfo, old?: ParsedBrief): OutsideOrigin =>
+    locateOutsideOrigin({
+      session: ctx.session,
+      q: ctx.q,
+      work: d.work,
+      ...(d.blobs !== undefined ? { blobs: d.blobs } : {}),
+      ...(d.workDir !== undefined ? { workDir: d.workDir } : {}),
+    }, info, old);
+
   async function reviewApprove(msg: Extract<WorkClientMsg, { t: "review.approve" }>, o: WorkWriteContext): Promise<WorkResultMsg> {
     try {
       const ctx = await loadAll(msg.session);
@@ -1197,6 +1439,10 @@ export function createWorkWrites(d: WorkWritesDeps) {
       }
       // one rework at a time: a second one would be paid and delivered after the first
       if (info.chain.some((x) => x.kind !== "review" && x.dropped !== true && !isClosed(x))) code("changed");
+      const old = readEntryBrief(msg.session, info.newestTask); // none stored: the rework goes on without it
+      const located = locateOrigin(ctx, info, old);
+      const ext = located.ext;
+      const origin = located.origin ?? (ext !== undefined ? { label: "unknown assistant", requestId: ext } : undefined);
       const now = d.now();
       if (existing === undefined) {
         const err = appendWork(msg.session, {
@@ -1211,7 +1457,6 @@ export function createWorkWrites(d: WorkWritesDeps) {
       }
       let reworkTask: string;
       try { reworkTask = reworkName(info.baseTask, info.revision.rev); } catch { code("failed"); }
-      const old = readEntryBrief(msg.session, info.newestTask); // none stored: the rework goes on without it
       const title = old?.title || info.newestTask.title;
       const qTitle = safeTitle(info.newestTask.title) || safeTitle(title) || reworkTask;
       const member = targetKey === "lead" ? undefined : ctx.record.members.find((x) => x.key === targetKey);
@@ -1232,6 +1477,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
         brief = briefText({
           kind: "rework", task: reworkTask, prefix: ctx.team.prefix, title, text: old?.text ?? "", to,
           ...(old?.expect !== undefined ? { expect: old.expect } : {}), ...(old?.extra !== undefined ? { extra: old.extra } : {}),
+          ...(origin !== undefined ? { origin } : {}),
           ...(mission !== undefined ? { mission } : {}),
           ownerNote: msg.note, revision: info.revision.rev, rootTask: info.baseTask,
           data: { files: info.revision.files.map((f) => f.name) },
@@ -1253,6 +1499,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
         ...(info.newestTask.approval === true ? { approval: true as const } : {}),
         ...(info.newestTask.review !== undefined && info.newestTask.review !== targetKey ? { review: info.newestTask.review } : {}),
         ...(info.newestTask.parent !== undefined ? { parent: info.newestTask.parent } : {}),
+        ...(ext !== undefined ? { ext } : {}),
         revises: info.root,
         rand: () => reworkId,
       } as never);
@@ -1316,6 +1563,8 @@ export function createWorkWrites(d: WorkWritesDeps) {
         || ctx.q.entries.some((e) => e.task === reviewTask || e.id === entryId)
         || ctx.fold.reviews.some((r) => r.a === info.root && r.rev === info.revision.rev);
       if (exists) code("changed");
+      const located = locateOrigin(ctx, info);
+      const origin = located.origin ?? (located.ext !== undefined ? { label: "unknown assistant", requestId: located.ext } : undefined);
       const now = d.now();
       const member = reviewer === "lead" ? undefined : ctx.record.members.find((x) => x.key === reviewer);
       const readOnly = member?.access === "read";
@@ -1325,6 +1574,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
       try {
         brief = briefText({
           kind: "review", task: reviewTask, prefix: ctx.team.prefix, title, text: "", to,
+          ...(origin !== undefined ? { origin } : {}),
           rootTask, revision: info.revision.rev, data: { files: info.revision.files.map((f) => f.name) },
         });
       } catch { code("text"); }
@@ -1344,7 +1594,8 @@ export function createWorkWrites(d: WorkWritesDeps) {
       const caller = target.review === reviewer && liveTarget ? { review: target.id } : { owner: true };
       const ae = addEntry({
         dir: d.dir, session: msg.session, worker: reviewer, briefPath: wr.path, caller, by: "lead",
-        now, at: now, title, kind: "review", parent: rootTask, rand: () => entryId,
+        now, at: now, title, kind: "review", parent: rootTask,
+        ...(origin !== undefined ? { ext: origin.requestId } : {}), rand: () => entryId,
       } as never);
       if (!ae.ok) {
         const c: WorkResultCode = ae.code === "full" ? "full" : ae.why.includes("leaving") ? "leaving" : ae.why.includes("review") || ae.why.includes("unknown role") ? "member" : "failed";
@@ -1443,7 +1694,7 @@ export function createWorkWrites(d: WorkWritesDeps) {
     }
   }
 
-  return { handle, recordDecision };
+  return { handle, recordDecision, createOutside };
 }
 
 export type WorkWrites = ReturnType<typeof createWorkWrites>;

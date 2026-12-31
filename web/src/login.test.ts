@@ -28,3 +28,12 @@ test("[af2 A6-4] the login page says that alerts on this device were turned off,
   assert.doesNotMatch(text(Login({ onLogin() {} })), LINE);
   assert.doesNotMatch(text(Login({ onLogin() {}, alertsOff: true, after: "saved" })), LINE, "a clean logout is what the owner asked for");
 });
+
+test("[w114e39fb-f6] the login page says plainly what became of turning Integrations off", () => {
+  const page = (p: object) => text(Login({ onLogin() {}, ...p }));
+  assert.match(page({ after: "agents_on", agentsAsked: true, alertsOff: true }), /All browsers are logged out, but turning off Integrations failed\. Assistants may still be able to connect\./);
+  assert.doesNotMatch(page({ after: "agents_on", agentsAsked: true, alertsOff: true }), LINE, "the logout itself went through");
+  assert.match(page({ after: "expired", agentsAsked: true }), /Integrations was not turned off\./);
+  for (const after of ["unsaved", "unreached"]) assert.match(page({ after, agentsAsked: true }), /It is not known whether Integrations was turned off\./, after);
+  for (const p of [{ after: "saved", agentsAsked: true }, { after: "unreached" }, { after: "expired", agentsAsked: false }]) assert.doesNotMatch(page(p), /Integrations/, JSON.stringify(p));
+});
